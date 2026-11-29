@@ -22,7 +22,7 @@ Done when: all checks pass or defects are fixed.
 ## Done
 
 ## T-003 · Build lesson 5: Time evolution
-Status: done (2026-11-29, this PR) · Lesson: 5 · Owner: agent · From: —
+Status: done (2026-11-29, PR #11) · Lesson: 5 · Owner: agent · From: —
 What: as planned in `PLAN.md`, following the template in `AGENTS.md`, reusing the existing widgets.
 Done when: published on the hub, linked from lesson 4, `PLAN.md` set to `review`.
 Result: lesson 5, reference, navigation, and labs implemented; browser viewport verification remains open (T-005).
