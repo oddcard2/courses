@@ -1,17 +1,29 @@
-/* CV Interview Prep — shared course engine (course.js) · v2
+/* Shared course engine (course.js) · v3
+ * Used by every course in this repo. Course-specific text and settings live in the course's catalog.js.
  *
- * The site is one page (index.html). It shows either the course map (home) or one lesson.
+ * Each course is one page (its index.html). It shows either the course map (home) or one lesson.
  * The address hash picks the view: "#m00-l05" opens lesson 0.5, "#home" or no hash shows the map.
  *
  * Files
  * -----
- *   index.html           shell: top bar, #homeView, #lessonView (nav.toc + main#lesson)
- *   assets/course.css    all styles
- *   assets/catalog.js    modules, lessons and which lessons are published (window.COURSE)
- *   assets/course.js     this engine (window.Course)
- *   lessons/<id>.html    lesson body: a series of <section class="sec"> blocks, nothing else
- *   lessons/<id>.js      lesson widgets and data; ends with Course.lesson({...})
+ *   shared/engine/theme.css        colour tokens, fonts, base typography
+ *   shared/engine/course.css       shell, course map, lesson layout, shared components
+ *   shared/engine/course.js        this engine (window.Course)
+ *   courses/<c>/index.html         shell: top bar, #homeView, #lessonView (nav.toc + main#lesson)
+ *   courses/<c>/assets/catalog.js  modules, lessons, which are published, home text (window.COURSE)
+ *   courses/<c>/assets/<c>.css     the course's own widget styles (optional)
+ *   courses/<c>/lessons/<id>.html  lesson body: a series of <section class="sec"> blocks, nothing else
+ *   courses/<c>/lessons/<id>.js    lesson widgets and data; ends with Course.lesson({...})
  *   Large lessons can be split into parts (<id>.2.html, <id>.2.js, …); catalog entry { html: n, js: n }.
+ *
+ * Catalog settings (window.COURSE)
+ * --------------------------------
+ *   storeKey     REQUIRED, unique per course: prefix for progress saved in the browser.
+ *                All courses share one site origin, so two courses with one key would mix progress.
+ *   title, version (bump to refresh cached lessons), modules: [{ n, title, era, pri, hours, lessons: [titles] }]
+ *   ready        { "<id>": { q: quiz count, min: minutes, html?: parts, js?: parts, store?: key } }
+ *   home         { eyebrow, lede } text above the course map
+ *   priorities   [{ id, label, note }] module priority badges and legend (module.pri = id); optional
  *
  * Lesson body (lessons/<id>.html)
  * -------------------------------
@@ -115,7 +127,7 @@ const pad2 = (n) => String(n).padStart(2, "0");
 
 /* ---------- browser storage (best effort) ---------- */
 function makeStore(key) {
-  const prefix = "cvprep-" + key + ":";
+  const prefix = ((window.COURSE && window.COURSE.storeKey) || "course") + "-" + key + ":";
   return {
     get(k, d) { try { const v = localStorage.getItem(prefix + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
     set(k, v) { try { localStorage.setItem(prefix + k, JSON.stringify(v)); } catch (e) { /* storage unavailable */ } }
@@ -451,8 +463,12 @@ const Slides = (function () {
 })();
 
 /* ---------- home: course map ---------- */
-const PRI = { core: ["Core", "core"], important: ["Important", "important"], aware: ["Awareness", "aware"] };
+const PRI = {}; (COURSE.priorities || []).forEach(p => { PRI[p.id] = [p.label, p.id]; });
 function renderHome() {
+  const HOME = COURSE.home || {};
+  const legend = (COURSE.priorities || []).length
+    ? `<div class="legend">${COURSE.priorities.map(p => `<span class="pill pri-${p.id}">${p.label}</span><span class="muted small">${p.note || ""}</span>`).join("")}</div>`
+    : "";
   const home = $("#homeView"); if (!home) return;
   const totalLessons = LESSONS.length;
   const totalHours = COURSE.modules.reduce((a, m) => a + m.hours, 0);
@@ -481,9 +497,9 @@ function renderHome() {
   }).join("");
   home.innerHTML = `
     <section class="home-hero">
-      <div class="eyebrow">Interview preparation · Senior computer vision engineer</div>
+      ${HOME.eyebrow ? `<div class="eyebrow">${HOME.eyebrow}</div>` : ""}
       <h1>${COURSE.title}</h1>
-      <p class="lede">A theory course that follows computer vision through its landmark papers, from receptive fields in 1962 to 3D foundation models in 2025. Every lesson has interactive widgets, step-by-step derivations and interview questions with model answers.</p>
+      ${HOME.lede ? `<p class="lede">${HOME.lede}</p>` : ""}
       <div class="home-stats">
         <div><span class="v">${readyList.length}<small>/${totalLessons}</small></span><span class="k">Lessons published</span></div>
         <div><span class="v">${totalHours} h</span><span class="k">Full course</span></div>
@@ -494,7 +510,7 @@ function renderHome() {
     </section>
     <section class="modmap" aria-labelledby="mapTitle">
       <div class="map-head"><h2 id="mapTitle">Course map</h2>
-        <div class="legend"><span class="pill pri-core">Core</span><span class="muted small">asked in almost every senior interview</span><span class="pill pri-important">Important</span><span class="muted small">often asked, or specialist roles</span><span class="pill pri-aware">Awareness</span><span class="muted small">know what it is and why</span></div>
+        ${legend}
       </div>
       <div class="mods">${mods}</div>
       <p class="muted small">Progress and answers are saved in this browser only.</p>
