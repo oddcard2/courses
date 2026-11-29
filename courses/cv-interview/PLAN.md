@@ -6,7 +6,7 @@ Prepare engineers for senior computer vision engineer interviews of any kind: ap
 ## Status
 Statuses: `planned` → `draft` → `review` → `done`; `rework` = published in the old, shorter style and must be rewritten to match lesson 3.2.
 
-**Totals:** 115 lessons in 18 modules, about 141 study hours. 1 done, 2 review, 58 rework, 54 planned.
+**Totals:** 115 lessons in 18 modules, about 141 study hours. 3 done, 0 review, 58 rework, 54 planned.
 
 ### Module 0 · From Dense Networks to Images (1960s–1980s · Core · 5 h)
 
@@ -43,8 +43,8 @@ Statuses: `planned` → `draft` → `review` → `done`; `rework` = published in
 |---|---|---|---|
 | m03-l01 | 3.1 VGG: depth with small kernels | rework | Old, shorter style |
 | m03-l02 | 3.2 GoogLeNet / Inception | done | Approved model lesson (new style) |
-| m03-l03 | 3.3 Initialization and gradient flow | review | New style, not yet approved |
-| m03-l04 | 3.4 Batch Normalization | review | New style, not yet approved |
+| m03-l03 | 3.3 Initialization and gradient flow | done | Approved 2026-11-29 (new style) |
+| m03-l04 | 3.4 Batch Normalization | done | Approved 2026-11-29 (new style) |
 | m03-l05 | 3.5 ResNet | rework | Old, shorter style |
 | m03-l06 | 3.6 ResNet descendants | rework | Old, shorter style |
 | m03-l07 | 3.7 Channel and spatial attention | rework | Old, shorter style |
@@ -221,5 +221,6 @@ Statuses: `planned` → `draft` → `review` → `done`; `rework` = published in
 - Lessons are interactive pages (widgets, slides, quiz, flashcards) in a clean technical style: a scroll page with a slide-mode toggle, one course site with a home page and all lessons, one shared engine.
 - Lessons were first written at about 60 minutes and found too brief. New standard: every claim explained (why, not only what), concrete examples, optional collapsible deep explanations; up to about 120 minutes per lesson.
 - The rewritten GoogLeNet lesson (3.2) is the approved model; the other lessons are to be rewritten the same way.
+- 2026-11-29: lessons 3.3 and 3.4 approved; module 3 now has 3.2–3.4 done in the new style.
 - 2026-11-29: the course moved from a Claude page into this repo; its engine became the shared engine for all courses.
 
