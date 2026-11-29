@@ -41,13 +41,13 @@ Done when: lesson 3.1 is `done` in `PLAN.md`, or has feedback entries.
 
 ## T-011 · Review lesson 3.5
 Status: todo · Lesson: m03-l05 · Owner: you · From: T-003
-What: read the rewritten lesson 3.5 (PR #15) and approve it or write feedback in `FEEDBACK.md`.
+What: read the rewritten lesson 3.5 (PR #18) and approve it or write feedback in `FEEDBACK.md`.
 Done when: lesson 3.5 is `done` in `PLAN.md`, or has feedback entries.
 
 ## Done
 
 ## T-003 · Rewrite lesson 3.5 (ResNet) in the 3.2 style
-Status: done (2026-11-30, PR #15) · Lesson: m03-l05 · Owner: agent · From: —
+Status: done (2026-11-30, PR #18) · Lesson: m03-l05 · Owner: agent · From: —
 What: as T-002. First propose an outline (sections, which old widgets stay, new widgets) and get your approval, then write the lesson. One branch and pull request.
 Done when: as T-002; plus a review task for you.
 Result: two parts, about 115 min, 17 Why blocks, 5 widgets (3 kept, 2 new: degradation lab, residual stream at initialization), 5 derivations, 14 quiz and 5 open-ended questions; catalog version 18; review task T-011.
