@@ -2,7 +2,7 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
-## 2026-11-29 · ChatGPT · branch quantum-mechanics/lesson-6-infinite-dimensions · this PR
+## 2026-11-29 · ChatGPT · branch quantum-mechanics/lesson-6-infinite-dimensions · PR #13
 Done: built lesson 6 with two labs, five quiz questions, five exercises, reference and navigation; T-006 implemented.
 Checks: 160 numerical assertions on normalization, interference, boundaries, eigenpair residuals, orthogonality, spectra and convergence; static review. Real browser rendering not verified; T-007 added.
 Next: browser checks T-005 and T-007, then lesson 7; owner review later.
