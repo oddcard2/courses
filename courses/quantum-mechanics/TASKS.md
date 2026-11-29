@@ -27,7 +27,7 @@ Done when: all checks pass or defects are fixed.
 ## Done
 
 ## T-006 · Build lesson 6: Infinite dimensions
-Status: done (2026-11-29, this PR) · Lesson: 6 · Owner: agent · From: PLAN.md
+Status: done (2026-11-29, PR #13) · Lesson: 6 · Owner: agent · From: PLAN.md
 What: implement the lesson on the existing engine, including wavefunctions, box, oscillator, discretized Hamiltonian, both labs, reference and navigation.
 Done when: published on the hub, linked from lesson 5, PLAN.md set to review.
 Result: implementation and numerical checks complete; browser verification remains T-007.
