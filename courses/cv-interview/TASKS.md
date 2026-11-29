@@ -4,10 +4,20 @@ Format and statuses: see `/AGENTS.md` → "Tracking file formats". Newest tasks 
 
 ## Open
 
-## T-003 · Rewrite lessons 3.5 to 3.7 in the 3.2 style
-Status: todo · Lessons: m03-l05, m03-l06, m03-l07 · Owner: agent · From: —
-What: as T-002, one lesson per branch and pull request. Finishes module 3.
-Done when: as T-002, for each lesson.
+## T-003 · Rewrite lesson 3.5 (ResNet) in the 3.2 style
+Status: todo · Lesson: m03-l05 · Owner: agent · From: —
+What: as T-002. First propose an outline (sections, which old widgets stay, new widgets) and get your approval, then write the lesson. One branch and pull request.
+Done when: as T-002; plus a review task for you.
+
+## T-009 · Rewrite lesson 3.6 (ResNet descendants) in the 3.2 style
+Status: todo · Lesson: m03-l06 · Owner: agent · From: split from T-003
+What: as T-003. The outline must also settle scope: which descendants (for example pre-activation ResNet, Wide ResNet, ResNeXt, DenseNet, ResNet-D/RS) get full coverage and which only a mention.
+Done when: as T-002; plus a review task for you.
+
+## T-010 · Rewrite lesson 3.7 (Channel and spatial attention) in the 3.2 style
+Status: todo · Lesson: m03-l07 · Owner: agent · From: split from T-003
+What: as T-003. Finishes module 3.
+Done when: as T-002; plus a review task for you.
 
 ## T-004 · Decide the rewrite order for the other modules
 Status: todo · Owner: you · From: —
