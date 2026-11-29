@@ -2,6 +2,11 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-11-29 · Claude · branch cv-interview/split-t-003
+Done: split T-003 (rewrite 3.5 to 3.7) into one task per lesson: T-003 (3.5 ResNet), T-009 (3.6 ResNet descendants), T-010 (3.7 attention). Each starts with an outline for your approval.
+Next: T-003, starting with the 3.5 outline.
+Open questions: T-005 looks out of date (GitHub Pages is already live), but the root README still has no site link.
+
 ## 2026-11-29 · Claude · branch cv-interview/rewrite-3-1 · PR #4
 Done: rewrote 3.1 (VGG) in the 3.2 style from the outline you approved: two parts, 17 Why blocks, 2 new widgets (receptive-field tracker, dense evaluation), RepVGG included; T-002 done, lesson now `review`.
 Checked: numbers in code, facts against the papers, 390/1280 px light and dark, `tools/screens.py` on the whole course.
