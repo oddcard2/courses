@@ -32,7 +32,7 @@ Done when: all checks pass or defects are fixed.
 ## Done
 
 ## T-008 · Build lesson 7: Two particles
-Status: done (2026-11-29, PR pending) · Lesson: 7 · Owner: agent · From: PLAN.md
+Status: done (2026-11-29, PR #16) · Lesson: 7 · Owner: agent · From: PLAN.md
 What: implement tensor products, pure-state entanglement, Bell states and correlations, both labs, reference and navigation.
 Done when: available on hub, linked from lesson 6, PLAN.md set to review.
 Result: implementation and numerical checks complete; browser verification remains T-009.

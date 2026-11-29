@@ -2,7 +2,7 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
-## 2026-11-29 · ChatGPT · branch quantum-mechanics/lesson-7-two-particles · PR pending
+## 2026-11-29 · ChatGPT · branch quantum-mechanics/lesson-7-two-particles · PR #16
 Done: implemented lesson 7, two labs, five quiz questions, five exercises, reference and navigation; T-008 implemented.
 Checks: 540 numerical assertions and four structural assertions; separate static self-review pass. Real browser verification not performed; T-009 added.
 Next: lesson 8 or browser verification T-005/T-007/T-009; owner review later.
