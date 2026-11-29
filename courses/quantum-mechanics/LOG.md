@@ -2,6 +2,12 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-11-29 · ChatGPT · branch quantum-mechanics/lesson-6-infinite-dimensions · this PR
+Done: built lesson 6 with two labs, five quiz questions, five exercises, reference and navigation; T-006 implemented.
+Checks: 160 numerical assertions on normalization, interference, boundaries, eigenpair residuals, orthogonality, spectra and convergence; static review. Real browser rendering not verified; T-007 added.
+Next: browser checks T-005 and T-007, then lesson 7; owner review later.
+Decisions: retained existing engine and palette; four real weights, dimensionless time, small symmetric Jacobi eigensolver and truncated oscillator domain.
+
 ## 2026-11-29 · ChatGPT · branch quantum-mechanics/lesson-5-time-evolution · PR #11
 Done: built lesson 5 with both interactive labs, quiz, exercises, reference and navigation; T-003 implemented.
 Checks: 53 numerical assertions (rotation, invariant projection, stationary state, resonant/detuned probabilities and Bloch/Rabi agreement); static review. Browser rendering not verified; T-005 added.
