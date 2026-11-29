@@ -1,0 +1,354 @@
+    <!-- ===================== OVERVIEW ===================== -->
+    <section class="sec" id="intro" data-title="Overview">
+      <div class="slide hero">
+        <div class="eyebrow">Module 3 · Going Deeper: The Architecture Race</div>
+        <h1>Batch Normalization</h1>
+        <p class="lede">In February 2015 Sergey Ioffe and Christian Szegedy at Google put one extra operation before every nonlinearity of an Inception network: normalize each channel to zero mean and unit variance using the statistics of the current mini-batch, then rescale and shift it with two learned numbers. The network reached the original's accuracy in 14 times fewer training steps, trained with a 30 times higher learning rate, and a sigmoid version that could not be trained at all without it reached 69.8% accuracy. Within a year BatchNorm was in almost every CNN. It is also one of the most frequent interview topics, for two reasons. Its subtleties hide in the difference between training and evaluation: small batches, fine-tuning, frozen layers and leakage between examples all come from it. And the paper's own explanation, "reducing internal covariate shift", was later challenged, so a good answer to "why does it work?" needs more than the title of the paper. This lesson computes BatchNorm by hand, derives why it allows high learning rates, explains what the 2018 critique showed, and goes through every way the train/eval difference breaks.</p>
+        <div class="meta">
+          <span class="pill core">Core · asked in almost every interview</span>
+          <span class="pill">≈ 115 min</span>
+          <span class="pill">Builds on <a href="#m03-l02">3.2</a>, <a href="#m03-l03">3.3</a></span>
+          <span class="pill">Leads to <a href="#m03-l05">3.5</a>, <a href="#m04-l02">4.2</a>, <a href="#m04-l03">4.3</a></span>
+        </div>
+      </div>
+      <div class="slide">
+        <h3>After this lesson you can</h3>
+        <ul class="objectives">
+          <li><span>compute BatchNorm by hand for a fully connected and a convolutional layer, and explain over which values the statistics are taken and why;</span></li>
+          <li><span>explain why γ and β are needed, why the bias before BN is useless, and derive how BN is folded into the preceding convolution at inference;</span></li>
+          <li><span>derive the scale invariance of BN and explain from it why much higher learning rates work and why weight decay raises the effective learning rate;</span></li>
+          <li><span>explain what "internal covariate shift" claimed, the experiment that challenged it, and the smoothness argument that replaced it, with honest caveats;</span></li>
+          <li><span>diagnose the train/eval failures (small and non-i.i.d. batches, fine-tuning, frozen BN, leakage between examples) and choose a fix.</span></li>
+        </ul>
+        <details class="why"><summary data-k="How to use">How the "Why?" blocks in this lesson work</summary><div class="why-body">
+          <p>The main text gives every claim with a short reason. Blocks like this one hold the full explanation: the step-by-step argument, a worked example with numbers, and what to say in an interview. They are optional. Skip them on a first read if the short reason is enough, and open them when you could not defend the claim to an interviewer who keeps asking "why?". The buttons in the overview open or close all of them at once.</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== HISTORY ===================== -->
+    <section class="sec" id="history" data-title="Where this comes from">
+      <div class="slide">
+        <h2>Where this comes from</h2>
+        <div class="prose">
+          <p><b>Whitening was known to help.</b> Since the 1990s it had been known that gradient descent converges faster when the network's inputs are <i>whitened</i>: shifted to zero mean, scaled to unit variance and decorrelated (LeCun et al., "Efficient BackProp", 1998; Wiesler and Ney, 2011). Everyone already normalized the pixels of the input image. The question Ioffe and Szegedy asked was: every layer is the input of the layers above it, so why not normalize the inputs of every layer?</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why do normalized inputs make gradient descent faster?</summary><div class="why-body">
+          <p>Take a single linear unit \(y = w_1 x_1 + w_2 x_2\) trained with squared error, where \(x_1\) has standard deviation 1 and \(x_2\) has standard deviation 100. The curvature of the loss along \(w_2\) is proportional to \(\mathbb{E}[x_2^2]\), so it is \(100^2 = 10{,}000\) times larger than along \(w_1\).</p>
+          <ul>
+            <li>Gradient descent is stable only if the learning rate is below about 2 divided by the largest curvature. So the steep direction \(w_2\) sets the learning rate.</li>
+            <li>With that small learning rate, progress along the flat direction \(w_1\) is 10,000 times slower. The loss surface is a long narrow valley, and gradient descent zigzags across it.</li>
+            <li>Scaling \(x_2\) by 1/100 makes both curvatures equal: one learning rate suits both directions. Subtracting the means removes a similar coupling between the bias and the weights, and decorrelating removes the remaining tilt of the valley.</li>
+          </ul>
+          <p>Inside a network the inputs of layer \(l\) are the outputs of layer \(l-1\), and they are not normalized: their scale depends on all the weights below. That is the motivation for normalizing inside the network.</p>
+        </div></details>
+        <div class="prose">
+          <p><b>The problem they named.</b> In 2015 deep networks needed small learning rates and careful initialization (lesson 3.3), and networks with saturating nonlinearities such as the sigmoid were very hard to train. Ioffe and Szegedy blamed what they called <b>internal covariate shift</b>, defined as "the change in the distribution of network activations due to the change in network parameters during training". Every update of the lower layers changes the distribution of the inputs to the higher layers, so each layer keeps chasing a moving target. For a sigmoid, a drift of its input toward large values pushes it into the flat region where its gradient is close to zero, and training stalls. Fixing the mean and variance of every layer's input was supposed to stop the drift. As we will see, this explanation was later challenged, but the method works regardless.</p>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Why the normalization must be part of the network.</b> A tempting shortcut is to normalize activations between gradient steps, outside the model, and let gradient descent ignore it. The paper shows why that fails: the gradient step then does not know that the normalization will undo part of its update, and the parameters can drift forever while the loss stays the same (worked example below). So the normalization has to be an operation of the network, and backpropagation has to go through it.</p>
+          <p><b>Two simplifications to make it cheap.</b> Full whitening of a layer with \(d\) features needs the \(d\times d\) covariance matrix, its inverse square root, and the derivative of that inverse square root for the backward pass, at every step. The paper made two simplifications. First, normalize each feature (each channel, for a convolution) <i>separately</i>: subtract its mean and divide by its standard deviation, without decorrelating features from each other. Second, estimate the mean and variance from the current <i>mini-batch</i>, not from the whole dataset, so they are cheap and differentiable. Then two learned numbers per feature, a scale γ and a shift β, give the layer back the freedom to choose its own mean and scale. That is Batch Normalization.</p>
+        </div>
+        <details class="why"><summary data-k="Example">The drifting bias: normalization that the gradient does not see</summary><div class="why-body">
+          <p>This is the paper's own example, with numbers. A layer computes \(x = u + b\) from inputs \(u\), and its output is normalized by subtracting the mean over the training data: \(\hat x = x - \mathbb{E}[x]\).</p>
+          <ol>
+            <li>Suppose the gradient step treats \(\mathbb{E}[x]\) as a constant. The loss gradient says "increase \(b\) by 0.5", so \(b\) goes from 0 to 0.5.</li>
+            <li>Every \(x\) is now 0.5 larger, so \(\mathbb{E}[x]\) is also 0.5 larger. After the normalization is recomputed, \(\hat x = (u + b + 0.5) - (\mathbb{E}[u] + b + 0.5)\): exactly as before. The output and the loss did not change.</li>
+            <li>The gradient is therefore the same at the next step, which again says "increase \(b\)". The bias grows by 0.5 at every step, forever, while the loss stays fixed. The paper observed this blow-up empirically when normalization parameters were computed outside the gradient step.</li>
+          </ol>
+          <p>If the gradient is computed through the normalization, it correctly finds that \(\partial L/\partial b = 0\) (the mean subtraction cancels \(b\)), and nothing drifts. This is why the BN backward pass (math deep-dive M1) includes the paths through the batch mean and variance.</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>BN-Inception.</b> The authors added BN to the Inception network of lesson 3.2, trained with mini-batches of 32, and then changed the recipe to exploit it: a higher learning rate, no dropout, the L2 weight penalty reduced by a factor of 5, a learning-rate decay 6 times faster, no local response normalization, more thorough shuffling of the training data, and weaker photometric distortions. The original Inception needed 31.0 million steps to reach 72.2% top-1 validation accuracy (its best). With BN alone, 13.3 million. With a 5 times higher initial learning rate (BN-x5), 2.1 million: <b>14 times fewer steps</b>. The same 5 times increase on the original Inception drove the parameters to "machine infinity". A 30 times higher rate (BN-x30) trained a little slower but reached 74.8%. A version with sigmoid nonlinearities reached 69.8%, while without BN the sigmoid Inception "never achieves better than 1/1000 accuracy". An ensemble of six BN-x30 variants reached 4.9% top-5 validation error and 4.82% test error on ImageNet, better than the best result published at the time.</p>
+        </div>
+        <details class="why"><summary data-k="Detail">Why each recipe change followed from BN (the paper's reasons, and where they are only hypotheses)</summary><div class="why-body">
+          <ul>
+            <li><b>Higher learning rate:</b> the paper argues that BN makes each layer's output independent of the scale of its weights, so large updates do not blow up the activations (section "Why higher learning rates work" below derives it).</li>
+            <li><b>No dropout:</b> "removing Dropout from Modified BN-Inception speeds up training, without increasing overfitting". The paper's view is that BN already regularizes, because each example is normalized together with random batch-mates.</li>
+            <li><b>Better shuffling:</b> shuffling within shards "prevents the same examples from always appearing in a mini-batch together", and gave about 1% better validation accuracy. That fits the regularizer view: the noise from batch-mates only helps if the batch-mates change.</li>
+            <li><b>Weaker photometric distortions:</b> "because batch-normalized networks train faster and observe each training example fewer times", the trainer can focus on more realistic images.</li>
+            <li><b>Less L2, faster decay, no LRN:</b> the paper reports that these improved validation accuracy or were not necessary, without a mechanism. A later explanation for the weight decay part (it changes the effective learning rate rather than regularizing) is in the "Why does it work?" section.</li>
+          </ul>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>The debate that followed.</b> BN's dependence on the batch caused trouble where batches are small or unusual, and alternatives followed: layer, instance and weight normalization in 2016, Batch Renormalization (Ioffe, 2017), and Group Normalization (Wu and He, 2018). In 2018 Santurkar, Tsipras, Ilyas and Madry at MIT tested the covariate-shift explanation directly, by injecting random shifts and scales after every BN layer, and found that BN still worked. They argued instead that BN makes the loss landscape smoother. Others showed that BN makes the loss independent of the scale of the weights, which changes what weight decay does. And from 2019 (Fixup) to 2021 (NFNets) it was shown that very deep ResNets can be trained to high accuracy without any normalization, by reproducing its effects in other ways.</p>
+        </div>
+      </div>
+      <div class="slide">
+        <ol class="timeline" aria-label="Milestones">
+          <li><span class="yr">1998</span><span class="ev">LeCun et al.: whitened inputs speed up training</span></li>
+          <li class="now"><span class="yr">2015</span><span class="ev">Ioffe &amp; Szegedy: Batch Normalization, BN-Inception</span></li>
+          <li><span class="yr">2016</span><span class="ev">Layer, instance and weight normalization</span></li>
+          <li><span class="yr">2017</span><span class="ev">Batch Renormalization for small and non-i.i.d. batches</span></li>
+          <li><span class="yr">2018</span><span class="ev">Santurkar et al.: how does BN help optimization? Group Normalization</span></li>
+          <li><span class="yr">2021</span><span class="ev">NFNets without normalization; Wu &amp; Johnson: "Rethinking 'Batch' in BatchNorm"</span></li>
+        </ol>
+      </div>
+      <div class="slide">
+        <h3>Papers for this lesson</h3>
+        <div class="papers">
+          <article class="paper">
+            <span class="tag">Milestone</span>
+            <h4><a href="https://arxiv.org/abs/1502.03167" target="_blank" rel="noopener">Batch Normalization: Accelerating Deep Network Training by Reducing Internal Covariate Shift</a></h4>
+            <span class="cite">Ioffe &amp; Szegedy · ICML · 2015</span>
+            <p class="read"><b>Read:</b> section 3 (algorithms 1 and 2, the backward pass, convolutional BN, why higher learning rates work) and section 4.2 (the changes that made BN-Inception fast, figure 3).</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Critique</span>
+            <h4><a href="https://arxiv.org/abs/1805.11604" target="_blank" rel="noopener">How Does Batch Normalization Help Optimization?</a></h4>
+            <span class="cite">Santurkar, Tsipras, Ilyas &amp; Madry · NeurIPS · 2018</span>
+            <p class="read"><b>Read:</b> section 2 (the "noisy BN" experiment and the gradient-based measure of covariate shift), section 3 (smoothness of the loss, ℓp normalizations), theorem 4.1.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Fix</span>
+            <h4><a href="https://arxiv.org/abs/1702.03275" target="_blank" rel="noopener">Batch Renormalization: Towards Reducing Minibatch Dependence in Batch-Normalized Models</a></h4>
+            <span class="cite">Ioffe · NIPS · 2017</span>
+            <p class="read"><b>Read:</b> section 2 (why training and inference outputs differ), algorithm 1 (the r and d corrections), section 4 (microbatches of 4 and non-i.i.d. batches).</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Context</span>
+            <h4><a href="https://arxiv.org/abs/1803.08494" target="_blank" rel="noopener">Group Normalization</a></h4>
+            <span class="cite">Wu &amp; He · ECCV · 2018</span>
+            <p class="read"><b>Read:</b> figure 1 and table 2 (BN error grows as the batch per GPU shrinks), figure 2 (which axes each normalization uses). Lesson 4.3 covers the family.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Senior depth</span>
+            <h4><a href="https://arxiv.org/abs/2105.07576" target="_blank" rel="noopener">Rethinking "Batch" in BatchNorm</a></h4>
+            <span class="cite">Wu &amp; Johnson · arXiv · 2021</span>
+            <p class="read"><b>Read:</b> sections on population statistics (EMA vs PreciseBN), train/test inconsistency with small batches, and information leakage in detection heads. The most practical paper on BN failures.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== ALGORITHM ===================== -->
+    <section class="sec" id="algo" data-title="The algorithm">
+      <div class="slide">
+        <h2>The algorithm</h2>
+        <div class="prose">
+          <p><b>One feature, one mini-batch.</b> Take one feature (one unit of a fully connected layer) and its values \(x_1, \dots, x_m\) on the \(m\) examples of the current mini-batch. BatchNorm computes, in this order:</p>
+          \[ \mu_B = \frac1m \sum_i x_i, \]
+          \[ \sigma_B^2 = \frac1m \sum_i (x_i - \mu_B)^2, \]
+          \[ \hat x_i = \frac{x_i - \mu_B}{\sqrt{\sigma_B^2 + \varepsilon}}, \]
+          \[ y_i = \gamma\,\hat x_i + \beta. \]
+          <div class="eg">
+            <p><b>Example.</b> The batch values are 2, 4, 6, 8. The mean is \(\mu_B = 5\). The deviations are −3, −1, 1, 3, so \(\sigma_B^2 = (9 + 1 + 1 + 9)/4 = 5\) and \(\sigma_B = 2.236\). The normalized values are \(\hat x = (-1.342, -0.447, 0.447, 1.342)\): mean 0, variance 1. With γ = 2 and β = 1 the outputs are \(y = (-1.683, 0.106, 1.894, 3.683)\): mean 1, standard deviation 2.</p>
+          </div>
+          <ul>
+            <li><b>Why the variance divides by \(m\), not \(m-1\):</b> the goal here is not to estimate the population variance but to make <i>this batch</i> have exactly unit variance after normalizing, and dividing by \(m\) does that. (For inference, where an estimate of the population is needed, the paper uses the unbiased version; see "Train vs eval".)</li>
+            <li><b>Why ε:</b> if a feature has the same value on every example of the batch (a ReLU unit that is zero on all of them, a padded border), \(\sigma_B = 0\) and the division would fail. A small constant inside the square root (PyTorch \(10^{-5}\), Keras \(10^{-3}\)) prevents it and barely changes anything else.</li>
+            <li><b>Parameters:</b> γ and β are trained by gradient descent like any weight, one pair per feature. Nothing else is learned: \(\mu_B\) and \(\sigma_B^2\) are recomputed from every batch.</li>
+          </ul>
+        </div>
+        <details class="why"><summary data-k="Why">Why add γ and β right after normalizing? Can't they undo the normalization?</summary><div class="why-body">
+          <p><b>Yes, they can undo it, and that is the point.</b> Choose \(\gamma = \sigma_B\) and \(\beta = \mu_B\). Then \(y_i = \sigma_B\,(x_i - \mu_B)/\sigma_B + \mu_B = x_i\) (ignoring ε): BN outputs its input unchanged. In the example above, γ = 2.236 and β = 5 give back 2, 4, 6, 8. The paper puts it as making sure that "the transformation inserted in the network can represent the identity transform". So adding BN never makes the network less expressive than it was.</p>
+          <p><b>Why normalizing without γ and β would hurt.</b> Forcing every unit to mean 0 and variance 1 also constrains what the next nonlinearity sees:</p>
+          <ul>
+            <li><b>Sigmoid:</b> normalized inputs mostly lie between about −2 and 2, where the sigmoid is nearly linear. In the example, inputs ±1.342 give sigmoid outputs 0.207 and 0.793, and the slope only falls from 0.25 at 0 to 0.164 at the ends. A network whose sigmoids all work in this nearly linear range behaves almost like a linear model. γ lets a unit spread its inputs into the curved region.</li>
+            <li><b>ReLU:</b> an input with mean 0 is positive about half of the time, so exactly about half of the units would be active. β lets each unit choose its own threshold: β = −1 with γ = 1 keeps it active only for the top 16% of inputs (for Gaussian inputs).</li>
+          </ul>
+          <p><b>So what did BN change, if γ and β can restore everything?</b> How the mean and scale are represented. Without BN, a unit's mean and scale depend on all the weights below it, in a complicated way, and change whenever any of them change. With BN, they are set by exactly two parameters of the unit itself, and the weights below can no longer change them. This decoupling is what the later explanations (scale invariance, smoother loss) build on.</p>
+          <p class="tip"><b>Interview version.</b> "γ and β let BN represent any mean and scale, including the identity, so it does not reduce expressiveness; for example a sigmoid layer can still use its nonlinear range. What BN changes is the parametrization: the mean and scale of each unit become two direct parameters instead of an emergent property of all the weights below."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Convolutional layers: one set of statistics per channel.</b> A feature map has shape \((N, C, H, W)\): \(N\) images, \(C\) channels, \(H\times W\) positions. BN treats each <i>channel</i> as one feature. Its mean and variance are taken over all \(N\cdot H\cdot W\) values of that channel, from every image and every position, and each channel has one γ and one β. The paper calls this the effective mini-batch of size \(m' = m\cdot p\,q\) for a batch of \(m\) images and \(p\times q\) maps. For a batch of 32 images at 56 × 56, each channel's statistics come from \(32\cdot 56\cdot 56 = 100{,}352\) values. A layer with \(C\) channels has \(2C\) trainable parameters (γ, β) and \(2C\) stored statistics.</p>
+          <div class="eg">
+            <p><b>Example.</b> A batch of 2 images with 2×2 feature maps and 2 channels. Channel 1 holds (1, 3, 5, 7) in image 1 and (2, 6, 4, 8) in image 2: eight values, \(\mu = 4.5\), \(\sigma^2 = 5.25\), \(\sigma = 2.291\). The value 7 becomes \((7 - 4.5)/2.291 = 1.091\), and the value 1 becomes −1.528. Channel 2 holds (100, 104, 96, 100) and (90, 110, 102, 98): it gets its own statistics, \(\mu = 100\), \(\sigma = 5.477\), so 110 becomes 1.826. The two channels are never mixed, and every position of a channel uses the same \(\mu\) and \(\sigma\).</p>
+          </div>
+          <p><b>Why per channel and shared over positions.</b> A convolution applies the same filter at every position, so a pattern produces the same response wherever it appears. The paper wants BN to keep that property: "different elements of the same feature map, at different locations, are normalized in the same way". If each position had its own statistics, the same response would be normalized differently in the center and in a corner of the image, and the layer would no longer treat all positions alike. Sharing over positions also gives far more values per estimate (100,352 instead of 32), so the statistics are much less noisy. The widget below shows the alternatives.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why not normalize per position, or across channels?</summary><div class="why-body">
+          <ul>
+            <li><b>Per position (over the batch only):</b> this is what a fully connected BN would do if each pixel of each channel were its own feature. Each statistic would rest on only \(N\) values (32, or 2 in detection), so it would be very noisy. And the layer would learn a separate γ and β for every position, which breaks the convolutional property: a cat in the corner would be processed differently from a cat in the center. With \(N = 2\), every value becomes exactly +1 or −1 (see the widget).</li>
+            <li><b>Across channels at one position:</b> the channels of one pixel are different features (an edge detector, a color detector, …) with unrelated scales. Normalizing them together would let a feature with large values suppress all others at that pixel. LayerNorm does normalize across channels, but over all positions of one example, for different reasons (lesson 4.3).</li>
+            <li><b>Per image and channel (over H·W):</b> that is instance normalization. It removes each image's own mean and contrast per channel, which is useful in style transfer, harmful when absolute intensity carries information (lesson 4.3).</li>
+          </ul>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Where BN goes, and why the bias before it is dropped.</b> The paper inserts BN between a layer's linear part and its nonlinearity: \(z = g(\text{BN}(Wu))\), the conv–BN–ReLU order still used in most CNNs. The convolution's bias \(b\) is removed. The reason: BN subtracts the batch mean, and a constant added to every value of a channel is added to its mean too, so it cancels exactly.</p>
+          <div class="eg">
+            <p><b>Example.</b> Take the batch 2, 4, 6, 8 again and add a bias of 10: 12, 14, 16, 18. The mean becomes 15, the deviations are still −3, −1, 1, 3, and the normalized values are still (−1.342, −0.447, 0.447, 1.342). The bias changed nothing, so it would also receive zero gradient. β plays its role, after the normalization.</p>
+          </div>
+          <p><b>Why before the nonlinearity.</b> The paper's argument: the input of a layer is usually the output of another nonlinearity (for a ReLU, many exact zeros and a long tail), and the shape of that distribution changes during training, so fixing its mean and variance would not stabilize it. The pre-activation \(Wu + b\) is a sum of many terms, so it is "more likely to have a symmetric, non-sparse distribution, that is 'more Gaussian'", and normalizing it should give a stable distribution. This is a plausibility argument, not a proof. In practice both orders are used: BN after the ReLU works too, and the pre-activation ResNet (lesson 3.5) uses BN → ReLU → conv inside each block.</p>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="bench" id="cax">
+          <header><h3>Which values share one mean and variance?</h3><span class="eyebrow">Toy feature map · exact arithmetic</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Statistics over</span><div class="seg" id="caxM"><button type="button" data-v="0">N·H·W (BatchNorm)</button><button type="button" data-v="1">N only (per position)</button><button type="button" data-v="2">H·W (per image)</button></div></div>
+            </div>
+            <div class="scroll-x"><svg class="diag" id="svgCax" viewBox="0 0 680 290" role="img" aria-label="A feature map of 2 images and 2 channels, before and after normalization, with the values that share statistics highlighted"></svg></div>
+            <div class="results" id="caxRes"></div>
+            <p class="figcap">A fixed feature map with N = 2 images, C = 2 channels and 3 × 3 positions. Each output is (x − μ)/σ with the mean and the biased standard deviation of the highlighted set, ε = 10⁻⁵, γ = 1, β = 0. Click any cell, on the left or the right, to select it; the highlighted cells are the values that share its statistics.</p>
+          </div>
+        </div>
+        <div class="note"><b>What to notice.</b> With BatchNorm, the selected center value 4 of channel 1 shares its statistics with all 18 values of channel 1 (both images, all positions): μ = 3.50, σ = 2.06, so it becomes 0.24. Click the bright center of channel 2 (value 40): channel 2 has its own μ = 13.56 and σ = 6.88, and 40 becomes 3.84, a clear outlier, as it should be. Switch to "N only": each position now has just 2 values, so every output in channel 1 is exactly +1 or −1, and the spot in channel 2 is no longer special: image 1's 10s all become −1, the same as any other "smaller of two". Switch to "H·W": each image is normalized on its own, so the selected 4 becomes 0.00, because it equals the mean of its own image.</div>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>The batch is part of the computation.</b> In training mode, the output for one example depends on the other examples in its batch, because they enter \(\mu_B\) and \(\sigma_B\). The same image, put into a different batch, gives a slightly different output. That has three consequences that run through the rest of the lesson. First, the statistics are <i>noisy</i>: with a batch of \(m\) independent values the batch mean scatters around the true mean with standard deviation \(\sigma/\sqrt m\), so small batches give unreliable normalization. Second, this noise acts as a <i>regularizer</i>, a bit like dropout. Third, at evaluation the batch statistics have to be replaced by something fixed, and any mismatch between the two causes errors.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does a batch of 2 give exactly ±1, and why is a conv layer with 2 images still bad?</summary><div class="why-body">
+          <p><b>Fully connected layer, \(m = 2\).</b> With values \(a\) and \(b\), \(\mu_B = (a+b)/2\) and both deviations are \(\pm(a-b)/2\), so \(\sigma_B = |a-b|/2\). Then \(\hat x = \pm 1\) exactly (if \(\varepsilon\) is small). Whatever the two values were, BN outputs only which of the two was larger. All other information about this feature is gone.</p>
+          <p><b>Conv layer, \(N = 2\) images.</b> Each channel's statistics come from \(2\cdot H\cdot W\) values, thousands of them, so the outputs are not ±1. But the values of one image are strongly correlated: neighboring pixels look alike, and a bright image is bright everywhere. A rough model: each value is an image-level part with variance \(\sigma_{\text{img}}^2\) plus an independent pixel part with variance \(\sigma_{\text{pix}}^2\). The batch mean then has variance</p>
+          \[ \operatorname{Var}(\mu_B) = \frac{\sigma_{\text{img}}^2}{N} + \frac{\sigma_{\text{pix}}^2}{N\,H W}. \]
+          <p>With \(\sigma_{\text{img}} = \sigma_{\text{pix}} = 1\) and \(HW = 56^2 = 3136\): for \(N = 2\) the variance is \(0.5 + 0.00016\), dominated by the first term. If all \(2\cdot3136\) values had been independent, it would have been 2/6272, about 1,600 times smaller. The effective sample size is close to the number of images, not the number of values. That is why BN degrades with 1–2 images per GPU even on large feature maps.</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="bnb">
+          <header><h3>BatchNorm on one feature, one mini-batch</h3><span class="eyebrow">Random batches · exact statistics</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Batch size</span><div class="seg" id="bnB"><button type="button" data-v="2">2</button><button type="button" data-v="4">4</button><button type="button" data-v="8">8</button><button type="button" data-v="32">32</button><button type="button" data-v="128">128</button></div></div>
+              <div class="ctl"><label for="bnMu">Feature's true mean: <output id="bnMuOut">3.0</output></label><input type="range" id="bnMu" min="-5" max="5" step="0.5" value="3"></div>
+              <div class="ctl"><label for="bnSd">True std: <output id="bnSdOut">2.00</output></label><input type="range" id="bnSd" min="0.5" max="4" step="0.25" value="2"></div>
+              <div class="ctl"><label for="bnG">γ: <output id="bnGOut">1.0</output></label><input type="range" id="bnG" min="0" max="2" step="0.1" value="1"></div>
+              <div class="ctl"><label for="bnBe">β: <output id="bnBeOut">0.0</output></label><input type="range" id="bnBe" min="-2" max="2" step="0.1" value="0"></div>
+              <button class="btn sm" type="button" id="bnNew">New batch</button>
+            </div>
+            <div class="scroll-x"><svg class="diag" id="svgBn" viewBox="0 0 680 290" role="img" aria-label="Batch values before and after normalization, and the spread of batch statistics over many batches"></svg></div>
+            <div class="results" id="bnRes"></div>
+            <p class="figcap">One feature of a fully connected layer, values drawn from a normal distribution with the chosen mean and standard deviation (seeded random numbers). Top: one batch, raw values and outputs γx̂ + β. The orange dot is a fixed example at the true mean + 0.5 std, so with population statistics its x̂ would be exactly 0.50. Bottom: the batch mean and batch standard deviation (biased, ÷m) of 300 random batches of the chosen size, and the orange example's x̂ when it is normalized together with 300 different sets of random batch-mates.</p>
+          </div>
+        </div>
+        <div class="note"><b>What to notice.</b> At the default batch size 8, the batch mean scatters with a standard deviation of 0.68 (theory σ/√m = 0.71), the batch standard deviation averages 1.82 instead of 2.00 (it is biased low), and the orange example's normalized value lands anywhere between −0.14 and 1.27 in 90% of batches, although its "true" value is 0.50. That spread is the noise BN adds during training. At batch size 128 the range shrinks to 0.34–0.66. At batch size 2 the range is exactly −1.00 to 1.00: every output is ±1. Move γ and β: they only rescale and shift the bottom row, they do not change the noise.</div>
+      </div>
+    </section>
+
+    <!-- ===================== RUNNING STATS ===================== -->
+    <section class="sec" id="running" data-title="Train vs eval">
+      <div class="slide">
+        <h2>Train vs eval</h2>
+        <div class="prose">
+          <p><b>Why evaluation cannot use batch statistics.</b> The paper states the requirement directly: at inference "the output should depend only on the input". There are three practical reasons. (1) The same chest X-ray must get the same score whichever other X-rays happen to share its batch. (2) Deployed models often see one image at a time, and a fully connected BN layer with \(m = 1\) would divide by \(\sigma_B = 0\). (3) A fixed computation can be optimized and folded away (end of this section).</p>
+          <p><b>What is used instead.</b> The paper normalizes at inference with population statistics, the mean and variance over the training data computed with the final weights, using the unbiased variance \(\tfrac{m}{m-1}\,\mathbb{E}_B[\sigma_B^2]\). Frameworks approximate this with <b>running averages</b> updated at every training step, so no extra pass is needed. PyTorch's update, with its default momentum α = 0.1:</p>
+          \[ \hat\mu \leftarrow (1-\alpha)\,\hat\mu + \alpha\,\mu_B. \]
+          <div class="eg">
+            <p><b>Example.</b> The running mean is 2.0 and the next batch has mean 4.0. PyTorch (α = 0.1, the weight of the new batch): 0.9 · 2.0 + 0.1 · 4.0 = 2.2. Keras calls the <i>other</i> weight momentum, with default 0.99: 0.99 · 2.0 + 0.01 · 4.0 = 2.02. Same idea, opposite convention, ten times slower default.</p>
+          </div>
+          <ul>
+            <li><b>Memory of the average:</b> the batch from \(k\) steps ago has weight \(\alpha(1-\alpha)^k\), so the running average effectively remembers the last \(1/\alpha\) steps (10 for PyTorch's default, 100 for Keras's).</li>
+            <li><b>Biased for normalizing, unbiased for storing:</b> PyTorch normalizes each training batch with the biased variance (÷\(m\)) but stores the unbiased batch variance (÷\((m-1)\)) in its running average, in line with the paper.</li>
+            <li><b>Eval mode is then a fixed affine map per channel:</b> \(y = \gamma (x - \hat\mu)/\sqrt{\hat\sigma^2 + \varepsilon} + \beta\). It no longer couples examples.</li>
+          </ul>
+        </div>
+        <details class="why"><summary data-k="Why">Why the factor m/(m − 1)?</summary><div class="why-body">
+          <p>The batch variance with ÷\(m\) measures spread around the batch's own mean, which always sits in the middle of the batch, so it is systematically too small: for \(m\) independent values, \(\mathbb{E}[\sigma_B^2] = \tfrac{m-1}{m}\,\sigma^2\). For \(m = 2\) it is half the true variance on average; for \(m = 8\), 0.875 of it; for \(m = 32\), 0.969. Multiplying by \(m/(m-1)\) (Bessel's correction) removes this bias. For training it does not matter, because the goal there is to normalize the batch itself; for the population estimate it does, especially with small batches. For conv layers \(m = N\cdot H\cdot W\) is large and the correction is negligible, but the correlation between pixels (previous section) still makes small-\(N\) estimates too noisy.</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>The train/test discrepancy.</b> During training, every layer sees activations normalized with the current batch's statistics: exactly zero mean and unit variance per batch, plus batch-to-batch noise. During evaluation it sees activations normalized with fixed statistics. The network has only ever been trained in the first situation. The two agree well when batches are large, i.i.d. and drawn from the same data as the test set, and when the running averages describe the final weights. Every BN failure breaks one of these conditions:</p>
+          <ul>
+            <li><b>Small batches:</b> the training-time statistics are noisy and biased, and the network adapts to being normalized with them; the population statistics it meets at evaluation differ. In the Group Normalization paper, ResNet-50's ImageNet error with BN rises from 23.6% at 32 images per GPU to 27.3% at 4 and 34.7% at 2.</li>
+            <li><b>Stale averages:</b> the running average mixes statistics produced by weights from many past steps. If the weights changed quickly (high learning rate, large batches with few steps), it describes an older network. Wu and Johnson found that recomputing the statistics with the final weights ("PreciseBN") needs only \(10^3\)–\(10^4\) samples and gives more accurate and more stable evaluation than the moving average.</li>
+            <li><b>Non-i.i.d. batches:</b> batches built from a few classes, frames of one video, or one domain each give statistics that differ systematically from the population (the "Where BatchNorm breaks" section has the numbers).</li>
+            <li><b>A new domain:</b> after fine-tuning or at deployment, the running statistics may describe the pretraining data, not the data the model now sees.</li>
+            <li><b>Accidental training mode:</b> evaluating with the model in training mode uses each test batch's statistics and also overwrites the running averages with test data.</li>
+          </ul>
+          <p>Why the errors are large rather than small: a wrong mean or scale at one layer shifts the inputs of the next, whose statistics are then also wrong, and the errors compound through the depth.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why doesn't gradient accumulation fix small-batch BN?</summary><div class="why-body">
+          <p>Gradient accumulation runs several small forward/backward passes and adds up their gradients before one optimizer step, to simulate a large batch for the <i>optimizer</i>. But BN computes its statistics inside each forward pass, over the examples of that pass only. With 4 passes of 2 images, BN still normalizes over 2 images each time. The gradient is that of a "batch of 8" made of four independent BN batches of 2, which is a different function from BN over 8. To make the BN batch larger you need more images in the same forward pass, or statistics shared across devices (SyncBN), or a normalization that does not use the batch.</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="run">
+          <header><h3>Running averages under a distribution shift</h3><span class="eyebrow">Simulated batch means · exact moving average</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><label for="rnM">Momentum α (PyTorch convention): <output id="rnMOut">0.10</output></label><input type="range" id="rnM" min="0.01" max="0.5" step="0.01" value="0.1"></div>
+              <div class="ctl"><span>Batch size</span><div class="seg" id="rnB"><button type="button" data-v="2">2</button><button type="button" data-v="8">8</button><button type="button" data-v="64">64</button></div></div>
+              <div class="ctl"><label for="rnS">Shift at step 100: <output id="rnSOut">+2.0</output></label><input type="range" id="rnS" min="-3" max="3" step="0.5" value="2"></div>
+              <label class="check"><input type="checkbox" id="rnFreeze"> Freeze statistics after step 100 (BN in eval mode while fine-tuning)</label>
+            </div>
+            <div class="scroll-x"><svg class="diag" id="svgRun" viewBox="0 0 680 240" role="img" aria-label="Batch means, running mean and true mean over training steps"></svg></div>
+            <div class="results" id="rnRes"></div>
+            <p class="figcap">One channel with standard deviation 1 whose true mean jumps from 0 to the chosen shift at step 100, as when fine-tuning on a new domain. Each step draws a batch mean with standard deviation 1/√m (seeded random numbers); the running mean is updated with (1 − α)·old + α·batch. The "90% absorbed" count is the expected number of steps for the gap to fall to 10%, and the jitter is the steady-state standard deviation of the running mean.</p>
+          </div>
+        </div>
+        <div class="note"><b>What to notice.</b> At the defaults (α = 0.10, batch 8, shift +2) the running mean reaches 2.01 by step 200: 90% of the jump is absorbed in about 22 steps, and the running mean jitters with a standard deviation of 0.081. Tick "freeze": the running mean stays near its old value (−0.08) and eval mode is off by 2.08 standard deviations at this one layer, which a deep network compounds. Set α to 0.01 (close to Keras's default): after 100 steps on the new data the running mean has only reached 1.26, because absorbing 90% of a change now takes about 229 steps. Batch size 2 doubles the jitter to 0.162.</div>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Fine-tuning and "frozen BN".</b> When a pretrained network is fine-tuned, its BN layers can be treated in three ways, and they behave very differently:</p>
+          <ol>
+            <li><b>Normal training mode:</b> statistics come from the new batches and the running averages adapt to the new data. Right when batches are large enough (say 16–32 or more per device).</li>
+            <li><b>Frozen BN:</b> eval mode with γ and β fixed. Each BN layer is then a fixed affine map with the pretraining statistics, like a frozen linear layer. Right when batches are tiny (detection with 1–2 images per GPU, as the GroupNorm paper notes) and the new data is not too different from the pretraining data. Detection codebases implement it as a separate module (<code>FrozenBatchNorm2d</code>) that has no training mode at all.</li>
+            <li><b>Re-estimated statistics:</b> run the new data through the network in training mode without gradient steps, so only the statistics change. Useful when the domain shifted but the weights are fine. On ImageNet-C, Wu and Johnson report that recomputing the statistics on the corrupted test domain lowered the error, for example from 40.8% to 33.1% for the contrast corruption, but they caution that it does not always help.</li>
+          </ol>
+        </div>
+        <details class="why"><summary data-k="Why">What exactly does "freezing BN" freeze, and why does it break so often?</summary><div class="why-body">
+          <p>A BN layer has three separate things that can be frozen:</p>
+          <ul>
+            <li><b>γ and β</b>, the trained parameters: frozen by <code>requires_grad_(False)</code> or by leaving them out of the optimizer.</li>
+            <li><b>The running statistics</b>: updated in every forward pass in training mode, whatever <code>requires_grad</code> says. They stop changing only in eval mode.</li>
+            <li><b>The mode</b>, which also decides which statistics normalize the current batch: the batch's own (training) or the running ones (eval).</li>
+          </ul>
+          <p>The classic PyTorch bug: calling <code>m.eval()</code> on the BN layers once, then <code>model.train()</code> at the start of each epoch. <code>model.train()</code> switches every submodule back to training mode, so the "frozen" layers normalize with 2-image batch statistics and overwrite their running averages. Keras behaves differently: setting <code>trainable = False</code> on a BatchNormalization layer also makes it run in inference mode, so the same intent works there. Know which framework you are in.</p>
+          <p class="tip"><b>Interview version.</b> "Freezing BN means three things: fixed γ and β, fixed running statistics, and eval-mode normalization. requires_grad only does the first. In PyTorch, model.train() silently undoes the third, so detection code uses a dedicated frozen module."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>At inference: fold BN into the convolution.</b> In eval mode BN multiplies each channel by a constant and adds a constant. A convolution followed by a per-channel affine map is again a convolution, so BN can be removed entirely by changing the convolution's weights and bias. For one output channel with weights \(w\), bias \(b\), running statistics \(\mu, \sigma^2\) and \(s = \sqrt{\sigma^2 + \varepsilon}\):</p>
+          \[ y = \gamma\,\frac{(w * u + b) - \mu}{s} + \beta \]
+          \[ = \frac{\gamma}{s}\,(w * u) + \Big(\frac{\gamma}{s}(b - \mu) + \beta\Big). \]
+          <p>So the fused convolution has</p>
+          \[ w' = \frac{\gamma}{s}\,w, \qquad b' = \frac{\gamma}{s}\,(b-\mu) + \beta. \]
+          <div class="eg">
+            <p><b>Example.</b> A channel with bias \(b = 0.4\) is followed by BN with γ = 1.5, β = 0.5, running mean 2 and running variance 9 (\(s = 3\), ε ignored). Then \(\gamma/s = 0.5\): the fused weights are half the original ones, and \(b' = 0.5\cdot(0.4 - 2) + 0.5 = -0.3\). Check with a position where \(w * u = 5\): conv + BN gives \(1.5\cdot(5.4 - 2)/3 + 0.5 = 2.2\); the fused conv gives \(0.5\cdot 5 - 0.3 = 2.2\).</p>
+          </div>
+          <p>The fused network computes exactly the same function at no extra cost, which is why deployment toolchains do it automatically. It is valid only in eval mode: in training mode \(\mu\) and \(s\) change with every batch.</p>
+        </div>
+        <details class="why"><summary data-k="Detail">Folding and quantization: why it needs care</summary><div class="why-body">
+          <p>Folding multiplies each output channel's weights by its own factor \(\gamma/s\). Channels with a small running variance or a large γ get much larger weights after folding, so the weight ranges of different channels can differ by large factors. Per-tensor int8 quantization uses one scale for all channels, and the channels with small weights then lose most of their precision. Two standard answers: per-channel weight quantization (one scale per output channel), and quantization-aware training that simulates the folded weights during training, so the network learns weights that survive folding and quantization (lesson 5.4).</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== WHY ===================== -->
+    <section class="sec" id="why" data-title="Why does it work?">
+      <div class="slide">
+        <h2>Why does it work?</h2>
+        <div class="prose">
+          <p><b>The original claim and its evidence.</b> The paper's explanation is in its title: BN accelerates training by reducing internal covariate shift. Its direct evidence was an experiment on MNIST: a network with 3 fully connected hidden layers of 100 sigmoid units, trained for 50,000 steps with 60 examples per batch. The paper plotted the 15th, 50th and 85th percentiles of the input to one sigmoid during training. Without BN they "change significantly over time, both in their mean and the variance"; with BN they are "much more stable". The network with BN also reached higher test accuracy faster. This shows that BN stabilizes the distributions and that it speeds up training. It does not show that the first causes the second.</p>
+          <p><b>The test (Santurkar et al., 2018).</b> To separate the two, the MIT group trained a VGG network on CIFAR-10 three ways: without BN, with BN, and with "noisy BN", in which random noise is added <i>after</i> every BN layer so that the distributions BN had just stabilized become unstable again. The noise follows their appendix exactly:</p>
+          <ol>
+            <li>At every training step, for every unit \(j\), draw a mean shift \(\mu^t \sim U(-0.5, 0.5)\) and a scale \(\sigma^t \sim U(1, 1.25)\). These change at every step, so the layer above sees a distribution that keeps moving: deliberate covariate shift.</li>
+            <li>For every example \(i\) of the batch, draw \(m_{i,j} \sim U(\mu^t - 0.1, \mu^t + 0.1)\) and \(s_{i,j} \sim N(\sigma^t, 0.1)\).</li>
+            <li>Replace each BN output \(a_{i,j}\) by \(s_{i,j}\,a_{i,j} + m_{i,j}\).</li>
+          </ol>
+          <p>The noisy network's layer inputs were "qualitatively less stable" than even those of the network without BN. Yet it trained almost as fast as the standard BN network ("nearly matches"), and much faster than the network without BN. If stabilizing the distributions were what made BN work, destroying the stability should have destroyed the benefit. It did not.</p>
+        </div>
+        <details class="why"><summary data-k="Why">What exactly does the noisy-BN experiment prove, and what not?</summary><div class="why-body">
+          <ol>
+            <li><b>The claim under test:</b> "BN helps <i>because</i> it reduces internal covariate shift." This predicts that adding covariate shift back, while keeping everything else BN does, should remove most of the benefit.</li>
+            <li><b>The intervention keeps the rest of BN:</b> the normalization itself, with its gradient through \(\mu_B\) and \(\sigma_B\), is unchanged. Only the distribution seen by the next layer is disturbed, by an amount larger than the natural drift without BN.</li>
+            <li><b>The result:</b> training speed barely changed. So reducing covariate shift is not <i>necessary</i> for BN's benefit, at least in this setting.</li>
+            <li><b>What it does not prove:</b> that covariate shift is harmless in general, or that BN's stabilization never helps (for example in the sigmoid networks of 2015). One architecture and one dataset were tested. It shifts the burden of proof: the covariate-shift story needs other evidence, and the obvious evidence (stable percentiles) does not separate cause from correlation.</li>
+          </ol>
+          <p class="tip"><b>Interview version.</b> "Santurkar et al. added random, time-varying shifts and scales after every BN layer, which makes the layer inputs less stable than without BN at all. The network still trained almost as well as with BN. So reducing internal covariate shift is not what makes BN work; they argued it is the smoother loss landscape."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>A second test: does BN even reduce covariate shift?</b> Santurkar et al. also measured covariate shift in a way that matters for optimization. For a layer, compare two gradients: \(G\), its gradient computed with all layers at their current values (what SGD uses), and \(G'\), its gradient after the layers below have already taken their step. If the layers below change what this layer "should" do, \(G\) and \(G'\) differ. In a VGG network and in a 25-layer deep linear network, networks with BN "often exhibit an increase" in this measure, and in the deep linear network with BN, \(G\) and \(G'\) were "almost uncorrelated". So even measured this way, BN does not reliably reduce covariate shift.</p>
+          <p><b>The proposed mechanism: a smoother loss.</b> Two properties of a loss \(L(w)\) decide how large a step gradient descent can take safely:</p>
+          <ul>
+            <li><b>Lipschitz constant of the loss:</b> how much the loss can change per unit of movement in weight space. Small means the loss does not jump unexpectedly.</li>
+            <li><b>β-smoothness</b> (Lipschitz constant of the gradient): how much the gradient can change per unit of movement. Small means the gradient at the current point stays a good guide over a longer step.</li>
+          </ul>

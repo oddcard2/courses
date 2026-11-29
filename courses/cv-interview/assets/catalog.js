@@ -1,0 +1,136 @@
+/* CV Interview Prep — course catalog (catalog.js)
+ * The single list of modules and lessons. The home page and the lesson router both read it.
+ * To publish a new lesson: add lessons/<id>.html and lessons/<id>.js, then add its id to READY.
+ * Lesson ids are m<module, 2 digits>-l<lesson, 2 digits>, e.g. m03-l05 is lesson 3.5.
+ */
+window.COURSE = {
+  version: "16",
+  title: "CV Interview Prep",
+  modules: [
+    { n: 0, title: "From Dense Networks to Images", era: "1960s–1980s", pri: "core", hours: 5, lessons: [
+      "Images as tensors", "Why dense layers fail on images", "Biological inspiration",
+      "The first hierarchical vision network", "Convolution from first principles"] },
+    { n: 1, title: "Classical Computer Vision", era: "1980s–2010", pri: "aware", hours: 4, lessons: [
+      "Filters, edges and keypoints", "Detection before deep learning", "Image formation and camera basics",
+      "Classical tools in modern pipelines"] },
+    { n: 2, title: "The Birth and Breakthrough of CNNs", era: "1998–2013", pri: "core", hours: 5, lessons: [
+      "LeNet: the first practical CNN", "Pooling and invariance", "ImageNet: data as a milestone",
+      "AlexNet: the 2012 moment", "What CNNs learn"] },
+    { n: 3, title: "Going Deeper: The Architecture Race", era: "2014–2018", pri: "core", hours: 9, lessons: [
+      "VGG: depth with small kernels", "GoogLeNet / Inception", "Initialization and gradient flow",
+      "Batch Normalization", "ResNet", "ResNet descendants", "Channel and spatial attention"] },
+    { n: 4, title: "Training CNNs Well (and at Scale)", era: "2014–2019", pri: "core", hours: 8, lessons: [
+      "Regularization", "Optimizers and schedules", "Normalization family", "Data augmentation",
+      "Transfer learning and fine-tuning", "Tricks, imbalance and calibration", "Training at scale"] },
+    { n: 5, title: "Efficient Networks and Deployment", era: "2015–2019", pri: "important", hours: 7, lessons: [
+      "Depthwise separable convolutions", "Inverted residuals and channel shuffle", "NAS and compound scaling",
+      "Model compression", "Inference engineering"] },
+    { n: 6, title: "Object Detection", era: "2013–2023", pri: "core", hours: 13, lessons: [
+      "Detection fundamentals and metrics", "R-CNN: CNNs meet detection", "Sharing computation",
+      "Learning the proposals", "One-stage detectors", "Multi-scale features", "Class imbalance in dense detection",
+      "Anchor-free detection", "The YOLO family and box losses", "Detection as set prediction"] },
+    { n: 7, title: "Segmentation", era: "2014–2025", pri: "core", hours: 9, lessons: [
+      "Task zoo and metrics", "Fully convolutional networks", "Encoder–decoder architectures",
+      "Context and receptive field", "Instance segmentation", "Unified mask classification",
+      "Promptable segmentation foundation models"] },
+    { n: 8, title: "Metric Learning, Faces and Retrieval", era: "2006–2019", pri: "important", hours: 5, lessons: [
+      "Siamese networks and contrastive loss", "Deep face recognition", "Triplet loss and hard mining",
+      "Margin-based softmax losses", "Retrieval and re-identification at scale"] },
+    { n: 9, title: "Interpretability, Robustness and Failure Modes", era: "2013–2021", pri: "important", hours: 5, lessons: [
+      "Visual explanations", "Adversarial examples", "Shortcut learning and texture bias",
+      "Distribution shift and label noise"] },
+    { n: 10, title: "Attention and Transformers in Vision", era: "2015–2022", pri: "core", hours: 8, lessons: [
+      "Attention from scratch", "Attention inside CNNs", "Vision Transformer", "Data-efficient ViTs",
+      "Hierarchical transformers", "CNNs strike back, and beyond attention"] },
+    { n: 11, title: "Self-Supervised Representation Learning", era: "2019–2025", pri: "important", hours: 7, lessons: [
+      "Why self-supervision", "Contrastive learning", "Learning without negatives", "Masked image modeling",
+      "General-purpose features at scale"] },
+    { n: 12, title: "Vision–Language and Open-Vocabulary Models", era: "2021–2025", pri: "important", hours: 7, lessons: [
+      "Contrastive image–text pretraining", "Better contrastive objectives", "Open-vocabulary detection",
+      "Vision encoders for LLMs", "Document understanding", "Concept-level foundation models"] },
+    { n: 13, title: "Generative Models for Vision", era: "2013–2024", pri: "important", hours: 13, lessons: [
+      "The generative modeling landscape", "Variational autoencoders and discrete latents", "GANs: theory and training",
+      "Conditional and image-to-image GANs", "Style-based generation", "Denoising diffusion",
+      "Score-based view and fast sampling", "Latent diffusion and guidance", "Flow matching, transformers and video",
+      "Control and personalization", "Evaluation, memorization and safety"] },
+    { n: 14, title: "Video, Motion, Tracking and Pose", era: "1981–2022", pri: "important", hours: 7, lessons: [
+      "Optical flow", "Action recognition", "Efficient and transformer video models", "Multi-object tracking",
+      "Human pose estimation"] },
+    { n: 15, title: "3D Vision, Depth and Scene Reconstruction", era: "1997–2025", pri: "important", hours: 13, lessons: [
+      "Multi-view geometry essentials", "Structure-from-Motion and SLAM", "Learned stereo and multi-view stereo",
+      "Monocular depth", "Learning on point clouds", "LiDAR 3D object detection", "Multi-camera BEV perception",
+      "Neural radiance fields", "3D Gaussian Splatting", "Feed-forward 3D foundation models and 3D generation"] },
+    { n: 16, title: "CV System Design and Production", era: "Applied", pri: "core", hours: 9, lessons: [
+      "The system design interview", "Data strategy", "Model selection", "Evaluation beyond mAP",
+      "Deployment and monitoring", "Domain case studies", "Senior judgment"] },
+    { n: 17, title: "Final Review and Mock Interviews", era: "Review", pri: "core", hours: 7, lessons: [
+      "The big picture", "Rapid-fire fundamentals", "Mock interview A — Senior applied CV engineer",
+      "Mock interview B — Research-leaning senior", "Mock interview C — Specialist round", "Presenting your own work"] }
+  ],
+  /* Published lessons. q = number of multiple-choice questions, min = study time.
+     store = browser-storage key, when it differs from the id (keeps answers saved before the site existed).
+     html / js = number of parts when a large lesson file is split (handover/tools/split_lesson.py); omitted = 1. */
+  ready: {
+    "m00-l01": { q: 14, min: 60 },
+    "m00-l02": { q: 13, min: 60 },
+    "m00-l03": { q: 13, min: 60 },
+    "m00-l04": { q: 13, min: 60 },
+    "m00-l05": { q: 14, min: 60, store: "m0-l05" },
+    "m02-l01": { q: 14, min: 60 },
+    "m02-l02": { q: 13, min: 60 },
+    "m02-l03": { q: 13, min: 60 },
+    "m02-l04": { q: 15, min: 60 },
+    "m02-l05": { q: 15, min: 60 },
+    "m03-l01": { q: 14, min: 60 },
+    "m03-l02": { q: 14, min: 95, html: 2 },
+    "m03-l03": { q: 14, min: 110, html: 2 },
+    "m03-l04": { q: 14, min: 115, html: 2, js: 2 },
+    "m03-l05": { q: 14, min: 75 },
+    "m03-l06": { q: 14, min: 60 },
+    "m03-l07": { q: 14, min: 60 },
+    "m04-l01": { q: 14, min: 60 },
+    "m04-l02": { q: 14, min: 60 },
+    "m04-l03": { q: 14, min: 50 },
+    "m04-l04": { q: 14, min: 60 },
+    "m04-l05": { q: 14, min: 55 },
+    "m04-l06": { q: 14, min: 60 },
+    "m04-l07": { q: 14, min: 60 },
+    "m05-l01": { q: 14, min: 55 },
+    "m05-l02": { q: 14, min: 60 },
+    "m05-l03": { q: 14, min: 60 },
+    "m05-l04": { q: 14, min: 65 },
+    "m05-l05": { q: 14, min: 60 },
+    "m06-l01": { q: 14, min: 70 },
+    "m06-l02": { q: 14, min: 55 },
+    "m06-l03": { q: 14, min: 55 },
+    "m06-l04": { q: 14, min: 60 },
+    "m06-l05": { q: 14, min: 60 },
+    "m06-l06": { q: 14, min: 55 },
+    "m06-l07": { q: 14, min: 55 },
+    "m06-l08": { q: 14, min: 60 },
+    "m06-l09": { q: 14, min: 65 },
+    "m06-l10": { q: 14, min: 60 },
+    "m07-l01": { q: 14, min: 60 },
+    "m07-l02": { q: 14, min: 55 },
+    "m07-l03": { q: 14, min: 60 },
+    "m07-l04": { q: 14, min: 60 },
+    "m07-l05": { q: 14, min: 60 },
+    "m07-l06": { q: 14, min: 60 },
+    "m07-l07": { q: 14, min: 60 },
+    "m08-l01": { q: 14, min: 60 },
+    "m08-l02": { q: 14, min: 60 },
+    "m08-l03": { q: 14, min: 60 },
+    "m08-l04": { q: 14, min: 60 },
+    "m08-l05": { q: 14, min: 60 },
+    "m09-l01": { q: 14, min: 60 },
+    "m09-l02": { q: 14, min: 60 },
+    "m09-l03": { q: 14, min: 60 },
+    "m09-l04": { q: 14, min: 60 },
+    "m10-l01": { q: 14, min: 60 },
+    "m10-l02": { q: 14, min: 60 },
+    "m10-l03": { q: 14, min: 60 },
+    "m10-l04": { q: 14, min: 60 },
+    "m10-l05": { q: 14, min: 60 },
+    "m10-l06": { q: 14, min: 60 }
+  }
+};

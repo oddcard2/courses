@@ -1,0 +1,351 @@
+    <!-- ===================== OVERVIEW ===================== -->
+    <section class="sec" id="intro" data-title="Overview">
+      <div class="slide hero">
+        <div class="eyebrow">Module 5 · Efficient Networks and Deployment</div>
+        <h1>Inference Engineering</h1>
+        <p class="lede">A model that runs at 30 FLOPs per pixel on paper can still miss its latency budget in production. Real speed depends on memory bandwidth as much as arithmetic, on kernel launches and data transfers, on batch size and queueing, and on the runtime that executes the graph. This lesson gives you the tools senior interviews expect: the roofline model to reason about memory- versus compute-bound layers, the latency–throughput trade-off of batching, the main graph optimizations (fusion, precision, layout) done by runtimes such as TensorRT and ONNX Runtime, how to benchmark correctly, and how to compare the cost of edge and cloud deployment.</p>
+        <div class="meta">
+          <span class="pill core">Core · system design interviews</span>
+          <span class="pill">≈ 60 min</span>
+          <span class="pill">Builds on <a href="#m05-l01">5.1</a>, <a href="#m05-l04">5.4</a>, <a href="#m04-l07">4.7</a></span>
+          <span class="pill">Leads to <a href="#m06-l01">6.1</a></span>
+        </div>
+      </div>
+      <div class="slide">
+        <h3>After this lesson you can</h3>
+        <ul class="objectives">
+          <li><span>distinguish latency, throughput and tail latency, and explain how batching trades one for another;</span></li>
+          <li><span>use the roofline model to classify layers as memory- or compute-bound and estimate a lower bound on their time;</span></li>
+          <li><span>explain why FLOPs are a poor predictor of latency, with concrete causes;</span></li>
+          <li><span>describe what inference runtimes do: graph optimization, fusion, precision calibration, kernel selection;</span></li>
+          <li><span>benchmark a model correctly and compute cost per inference for cloud and edge deployments.</span></li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- ===================== HISTORY ===================== -->
+    <section class="sec" id="history" data-title="Where this comes from">
+      <div class="slide">
+        <h2>Where this comes from</h2>
+        <div class="prose">
+          <p>The roofline model (Williams, Waterman and Patterson, 2009) came from high-performance computing: a kernel's attainable performance is capped either by peak arithmetic or by memory bandwidth times its arithmetic intensity. Deep learning made it relevant to every engineer as accelerators grew compute much faster than memory bandwidth. Specialized inference stacks followed: NVIDIA's TensorRT (2016) optimizes trained networks for its GPUs by fusing layers, choosing the fastest kernels for each shape and calibrating INT8; TensorFlow Lite (2017) and Core ML (2017) target phones; ONNX (2017) gave frameworks a common exchange format, and ONNX Runtime (2018) a portable engine with pluggable hardware back-ends. Serving systems such as TensorFlow Serving (2016) and NVIDIA Triton (2018) added dynamic batching and multi-model scheduling.</p>
+          <p>In parallel, efficient-architecture papers moved from counting FLOPs to measuring latency: ShuffleNet V2 (2018) showed equal-FLOP networks running at very different speeds, MnasNet put phone latency into the search objective, and later GPU-oriented designs (RegNet, EfficientNetV2, RepVGG) were judged by measured throughput. Today, deployment decisions are made with profilers and per-device benchmarks rather than parameter counts.</p>
+        </div>
+      </div>
+      <div class="slide">
+        <ol class="timeline" aria-label="Milestones">
+          <li class="now"><span class="yr">2009</span><span class="ev">Roofline model: performance limited by compute or bandwidth</span></li>
+          <li><span class="yr">2016</span><span class="ev">TensorRT; TensorFlow Serving</span></li>
+          <li><span class="yr">2017</span><span class="ev">TensorFlow Lite, Core ML, ONNX format</span></li>
+          <li><span class="yr">2018</span><span class="ev">ONNX Runtime; Triton (TensorRT Inference Server) with dynamic batching</span></li>
+          <li class="now"><span class="yr">2018</span><span class="ev">ShuffleNet V2 and MnasNet: measure latency, not FLOPs</span></li>
+          <li><span class="yr">2021–23</span><span class="ev">RepVGG reparameterization; torch.compile and kernel fusion compilers</span></li>
+        </ol>
+      </div>
+      <div class="slide">
+        <h3>Papers and references for this lesson</h3>
+        <div class="papers">
+          <article class="paper">
+            <span class="tag">Milestone</span>
+            <h4><a href="https://dl.acm.org/doi/10.1145/1498765.1498785" target="_blank" rel="noopener">Roofline: An Insightful Visual Performance Model for Multicore Architectures</a></h4>
+            <span class="cite">Williams, Waterman &amp; Patterson · Communications of the ACM · 2009</span>
+            <p class="read"><b>Read:</b> the first two figures: the roofline itself and how kernels with different arithmetic intensity sit under it.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Core</span>
+            <h4><a href="https://arxiv.org/abs/1807.11164" target="_blank" rel="noopener">ShuffleNet V2: Practical Guidelines for Efficient CNN Architecture Design</a></h4>
+            <span class="cite">Ma, Zhang, Zheng &amp; Sun · ECCV · 2018</span>
+            <p class="read"><b>Read:</b> section 2 again, now as an inference-engineering paper: memory access cost, fragmentation and elementwise operations.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Core</span>
+            <h4><a href="https://arxiv.org/abs/2101.03697" target="_blank" rel="noopener">RepVGG: Making VGG-style ConvNets Great Again</a></h4>
+            <span class="cite">Ding, Zhang, Ma, Han, Ding &amp; Sun · CVPR · 2021</span>
+            <p class="read"><b>Read:</b> section 3 (train with branches, fuse into a single 3×3 convolution for inference) and the speed comparisons on GPU.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== ROOFLINE ===================== -->
+    <section class="sec" id="roofline" data-title="FLOPs vs latency">
+      <div class="slide">
+        <h2>Why FLOPs are not latency</h2>
+        <div class="prose">
+          <ul>
+            <li><b>Memory bandwidth:</b> a layer must read its inputs and weights and write its outputs. If it does few operations per byte (depthwise convolutions, elementwise ops, normalization, small-batch fully connected layers), it waits on memory.</li>
+            <li><b>Utilization:</b> thin layers, small spatial sizes and batch 1 cannot fill thousands of GPU cores; shapes that are not multiples of 8 or 16 may miss tensor cores.</li>
+            <li><b>Overheads:</b> each kernel launch costs a few microseconds on a GPU; a network with hundreds of small layers can spend a large share of its time launching kernels, synchronizing and running the framework's Python code.</li>
+            <li><b>Data movement outside the model:</b> JPEG decoding, resizing and normalization on the CPU, host-to-device copies over PCIe, and post-processing (NMS, mask resizing) often take as long as the network.</li>
+            <li><b>Operator support:</b> an op the accelerator does not support falls back to the CPU, with copies in and out.</li>
+          </ul>
+          <p>The <b>roofline model</b> captures the first point: with peak compute π (FLOP/s) and memory bandwidth β (bytes/s), a kernel with arithmetic intensity I (FLOPs per byte moved) can reach at most min(π, I·β). Kernels left of the ridge point π/β are memory-bound.</p>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="bench" id="rf">
+          <header><h3>Roofline explorer</h3><span class="eyebrow">Interactive · analytic model, approximate peak specs</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Hardware</span><div class="seg" id="rfH"><button type="button" data-v="0">A100-class GPU</button><button type="button" data-v="1">T4-class GPU</button><button type="button" data-v="2">Mobile NPU</button><button type="button" data-v="3">Laptop CPU</button></div></div>
+              <div class="ctl"><span>Network</span><div class="seg" id="rfN"><button type="button" data-v="0">ResNet-50</button><button type="button" data-v="1">MobileNetV2</button></div></div>
+              <div class="ctl"><span>Precision</span><div class="seg" id="rfP"><button type="button" data-v="0">FP32</button><button type="button" data-v="1">FP16</button><button type="button" data-v="2">INT8</button></div></div>
+              <div class="ctl"><label for="rfB">Batch size: <output id="rfBOut">1</output></label><input type="range" id="rfB" min="0" max="8" step="1" value="0"></div>
+              <label class="check"><input type="checkbox" id="rfF" checked> Fuse BN, activation and residual add into convolutions</label>
+            </div>
+            <div class="scroll-x"><svg class="diag" id="svgRf" viewBox="0 0 680 320" role="img" aria-label="Roofline with the network's layers"></svg></div>
+            <div class="results" id="rfRes"></div>
+            <p class="figcap">Each dot is one operation of the network at 224×224: its arithmetic intensity (FLOPs per byte, counting one read of inputs and weights and one write of outputs) and the performance the roofline allows. The time estimate per operation is max(FLOPs / peak, bytes / bandwidth) plus a fixed launch overhead (5 µs per kernel on GPUs, 2 µs on the NPU and CPU), summed over operations: an idealized lower bound, since real kernels rarely reach peak. Peak numbers: A100 312 TFLOPS FP16 / 624 TOPS INT8 / 19.5 TFLOPS FP32, 2.0 TB/s; T4 65 / 130 / 8.1, 320 GB/s (vendor specs); the NPU (16 TOPS INT8, 4 TFLOPS FP16, 40 GB/s) and CPU (2 TOPS INT8, 1 TFLOPS FP16/FP32, 60 GB/s) are illustrative round numbers. Unfused BN, ReLU and residual adds are separate memory-bound passes.</p>
+          </div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="note"><b>What to notice.</b> At batch 1 on the A100-class GPU, 44 of ResNet-50's 56 kernels are memory-bound, but each is so short that the fixed launch overhead dominates: the estimate is about 13× the FLOP-only time. Unfusing BN, activations and adds triples the number of kernels and the latency. Larger batches amortize the overhead and push weight-heavy layers toward the compute roof. MobileNetV2 needs about 14× fewer FLOPs than ResNet-50, yet at batch 64 on the same GPU this model makes it only about 2.4× faster, because nearly all of its kernels are memory-bound. On the T4 and the NPU, with far less bandwidth per FLOP, the memory roof dominates. Real latencies are higher than these lower bounds, but the ranking of causes is the same.</div>
+      </div>
+    </section>
+
+    <!-- ===================== SERVING ===================== -->
+    <section class="sec" id="serving" data-title="Latency, throughput and batching">
+      <div class="slide">
+        <h2>Latency, throughput and batching</h2>
+        <div class="prose">
+          <ul>
+            <li><b>Latency</b> is the time for one request, end to end; <b>throughput</b> is requests completed per second. They are different goals: an AV perception stack needs low latency per frame; an offline photo-tagging job needs high throughput per dollar.</li>
+            <li><b>Tail latency</b> (p95, p99) matters more than the mean in user-facing systems: one slow component or a queue spike sets the experience. Report percentiles, not averages.</li>
+            <li><b>Batching</b> amortizes fixed costs (kernel launches, weight reads) over many inputs: throughput rises, but each request waits for its batch and for the larger batch to compute. With latency a + b·B, throughput B/(a + b·B) approaches 1/b.</li>
+            <li><b>Dynamic batching</b> in serving systems collects requests until the batch is full or a maximum queueing delay passes, then runs them together: high throughput under load, bounded latency when traffic is light.</li>
+            <li><b>Queueing:</b> as utilization approaches 100%, waiting times explode. Systems are provisioned to run below saturation (often 60–80%) so that bursts do not destroy tail latency.</li>
+            <li><b>Concurrency:</b> multiple model instances or CUDA streams overlap pre-processing, copies and compute; pipelining across CPU and GPU hides latency for video.</li>
+          </ul>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="bench" id="sv">
+          <header><h3>Dynamic batching simulator</h3><span class="eyebrow">Interactive · discrete-event simulation, toy model costs</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><label for="svL">Arrival rate: <output id="svLOut">800</output> requests/s</label><input type="range" id="svL" min="50" max="3000" step="50" value="800"></div>
+              <div class="ctl"><label for="svB">Max batch size: <output id="svBOut">16</output></label><input type="range" id="svB" min="0" max="6" step="1" value="4"></div>
+              <div class="ctl"><label for="svW">Max queue delay: <output id="svWOut">4 ms</output></label><input type="range" id="svW" min="0" max="20" step="1" value="4"></div>
+              <div class="ctl"><label for="svA">Fixed cost per batch a: <output id="svAOut">3 ms</output></label><input type="range" id="svA" min="0.5" max="10" step="0.5" value="3"></div>
+              <div class="ctl"><label for="svP">Cost per image b: <output id="svPOut">0.40 ms</output></label><input type="range" id="svP" min="0.1" max="2" step="0.05" value="0.4"></div>
+            </div>
+            <div class="pl-grid">
+              <div><svg class="diag" id="svgSvA" viewBox="0 0 330 290" role="img" aria-label="Latency distribution"></svg></div>
+              <div><svg class="diag" id="svgSvB" viewBox="0 0 330 290" role="img" aria-label="p99 latency against arrival rate"></svg></div>
+            </div>
+            <div class="results" id="svRes"></div>
+            <p class="figcap">One GPU worker processes batches; a batch of n images takes a + b·n milliseconds. Requests arrive as a Poisson process (fixed seed) for 10 simulated seconds. When the worker is free it waits until the queue holds the maximum batch or the oldest request has waited the maximum delay, then runs everything queued (up to the maximum). Left: distribution of request latency (queueing + batch compute). Right: p99 latency as the arrival rate grows, for the current settings and for no batching (max batch 1); the curves end where the system can no longer keep up.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== RUNTIMES ===================== -->
+    <section class="sec" id="runtimes" data-title="Runtimes and optimizations">
+      <div class="slide">
+        <h2>Inference runtimes and graph optimizations</h2>
+        <div class="scroll-x">
+          <table class="wrap">
+            <thead><tr><th>Optimization</th><th>What it does</th><th>Why it helps</th></tr></thead>
+            <tbody>
+              <tr><td>Operator fusion</td><td>Conv + BN + activation (+ residual add) become one kernel; BN folded into weights</td><td>Removes memory round-trips and kernel launches for cheap elementwise ops</td></tr>
+              <tr><td>Constant folding, dead-code removal</td><td>Precompute parts of the graph that do not depend on the input</td><td>Less work at run time</td></tr>
+              <tr><td>Precision</td><td>FP16/BF16, INT8 (calibrated or from QAT), FP8 on new GPUs</td><td>More compute per cycle, fewer bytes moved, smaller models</td></tr>
+              <tr><td>Kernel selection (autotuning)</td><td>Benchmark several implementations (im2col, Winograd, implicit GEMM) per layer shape on the target device</td><td>The fastest algorithm depends on shape and hardware</td></tr>
+              <tr><td>Memory layout</td><td>Channels-last (NHWC) and padded channel counts for tensor cores</td><td>Vectorized loads, tensor-core eligibility</td></tr>
+              <tr><td>Static shapes and graphs</td><td>Fix input sizes, capture the graph (CUDA graphs, compiled graphs)</td><td>Removes Python and launch overhead; enables more fusion</td></tr>
+              <tr><td>Reparameterization</td><td>Fold training-time branches into one operator (RepVGG: 3×3 + 1×1 + identity → one 3×3)</td><td>Fewer, larger, GPU-friendly kernels</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="prose">
+          <ul>
+            <li><b>Typical path:</b> PyTorch → export (ONNX, TorchScript/torch.export) → a runtime for the target: TensorRT on NVIDIA GPUs, ONNX Runtime with execution providers (CUDA, TensorRT, OpenVINO, CoreML), TFLite or Core ML on phones, vendor SDKs on NPUs. Check that every operator is supported and that outputs match the original within tolerance.</li>
+            <li><b>Pre- and post-processing</b> belong in the optimization scope: GPU JPEG decoding, resize and normalize fused into the model, NMS on the GPU (or a NMS-free model), and avoiding needless device-to-host copies.</li>
+          </ul>
+        </div>
+      </div>
+      <div class="slide">
+        <h2>Benchmarking correctly</h2>
+        <div class="prose">
+          <ul>
+            <li><b>Warm up</b> before timing: the first runs include memory allocation, kernel autotuning, lazy initialization and cache misses.</li>
+            <li><b>Synchronize:</b> GPU calls are asynchronous. Time with <code>torch.cuda.synchronize()</code> around the timed region or with CUDA events; otherwise you measure kernel launches, not execution.</li>
+            <li><b>Use deployment conditions:</b> the target device, runtime, precision, batch size, input resolution and concurrency; include pre- and post-processing for end-to-end numbers.</li>
+            <li><b>Report distributions:</b> median and p90/p99 over many runs; on phones and edge devices, measure sustained performance after thermal throttling, and energy per inference.</li>
+            <li><b>Profile</b> before optimizing (PyTorch profiler, Nsight Systems, vendor tools): find the top kernels, idle gaps, CPU-bound stretches and copies.</li>
+          </ul>
+        </div>
+      </div>
+      <div class="slide">
+        <h2>Edge or cloud?</h2>
+        <div class="scroll-x">
+          <table class="wrap">
+            <thead><tr><th>Factor</th><th>Edge (on device)</th><th>Cloud</th></tr></thead>
+            <tbody>
+              <tr><td>Latency</td><td>No network round-trip; predictable</td><td>Network adds tens to hundreds of ms and jitter</td></tr>
+              <tr><td>Privacy and connectivity</td><td>Data stays on device; works offline</td><td>Data leaves the device; needs connectivity</td></tr>
+              <tr><td>Model size and accuracy</td><td>Limited by memory, power, thermals</td><td>Large models, easy upgrades</td></tr>
+              <tr><td>Cost</td><td>Paid once in hardware (or by the user's device); energy per inference</td><td>Paid per use: GPU-hours ÷ throughput; scales with traffic</td></tr>
+              <tr><td>Operations</td><td>Fleet updates, device diversity, harder monitoring</td><td>Central monitoring, quick rollbacks</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="prose"><p>Hybrid designs are common: a small model on the device filters or triggers, and a large model in the cloud handles hard cases; or the device runs the backbone and sends compact features.</p></div>
+      </div>
+    </section>
+
+    <!-- ===================== MATH ===================== -->
+    <section class="sec" id="math" data-title="Math deep-dive">
+      <div class="slide">
+        <h2>Math deep-dive</h2>
+        <div class="prose"><p>The roofline bound, the arithmetic intensity of convolutions and fully connected layers with batching, the batching throughput curve, queueing, and cost per inference.</p></div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv">
+          <h3><span class="eyebrow">M1</span> The roofline bound</h3>
+          <p>A kernel performs \(W\) FLOPs and moves \(Q\) bytes between memory and the chip. With peak compute \(\pi\) and bandwidth \(\beta\), its time is at least</p>
+          \[ t \ge \max\!\left(\frac{W}{\pi},\; \frac{Q}{\beta}\right), \]
+          <p>so with arithmetic intensity \(I = W/Q\) the attainable performance is</p>
+          \[ P = \frac{W}{t} \le \min(\pi,\; I\beta). \]
+          <p>The ridge point \(I^* = \pi/\beta\) separates memory-bound (\(I \lt I^*\)) from compute-bound kernels. An A100 with 312 TFLOPS FP16 and 2.0 TB/s has \(I^* \approx 153\) FLOPs/byte; a T4 with 65 TFLOPS and 320 GB/s about 203. Any layer below that intensity cannot use the full compute, whatever the kernel.</p>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv">
+          <h3><span class="eyebrow">M2</span> Arithmetic intensity, and what batching changes</h3>
+          <p>A fully connected layer \(n \to m\) on a batch of \(B\) inputs with \(b\) bytes per value:</p>
+          \[ I_{\text{FC}} = \frac{2Bnm}{b\,(Bn + Bm + nm)}. \]
+          <p>At \(B = 1\) the weights dominate (\(nm \gg n + m\)): \(I \approx 2/b\), memory-bound on any accelerator. For \(B \ll \min(n, m)\), \(I \approx 2B/b\): intensity grows linearly with batch size, which is why batching helps weight-heavy layers so much. For a convolution on large feature maps, activations dominate the traffic:</p>
+          \[ I_{\text{conv}} \approx \frac{2\,k^2 C_{in} C_{out}}{b\,(C_{in} + C_{out})} \]
+          <p>(stride 1, ignoring weights), independent of \(B\): batching does not help such layers, but they are usually compute-bound already. Depthwise layers have \(I \approx k^2/b\) (lesson 5.1): memory-bound at any batch.</p>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv">
+          <h3><span class="eyebrow">M3</span> The batching curve</h3>
+          <p>Model a batch's latency as a fixed part plus a per-item part, \(t(B) = a + bB\). Throughput is</p>
+          \[ X(B) = \frac{B}{a + bB} \;\xrightarrow{B \to \infty}\; \frac{1}{b}. \]
+          <p>Throughput reaches half its maximum at \(B = a/b\). With \(a = 3\) ms and \(b = 0.4\) ms: batch 1 gives 294 images/s at 3.4 ms; batch 16 gives 1,702 images/s at 9.4 ms; the limit is 2,500 images/s. Each doubling of the batch beyond \(a/b\) adds little throughput but nearly doubles latency.</p>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv">
+          <h3><span class="eyebrow">M4</span> Little's law and why queues explode</h3>
+          <p>For any stable system, the average number of requests inside \(L\), the arrival rate \(\lambda\) and the average time in the system \(W\) satisfy Little's law:</p>
+          \[ L = \lambda W. \]
+          <p>At 400 requests/s and 50 ms per request, 20 requests are in flight on average, which sizes buffers and concurrency. For a single server with random arrivals and service rate \(\mu\) (the M/M/1 queue), utilization \(\rho = \lambda/\mu\) and</p>
+          \[ W = \frac{1}{\mu - \lambda} = \frac{1/\mu}{1 - \rho}. \]
+          <p>At \(\rho = 0.5\) requests take twice the service time; at 0.9, ten times; at 0.99, a hundred times. Tail latencies grow even faster. That is why capacity is planned for peak traffic with headroom, and why batching, which raises \(\mu\), also protects latency under load.</p>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv">
+          <h3><span class="eyebrow">M5</span> Cost per inference</h3>
+          <p>In the cloud, with an instance price \(c\) per hour and sustained throughput \(X\) images per second at the required latency:</p>
+          \[ \text{cost per image} = \frac{c}{3600\, X}. \]
+          <p>At \$3 per hour and 1,500 images/s: \(3 / (3600 \cdot 1500) \approx \$5.6 \times 10^{-7}\), about \$0.56 per million images, if the instance is fully used. Real utilization is lower (traffic varies, headroom for tails), so divide by the average utilization. On the edge, the marginal cost is energy (power × latency per inference) plus amortized hardware; at fleet scale, a model 2× cheaper to run saves either GPU spend or device battery and cost. This is the number that justifies compression and inference work.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== DOMAIN ===================== -->
+    <section class="sec" id="domains" data-title="Domain lens">
+      <div class="slide">
+        <h2>Domain lens</h2>
+        <div class="domains">
+          <article class="domain">
+            <span class="code">AV · Latency budgets</span>
+            <h4>Every millisecond is allocated</h4>
+            <p class="small">Perception, prediction and planning share a fixed end-to-end budget (for example 100 ms from sensor to actuation). Batch size is the number of cameras; worst-case latency, not the mean, is the constraint, and deterministic scheduling matters.</p>
+          </article>
+          <article class="domain">
+            <span class="code">SEC · Video analytics</span>
+            <h4>Throughput per box</h4>
+            <p class="small">An edge server analyzing dozens of camera streams is a throughput problem: GPU video decoding, batching frames across streams, skipping frames when nothing changes, and running a cheap detector before an expensive one.</p>
+          </article>
+          <article class="domain">
+            <span class="code">AR · Phones</span>
+            <h4>Energy and thermals</h4>
+            <p class="small">Sustained 30 fps on a phone is limited by heat and battery. Measure energy per frame and performance after minutes of use; NPUs in INT8 are often several times more efficient than the GPU or CPU.</p>
+          </article>
+          <article class="domain">
+            <span class="code">RET · Visual search</span>
+            <h4>Cost per million queries</h4>
+            <p class="small">Embedding images for search at web scale is dominated by cost per inference and by nearest-neighbor search. Dynamic batching, INT8 and caching embeddings for repeated images drive the bill.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== SENIOR ===================== -->
+    <section class="sec" id="senior" data-title="Senior discussion">
+      <div class="slide">
+        <h2>Senior discussion points</h2>
+        <div class="senior">
+          <div><h4>Start from the requirement</h4><p>Ask for the latency target and percentile, the traffic pattern, the hardware and the cost budget before choosing a model. "Fast" means nothing without these.</p></div>
+          <div><h4>Profile end to end</h4><p>The model is often less than half of the request time. Decoding, resizing, copies, post-processing and serialization are part of the system.</p></div>
+          <div><h4>Know which bound you are on</h4><p>Memory-bound layers need fewer bytes (fusion, lower precision, better layouts); compute-bound layers need fewer FLOPs or faster arithmetic. Applying the wrong fix wastes effort.</p></div>
+          <div><h4>Batch with a latency budget</h4><p>Dynamic batching with a maximum queue delay gives most of batching's throughput while bounding latency; tune it with load tests at realistic traffic.</p></div>
+          <div><h4>Treat conversion as a risk</h4><p>Export and runtime conversion can change numerics or silently fall back to slow paths. Compare outputs with the original and keep accuracy tests in the deployment pipeline.</p></div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="optional">
+          <span class="eyebrow">Optional practice</span>
+          <p>Export a torchvision ResNet-50 to ONNX, run it with ONNX Runtime on CPU and (if available) with the CUDA or TensorRT execution provider in FP16. Benchmark batch 1, 8 and 64 correctly (warm-up, synchronization, percentiles), plot latency and throughput against batch size, and fit t(B) = a + bB.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== CHEATS ===================== -->
+    <section class="sec" id="cheats" data-title="Cheat sheet">
+      <div class="slide">
+        <h2>Cheat sheet</h2>
+        <p class="muted">Click a card to flip it. Try to answer before flipping.</p>
+        <div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div>
+        <div class="cards" id="cards"></div>
+      </div>
+    </section>
+
+    <!-- ===================== QUIZ ===================== -->
+    <section class="sec" id="quiz" data-title="Check yourself">
+      <div class="slide">
+        <h2>Check yourself</h2>
+        <div class="quiz-summary">
+          <div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div>
+          <div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div>
+          <p class="muted small" style="flex:1 1 240px">Multiple-choice, numeric, code-reading and ordering questions. Every option has an explanation, shown after you check. Results are saved in this browser.</p>
+          <button class="btn sm" type="button" id="qsReset">Reset answers</button>
+        </div>
+      </div>
+      <div class="qlist" id="qlist"></div>
+    </section>
+
+    <!-- ===================== PRACTICE ===================== -->
+    <section class="sec" id="practice" data-title="Interview practice">
+      <div class="slide">
+        <h2>Interview practice</h2>
+        <div class="prose"><p>Answer out loud or in writing first, as you would in an interview. Then reveal the model answer, tick the checklist items your answer covered, and read the follow-up questions an interviewer would ask next.</p></div>
+      </div>
+      <div class="qlist" id="oelist"></div>
+    </section>
+
+    <!-- ===================== NEXT ===================== -->
+    <section class="sec" id="next" data-title="What comes next">
+      <div class="slide">
+        <h2>What comes next</h2>
+        <div class="prose"><p>This completes Module 5 and the classification-centered part of the course. Module 6 moves to object detection: how to find and localize many objects per image, from R-CNN to one-stage detectors and transformers, with the metrics and losses that interviews always ask about.</p></div>
+        <div class="bridge">
+          <a href="#m06-l01"><span class="eyebrow">6.1</span><b>Detection fundamentals and metrics</b><span class="muted small">IoU, NMS, mAP</span></a>
+          <a href="#m06-l09"><span class="eyebrow">6.9</span><b>The YOLO family</b><span class="muted small">Real-time detection in practice</span></a>
+          <a href="#m05-l04"><span class="eyebrow">5.4</span><b>Revisit: model compression</b><span class="muted small">Quantization before deployment</span></a>
+        </div>
+      </div>
+    </section>

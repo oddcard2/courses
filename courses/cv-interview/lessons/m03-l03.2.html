@@ -1,0 +1,305 @@
+        <details class="why"><summary data-k="Detail">Three details interviewers sometimes probe: the "harmonic" average, strides, and which "Xavier"</summary><div class="why-body">
+          <ul>
+            <li><b>Which average.</b> \(2/(n_{\text{in}} + n_{\text{out}})\) is the harmonic mean of the two required variances \(1/n_{\text{in}}\) and \(1/n_{\text{out}}\), or equivalently one over the arithmetic mean of fan-in and fan-out. It lies between the two, closer to the smaller variance.</li>
+            <li><b>Strides.</b> With stride \(s\), each input value is read by only about \(k^2 C_{\text{out}}/s^2\) outputs, but frameworks still count fan-out as \(k^2 C_{\text{out}}\). The error affects one layer (the downsampling one) and does not repeat, so nobody corrects it.</li>
+            <li><b>Which "Xavier".</b> Glorot and Bengio's normalized initialization is the uniform distribution with bound \(\sqrt6/\sqrt{n_{\text{in}} + n_{\text{out}}}\). He et al. compare against "Xavier" implemented as a zero-mean Gaussian with std \(\sqrt{1/n_l}\), the fan-in-only form, and libraries differ. When reproducing a result, check which one was meant.</li>
+          </ul>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="vg">
+          <header><h3>Forward and backward through VGG's convolutions</h3><span class="eyebrow">Exact formulas (He et al.'s analysis)</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Network</span><div class="seg" id="vgM"><button type="button" data-v="0">B · 10 conv</button><button type="button" data-v="1">16 · 13 conv</button><button type="button" data-v="2">19 · 16 conv</button></div></div>
+              <div class="ctl"><span>Fixed std</span><div class="seg" id="vgS"><button type="button" data-v="0">0.01</button><button type="button" data-v="1">0.1</button></div></div>
+              <div class="ctl"><span>Or a rule</span><div class="seg" id="vgR"><button type="button" data-v="2">PyTorch</button><button type="button" data-v="3">Xavier</button><button type="button" data-v="4">He in</button><button type="button" data-v="5">He out</button></div></div>
+            </div>
+            <div class="scroll-x"><svg class="diag" id="svgVg" viewBox="0 0 680 240" role="img" aria-label="Standard deviation of activations and gradients across the convolution layers of a VGG network, log scale"></svg></div>
+            <div class="results" id="vgRes"></div>
+            <p class="figcap">The 3×3 convolution layers of VGG configurations B, D (VGG-16) and E (VGG-19), with their real channel counts (64 → 512). Per layer, the forward factor is \(\tfrac12 n_\ell\operatorname{Var}(w_\ell)\) with \(n_\ell = 9c_\ell\) (no ½ for the first layer, whose input image is not rectified) and the backward factor is \(\tfrac12\hat n_\ell\operatorname{Var}(w_\ell)\) with \(\hat n_\ell = 9d_\ell\), as in He et al.'s equations 9 and 13. These are expectations for infinitely wide layers; pooling and the dense layers are left out. Blue: activation std after each layer relative to the input. Orange: std of the gradient at each layer's input relative to the gradient arriving at the top. Fixed std 0.01 is how He et al. read VGG's initialization; 0.1 is the literal "10⁻² variance" of VGG's text. PyTorch is the default U(±1/√fan_in); Xavier is \(2/(n_{\text{in}} + n_{\text{out}})\); "He in" and "He out" are He initialization in fan-in and fan-out mode.</p>
+          </div>
+        </div>
+        <div class="note"><b>What to notice.</b> At the default (model B, std 0.01) every layer shrinks both signals, by ×0.029 to ×0.23 in variance: the activations after the 10th convolution have \(1.1\cdot10^{-6}\) of the input's std, and the gradient reaching conv2 has \(6.0\cdot10^{-5}\) of the top gradient's std. Switch to "He out" (fan-out mode): that gradient becomes exactly 1, so std 0.01 gives about 1/16,700 of He's value, He et al.'s "1/(1.7×10⁴)". Std 0.1 explodes instead (\(1.1\cdot10^{4}\) forward). "He in" (fan-in mode) keeps the forward pass at \(\sqrt2 = 1.41\) (the unrectified first layer doubles the variance once) and leaves the gradient at \(\sqrt8 = 2.83\), the telescoped \(d_L/c_2 = 512/64\). "He out" keeps the gradient at 1 and leaves the forward pass at 0.108: the first layer (fan-in 27 but fan-out 576) multiplies the variance by 0.094, and the rest telescope to \(c_2/d_L = 1/8\). Xavier loses about half per layer (\(7.2\cdot10^{-3}\) forward). Switch to VGG-19: the fixed-std results get worse with every extra layer, the He results do not change at all.</div>
+      </div>
+    </section>
+
+    <!-- ===================== CALCULATOR ===================== -->
+    <section class="sec" id="calc" data-title="Init calculator">
+      <div class="slide">
+        <h2>Initialization in practice</h2>
+        <div class="prose">
+          <p><b>Two choices in every framework.</b> PyTorch, TensorFlow and JAX express all of the above through a <b>mode</b> (fan_in keeps the forward activations, fan_out the backward gradients) and a <b>gain</b> for the activation, with \(\text{std} = \text{gain}/\sqrt{\text{fan}}\) (TensorFlow and JAX specify its square, the "scale"). The gain is \(1/\sqrt{k}\), where \(k\) is the fraction of the second moment the activation keeps:</p>
+          <ul>
+            <li><b>Linear: 1,</b> because it keeps everything.</li>
+            <li><b>ReLU: \(\sqrt2\),</b> because it keeps half.</li>
+            <li><b>Leaky ReLU with slope \(a\): \(\sqrt{2/(1+a^2)}\),</b> because it keeps \((1+a^2)/2\).</li>
+            <li><b>tanh: 5/3 in PyTorch,</b> a heuristic. tanh keeps a fraction that depends on the scale (0.39 for unit-variance inputs, gain 1.59), and 5/3 makes the signal settle at a stable size (the "Detail" block in the ReLU section).</li>
+            <li><b>Sigmoid: 1 in PyTorch,</b> but the derivation does not really apply: sigmoid outputs have mean about 0.5, so they are not the zero-mean signals the argument assumes.</li>
+          </ul>
+          <p><b>Normal or uniform.</b> Only the variance enters the argument, so a normal and a uniform distribution with the same variance propagate the same way. A uniform \(U[-b, b]\) has variance \(b^2/3\), so the same std \(s\) needs the bound \(b = \sqrt3\,s\). Glorot and Bengio's bound \(\sqrt6/\sqrt{n_{\text{in}} + n_{\text{out}}}\) is exactly \(\sqrt3\) times the std \(\sqrt{2/(n_{\text{in}} + n_{\text{out}})}\).</p>
+          <p><b>PyTorch's default is not He initialization.</b> <code>nn.Conv2d</code> and <code>nn.Linear</code> initialize their weights with <code>kaiming_uniform_(a=√5)</code>. The argument a = √5 is a leaky-ReLU slope, so the gain is \(\sqrt{2/(1+5)} = 1/\sqrt3\) and the bound \(\text{gain}\cdot\sqrt{3/\text{fan\_in}} = 1/\sqrt{\text{fan\_in}}\). That is \(U(\pm 1/\sqrt{\text{fan\_in}})\), variance \(1/(3\,\text{fan\_in})\): one sixth of He's \(2/\text{fan\_in}\), and the same as the "standard" initialization Glorot and Bengio compared against in 2010. In a deep plain ReLU stack it shrinks the variance by 6 per layer, about \(2.7\cdot10^{-16}\) after 20 layers. It rarely hurts in practice because modern CNNs put BatchNorm after each convolution, which rescales the signal whatever the weight scale, or have residual connections, and torchvision's ResNets override it with <code>kaiming_normal_(mode="fan_out", nonlinearity="relu")</code> anyway. Keras uses Glorot uniform as its default.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does \(U[-b, b]\) have variance \(b^2/3\)?</summary><div class="why-body">
+          <p>The density is \(1/(2b)\) on \([-b, b]\) and the mean is 0, so the variance is the mean square:</p>
+          \[ \int_{-b}^{b} \frac{x^2}{2b}\,dx = \frac{1}{2b}\cdot\frac{2b^3}{3} = \frac{b^2}{3}. \]
+          <p>Example: PyTorch's default bound \(1/\sqrt{\text{fan\_in}}\) gives variance \(1/(3\,\text{fan\_in})\). For a 3×3 conv from 64 channels (fan-in 576): bound 0.0417, std 0.0241, against He's 0.0589.</p>
+        </div></details>
+        <details class="why"><summary data-k="Example">Reading a real network's initialization: torchvision's ResNet stem</summary><div class="why-body">
+          <p>torchvision's ResNets start with a 7×7 convolution from 3 to 64 channels with stride 2, followed by BatchNorm, and initialize every convolution with <code>kaiming_normal_(mode="fan_out", nonlinearity="relu")</code>.</p>
+          <ul>
+            <li><b>Fans.</b> Fan-in is \(49\cdot3 = 147\); fan-out as PyTorch counts it is \(49\cdot64 = 3{,}136\). The fan-out std is \(\sqrt{2/3136} \approx 0.025\), against \(\sqrt{2/147} \approx 0.117\) in fan-in mode.</li>
+            <li><b>Forward effect.</b> The input image is not rectified, so the layer's forward factor is \(147\cdot 2/3136 \approx 0.094\) in variance: the stem's output is about 0.31 times the size it would have in fan-in mode.</li>
+            <li><b>Why nobody cares.</b> The BatchNorm right after the stem rescales its output to unit variance, so this one-time factor disappears immediately; and it is one layer, so it cannot compound.</li>
+            <li><b>The stride detail.</b> With stride 2, each input pixel is actually read by about \(49\cdot64/4 = 784\) outputs, not 3,136, so even the backward pass is not exactly preserved here. Same conclusion: one layer, no compounding, BatchNorm follows.</li>
+          </ul>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="ic">
+          <header><h3>Initialization calculator</h3><span class="eyebrow">Exact formulas</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Layer</span><div class="seg" id="ciType"><button type="button" data-v="0">Conv k×k</button><button type="button" data-v="1">Linear</button></div></div>
+              <div class="ctl"><label for="ciK">Kernel k: <output id="ciKOut">3</output></label><input type="range" id="ciK" min="1" max="7" step="2" value="3"></div>
+              <div class="ctl"><label for="ciCi">In channels: <output id="ciCiOut">64</output></label><input type="range" id="ciCi" min="3" max="1024" step="1" value="64"></div>
+              <div class="ctl"><label for="ciCo">Out channels: <output id="ciCoOut">128</output></label><input type="range" id="ciCo" min="1" max="1024" step="1" value="128"></div>
+            </div>
+            <div class="controls">
+              <div class="ctl"><span>Following activation</span><div class="seg" id="ciAct"><button type="button" data-v="0">ReLU</button><button type="button" data-v="1">tanh</button><button type="button" data-v="2">linear</button><button type="button" data-v="3">leaky 0.01</button></div></div>
+            </div>
+            <div class="scroll-x"><table id="ciTable"></table></div>
+            <p class="figcap">"Kaiming" uses the gain of the chosen activation (√2 for ReLU, 5/3 for tanh, 1 for linear). "U bound" is the bound \(b = \sqrt3\cdot\text{std}\) of the uniform version. "fwd ×" is the forward factor per layer, fan_in · std² · (fraction of the second moment the activation keeps), and "bwd ×" the backward factor, fan_out · std² · E[f′²]; 1.0 is ideal. For tanh these are small-signal values (≈). "20 layers" is what 20 layers with this factor would do to the variance: exact powers for ReLU, leaky and linear; for tanh, the exact infinite-width recursion (numerical integration) starting from variance 1, which includes saturation. A factor that comes only from unequal channel counts does not repeat in a real network, because widths cannot double at every layer (see the VGG widget). PyTorch column: functions in <code>torch.nn.init</code>; pass <code>nonlinearity=</code> to <code>kaiming_normal_</code> (and <code>mode='fan_out'</code> for the fan-out row).</p>
+          </div>
+        </div>
+        <div class="note"><b>What to notice.</b> At the default (3×3 conv, 64 → 128 channels, ReLU) fan-in is 576 and fan-out 1,152. Kaiming fan_in gives std 0.0589 (uniform bound 0.1021), forward factor 1.000 and backward 2.000: this layer doubles the gradient variance because it has twice as many outputs as inputs. Kaiming fan_out gives std 0.0417 and the mirror image, 0.500 and 1.000. Xavier gives 0.333 forward. The PyTorch default gives 0.167 and \(2.7\cdot10^{-16}\) after 20 layers; N(0, 0.01²) gives \(1.5\cdot10^{-31}\). Switch to tanh: Kaiming fan_in's small-signal factor is 2.78, yet after 20 layers the variance is 1.18, because tanh saturates instead of exploding, while Xavier with tanh still decays to \(4.8\cdot10^{-5}\).</div>
+      </div>
+    </section>
+
+    <!-- ===================== BEYOND ===================== -->
+    <section class="sec" id="beyond" data-title="Beyond variance">
+      <div class="slide">
+        <h2>Why good initialization alone does not make 100+ layers trainable</h2>
+        <div class="prose">
+          <p>With He initialization, a 30-layer plain network trained in 2015, but it was worse than a 14-layer one (38.56% against 33.82% top-1 error in He et al.), and "we have not observed the benefit from training extremely deep models", the authors wrote. The variance argument fixes one thing, the expected size of the signal at step 0. Five things it does not fix:</p>
+          <ol>
+            <li><b>It is an average over random networks, not a statement about yours.</b> In a layer of finite width, the actual factor is a random number around 1. Over many layers these random factors multiply, so the logarithm of the signal size takes a random walk. Hanin and Rolnick (2018) proved that for fully connected ReLU networks with variance \(2/\text{fan-in}\), the mean size is preserved, but the spread of the size is governed by \(\sum_\ell 1/n_\ell\), the sum of the reciprocal widths, and can become exponentially large: deep and narrow is dangerous. In the simulator, six random draws (the default and five clicks on "New random weights") of a 30-layer, width-128 He network end with top-layer RMS between 0.63 and 1.74; at 100 layers and width 64 they end between 0.03 and 0.41.</li>
+            <li><b>The right average size, the wrong spread of directions.</b> A layer maps every input direction differently: its singular values measure how much it stretches each direction. Matching the variance makes the <i>mean</i> squared singular value right. For products of many random Gaussian matrices, Saxe, McClelland and Ganguli showed that most singular values become tiny while a long tail becomes very large as depth grows, so some directions explode while others vanish. A product of orthogonal matrices has all singular values exactly 1 ("dynamical isometry"), which in deep linear networks gives learning times that do not grow with depth, like pretraining. Pennington, Schoenholz and Ganguli (2017) showed that ReLU networks cannot reach this isometry, while sigmoid-like networks with orthogonal weights can.</li>
+            <li><b>Different inputs start to look alike.</b> In the simulator's He-initialized ReLU network, the mean cosine similarity between the activation vectors of two different inputs grows from 0 at the input to 0.32 after one layer, 0.91 after 10 and 0.97 after 30. The top layer sees almost the same vector for every image, and 46 of its 128 units are 0 for all 64 inputs. The variance is fine, but the information that distinguishes inputs is being squeezed out.</li>
+            <li><b>It only describes step 0.</b> As soon as the weights are updated, they are no longer independent of the inputs, and each layer's factor drifts. Batch Normalization (lesson 3.4) addresses this directly by normalizing every layer's outputs over the mini-batch at every training step, which is why normalized networks are much less sensitive to their initialization.</li>
+            <li><b>Deep plain networks optimize worse anyway.</b> Even with correct initialization and BatchNorm, a 56-layer plain network reaches higher <i>training</i> error than a 20-layer one: the degradation problem, which residual connections solved (lesson 3.5). Residual networks bring their own initialization issue: each block adds its output to the stream, so with He-initialized branches and no normalization, \(\operatorname{Var}(x_{l+1}) \approx 2\operatorname{Var}(x_l)\) and the output variance explodes exponentially with depth (the starting point of the Fixup paper). Zero-initializing the last layer (or last BatchNorm scale) of each branch makes every block start as the identity; Fixup adds a rescaling rule that trains residual networks without normalization.</li>
+          </ol>
+        </div>
+        <details class="why"><summary data-k="Why">Why do different inputs become alike with depth in a ReLU network?</summary><div class="why-body">
+          <ol>
+            <li><b>Non-negative outputs share a direction.</b> Every ReLU output vector has non-negative entries, so the cosine between the outputs for two inputs is never negative. Even for two inputs with unrelated (uncorrelated) pre-activations, the outputs overlap wherever both are positive, about a quarter of the units.</li>
+            <li><b>The exact map.</b> For an infinitely wide He-initialized layer, if the pre-activations of two inputs have correlation \(\rho = \cos\theta\), the cosine of the outputs is \(\rho' = (\sin\theta + (\pi - \theta)\cos\theta)/\pi\) (the arc-cosine kernel). For \(\rho = 0\) this gives \(1/\pi \approx 0.318\); iterating gives 0.494, 0.736, 0.872, 0.948 and 0.972 after 2, 5, 10, 20 and 30 layers. The simulator's finite network measures 0.48, 0.77, 0.91, 0.96 and 0.97.</li>
+            <li><b>Why that produces units that are off for every input.</b> When all inputs map to nearly the same direction, each unit of the next layer computes nearly the same pre-activation for all of them. About half the units then see a negative value for every input and output 0 for the whole batch; the other half are positive for every input and act as linear units. This depends only on directions, not on the scale, so the simulator shows the same 46 units at every ReLU initialization.</li>
+          </ol>
+          <p class="tip"><b>Interview version.</b> "Variance-preserving initialization keeps the size of the signal, not its information. In a deep ReLU network at initialization, the representations of different inputs become more and more correlated, about 0.97 after 30 layers, so the top of the network can barely tell inputs apart and many units have the same sign for every input. Residual connections help, in part, because the identity path carries each input's own differences forward."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <h3>Initialization beyond the weight scale</h3>
+        <div class="prose">
+          <p><b>Measure instead of deriving: LSUV.</b> Mishkin and Matas (2016) proposed layer-sequential unit-variance initialization: first fill each convolution or dense layer with an orthonormal matrix, then, from the first layer to the last, run a batch of real data through the network and rescale each layer's weights so that its output variance is exactly 1. It needs no gain for the activation, because it measures what the activation actually does, and the authors report results as good as or better than standard schemes on very deep networks, with GoogLeNet, CaffeNet, FitNets and residual networks. The price: it depends on the batch, and it is one more step in the training script.</p>
+          <p><b>Biases encode priors.</b> The weight scale controls how much each layer amplifies; the biases control where the network starts. A detector's classification head with a sigmoid output starts at \(p = \sigma(0) = 0.5\) for every anchor if its bias is 0. RetinaNet instead sets the bias to \(b = -\ln((1-\pi)/\pi)\) with \(\pi = 0.01\), about −4.6, so every anchor starts at probability 0.01.</p>
+          <div class="eg">
+            <p><b>Example.</b> An image has about 100,000 anchors, almost all background. With \(p = 0.5\), each background anchor costs \(-\ln(1 - 0.5) = 0.693\) in binary cross-entropy: about 69,300 in total. With \(p = 0.01\), each costs \(-\ln 0.99 = 0.010\): about 1,000. The first iterations no longer spend a loss 69 times larger, and the large gradients that come with it, on easy background. In the RetinaNet paper's words, the prior "prevents the large number of background anchors from generating a large, destabilizing loss value" in the first iteration (lesson 6.7).</p>
+          </div>
+          <p><b>Initialization as a starting point, not only a scale.</b> Zero-initialized residual branches start each block as the identity; zero or small new heads on a pretrained backbone keep the first gradients from wrecking pretrained features (domain lens below); and pretrained weights themselves are the most informative initialization of all (lesson 4.5).</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== MATH ===================== -->
+    <section class="sec" id="math" data-title="Math deep-dive">
+      <div class="slide">
+        <h2>Math deep-dive</h2>
+        <div class="prose"><p>The derivations interviewers ask for, step by step: one layer, the ReLU moments, the backward pass and the telescoping argument, PReLU, convolution fans and PyTorch's default, and the prior bias.</p></div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M1</span> Variance of one layer, and of many</h3>
+          <ol class="steps">
+            <li><div><p>Unit \(i\) computes \(y_i = \sum_{j=1}^{n} w_{ij} x_j\). Assume the \(w_{ij}\) are i.i.d. with mean 0 and variance \(\sigma_w^2\), the \(x_j\) are identically distributed, and the weights are independent of the inputs.</p></div></li>
+            <li><div><p>Each term has mean \(\mathbb{E}[w]\,\mathbb{E}[x] = 0\) and, since \(\mathbb{E}[w] = 0\), variance</p>
+              \[ \operatorname{Var}(w x) = \mathbb{E}[w^2]\,\mathbb{E}[x^2] = \sigma_w^2\,\mathbb{E}[x^2]. \]</div></li>
+            <li><div><p>For \(j \ne k\), \(\mathbb{E}[w_{ij}x_j\,w_{ik}x_k] = \mathbb{E}[w_{ij}]\,\mathbb{E}[w_{ik}]\,\mathbb{E}[x_jx_k] = 0\): the terms are uncorrelated even if the inputs are correlated. So the variances add:</p>
+              \[ \operatorname{Var}(y_i) = n\,\sigma_w^2\,\mathbb{E}[x^2]. \]
+              <p>It is \(\mathbb{E}[x^2]\), not \(\operatorname{Var}(x)\): they are equal only for zero-mean \(x\), and ReLU outputs are not zero-mean.</p></div></li>
+            <li><div><p>With \(x_\ell = f(y_{\ell-1})\) and \(k_\ell = \mathbb{E}[f(y_{\ell-1})^2]/\operatorname{Var}(y_{\ell-1})\) the fraction the activation keeps, the variances chain:</p>
+              \[ \operatorname{Var}(y_L) = \operatorname{Var}(y_1)\prod_{\ell=2}^{L} n_\ell\,\sigma_{w,\ell}^2\,k_\ell . \]
+              <p>Each factor should be 1. A constant factor \(r\) gives \(r^{L-1}\): \(0.5^{29} \approx 1.9\cdot10^{-9}\) for 30 layers.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M2</span> The moments of a ReLU output</h3>
+          <ol class="steps">
+            <li><div><p>Let \(y \sim N(0, \sigma^2)\) with density \(\varphi_\sigma\), and \(x = \max(0, y)\). The density is symmetric, so</p>
+              \[ \mathbb{E}[x^2] = \int_0^\infty y^2\varphi_\sigma(y)\,dy = \tfrac12\,\sigma^2 . \]
+              <p>Only symmetry is used here, not the Gaussian shape: the result holds for any symmetric \(y\).</p></div></li>
+            <li><div><p>The mean needs the shape. With \(\varphi_\sigma(y) = e^{-y^2/2\sigma^2}/(\sigma\sqrt{2\pi})\) and \(\int_0^\infty y\,e^{-y^2/2\sigma^2}dy = \sigma^2\):</p>
+              \[ \mathbb{E}[x] = \frac{\sigma^2}{\sigma\sqrt{2\pi}} = \frac{\sigma}{\sqrt{2\pi}} \approx 0.399\,\sigma . \]</div></li>
+            <li><div><p>So the variance of the output is</p>
+              \[ \operatorname{Var}(x) = \sigma^2\Big(\frac12 - \frac{1}{2\pi}\Big) \approx 0.341\,\sigma^2 . \]
+              <p>Using \(\operatorname{Var}(x) = 0.341\sigma^2\) instead of \(\mathbb{E}[x^2] = 0.5\sigma^2\) in M1 would underestimate the next layer's variance by about a third per layer.</p></div></li>
+            <li><div><p>Plugging \(\mathbb{E}[x^2] = \tfrac12\operatorname{Var}(y_{\ell-1})\) into M1: \(\operatorname{Var}(y_\ell) = \tfrac12 n_\ell \sigma_w^2 \operatorname{Var}(y_{\ell-1})\), and the factor is 1 when</p>
+              \[ \sigma_w^2 = \frac{2}{n_\ell}. \]
+              <p>He et al. use this from the first layer on, although the input image is not rectified: a factor ½ that occurs at one layer only does not matter.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M3</span> The backward pass, Xavier's compromise, and why one side suffices</h3>
+          <ol class="steps">
+            <li><div><p>Backpropagation through \(y_\ell = W_\ell x_\ell\) and \(x_{\ell+1} = f(y_\ell)\): \(\Delta x_\ell = W_\ell^{\top}\Delta y_\ell\) and \(\Delta y_\ell = f'(y_\ell)\odot\Delta x_{\ell+1}\), where \(\Delta\) is the gradient of the loss. Each entry of \(\Delta x_\ell\) sums over the \(\hat n_\ell\) outputs it feeds (\(\hat n_\ell = n_{\text{out}}\), or \(k^2 d_\ell\) for a conv layer with \(d_\ell\) output channels).</p></div></li>
+            <li><div><p>With zero-mean weights independent of the gradients (He et al.'s assumption), the same argument as M1 gives</p>
+              \[ \operatorname{Var}(\Delta x_\ell) = \hat n_\ell\,\sigma_w^2\,\mathbb{E}[f'^2]\,\operatorname{Var}(\Delta x_{\ell+1}). \]
+              <p>For ReLU, \(f'\) is 1 or 0 with probability ½ each, so \(\mathbb{E}[f'^2] = \tfrac12\) and the condition is \(\tfrac12\hat n_\ell\sigma_w^2 = 1\).</p></div></li>
+            <li><div><p>For a tanh-like activation near 0, the two conditions are \(n_{\text{in}}\sigma_w^2 = 1\) and \(n_{\text{out}}\sigma_w^2 = 1\). Glorot and Bengio's compromise:</p>
+              \[ \sigma_w^2 = \frac{2}{n_{\text{in}} + n_{\text{out}}}, \]
+              \[ b = \frac{\sqrt6}{\sqrt{n_{\text{in}} + n_{\text{out}}}} \;\text{ for } U[-b, b]. \]</div></li>
+            <li><div><p>If instead the forward condition holds exactly, \(\sigma_\ell^2 = 2/(k^2 c_\ell)\), each backward factor is \(\tfrac12\cdot k^2 d_\ell\cdot 2/(k^2c_\ell) = d_\ell/c_\ell\). With \(c_{\ell+1} = d_\ell\):</p>
+              \[ \prod_{\ell=2}^{L}\frac{d_\ell}{c_\ell} = \frac{d_L}{c_2}. \]
+              <p>The mirror image (backward exact) leaves the forward pass off by \(c_2/d_L\), as He et al. state. Either way the error is the ratio of two widths, not a power of the depth.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv">
+          <h3><span class="eyebrow">M4</span> PReLU</h3>
+          <p>For \(f(y) = \max(0,y) + a\min(0,y)\) and symmetric \(y\), the positive half keeps its share \(\tfrac12\mathbb{E}[y^2]\) and the negative half keeps \(a^2\) of its share:</p>
+          \[ \mathbb{E}[f(y)^2] = \tfrac12(1 + a^2)\operatorname{Var}(y), \]
+          \[ \sigma_w^2 = \frac{2}{(1 + a^2)\,n}. \]
+          <p>The slope is learned by backpropagation. For one channel with slope \(a\),</p>
+          \[ \frac{\partial L}{\partial a} = \sum_{y_i \lt 0} \frac{\partial L}{\partial f(y_i)}\, y_i, \]
+          <p>summed over all positions and examples in the channel (over all channels of the layer for the channel-shared version). He et al. use momentum but no weight decay on \(a\), since decay would push it toward 0, plain ReLU.</p>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv">
+          <h3><span class="eyebrow">M5</span> Fan-in for convolutions, uniform bounds, PyTorch's default</h3>
+          <p>A \(k\times k\) convolution's output unit sums over \(k^2 C_{\text{in}}\) inputs, so fan-in \(= k^2 C_{\text{in}}\); with stride 1, each input is used by \(k^2 C_{\text{out}}\) outputs, so fan-out \(= k^2 C_{\text{out}}\). For a 3×3 conv from 64 channels followed by ReLU: \(\text{std} = \sqrt{2/576} \approx 0.059\).</p>
+          <p>Uniform \(U[-b, b]\) has variance \(b^2/3\), so a target std \(s\) needs \(b = \sqrt3\,s\). PyTorch's default <code>kaiming_uniform_(a=√5)</code> uses gain \(\sqrt{2/(1+5)} = 1/\sqrt3\):</p>
+          \[ b = \frac{1}{\sqrt3}\cdot\sqrt{\frac{3}{n}} = \frac{1}{\sqrt n}, \]
+          \[ \sigma_w^2 = \frac{b^2}{3} = \frac{1}{3n}. \]
+          <p>That is one sixth of He's variance: through a deep plain ReLU stack, the signal's variance shrinks by a factor of 6 per layer, \(6^{-20} \approx 2.7\cdot10^{-16}\) after 20 layers.</p>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv">
+          <h3><span class="eyebrow">M6</span> Bias initialization from a prior</h3>
+          <p>For a sigmoid output \(p = \sigma(z)\) and positives at rate \(\pi\), choose the bias so that \(p = \pi\) while the weights contribute nothing (\(z = b\)). Solving \(\sigma(b) = 1/(1 + e^{-b}) = \pi\):</p>
+          \[ b = \ln\frac{\pi}{1 - \pi} = -\ln\frac{1-\pi}{\pi}. \]
+          <p>For \(\pi = 0.01\), \(b \approx -4.6\). With \(b = 0\) the model starts at \(p = 0.5\) for every one of the many negatives in a dense detector, and the initial loss and gradients are dominated by easy negatives. For a softmax classifier the analogue is setting the biases to the log class frequencies, so that the initial prediction equals the class prior.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== DOMAIN ===================== -->
+    <section class="sec" id="domains" data-title="Domain lens">
+      <div class="slide">
+        <h2>Domain lens</h2>
+        <div class="domains">
+          <article class="domain">
+            <span class="code">AV · Dense detection</span>
+            <h4>Prior bias in detection heads</h4>
+            <p class="small">One-stage detectors classify about 100,000 anchors or points per image, almost all of them background. With a zero bias every anchor starts at probability 0.5, and the summed background loss (about 69,000 in binary cross-entropy for 100,000 anchors) swamps the few objects and destabilizes the first iterations. RetinaNet sets the bias so every anchor starts at 0.01, which cuts that loss about 69-fold; many later dense detectors reuse the trick.</p>
+          </article>
+          <article class="domain">
+            <span class="code">FM · Foundation models</span>
+            <h4>Small, depth-scaled initializations</h4>
+            <p class="small">GPT-1 used N(0, 0.02²) for all weights, sufficient because LayerNorm is used throughout; GPT-2 additionally scaled the weights of residual layers by \(1/\sqrt N\), N the number of residual layers. Why: each residual layer adds its output to the stream, so N roughly independent contributions add N times their variance; scaling each by \(1/\sqrt N\) keeps the total independent of depth. Same logic as Fixup.</p>
+          </article>
+          <article class="domain">
+            <span class="code">GEN · GANs</span>
+            <h4>Fragile training, explicit init</h4>
+            <p class="small">Adversarial training is sensitive to its starting point, so GAN papers state their initialization exactly: DCGAN initialized all weights from N(0, 0.02²) and used leaky ReLU with slope 0.2 in the discriminator. Spectral normalization later replaced much of this hand-tuning by dividing each layer's weights by their largest singular value, which bounds how much any layer can amplify its input.</p>
+          </article>
+          <article class="domain">
+            <span class="code">MED · Fine-tuning</span>
+            <h4>Initializing new heads</h4>
+            <p class="small">When a pretrained backbone gets a new head for a small medical dataset, a zero or very small initialization of the last layer protects the backbone: with head weights \(W = 0\), the gradient sent back into the backbone, \(W^{\top}(p - y)\), is zero at the first step, so the head learns before random gradients can damage pretrained features. A bias set to the log prior handles strong imbalance: for 2% positives, \(b = \ln(0.02/0.98) \approx -3.9\).</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== SENIOR ===================== -->
+    <section class="sec" id="senior" data-title="Senior discussion">
+      <div class="slide">
+        <h2>Senior discussion points</h2>
+        <div class="senior">
+          <div><h4>Diagnose with statistics</h4><p>When a network will not train, log per-layer RMS of activations, input gradients and weight gradients at initialization and during the first steps, the fraction of ReLU units that are zero for the whole batch, and the cosine similarity between different examples at the top. Geometric decay or growth with depth points to the initialization or a missing normalization; a few layers that explode point to a bug or a learning rate problem; an initial loss far from \(\ln K\) means the output is not starting near uniform.</p></div>
+          <div><h4>Normalization changed the stakes</h4><p>A BatchNorm layer divides by the batch standard deviation, so the scale of the weights before it cancels out of the forward pass, and per-layer factors no longer multiply through depth. Initialization still matters for residual-branch scaling, for networks without normalization, for the layers before the first normalization, and for the first steps of very large models.</p></div>
+          <div><h4>Gains are activation-specific</h4><p>The gain is \(1/\sqrt{k}\) for the fraction \(k\) of the second moment an activation keeps. For positively homogeneous activations (ReLU, leaky ReLU) \(k\) is a constant; for GELU, SiLU or tanh it depends on the input scale (GELU's ranges from about 2 near zero to about \(\sqrt2\) for large inputs), and frameworks often just use ReLU's. SELU was designed so that a specific initialization (variance \(1/n\); PyTorch's documentation says to pass <code>nonlinearity='linear'</code>) makes activations self-normalizing.</p></div>
+          <div><h4>Know your framework's defaults</h4><p>PyTorch's default conv/linear initialization is U(±1/√fan_in), one sixth of He's variance and the same as Glorot and Bengio's 2010 "standard" init; TensorFlow/Keras defaults to Glorot uniform; torchvision's ResNets override with He fan_out. Reproducing a paper often requires matching its stated initialization, and a missing override is a classic reason a reimplementation trains worse.</p></div>
+          <div><h4>Initialization is a prior</h4><p>Beyond the scale, initialization encodes beliefs: class priors in biases, identity mappings in residual blocks (zero-init), "do not disturb the backbone yet" in zero-initialized new heads, and everything a pretrained network has learned in transfer learning. Pretrained weights are the most powerful initialization of all.</p></div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="optional">
+          <span class="eyebrow">Optional practice</span>
+          <p>Build a 30-layer plain ReLU MLP of width 256 in PyTorch. Initialize it three ways (PyTorch default, Xavier, He), feed a random batch, and print the per-layer RMS of activations, of input gradients and of weight gradients. Check the predictions of this lesson: ×0.41, ×0.71 and ×1.0 per layer for the activation RMS, and weight gradients that are equal across layers in each case. Then switch to sigmoid and watch the bottom layers' weight gradients collapse. Finally, train each ReLU version for one epoch on MNIST with plain SGD and the same learning rate, and compare the loss curves.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== CHEATS ===================== -->
+    <section class="sec" id="cheats" data-title="Cheat sheet">
+      <div class="slide">
+        <h2>Cheat sheet</h2>
+        <p class="muted">Click a card to flip it. Try to answer before flipping.</p>
+        <div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div>
+        <div class="cards" id="cards"></div>
+      </div>
+    </section>
+
+    <!-- ===================== QUIZ ===================== -->
+    <section class="sec" id="quiz" data-title="Check yourself">
+      <div class="slide">
+        <h2>Check yourself</h2>
+        <div class="quiz-summary">
+          <div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div>
+          <div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div>
+          <p class="muted small" style="flex:1 1 240px">Multiple-choice, numeric, code-reading and ordering questions. Every option has an explanation, shown after you check. Results are saved in this browser.</p>
+          <button class="btn sm" type="button" id="qsReset">Reset answers</button>
+        </div>
+      </div>
+      <div class="qlist" id="qlist"></div>
+    </section>
+
+    <!-- ===================== PRACTICE ===================== -->
+    <section class="sec" id="practice" data-title="Interview practice">
+      <div class="slide">
+        <h2>Interview practice</h2>
+        <div class="prose"><p>Answer out loud or in writing first, as you would in an interview. Then reveal the model answer, tick the checklist items your answer covered, and read the follow-up questions an interviewer would ask next.</p></div>
+      </div>
+      <div class="qlist" id="oelist"></div>
+    </section>
+
+    <!-- ===================== NEXT ===================== -->
+    <section class="sec" id="next" data-title="What comes next">
+      <div class="slide">
+        <h2>What comes next</h2>
+        <div class="prose"><p>Initialization sets the scale right at step zero, and only on average. Five days after He et al.'s paper appeared, Sergey Ioffe and Christian Szegedy published a method that keeps every layer's activations normalized during the whole of training, by normalizing each channel over the mini-batch; it removes most of the sensitivity to the initial scale. Ten months later, ResNet's identity shortcuts addressed what neither could: the degradation of very deep plain networks, which made 100+ layers routine.</p></div>
+        <div class="bridge">
+          <a href="#m03-l04"><span class="eyebrow">3.4 · 2015</span><b>Batch Normalization</b><span class="muted small">Normalizing activations at every training step</span></a>
+          <a href="#m03-l05"><span class="eyebrow">3.5 · 2015</span><b>ResNet</b><span class="muted small">Identity paths for signal and gradient flow</span></a>
+          <a href="#m06-l07"><span class="eyebrow">6.7 · 2017</span><b>Class imbalance in dense detection</b><span class="muted small">Focal loss and prior bias initialization</span></a>
+        </div>
+      </div>
+    </section>
