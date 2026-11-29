@@ -2,6 +2,11 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-11-29 · ChatGPT · branch ab-testing/fix-mobile-overflow
+Done: patched all 13 notation drawers and lesson 2.1 flashcards; added a checklist item and a browser regression script. No lesson content or approval status changed.
+Checks: isolated Chromium reproduction passed at 390/1280 px, 2x density, both themes; full repository pages could not be loaded in the test environment.
+Next: run `python3 tools/check_ab_overflow.py` with a local server, inspect the actual lessons, and close T-004 only after passing. Then T-003.
+
 ## 2026-11-29 · Claude · branch repo/engine-decisions · PR #10
 Decided with you: the course stays on its own engine. T-002 closed; T-005 added (offer the notation drawer to `shared/`, low priority).
 Next: T-001 (your approvals), T-004 (phone overflow), then T-003 (lesson 7.1).

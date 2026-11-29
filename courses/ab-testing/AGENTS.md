@@ -86,6 +86,7 @@ The owner wants Claude to coordinate: builder agents write the lesson, an indepe
 - [ ] Numeric claims checked by a simulation run before writing them
 - [ ] Script passes `node --check`
 - [ ] Headless Chromium render at 2x pixel density, 1280 px and 400 px, light and dark: no console errors, no horizontal overflow
+- [ ] No horizontal overflow at 390 px with the notation drawer closed, opening, open, or closing; verify the Close button and Escape in both themes (`python3 tools/check_ab_overflow.py`).
 - [ ] Every widget clicked through its states; canvas size stays fixed after animations
 - [ ] MathJax renders (locally, intercept the cdnjs request and serve `mathjax@3.2.2` from npm if the CDN is blocked)
 - [ ] Screenshots of each widget looked at once, issues fixed
