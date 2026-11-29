@@ -2,6 +2,12 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-11-29 · ChatGPT · branch quantum-mechanics/lesson-7-two-particles · PR pending
+Done: implemented lesson 7, two labs, five quiz questions, five exercises, reference and navigation; T-008 implemented.
+Checks: 540 numerical assertions and four structural assertions; separate static self-review pass. Real browser verification not performed; T-009 added.
+Next: lesson 8 or browser verification T-005/T-007/T-009; owner review later.
+Decisions: complex amplitudes, stable Gram spectral gap and determinant SVD, numerical rank tolerance 1e-10, Φ+ in x–z plane with CHSH sampling; retained existing engine and color palette.
+
 ## 2026-11-29 · ChatGPT · branch quantum-mechanics/lesson-6-infinite-dimensions · PR #13
 Done: built lesson 6 with two labs, five quiz questions, five exercises, reference and navigation; T-006 implemented.
 Checks: 160 numerical assertions on normalization, interference, boundaries, eigenpair residuals, orthogonality, spectra and convergence; static review. Real browser rendering not verified; T-007 added.
