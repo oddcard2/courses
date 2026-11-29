@@ -6,7 +6,7 @@ The core of quantum mechanics as applied linear algebra, for linear algebra grad
 ## Status
 Statuses: `planned` → `draft` → `review` → `done`; `rework` = published but must be rewritten.
 
-**Totals:** 8 lessons plus the reference page. 4 published (`review`: written before this repo, not yet marked approved), 4 planned.
+**Totals:** 8 lessons plus the reference page. 5 published (`review`: not yet marked approved), 3 planned.
 
 The course goes from qubits (2 dimensions) to wavefunctions (infinite dimensions) to systems of several particles; each lesson builds on the one before.
 
@@ -16,13 +16,13 @@ The course goes from qubits (2 dimensions) to wavefunctions (infinite dimensions
 | 2 | States as vectors | Kets, bras, normalization, Bloch sphere | Complex inner product, conjugate transpose, orthonormal bases | Draggable Bloch sphere; amplitude editor | review |
 | 3 | Measurement | Born rule, collapse, measuring in different bases | Projections, change of basis | Measurement shot simulator | review |
 | 4 | Observables | Hermitian operators, expectation values, uncertainty | Eigendecomposition, spectral theorem, commutators | Hermitian matrix explorer | review |
-| 5 | Time evolution | Schrödinger equation, Hamiltonians, precession | Unitary matrices, matrix exponential via diagonalization | Spin precession and Rabi oscillations | planned |
+| 5 | Time evolution | Schrödinger equation, Hamiltonians, precession | Unitary matrices, matrix exponential via diagonalization | Spin precession and Rabi oscillations | review |
 | 6 | Infinite dimensions | Wavefunctions, particle in a box, harmonic oscillator | Function spaces, inner product as an integral, discretization | Wave packet in a box plus a discretized eigen-solver | planned |
 | 7 | Two particles | Tensor products, entanglement, Bell states | Kronecker product, SVD and rank | Entanglement detector; Bell-pair correlation game | planned |
 | 8 | Capstone: quantum circuits | Gates, circuits, teleportation | Matrix products of unitaries | Drag-and-drop circuit simulator (up to 3 qubits) | planned |
 | — | Reference: cheat sheet and notation | | Every refresher from every lesson | | review |
 
-### Plans for the lessons still to build
+### Lesson 5 implementation and plans for lessons 6–8
 
 **Lesson 5: Time evolution.** Hook: a spin in a magnetic field spins like a top. Theory: the Schrödinger equation, the Hamiltonian as the energy observable, U(t) = exp(−iHt/ħ), stationary states, Larmor precession, Rabi oscillations. Refreshers: unitary matrices (U†U = I), the matrix exponential, computing it by diagonalizing. Images: precession cone on the Bloch sphere, Rabi curve. Labs: precession animator with field direction and strength sliders; Rabi plot of P(|1⟩) over time with a drive-strength slider. Exercises: compute exp(−iθZ) by diagonalizing; show unitary evolution preserves the norm.
 
@@ -41,3 +41,5 @@ The course goes from qubits (2 dimensions) to wavefunctions (infinite dimensions
 - Each lesson built by a separate agent and reviewed by another (see `AGENTS.md`).
 - 2026-11-29: course moved from its Claude page into this repo, unchanged.
 - 2026-11-29: **the course stays on its own engine for good.** Reason: half the course exists and only 4 short lessons remain, so converting would cost about as much as writing them, with no gain for the reader. Its best parts (the linear algebra refresher box and the notation decoder) may be offered to `shared/` for other courses instead (T-004).
+
+- 2026-11-29: built lesson 5 on the existing engine. The precession lab uses the Hamiltonian-axis convention and the Rabi lab uses a constant effective rotating-frame Hamiltonian including detuning. Owner will review all lessons later.
