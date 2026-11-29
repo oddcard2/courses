@@ -1,0 +1,225 @@
+# CV Interview Prep: plan
+
+## Goal
+Prepare engineers for senior computer vision engineer interviews of any kind: applied, research-leaning or specialist. Rules and lesson structure: `AGENTS.md`.
+
+## Status
+Statuses: `planned` → `draft` → `review` → `done`; `rework` = published in the old, shorter style and must be rewritten to match lesson 3.2.
+
+**Totals:** 115 lessons in 18 modules, about 141 study hours. 1 done, 2 review, 58 rework, 54 planned.
+
+### Module 0 · From Dense Networks to Images (1960s–1980s · Core · 5 h)
+
+| Id | Lesson | Status | Notes |
+|---|---|---|---|
+| m00-l01 | 0.1 Images as tensors | rework | Old, shorter style |
+| m00-l02 | 0.2 Why dense layers fail on images | rework | Old, shorter style |
+| m00-l03 | 0.3 Biological inspiration | rework | Old, shorter style |
+| m00-l04 | 0.4 The first hierarchical vision network | rework | Old, shorter style |
+| m00-l05 | 0.5 Convolution from first principles | rework | Old, shorter style |
+
+### Module 1 · Classical Computer Vision (1980s–2010 · Awareness · 4 h)
+
+| Id | Lesson | Status | Notes |
+|---|---|---|---|
+| m01-l01 | 1.1 Filters, edges and keypoints | planned |  |
+| m01-l02 | 1.2 Detection before deep learning | planned |  |
+| m01-l03 | 1.3 Image formation and camera basics | planned |  |
+| m01-l04 | 1.4 Classical tools in modern pipelines | planned |  |
+
+### Module 2 · The Birth and Breakthrough of CNNs (1998–2013 · Core · 5 h)
+
+| Id | Lesson | Status | Notes |
+|---|---|---|---|
+| m02-l01 | 2.1 LeNet: the first practical CNN | rework | Old, shorter style |
+| m02-l02 | 2.2 Pooling and invariance | rework | Old, shorter style |
+| m02-l03 | 2.3 ImageNet: data as a milestone | rework | Old, shorter style |
+| m02-l04 | 2.4 AlexNet: the 2012 moment | rework | Old, shorter style |
+| m02-l05 | 2.5 What CNNs learn | rework | Old, shorter style |
+
+### Module 3 · Going Deeper: The Architecture Race (2014–2018 · Core · 9 h)
+
+| Id | Lesson | Status | Notes |
+|---|---|---|---|
+| m03-l01 | 3.1 VGG: depth with small kernels | rework | Old, shorter style |
+| m03-l02 | 3.2 GoogLeNet / Inception | done | Approved model lesson (new style) |
+| m03-l03 | 3.3 Initialization and gradient flow | review | New style, not yet approved |
+| m03-l04 | 3.4 Batch Normalization | review | New style, not yet approved |
+| m03-l05 | 3.5 ResNet | rework | Old, shorter style |
+| m03-l06 | 3.6 ResNet descendants | rework | Old, shorter style |
+| m03-l07 | 3.7 Channel and spatial attention | rework | Old, shorter style |
+
+### Module 4 · Training CNNs Well (and at Scale) (2014–2019 · Core · 8 h)
+
+| Id | Lesson | Status | Notes |
+|---|---|---|---|
+| m04-l01 | 4.1 Regularization | rework | Old, shorter style |
+| m04-l02 | 4.2 Optimizers and schedules | rework | Old, shorter style |
+| m04-l03 | 4.3 Normalization family | rework | Old, shorter style |
+| m04-l04 | 4.4 Data augmentation | rework | Old, shorter style |
+| m04-l05 | 4.5 Transfer learning and fine-tuning | rework | Old, shorter style |
+| m04-l06 | 4.6 Tricks, imbalance and calibration | rework | Old, shorter style |
+| m04-l07 | 4.7 Training at scale | rework | Old, shorter style |
+
+### Module 5 · Efficient Networks and Deployment (2015–2019 · Important · 7 h)
+
+| Id | Lesson | Status | Notes |
+|---|---|---|---|
+| m05-l01 | 5.1 Depthwise separable convolutions | rework | Old, shorter style |
+| m05-l02 | 5.2 Inverted residuals and channel shuffle | rework | Old, shorter style |
+| m05-l03 | 5.3 NAS and compound scaling | rework | Old, shorter style |
+| m05-l04 | 5.4 Model compression | rework | Old, shorter style |
+| m05-l05 | 5.5 Inference engineering | rework | Old, shorter style |
+
+### Module 6 · Object Detection (2013–2023 · Core · 13 h)
+
+| Id | Lesson | Status | Notes |
+|---|---|---|---|
+| m06-l01 | 6.1 Detection fundamentals and metrics | rework | Old, shorter style |
+| m06-l02 | 6.2 R-CNN: CNNs meet detection | rework | Old, shorter style |
+| m06-l03 | 6.3 Sharing computation | rework | Old, shorter style |
+| m06-l04 | 6.4 Learning the proposals | rework | Old, shorter style |
+| m06-l05 | 6.5 One-stage detectors | rework | Old, shorter style |
+| m06-l06 | 6.6 Multi-scale features | rework | Old, shorter style |
+| m06-l07 | 6.7 Class imbalance in dense detection | rework | Old, shorter style |
+| m06-l08 | 6.8 Anchor-free detection | rework | Old, shorter style |
+| m06-l09 | 6.9 The YOLO family and box losses | rework | Old, shorter style |
+| m06-l10 | 6.10 Detection as set prediction | rework | Old, shorter style |
+
+### Module 7 · Segmentation (2014–2025 · Core · 9 h)
+
+| Id | Lesson | Status | Notes |
+|---|---|---|---|
+| m07-l01 | 7.1 Task zoo and metrics | rework | Old, shorter style |
+| m07-l02 | 7.2 Fully convolutional networks | rework | Old, shorter style |
+| m07-l03 | 7.3 Encoder–decoder architectures | rework | Old, shorter style |
+| m07-l04 | 7.4 Context and receptive field | rework | Old, shorter style |
+| m07-l05 | 7.5 Instance segmentation | rework | Old, shorter style |
+| m07-l06 | 7.6 Unified mask classification | rework | Old, shorter style |
+| m07-l07 | 7.7 Promptable segmentation foundation models | rework | Old, shorter style |
+
+### Module 8 · Metric Learning, Faces and Retrieval (2006–2019 · Important · 5 h)
+
+| Id | Lesson | Status | Notes |
+|---|---|---|---|
+| m08-l01 | 8.1 Siamese networks and contrastive loss | rework | Old, shorter style |
+| m08-l02 | 8.2 Deep face recognition | rework | Old, shorter style |
+| m08-l03 | 8.3 Triplet loss and hard mining | rework | Old, shorter style |
+| m08-l04 | 8.4 Margin-based softmax losses | rework | Old, shorter style |
+| m08-l05 | 8.5 Retrieval and re-identification at scale | rework | Old, shorter style |
+
+### Module 9 · Interpretability, Robustness and Failure Modes (2013–2021 · Important · 5 h)
+
+| Id | Lesson | Status | Notes |
+|---|---|---|---|
+| m09-l01 | 9.1 Visual explanations | rework | Old, shorter style |
+| m09-l02 | 9.2 Adversarial examples | rework | Old, shorter style |
+| m09-l03 | 9.3 Shortcut learning and texture bias | rework | Old, shorter style |
+| m09-l04 | 9.4 Distribution shift and label noise | rework | Old, shorter style |
+
+### Module 10 · Attention and Transformers in Vision (2015–2022 · Core · 8 h)
+
+| Id | Lesson | Status | Notes |
+|---|---|---|---|
+| m10-l01 | 10.1 Attention from scratch | rework | Old, shorter style |
+| m10-l02 | 10.2 Attention inside CNNs | rework | Old, shorter style |
+| m10-l03 | 10.3 Vision Transformer | rework | Old, shorter style |
+| m10-l04 | 10.4 Data-efficient ViTs | rework | Old, shorter style |
+| m10-l05 | 10.5 Hierarchical transformers | rework | Old, shorter style |
+| m10-l06 | 10.6 CNNs strike back, and beyond attention | rework | Old, shorter style |
+
+### Module 11 · Self-Supervised Representation Learning (2019–2025 · Important · 7 h)
+
+| Id | Lesson | Status | Notes |
+|---|---|---|---|
+| m11-l01 | 11.1 Why self-supervision | planned |  |
+| m11-l02 | 11.2 Contrastive learning | planned |  |
+| m11-l03 | 11.3 Learning without negatives | planned |  |
+| m11-l04 | 11.4 Masked image modeling | planned |  |
+| m11-l05 | 11.5 General-purpose features at scale | planned |  |
+
+### Module 12 · Vision–Language and Open-Vocabulary Models (2021–2025 · Important · 7 h)
+
+| Id | Lesson | Status | Notes |
+|---|---|---|---|
+| m12-l01 | 12.1 Contrastive image–text pretraining | planned |  |
+| m12-l02 | 12.2 Better contrastive objectives | planned |  |
+| m12-l03 | 12.3 Open-vocabulary detection | planned |  |
+| m12-l04 | 12.4 Vision encoders for LLMs | planned |  |
+| m12-l05 | 12.5 Document understanding | planned |  |
+| m12-l06 | 12.6 Concept-level foundation models | planned |  |
+
+### Module 13 · Generative Models for Vision (2013–2024 · Important · 13 h)
+
+| Id | Lesson | Status | Notes |
+|---|---|---|---|
+| m13-l01 | 13.1 The generative modeling landscape | planned |  |
+| m13-l02 | 13.2 Variational autoencoders and discrete latents | planned |  |
+| m13-l03 | 13.3 GANs: theory and training | planned |  |
+| m13-l04 | 13.4 Conditional and image-to-image GANs | planned |  |
+| m13-l05 | 13.5 Style-based generation | planned |  |
+| m13-l06 | 13.6 Denoising diffusion | planned |  |
+| m13-l07 | 13.7 Score-based view and fast sampling | planned |  |
+| m13-l08 | 13.8 Latent diffusion and guidance | planned |  |
+| m13-l09 | 13.9 Flow matching, transformers and video | planned |  |
+| m13-l10 | 13.10 Control and personalization | planned |  |
+| m13-l11 | 13.11 Evaluation, memorization and safety | planned |  |
+
+### Module 14 · Video, Motion, Tracking and Pose (1981–2022 · Important · 7 h)
+
+| Id | Lesson | Status | Notes |
+|---|---|---|---|
+| m14-l01 | 14.1 Optical flow | planned |  |
+| m14-l02 | 14.2 Action recognition | planned |  |
+| m14-l03 | 14.3 Efficient and transformer video models | planned |  |
+| m14-l04 | 14.4 Multi-object tracking | planned |  |
+| m14-l05 | 14.5 Human pose estimation | planned |  |
+
+### Module 15 · 3D Vision, Depth and Scene Reconstruction (1997–2025 · Important · 13 h)
+
+| Id | Lesson | Status | Notes |
+|---|---|---|---|
+| m15-l01 | 15.1 Multi-view geometry essentials | planned |  |
+| m15-l02 | 15.2 Structure-from-Motion and SLAM | planned |  |
+| m15-l03 | 15.3 Learned stereo and multi-view stereo | planned |  |
+| m15-l04 | 15.4 Monocular depth | planned |  |
+| m15-l05 | 15.5 Learning on point clouds | planned |  |
+| m15-l06 | 15.6 LiDAR 3D object detection | planned |  |
+| m15-l07 | 15.7 Multi-camera BEV perception | planned |  |
+| m15-l08 | 15.8 Neural radiance fields | planned |  |
+| m15-l09 | 15.9 3D Gaussian Splatting | planned |  |
+| m15-l10 | 15.10 Feed-forward 3D foundation models and 3D generation | planned |  |
+
+### Module 16 · CV System Design and Production (Applied · Core · 9 h)
+
+| Id | Lesson | Status | Notes |
+|---|---|---|---|
+| m16-l01 | 16.1 The system design interview | planned |  |
+| m16-l02 | 16.2 Data strategy | planned |  |
+| m16-l03 | 16.3 Model selection | planned |  |
+| m16-l04 | 16.4 Evaluation beyond mAP | planned |  |
+| m16-l05 | 16.5 Deployment and monitoring | planned |  |
+| m16-l06 | 16.6 Domain case studies | planned |  |
+| m16-l07 | 16.7 Senior judgment | planned |  |
+
+### Module 17 · Final Review and Mock Interviews (Review · Core · 7 h)
+
+| Id | Lesson | Status | Notes |
+|---|---|---|---|
+| m17-l01 | 17.1 The big picture | planned |  |
+| m17-l02 | 17.2 Rapid-fire fundamentals | planned |  |
+| m17-l03 | 17.3 Mock interview A — Senior applied CV engineer | planned |  |
+| m17-l04 | 17.4 Mock interview B — Research-leaning senior | planned |  |
+| m17-l05 | 17.5 Mock interview C — Specialist round | planned |  |
+| m17-l06 | 17.6 Presenting your own work | planned |  |
+
+## Decisions
+
+- About 140 study hours is the target; classical CV (module 1) stays brief, generative models (13) and 3D vision (15) are kept in full.
+- Audience: senior engineers, mixed applied and research, leaning applied; examples across many domains.
+- Questions: mostly multiple choice for easy checking, plus open-ended interview questions with model answers. Math deep enough for senior interviews.
+- Lessons are interactive pages (widgets, slides, quiz, flashcards) in a clean technical style: a scroll page with a slide-mode toggle, one course site with a home page and all lessons, one shared engine.
+- Lessons were first written at about 60 minutes and found too brief. New standard: every claim explained (why, not only what), concrete examples, optional collapsible deep explanations; up to about 120 minutes per lesson.
+- The rewritten GoogLeNet lesson (3.2) is the approved model; the other lessons are to be rewritten the same way.
+- 2026-11-29: the course moved from a Claude page into this repo; its engine became the shared engine for all courses.
+

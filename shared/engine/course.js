@@ -492,7 +492,7 @@ function renderHome() {
     }).join("");
     const [pl, pc] = PRI[m.pri] || ["", ""];
     return `<details class="mod"${readyN ? " open" : ""}>
-      <summary><span class="modnum">${pad2(m.n)}</span><span class="modt"><b>${m.title}</b><span class="muted small">${m.era} · ${m.hours} h · ${ls.length} lessons</span></span><span class="pill pri-${pc}">${pl}</span><span class="modready">${readyN ? `${readyN}/${ls.length} ready` : "Planned"}</span></summary>
+      <summary><span class="modnum">${pad2(m.n)}</span><span class="modt"><b>${m.title}</b><span class="muted small">${m.era ? m.era + " · " : ""}${m.hours} h · ${ls.length} lessons</span></span><span class="pill pri-${pc}">${pl}</span><span class="modready">${readyN ? `${readyN}/${ls.length} ready` : "Planned"}</span></summary>
       <ol class="lessons">${rows}</ol></details>`;
   }).join("");
   home.innerHTML = `
