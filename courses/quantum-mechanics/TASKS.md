@@ -19,7 +19,18 @@ Status: todo · Lesson: 5 · Owner: agent · From: T-003
 What: run the lesson, hub, lesson 4 navigation and reference in a real browser at 390 px and 1280 px in light and dark mode, exercise the labs and quiz, check the console. Connector-only authoring cannot perform this check.
 Done when: all checks pass or defects are fixed.
 
+## T-007 · Verify lesson 6 in browsers
+Status: todo · Lesson: 6 · Owner: agent · From: T-006
+What: run lesson 6, hub, lesson 5 navigation and reference at 390 px and 1280 px in both themes; exercise both labs (including zero weights, animation, all grid sizes and potentials), quiz, progress, decoder and console.
+Done when: all checks pass or defects are fixed.
+
 ## Done
+
+## T-006 · Build lesson 6: Infinite dimensions
+Status: done (2026-11-29, this PR) · Lesson: 6 · Owner: agent · From: PLAN.md
+What: implement the lesson on the existing engine, including wavefunctions, box, oscillator, discretized Hamiltonian, both labs, reference and navigation.
+Done when: published on the hub, linked from lesson 5, PLAN.md set to review.
+Result: implementation and numerical checks complete; browser verification remains T-007.
 
 ## T-003 · Build lesson 5: Time evolution
 Status: done (2026-11-29, PR #11) · Lesson: 5 · Owner: agent · From: —
