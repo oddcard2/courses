@@ -2,6 +2,12 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-11-29 · Claude · branch cv-interview/rewrite-3-1 · PR #4
+Done: rewrote 3.1 (VGG) in the 3.2 style from the outline you approved: two parts, 17 Why blocks, 2 new widgets (receptive-field tracker, dense evaluation), RepVGG included; T-002 done, lesson now `review`.
+Checked: numbers in code, facts against the papers, 390/1280 px light and dark, `tools/screens.py` on the whole course.
+Next: you review 3.1 (T-008); then T-003 (3.5 to 3.7).
+Found: T-006 (3.2 part split mid-section), T-007 (widget text too small on phones in older lessons).
+
 ## 2026-11-29 · Claude · branch cv-interview/approve-3-3-3-4 · PR #3
 Done: you approved lessons 3.3 and 3.4; both marked `done` in `PLAN.md`, decision recorded, T-001 closed.
 Next: T-002 (rewrite 3.1 VGG), then T-003.
