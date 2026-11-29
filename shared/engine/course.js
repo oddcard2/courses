@@ -1,4 +1,4 @@
-/* Shared course engine (course.js) · v3
+/* Shared course engine (course.js) · v4
  * Used by every course in this repo. Course-specific text and settings live in the course's catalog.js.
  *
  * Each course is one page (its index.html). It shows either the course map (home) or one lesson.
@@ -21,9 +21,20 @@
  *   storeKey     REQUIRED, unique per course: prefix for progress saved in the browser.
  *                All courses share one site origin, so two courses with one key would mix progress.
  *   title, version (bump to refresh cached lessons), modules: [{ n, title, era, pri, hours, lessons: [titles] }]
- *   ready        { "<id>": { q: quiz count, min: minutes, html?: parts, js?: parts, store?: key } }
+ *   ready        { "<id>": { q: quiz count, min: minutes, html?: parts, js?: parts, store?: key, href?: page } }
+ *                href: the lesson is still a separate page of its own (e.g. while a course moves onto this
+ *                engine). The course map and lesson navigation link to that page instead of loading the lesson.
  *   home         { eyebrow, lede } text above the course map
  *   priorities   [{ id, label, note }] module priority badges and legend (module.pri = id); optional
+ *   markComplete true: a "Mark lesson complete" button at the end of every lesson, a tick on the course map
+ *                and a "Lessons completed" count. Optional; saved per lesson as "done" in the lesson's store.
+ *
+ * Saved per lesson (browser storage "<storeKey>-<store>:<name>")
+ * --------------------------------------------------------------
+ *   quiz       { questionId: { answer, correct } }        oe   open-ended answers and self-grading
+ *   done       true when the reader marked the lesson complete (markComplete courses)
+ *   quizBest   optional number: best full-quiz score carried over from a course's earlier engine.
+ *              Shown on the course map until the reader answers a question in the current quiz.
  *
  * Lesson body (lessons/<id>.html)
  * -------------------------------
@@ -141,15 +152,21 @@ const LESSONS = [];
 COURSE.modules.forEach(m => m.lessons.forEach((title, i) => {
   const id = `m${pad2(m.n)}-l${pad2(i + 1)}`;
   const meta = COURSE.ready[id];
-  LESSONS.push({ id, title, num: `${m.n}.${i + 1}`, module: m, ready: !!meta, q: meta ? meta.q : 0, min: meta ? meta.min : 0, store: meta && meta.store ? meta.store : id, htmlParts: (meta && meta.html) || 1, jsParts: (meta && meta.js) || 1 });
+  LESSONS.push({ id, title, num: `${m.n}.${i + 1}`, module: m, ready: !!meta, q: meta ? meta.q : 0, min: meta ? meta.min : 0, store: meta && meta.store ? meta.store : id, htmlParts: (meta && meta.html) || 1, jsParts: (meta && meta.js) || 1, page: (meta && meta.href) || "" });
 }));
 const byId = Object.fromEntries(LESSONS.map(l => [l.id, l]));
 const readyList = LESSONS.filter(l => l.ready);
+const lessonHref = (l) => l.page || "#" + l.id;
 function lessonProgress(l) {
-  const st = makeStore(l.store).get("quiz", {});
-  const vals = Object.values(st);
+  const st = makeStore(l.store);
+  const vals = Object.values(st.get("quiz", {}));
+  if (!vals.length) { // no answers in the current quiz: fall back to a score carried over from an earlier engine
+    const best = Number(st.get("quizBest", 0)) || 0;
+    if (best > 0 && l.q) return { answered: l.q, correct: Math.min(best, l.q), total: l.q };
+  }
   return { answered: vals.length, correct: vals.filter(v => v && v.correct).length, total: l.q };
 }
+const isDone = (l) => !!makeStore(l.store).get("done", false);
 
 /* ---------- per-lesson hooks ---------- */
 let themeHooks = [], cleanups = [];
@@ -464,6 +481,7 @@ const Slides = (function () {
 
 /* ---------- home: course map ---------- */
 const PRI = {}; (COURSE.priorities || []).forEach(p => { PRI[p.id] = [p.label, p.id]; });
+const MARK = !!COURSE.markComplete;
 function renderHome() {
   const HOME = COURSE.home || {};
   const legend = (COURSE.priorities || []).length
@@ -476,11 +494,13 @@ function renderHome() {
   const prog = {};
   readyList.forEach(l => { const p = lessonProgress(l); prog[l.id] = p; qTotal += p.total; qAnswered += p.answered; qCorrect += p.correct; });
   const last = byId[appStore.get("last", "")];
-  const firstOpen = readyList.find(l => prog[l.id].answered < l.q) || readyList[0];
+  const done = {}; readyList.forEach(l => { done[l.id] = MARK && isDone(l); });
+  const firstOpen = readyList.find(l => !done[l.id] && prog[l.id].answered < l.q) || readyList.find(l => !done[l.id]) || readyList[0];
   const target = last && last.ready ? last : firstOpen;
   const cta = target
-    ? `<a class="btn primary" href="#${target.id}">${last && last.ready ? "Continue" : "Start"}: ${target.num} ${target.title}</a>`
+    ? `<a class="btn primary" href="${lessonHref(target)}">${last && last.ready ? "Continue" : "Start"}: ${target.num} ${target.title}</a>`
     : "";
+  const doneStat = MARK ? `<div><span class="v">${readyList.filter(l => done[l.id]).length}<small>/${readyList.length}</small></span><span class="k">Lessons completed</span></div>` : "";
   const mods = COURSE.modules.map(m => {
     const ls = LESSONS.filter(l => l.module === m);
     const readyN = ls.filter(l => l.ready).length;
@@ -488,7 +508,8 @@ function renderHome() {
       if (!l.ready) return `<li class="lrow planned"><span class="lnum">${l.num}</span><span class="lt">${l.title}</span><span class="lmeta">Planned</span></li>`;
       const p = prog[l.id];
       const pct = p.total ? Math.round(p.correct / p.total * 100) : 0;
-      return `<li class="lrow ready"><a href="#${l.id}"><span class="lnum">${l.num}</span><span class="lt">${l.title}</span><span class="lmeta">${l.min} min</span><span class="lprog" title="${p.correct} of ${p.total} quiz questions correct"><i style="width:${pct}%"></i></span><span class="lscore">${p.correct}/${p.total}</span></a></li>`;
+      const tick = done[l.id] ? ` <span class="ldone" title="Completed" aria-label="completed">✓</span>` : "";
+      return `<li class="lrow ready${done[l.id] ? " is-done" : ""}"><a href="${lessonHref(l)}"><span class="lnum">${l.num}</span><span class="lt">${l.title}${tick}</span><span class="lmeta">${l.min} min</span><span class="lprog" title="${p.correct} of ${p.total} quiz questions correct"><i style="width:${pct}%"></i></span><span class="lscore">${p.correct}/${p.total}</span></a></li>`;
     }).join("");
     const [pl, pc] = PRI[m.pri] || ["", ""];
     return `<details class="mod"${readyN ? " open" : ""}>
@@ -505,6 +526,7 @@ function renderHome() {
         <div><span class="v">${totalHours} h</span><span class="k">Full course</span></div>
         <div><span class="v">${qAnswered}<small>/${qTotal}</small></span><span class="k">Quiz questions answered</span></div>
         <div><span class="v">${qAnswered ? Math.round(qCorrect / qAnswered * 100) + "%" : "–"}</span><span class="k">Answered correctly</span></div>
+        ${doneStat}
       </div>
       <div class="home-cta">${cta}</div>
     </section>
@@ -537,15 +559,18 @@ function lessonNavHTML(l) {
   const i = readyList.indexOf(l);
   const prev = readyList[i - 1], next = readyList[i + 1];
   const nextPlanned = !next ? LESSONS[LESSONS.indexOf(l) + 1] : null;
-  const card = (x, label) => `<a class="ln" href="#${x.id}"><span class="eyebrow">${label}</span><b>${x.num} ${x.title}</b></a>`;
-  return `<nav class="lesson-nav" aria-label="Lesson navigation">
+  const card = (x, label) => `<a class="ln" href="${lessonHref(x)}"><span class="eyebrow">${label}</span><b>${x.num} ${x.title}</b></a>`;
+  const complete = MARK ? `<div class="lesson-done"><p class="muted small">Finished the lesson? Marking it complete puts a tick on the course map. Saved in this browser only.</p><button class="btn primary" type="button" id="lessonDone" aria-pressed="false">Mark lesson complete</button></div>` : "";
+  const nav = `<nav class="lesson-nav" aria-label="Lesson navigation">
     ${prev ? card(prev, "← Previous lesson") : `<a class="ln" href="#home"><span class="eyebrow">← Course map</span><b>All modules</b></a>`}
     ${next ? card(next, "Next lesson →") : nextPlanned ? `<div class="ln off"><span class="eyebrow">Next lesson · planned</span><b>${nextPlanned.num} ${nextPlanned.title}</b></div>` : ""}
   </nav>`;
+  return MARK ? `<div class="lesson-end">${complete}${nav}</div>` : nav;
 }
 async function openLesson(id) {
   const l = byId[id];
   if (!l || !l.ready) { go("home"); return; }
+  if (l.page) { location.replace(l.page); return; } // the lesson is still a page of its own
   if (currentId === id) return;
   unmountLesson();
   const token = ++loadToken;
@@ -633,8 +658,21 @@ function lesson(cfg) {
   initOpenEnded(cfg.openEnded, store);
   initTOC();
   initWhy(main);
+  initDone(store);
   Slides.reindex();
   typeset([main]);
+}
+/* "Mark lesson complete" button at the end of the lesson (courses with markComplete: true). */
+function initDone(store) {
+  const b = $("#lessonDone"); if (!b) return;
+  const sync = () => {
+    const on = !!store.get("done", false);
+    b.setAttribute("aria-pressed", String(on));
+    b.textContent = on ? "Completed ✓ (click to undo)" : "Mark lesson complete";
+    b.classList.toggle("primary", !on);
+  };
+  b.addEventListener("click", () => { store.set("done", !store.get("done", false)); sync(); });
+  sync();
 }
 function showHome() {
   unmountLesson();
