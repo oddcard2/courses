@@ -6,7 +6,7 @@ Prepare engineers for senior computer vision engineer interviews of any kind: ap
 ## Status
 Statuses: `planned` → `draft` → `review` → `done`; `rework` = published in the old, shorter style and must be rewritten to match lesson 3.2.
 
-**Totals:** 115 lessons in 18 modules, about 141 study hours. 3 done, 0 review, 58 rework, 54 planned.
+**Totals:** 115 lessons in 18 modules, about 141 study hours. 3 done, 1 review, 57 rework, 54 planned.
 
 ### Module 0 · From Dense Networks to Images (1960s–1980s · Core · 5 h)
 
@@ -41,7 +41,7 @@ Statuses: `planned` → `draft` → `review` → `done`; `rework` = published in
 
 | Id | Lesson | Status | Notes |
 |---|---|---|---|
-| m03-l01 | 3.1 VGG: depth with small kernels | rework | Old, shorter style |
+| m03-l01 | 3.1 VGG: depth with small kernels | review | Rewritten 2026-11-29 in the new style (PR #4), awaiting your review |
 | m03-l02 | 3.2 GoogLeNet / Inception | done | Approved model lesson (new style) |
 | m03-l03 | 3.3 Initialization and gradient flow | done | Approved 2026-11-29 (new style) |
 | m03-l04 | 3.4 Batch Normalization | done | Approved 2026-11-29 (new style) |
@@ -223,4 +223,5 @@ Statuses: `planned` → `draft` → `review` → `done`; `rework` = published in
 - The rewritten GoogLeNet lesson (3.2) is the approved model; the other lessons are to be rewritten the same way.
 - 2026-11-29: lessons 3.3 and 3.4 approved; module 3 now has 3.2–3.4 done in the new style.
 - 2026-11-29: the course moved from a Claude page into this repo; its engine became the shared engine for all courses.
+- 2026-11-29: lesson 3.1 rewritten in two parts (about 110 min). Approved outline: keep both old widgets, add a receptive-field tracker and a dense-evaluation widget, and include RepVGG (2021) as VGG's modern afterlife even though it is outside the module's 2014–2018 era.
 
