@@ -30,11 +30,11 @@ Every lesson follows the same skeleton:
 
 Lessons must include images (inline SVG diagrams) and interactive parts. Each lesson also adds its questions to the shared question bank (Part VII), tagged by part, engine and level.
 
-## How this course is built (not yet on the shared engine)
+## How this course is built (moving onto the shared engine)
 
-This course came from a Claude page and still uses its own engine:
-- `index.html` is the hub. `assets/course-data.js` (`window.COURSE`) is the single list of parts and lessons; `status: "available"` with an `href` makes a lesson clickable, everything else shows as coming soon.
-- Each lesson is one self-contained HTML page in `lessons/`, named `<part>-<lesson>-<slug>.html` (e.g. `03-02-isolation-levels.html`), and loads `../assets/course-data.js` and `../assets/course.js` for navigation.
-- `assets/course.css` holds the shared hub styles; each lesson carries its own styles. Match lesson I.1 (`01-01-storage-and-wal.html`) for look and components.
-- Progress ("lesson complete" flags and best quiz scores) is saved in the browser under the key `dbcourse.progress.v1`. Never change it without migrating it (see T-005).
-- **This course is moving onto the shared engine** (decision 2026-11-29, plan in `TASKS.md` T-001). Don't build new lessons until the move is done.
+The hub is on the shared engine (T-005 done); the two published lessons are still old pages until T-007 and T-008 convert them.
+- `index.html` is the shared shell (see `/shared/COMPONENTS.md`). `assets/catalog.js` is the single list of modules and lessons: Parts I–VII are modules 1–7, lesson ids are `m01-l01` style (III.2 → `m03-l02`). `storeKey: "dbcourse"` (never change it), `markComplete: true`.
+- `assets/databases.css` holds this course's styles on top of the engine; new lesson widgets go there.
+- New lessons are two files, `lessons/<id>.html` + `lessons/<id>.js`, in the shared format. Don't build new lessons until T-006 to T-008 are done.
+- **Old pages still in use:** `lessons/01-01-storage-and-wal.html` (m01-l01) and `lessons/03-02-isolation-levels.html` (m03-l02). The catalog links them with `href`. They load `assets/course-data.js`, `assets/course.js` and `assets/course.css`, the old engine; keep those files until both lessons are converted, then delete them (and drop `href` from the catalog).
+- **Saved progress:** the old engine saved everything under `dbcourse.progress.v1` (`{ "I.1": { completed, quizBest } }`). `assets/migrate.js` copies it once per browser into the shared store (`dbcourse-m01-l01:done`, `…:quizBest`) and leaves the old key alone. Until the old pages go, `assets/course.js` mirrors their "Mark complete" and best score into the shared store, so the map stays in step.

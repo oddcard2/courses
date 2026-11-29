@@ -14,9 +14,21 @@
     });
     return out;
   }
+  /* The hub now runs on the shared engine, which saves per lesson as "dbcourse-m01-l01:done" etc.
+     Until these old pages are replaced (T-007, T-008), mirror "completed" and "quizBest" there too,
+     so the course map shows what the reader does here. See assets/migrate.js. */
+  var ROMAN = ["I", "II", "III", "IV", "V", "VI", "VII"];
+  function mirror(id, patch) {
+    var m = /^([IVX]+)\.(\d+)$/.exec(id); if (!m || ROMAN.indexOf(m[1]) < 0) return;
+    var pre = "dbcourse-m" + String(ROMAN.indexOf(m[1]) + 1).padStart(2, "0") + "-l" + String(+m[2]).padStart(2, "0") + ":";
+    try {
+      if ("completed" in patch) localStorage.setItem(pre + "done", JSON.stringify(!!patch.completed));
+      if ("quizBest" in patch) localStorage.setItem(pre + "quizBest", JSON.stringify(patch.quizBest));
+    } catch (e) { /* storage unavailable */ }
+  }
   window.CourseProgress = {
     get: function (id) { return read()[id] || {}; },
-    set: function (id, patch) { var p = read(); p[id] = Object.assign({}, p[id] || {}, patch); return write(p); },
+    set: function (id, patch) { var p = read(); p[id] = Object.assign({}, p[id] || {}, patch); mirror(id, patch); return write(p); },
     all: read
   };
   window.CourseNav = {

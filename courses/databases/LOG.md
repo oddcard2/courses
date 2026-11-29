@@ -2,6 +2,11 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-11-29 · Claude · branch databases/shared-hub · PR #15
+Done: T-005. The hub is the shared shell with `assets/catalog.js` (42 lessons, modules 1–7, `storeKey: "dbcourse"`); old progress is imported once (`assets/migrate.js`). Shared engine: opt-in "Mark lesson complete" (`markComplete`), `href` for lessons that are still old pages, `quizBest` fallback on the map; documented in the engine header and `shared/COMPONENTS.md`. CV screenshots unchanged (only differences are ones `main` also shows between two runs).
+Next: T-006 (shared lab component), then T-007, T-008, T-009. T-003 and T-010 are yours.
+Open questions: T-010, which old hub features (search, engine filter, topics per lesson) to bring back.
+
 ## 2026-11-29 · Claude · branch repo/engine-decisions · PR #10
 Decided with you: the course moves onto the shared engine before new lessons. Wrote the plan as T-001 (umbrella) with steps T-005 to T-008; the lab block becomes a shared component (T-006) that Kubernetes reuses. Fixed `AGENTS.md`: progress is saved under `dbcourse.progress.v1` (the import had said nothing is saved).
 Next: T-003 (your review), then T-005.

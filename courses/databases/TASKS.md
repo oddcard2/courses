@@ -5,7 +5,7 @@ Format and statuses: see `/AGENTS.md` → "Tracking file formats".
 ## Open
 
 ## T-001 · Move the course onto the shared engine (plan)
-Status: todo · Owner: agent · From: decision 2026-11-29
+Status: doing · Owner: agent · From: decision 2026-11-29
 What: umbrella for the move. Do the steps in order, one branch and pull request each: T-005 (hub and catalog), T-006 (shared lab component), T-007 (lesson I.1), T-008 (lesson III.2). New lessons wait until all four are done.
 Done when: T-005 to T-008 are done, `AGENTS.md` "How this course is built" describes the shared engine, and `PLAN.md` says so.
 
@@ -24,11 +24,6 @@ Status: todo · Lesson: III.2 · Owner: agent · From: —
 What: at 390 px wide the page is wider than the screen (found by the import check). Find the element that overflows and make it wrap or scroll inside its own box.
 Done when: no sideways page scroll at 390 px, light and dark mode.
 
-## T-005 · Hub and catalog on the shared engine
-Status: todo · Owner: agent · From: T-001
-What: write `assets/catalog.js` from `assets/course-data.js`: Parts I–VII become modules 1–7, lesson ids become `m01-l01` style (I.1 → `m01-l01`, III.2 → `m03-l02`), `pri` from each part's interview weight (Very high → core, High → important), `home` text from the hub's intro. Set `storeKey: "dbcourse"`. Replace `index.html` with the shared shell (`shared/templates/course/index.html`). Add `assets/databases.css`. The shared engine has no "mark lesson complete" yet, and both this course and Kubernetes have one: add it to `shared/engine` (a button at the end of each lesson, a tick on the course map; a shared change, so run `tools/screens.py` on every course). Migrate saved progress once: on first load, copy "complete" flags and best quiz scores from `dbcourse.progress.v1` into the new store, then leave the old key alone. Keep the old lesson files working until T-007 and T-008 replace them (link them from the catalog if needed).
-Done when: the course map shows all 42 lessons with the right parts and weights, old progress shows up, checked at 390 px and 1280 px in light and dark mode.
-
 ## T-006 · Shared "lab" component (copyable commands)
 Status: todo · Owner: agent · From: T-001
 What: both Databases and Kubernetes have hands-on labs: numbered steps, where to run them (which terminal or VM), a command block with a Copy button, and expected output. Build one shared component in `shared/engine` (markup + CSS + script, copy with a select-text fallback), document it in `shared/COMPONENTS.md`, and design it so Kubernetes can later add its environment values (`{{K1_PRIV}}`-style placeholders filled from the learner's own IPs and domains) and per-step "done" ticks.
@@ -44,4 +39,21 @@ Status: todo · Lesson: III.2 → m03-l02 · Owner: agent · From: T-001
 What: as T-007. The PostgreSQL anomaly simulator becomes a lesson widget. This also fixes T-004 (sideways scroll on phones) if the new page has no overflow.
 Done when: as T-007, and T-004 closed.
 
+## T-009 · Delete the old engine once both lessons are converted
+Status: todo · Owner: agent · From: T-005
+What: after T-007 and T-008, remove `href` from both catalog entries, delete `assets/course-data.js`, `assets/course.js`, `assets/course.css` and the two old lesson files, and update `AGENTS.md` "How this course is built". Keep `assets/migrate.js` (readers who haven't opened the course since the move still need it). Each converted quiz should reuse the old question order where it can, since the map shows a carried-over best score (`quizBest`) until the reader answers the new quiz.
+Done when: no file loads `course-data.js` or the old `course.js`, and the map still shows imported progress.
+
+## T-010 · Decide which old hub features to bring back
+Status: todo · Owner: you · From: T-005
+What: the old hub had things the shared course map doesn't: a search box, filters by status and by engine, a topics line and engine tags per lesson, Redis / MongoDB / Cassandra / Elasticsearch subheadings in Part V, and a "How every lesson is built" box. The topics and engines are still in `assets/course-data.js` (and will be lost with T-009). Pick which to keep; anything kept becomes a shared-engine feature (CV could use it too) or goes into `PLAN.md` only.
+Done when: you've decided, and the chosen items are tasks (or the topics are saved in `PLAN.md`).
+
 ## Done
+
+## T-005 · Hub and catalog on the shared engine
+Status: done (2026-11-29, PR #15) · Owner: agent · From: T-001
+What: write `assets/catalog.js` from `assets/course-data.js`: Parts I–VII become modules 1–7, lesson ids become `m01-l01` style (I.1 → `m01-l01`, III.2 → `m03-l02`), `pri` from each part's interview weight (Very high → core, High → important), `home` text from the hub's intro. Set `storeKey: "dbcourse"`. Replace `index.html` with the shared shell (`shared/templates/course/index.html`). Add `assets/databases.css`. The shared engine has no "mark lesson complete" yet, and both this course and Kubernetes have one: add it to `shared/engine` (a button at the end of each lesson, a tick on the course map; a shared change, so run `tools/screens.py` on every course). Migrate saved progress once: on first load, copy "complete" flags and best quiz scores from `dbcourse.progress.v1` into the new store, then leave the old key alone. Keep the old lesson files working until T-007 and T-008 replace them (link them from the catalog if needed).
+Done when: the course map shows all 42 lessons with the right parts and weights, old progress shows up, checked at 390 px and 1280 px in light and dark mode.
+
+Result: `assets/catalog.js`, `assets/databases.css`, `assets/migrate.js` (one-time progress import), shared shell `index.html`. Engine got `markComplete`, `href` for lessons that are still old pages, and the `quizBest` fallback (opt-in; CV screenshots unchanged). The old pages mirror their progress into the new store until T-007/T-008.

@@ -236,3 +236,18 @@ ready: {
 ```
 
 Bump `version` at the top of the catalog whenever lesson files change.
+
+### A lesson that is still a page of its own
+
+While a course moves onto the engine, a published lesson can stay an old self-contained page. Give it `href` and the course map, the "Start/Continue" button and lesson navigation link to that page; opening `#<id>` redirects there:
+
+```js
+"m01-l01": { q: 10, min: 70, href: "lessons/01-01-storage-and-wal.html" }
+```
+
+Remove `href` when the lesson is converted to `lessons/<id>.html` + `.js`.
+
+## Course settings worth knowing
+
+- `markComplete: true` in the catalog adds a "Mark lesson complete" button at the end of every lesson (saved per lesson as `done`), a ✓ on the course map, and a "Lessons completed" count. Off by default; the Databases course uses it.
+- `quizBest` in a lesson's store (set only by a course's own migration script, e.g. `courses/databases/assets/migrate.js`) is a best score from an earlier engine. The map shows it until the reader answers a question in the current quiz.

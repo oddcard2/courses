@@ -4,6 +4,8 @@
 Prepare a backend engineer for database rounds up to Senior level. Rules and lesson structure: `AGENTS.md`. The original plan doc (with the typical interview questions for every lesson and the sources they came from) is the Claude doc "Databases for Senior Backend Interviews — Course Plan": https://claude.ai/artifact/J73MgzT5fYVjQSz1zj7hjZ
 
 ## Status
+Lesson ids on the shared engine: Part I–VII = module 1–7, so I.1 is `m01-l01` and III.2 is `m03-l02`.
+
 Statuses: `planned` → `draft` → `review` → `done`; `rework` = published but must be rewritten.
 
 **Totals:** 42 lessons in 7 parts. 2 published (`review`: written before this repo, not yet marked approved), 40 planned.
@@ -16,7 +18,7 @@ How one database stores and protects data, and how to pick a data model on purpo
 
 | Id | Lesson | Status | Notes |
 |---|---|---|---|
-| I.1 | How a database stores and protects data | review | `lessons/01-01-storage-and-wal.html` |
+| I.1 | How a database stores and protects data | review | `m01-l01`; still the old page `lessons/01-01-storage-and-wal.html` (T-007) |
 | I.2 | B-tree vs LSM-tree storage engines | planned |  |
 | I.3 | Data modeling for backend systems | planned |  |
 | I.4 | SQL vs NoSQL: choosing on purpose | planned |  |
@@ -39,7 +41,7 @@ ACID with mechanisms, isolation levels, MVCC, locks and the races they prevent.
 | Id | Lesson | Status | Notes |
 |---|---|---|---|
 | III.1 | ACID, letter by letter | planned |  |
-| III.2 | Isolation levels and anomalies | review | `lessons/03-02-isolation-levels.html` |
+| III.2 | Isolation levels and anomalies | review | `m03-l02`; still the old page `lessons/03-02-isolation-levels.html` (T-008) |
 | III.3 | MVCC in PostgreSQL and InnoDB | planned |  |
 | III.4 | Locks and deadlocks | planned |  |
 | III.5 | Concurrency bugs in application code | planned |  |
@@ -108,4 +110,4 @@ Rehearse the four formats a database topic takes in a real loop.
 - Elasticsearch added to the scope as one lesson (V.13), focused on running it next to a primary database.
 - 2026-11-29: course moved from its Claude page into this repo, unchanged.
 - 2026-11-29: **the course moves onto the shared engine before any new lesson is built.** Reason: only 2 of 42 lessons exist, so the move is cheap now and every later lesson gets the shared quiz, flashcards, slides and saved progress for free. Plan: T-001 in `TASKS.md`. The lab block (copyable commands) becomes a shared component, because Kubernetes needs it too.
-
+- 2026-11-29: hub moved onto the shared engine (T-005). Module priorities from the parts' interview weight: II, III, VI Core; I, IV, V Important; VII Practice. Planning estimate of about 1 hour per lesson (42 h). Progress saved by the old engine is imported once per browser; the old key is kept.
