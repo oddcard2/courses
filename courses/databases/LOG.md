@@ -2,7 +2,7 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
-## 2026-11-29 · Claude · branch databases/shared-lab · PR #PRNUM
+## 2026-11-29 · Claude · branch databases/shared-lab · PR #17
 Done: T-006. Shared lab component in `shared/engine/lab.css` + `lab.js` (steps, where, Copy with select fallback, expected output, optional done ticks and `{{NAME}}` placeholders for Kubernetes), documented in `shared/COMPONENTS.md`. Lesson I.1's lab rebuilt with it, commands unchanged; I wrote the "You should see" lines from the lesson's own recorded run. CV screenshots unchanged. Branch is stacked on PR #15.
 Next: T-007 (convert I.1), then T-008. Yours: T-003 (review I.1 and III.2, including the new lab), T-010.
 Open questions: none.

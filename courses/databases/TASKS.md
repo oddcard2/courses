@@ -47,7 +47,7 @@ Done when: you've decided, and the chosen items are tasks (or the topics are sav
 ## Done
 
 ## T-006 · Shared "lab" component (copyable commands)
-Status: done (2026-11-29, PR #PRNUM) · Owner: agent · From: T-001
+Status: done (2026-11-29, PR #17) · Owner: agent · From: T-001
 What: both Databases and Kubernetes have hands-on labs: numbered steps, where to run them (which terminal or VM), a command block with a Copy button, and expected output. Build one shared component in `shared/engine` (markup + CSS + script, copy with a select-text fallback), document it in `shared/COMPONENTS.md`, and design it so Kubernetes can later add its environment values (`{{K1_PRIV}}`-style placeholders filled from the learner's own IPs and domains) and per-step "done" ticks.
 Done when: the component is documented, used by at least one Databases lab, and `tools/screens.py` shows no change in the CV course.
 
