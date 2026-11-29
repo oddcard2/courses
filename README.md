@@ -12,7 +12,7 @@ Interactive courses that run as static web pages (HTML, CSS, JavaScript, no back
 | Kubernetes on Two VMs | [`courses/kubernetes/`](courses/kubernetes/) | 10 of 61 published |
 | Quantum Mechanics for Linear Algebra Graduates | [`courses/quantum-mechanics/`](courses/quantum-mechanics/) | 4 of 8 published |
 
-Only CV Interview Prep runs on the shared engine so far; the others keep their own engines until they move (a task in each course's `TASKS.md`).
+CV Interview Prep runs on the shared engine; Databases and Kubernetes are moving onto it; Quantum Mechanics and A/B testing keep their own engines by decision.
 
 ## Viewing a course locally
 

@@ -39,4 +39,5 @@ The course goes from qubits (2 dimensions) to wavefunctions (infinite dimensions
 - 8 lessons confirmed; lesson 8 stays as the quantum circuits capstone.
 - Built one lesson at a time, in order, each shared widget built when a lesson first needs it.
 - Each lesson built by a separate agent and reviewed by another (see `AGENTS.md`).
-- 2026-11-29: course moved from its Claude page into this repo, unchanged; it keeps its own engine for now (T-002).
+- 2026-11-29: course moved from its Claude page into this repo, unchanged.
+- 2026-11-29: **the course stays on its own engine for good.** Reason: half the course exists and only 4 short lessons remain, so converting would cost about as much as writing them, with no gain for the reader. Its best parts (the linear algebra refresher box and the notation decoder) may be offered to `shared/` for other courses instead (T-004).

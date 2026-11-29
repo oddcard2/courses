@@ -33,7 +33,7 @@ The hub links every lesson (unbuilt ones show "Coming soon"); `reference.html` i
 - Formulas render with KaTeX, with symbols tagged so the notation decoder can explain them.
 - Check every formula and simulation against a hand calculation.
 
-## How this course is built (not yet on the shared engine)
+## How this course is built (its own engine, by decision)
 
 This course came from a Claude page and still uses its own engine:
 - Pages sit at the course root: `index.html` (hub), `lesson-1.html` … `lesson-8.html`, `reference.html`.
@@ -41,7 +41,7 @@ This course came from a Claude page and still uses its own engine:
 - KaTeX loads from cdn.jsdelivr.net: an allowed exception to the repo's MathJax rule for this course.
 - Saved state uses the prefix `qmla:` (quiz scores, theme). Never change it.
 - Reuse the planned shared widgets (Bloch sphere, amplitude editor, shot simulator, matrix explorer, time-evolution animator, function plotter, refresher box, quiz and flip cards, step reveal) instead of building new ones.
-- Moving onto the shared engine is task T-002; until then, new lessons follow the existing pattern above.
+- **This course stays on its own engine** (decision 2026-11-29, see `PLAN.md`). Build lessons 5–8 with the pattern above.
 
 ## How lessons are built
 

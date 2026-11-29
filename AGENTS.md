@@ -89,7 +89,7 @@ Open questions: should 3.1 keep the VGG-19 calculator?
 
 ## The shared engine
 
-- **Not every course uses it yet.** Some courses still run on their own engine; their `AGENTS.md` says so and describes how they work. Follow the course file until the course has moved (each has a task for it).
+- **Not every course uses it.** CV Interview Prep runs on it; Databases and Kubernetes are moving onto it (plans in their `TASKS.md`); Quantum Mechanics and A/B testing stay on their own engines by decision. A course's `AGENTS.md` says which applies and describes its engine.
 - Read `shared/COMPONENTS.md` before writing a lesson. Use the shared components rather than building new versions of them.
 - A widget used by one course stays in that course (`lessons/<id>.js` plus `assets/<course>.css`). Move it to `shared/` only when a second course needs it.
 - **Changes to `shared/` must not break any course.** Before and after the change, run `tools/screens.py` on every course and compare (see the script's header). Explain any difference in the pull request.
