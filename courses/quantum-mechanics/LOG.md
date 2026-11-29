@@ -2,7 +2,7 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
-## 2026-11-29 · ChatGPT · branch quantum-mechanics/lesson-5-time-evolution · this PR
+## 2026-11-29 · ChatGPT · branch quantum-mechanics/lesson-5-time-evolution · PR #11
 Done: built lesson 5 with both interactive labs, quiz, exercises, reference and navigation; T-003 implemented.
 Checks: 53 numerical assertions (rotation, invariant projection, stationary state, resonant/detuned probabilities and Bloch/Rabi agreement); static review. Browser rendering not verified; T-005 added.
 Next: owner will review lessons later; verify lesson 5 in a browser, then lesson 6.
