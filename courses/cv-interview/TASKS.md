@@ -1,0 +1,32 @@
+# CV Interview Prep: tasks
+
+Format and statuses: see `/AGENTS.md` → "Tracking file formats". Newest tasks at the bottom of "Open"; finished tasks move to "Done".
+
+## Open
+
+## T-001 · Review lessons 3.3 and 3.4
+Status: todo · Lessons: m03-l03, m03-l04 · Owner: you · From: —
+What: read both rewritten lessons and approve them or write feedback in `FEEDBACK.md`.
+Done when: each lesson is marked `done` in `PLAN.md`, or has feedback entries.
+
+## T-002 · Rewrite lesson 3.1 (VGG) in the 3.2 style
+Status: todo · Lesson: m03-l01 · Owner: agent · From: —
+What: rewrite to match `AGENTS.md` and lesson 3.2: full section structure, `why` blocks, about 14 quiz questions, 3 to 5 open-ended questions. Keep the existing widgets if they still fit.
+Done when: lesson is `review` in `PLAN.md`, catalog `min` and `q` updated, `version` bumped, checked at 390 px and 1280 px in light and dark mode.
+
+## T-003 · Rewrite lessons 3.5 to 3.7 in the 3.2 style
+Status: todo · Lessons: m03-l05, m03-l06, m03-l07 · Owner: agent · From: —
+What: as T-002, one lesson per branch and pull request. Finishes module 3.
+Done when: as T-002, for each lesson.
+
+## T-004 · Decide the rewrite order for the other modules
+Status: todo · Owner: you · From: —
+What: 58 published lessons are in the old style. Choose the order to rewrite them (for example by priority: Core modules 0, 2, 4, 6, 7, 10 first) and whether to write new modules (1, 11 to 17) before, after or alongside.
+Done when: the order is written under "Decisions" in `PLAN.md` and turned into tasks here.
+
+## T-005 · Choose how to publish the course
+Status: todo · Owner: you · From: —
+What: the repo is private. GitHub Pages from a private repo needs a paid GitHub plan; the free alternative is publishing from here as a Claude page with a private link. Decide which, then set it up.
+Done when: the course has a working link, written in the root `README.md`.
+
+## Done

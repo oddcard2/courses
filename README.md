@@ -20,10 +20,18 @@ python3 -m http.server 8000
 ## Layout
 
 ```
+index.html                 hub page listing the courses
 shared/engine/theme.css    colour tokens (light/dark), fonts, base typography
 shared/engine/course.css   site shell, course map, lesson layout, shared components
 shared/engine/course.js    the course engine; documented at the top of the file
 courses/<course>/          index.html, assets/catalog.js, assets/<course>.css, lessons/
 ```
 
-Shared rules (`AGENTS.md`), `shared/COMPONENTS.md` and the per-course tracking files are coming next.
+
+## Working on the courses
+
+- **Rules for people and AI tools:** [`AGENTS.md`](AGENTS.md) (all courses) and `courses/<course>/AGENTS.md` (one course). `CLAUDE.md` files only import them.
+- **How to build lessons:** [`shared/COMPONENTS.md`](shared/COMPONENTS.md).
+- **Each course tracks its work** in `PLAN.md` (lessons and status), `TASKS.md`, `FEEDBACK.md` (write your comments here) and `LOG.md` (one entry per session).
+- **New course:** copy [`shared/templates/course/`](shared/templates/course/) and follow its README.
+- **Checking a change:** `tools/screens.py` screenshots every page so you can compare before and after.
