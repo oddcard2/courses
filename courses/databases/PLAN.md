@@ -1,0 +1,110 @@
+# Databases for Backend Interviews: plan
+
+## Goal
+Prepare a backend engineer for database rounds up to Senior level. Rules and lesson structure: `AGENTS.md`. The original plan doc (with the typical interview questions for every lesson and the sources they came from) is the Claude doc "Databases for Senior Backend Interviews — Course Plan": https://claude.ai/artifact/J73MgzT5fYVjQSz1zj7hjZ
+
+## Status
+Statuses: `planned` → `draft` → `review` → `done`; `rework` = published but must be rewritten.
+
+**Totals:** 42 lessons in 7 parts. 2 published (`review`: written before this repo, not yet marked approved), 40 planned.
+
+Suggested pace: 3–4 lessons a week, about 3 months. For a short runway: Parts II, III and VI first, then the NoSQL module for the engine named in the job description.
+
+### Part I. Foundations
+
+How one database stores and protects data, and how to pick a data model on purpose.
+
+| Id | Lesson | Status | Notes |
+|---|---|---|---|
+| I.1 | How a database stores and protects data | review | `lessons/01-01-storage-and-wal.html` |
+| I.2 | B-tree vs LSM-tree storage engines | planned |  |
+| I.3 | Data modeling for backend systems | planned |  |
+| I.4 | SQL vs NoSQL: choosing on purpose | planned |  |
+
+### Part II. Indexes and query performance
+
+Index structures, the planner, and a repeatable way to fix slow queries.
+
+| Id | Lesson | Status | Notes |
+|---|---|---|---|
+| II.1 | Index structures | planned |  |
+| II.2 | Designing indexes | planned |  |
+| II.3 | How the planner chooses a plan | planned |  |
+| II.4 | Query performance troubleshooting playbook | planned |  |
+
+### Part III. Transactions and concurrency
+
+ACID with mechanisms, isolation levels, MVCC, locks and the races they prevent.
+
+| Id | Lesson | Status | Notes |
+|---|---|---|---|
+| III.1 | ACID, letter by letter | planned |  |
+| III.2 | Isolation levels and anomalies | review | `lessons/03-02-isolation-levels.html` |
+| III.3 | MVCC in PostgreSQL and InnoDB | planned |  |
+| III.4 | Locks and deadlocks | planned |  |
+| III.5 | Concurrency bugs in application code | planned |  |
+
+### Part IV. Running and scaling relational databases
+
+Tune, pool, replicate, partition, and only then shard. Plus migrations and recovery.
+
+| Id | Lesson | Status | Notes |
+|---|---|---|---|
+| IV.1 | Replication | planned |  |
+| IV.2 | Connections and pooling | planned |  |
+| IV.3 | Partitioning a large table | planned |  |
+| IV.4 | Sharding | planned |  |
+| IV.5 | Zero-downtime schema migrations | planned |  |
+| IV.6 | Backup, restore and disaster recovery | planned |  |
+| IV.7 | PostgreSQL vs MySQL: the comparison round | planned |  |
+
+### Part V. NoSQL engines
+
+Key-value, document, wide-column and search: architecture, modeling, durability, patterns.
+
+| Id | Lesson | Status | Notes |
+|---|---|---|---|
+| V.1 | Redis architecture and data structures | planned |  |
+| V.2 | Caching patterns | planned |  |
+| V.3 | Redis persistence, replication and cluster | planned |  |
+| V.4 | Atomicity and coordination patterns | planned |  |
+| V.5 | Document modeling | planned |  |
+| V.6 | MongoDB indexes and query execution | planned |  |
+| V.7 | Replica sets and consistency | planned |  |
+| V.8 | MongoDB sharding and transactions | planned |  |
+| V.9 | Cassandra architecture | planned |  |
+| V.10 | Write and read paths | planned |  |
+| V.11 | Tunable consistency | planned |  |
+| V.12 | Query-first modeling and DynamoDB comparison | planned |  |
+| V.13 | Search next to the primary database | planned |  |
+
+### Part VI. Distributed data and system design
+
+Turn engine knowledge into Senior-level design arguments.
+
+| Id | Lesson | Status | Notes |
+|---|---|---|---|
+| VI.1 | CAP and PACELC without the clichés | planned |  |
+| VI.2 | Consistency models | planned |  |
+| VI.3 | Consensus and leader election | planned |  |
+| VI.4 | Distributed transactions and messaging | planned |  |
+| VI.5 | Choosing and combining databases | planned |  |
+
+### Part VII. Interview practice
+
+Rehearse the four formats a database topic takes in a real loop.
+
+| Id | Lesson | Status | Notes |
+|---|---|---|---|
+| VII.1 | Rapid-fire fundamentals round | planned |  |
+| VII.2 | Debugging scenarios | planned |  |
+| VII.3 | Design capstones | planned |  |
+| VII.4 | Production stories | planned |  |
+
+## Decisions
+
+- Course and plan in English. Only major SQL and NoSQL systems; no query-syntax lessons.
+- Every lesson includes images and interactive parts; one hub page lists every lesson, with unbuilt ones shown as unavailable.
+- Elasticsearch added to the scope as one lesson (V.13), focused on running it next to a primary database.
+- 2026-11-29: course moved from its Claude page into this repo, unchanged; it keeps its own engine for now (T-001).
+
