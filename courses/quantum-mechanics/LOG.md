@@ -2,6 +2,12 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-11-29 · ChatGPT · branch quantum-mechanics/lesson-5-time-evolution · this PR
+Done: built lesson 5 with both interactive labs, quiz, exercises, reference and navigation; T-003 implemented.
+Checks: 53 numerical assertions (rotation, invariant projection, stationary state, resonant/detuned probabilities and Bloch/Rabi agreement); static review. Browser rendering not verified; T-005 added.
+Next: owner will review lessons later; verify lesson 5 in a browser, then lesson 6.
+Decisions: kept own engine, existing palette and MathJax implementation; Rabi lab includes detuning.
+ 
 ## 2026-11-29 · Claude · branch repo/engine-decisions · PR #10
 Decided with you: the course stays on its own engine. T-002 closed; T-004 added (offer the refresher box and notation decoder to `shared/`, low priority).
 Next: T-001 (your review), then T-003 (lesson 5).
