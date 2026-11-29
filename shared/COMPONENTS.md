@@ -227,6 +227,30 @@ Every option needs its own explanation, for the right answer and for each wrong 
 
 `code` and `label` group questions by kind (each course lists its codes in its AGENTS.md). `model` is the model answer. `must`, `nice` and `senior` are checklist items the reader ticks against their own answer (2, 1 and 1 points each). `flags` are red flags for an interviewer; `follow` are follow-up questions.
 
+## Lab (hands-on steps with copyable commands)
+
+For experiments the reader runs on their own machine: numbered steps, where to run each one, a command block with a Copy button, and what they should see. Files: `shared/engine/lab.css` and `shared/engine/lab.js` (header comment = reference). A course that uses labs loads both in its `index.html` (the course template already does); the engine sets up every lab when a lesson opens. A standalone page can use it too: load the two files and it sets itself up (Databases lesson I.1 does this until it is converted).
+
+```html
+<ol class="lab-steps" id="wal-lab">
+  <li class="lab-step">
+    <h3 class="lab-t">Start PostgreSQL and open psql</h3>
+    <p class="lab-where">Your laptop</p>
+    <pre class="lab-cmd"><code>docker run --name wal-lab -e POSTGRES_PASSWORD=pg -d postgres:16
+docker exec -it wal-lab psql -U postgres</code></pre>
+    <p class="lab-look">a <code>postgres=#</code> prompt.</p>
+  </li>
+</ol>
+```
+
+- One step = one thing to do in one place. `lab-where` names the place (terminal A, psql, VM1, your DNS provider). If two terminals take turns, give each turn its own step.
+- `lab-look` is shown as "You should see: …": write the output or the sign of success, with real values. For a note that isn't expected output, use `class="lab-look lab-note"`.
+- Commands are copied exactly as written (the text of `<code>`, trailing newline dropped). Escape `<` as `&lt;` and `&` as `&amp;` in the HTML. Keep comments out of commands when they are really expected output: put that in `lab-look`.
+- Copy uses the clipboard; where that isn't allowed, it selects the command and tells the reader to press Ctrl+C.
+- **Done ticks:** add `data-ticks` (and an `id`) to `ol.lab-steps`. Each step gets a checkbox, saved in the lesson's store as `lab` → `{ "<lab id>": [done step indexes] }`. Only inside engine lessons (standalone pages have no store).
+- **Placeholders:** write `{{NAME}}` (UPPERCASE letters, digits, `_`) in a command or in `lab-look`. The course supplies values with `Lab.setValues(name => value)`: a string fills it in, `""`/`null` marks it as not set yet (highlighted `<NAME>`, copied as `<NAME>`), `undefined` leaves `{{NAME}}` as written. Call `Lab.refresh()` after the values change. Templates like Docker's `{{.Id}}` are never touched. Without `setValues`, nothing is replaced.
+- Keep a "Things to try next" callout after the steps for open-ended experiments.
+
 ## Catalog entry for a published lesson
 
 ```js
