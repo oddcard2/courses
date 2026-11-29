@@ -36,5 +36,5 @@ This course came from a Claude page and still uses its own engine:
 - `index.html` is the hub. `assets/course-data.js` (`window.COURSE`) is the single list of parts and lessons; `status: "available"` with an `href` makes a lesson clickable, everything else shows as coming soon.
 - Each lesson is one self-contained HTML page in `lessons/`, named `<part>-<lesson>-<slug>.html` (e.g. `03-02-isolation-levels.html`), and loads `../assets/course-data.js` and `../assets/course.js` for navigation.
 - `assets/course.css` holds the shared hub styles; each lesson carries its own styles. Match lesson I.1 (`01-01-storage-and-wal.html`) for look and components.
-- The course saves nothing in the browser yet. If you add saved progress, use the prefix `dbprep-` (unique in this repo).
-- Moving onto the shared engine is task T-001; until then, new lessons follow the existing pattern above.
+- Progress ("lesson complete" flags and best quiz scores) is saved in the browser under the key `dbcourse.progress.v1`. Never change it without migrating it (see T-005).
+- **This course is moving onto the shared engine** (decision 2026-11-29, plan in `TASKS.md` T-001). Don't build new lessons until the move is done.

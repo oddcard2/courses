@@ -106,5 +106,6 @@ Rehearse the four formats a database topic takes in a real loop.
 - Course and plan in English. Only major SQL and NoSQL systems; no query-syntax lessons.
 - Every lesson includes images and interactive parts; one hub page lists every lesson, with unbuilt ones shown as unavailable.
 - Elasticsearch added to the scope as one lesson (V.13), focused on running it next to a primary database.
-- 2026-11-29: course moved from its Claude page into this repo, unchanged; it keeps its own engine for now (T-001).
+- 2026-11-29: course moved from its Claude page into this repo, unchanged.
+- 2026-11-29: **the course moves onto the shared engine before any new lesson is built.** Reason: only 2 of 42 lessons exist, so the move is cheap now and every later lesson gets the shared quiz, flashcards, slides and saved progress for free. Plan: T-001 in `TASKS.md`. The lab block (copyable commands) becomes a shared component, because Kubernetes needs it too.
 

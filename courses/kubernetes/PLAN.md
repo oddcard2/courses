@@ -103,3 +103,4 @@ Run the Module 0 Compose app (API + PostgreSQL, optional frontend) the way a sma
 - Start on Kubernetes 1.36 and upgrade in Module 12.
 - Modules 1–12 cover most of the CKA curriculum; add a week of timed practice exams after Module 12 if the certificate is wanted.
 - 2026-11-29: course moved from its Claude page into this repo, unchanged except the plan link (now this file); the earlier standalone Module 1 page went to `archive/`.
+- 2026-11-29: **the course moves onto the shared engine before Module 3 is written.** Reason: 51 of 61 lessons are still to come, and its lessons are already small pieces loaded into one page, close to how the shared engine works. Its data-driven widgets stay as the course's own widget library. Plan: T-002 in `TASKS.md`. It goes after Databases, reusing the shared lab component built there.

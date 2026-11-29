@@ -66,13 +66,13 @@ A floating **Σ Notation** button opens a drawer listing every symbol in the les
 | Interactivity | No `alert`/`confirm`/`prompt`. Wrap clipboard calls in try/catch with a select-text fallback. Respect `prefers-reduced-motion`. |
 | Random data | Seeded RNG (mulberry32 + Box–Muller), as in the reference lesson, so the first view is reproducible. |
 
-## How this course is built (not yet on the shared engine)
+## How this course is built (its own engine, by decision)
 
 - `index.html` is the hub. Its script holds the `COURSE` array of parts, modules and lessons; a lesson with `status: "live"` and a `url` is clickable.
 - Each lesson is one self-contained HTML page in `lessons/`, named `<module>-<lesson>.html` (`5-2.html` is lesson 5.2). Lessons link each other as `5-1.html` and the hub as `../index.html`.
 - **Publishing a lesson** (replaces the old "publish an artifact and update the hub artifact" step): add the file, set its hub entry to `status: "live"` and `url: "lessons/<m>-<l>.html"`, link it from the previous lesson's footer, and add its notes to `PLAN.md`.
 - Lessons save nothing in the browser yet; if one starts to, use the prefix `abtest-`.
-- Moving onto the shared engine is task T-002.
+- **This course stays on its own engine** (decision 2026-11-29, see `PLAN.md`). Build new lessons from the reference lesson 4.1, as above.
 
 ## How lessons are built
 

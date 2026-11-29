@@ -27,4 +27,5 @@ This course came from a Claude page and still uses its own engine:
 - `index.html` is the whole site shell: module and lesson pickers, the course outline (as data in its script), and progress. It loads each lesson body from `lessons/m<module>-l<lesson>.html` with `fetch` (e.g. `lessons/m2-l3.html`). A lesson is published by marking it `ready:true` in the outline and adding its file.
 - Saved state uses keys starting `k8s-course-` (done lessons, last lesson). Never change them.
 - `archive/how-kubernetes-thinks.html` is the earlier standalone Module 1 page, kept for reference; the site's Module 1 lessons replaced it.
-- Moving onto the shared engine is task T-002; until then, new lessons follow the existing pattern above.
+- Lesson widgets are data-driven: a block like `<div class="quiz" data-widget="quiz">` holds its settings in a `<script type="application/json" class="cfg">`, and `index.html` holds the code for every widget type (`explain`, `diagram`, `env`, `lab`, `quiz`, and one-offs such as `cgroup`, `layers`, `sigterm`, `taint`). The `env` widget stores the learner's own IPs and domains, and lab commands fill them in through `{{K1_PRIV}}`-style placeholders.
+- **This course is moving onto the shared engine** (decision 2026-11-29, plan in `TASKS.md` T-002). New lessons wait until the move is done.

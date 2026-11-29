@@ -63,3 +63,4 @@ What each published lesson owns (later lessons link back instead of repeating), 
 - Module 3 split into 3.1 (SRM and A/A tests) and 3.2 (novelty, primacy, Twyman's law and other validity threats).
 - Lessons built by builder agents, checked by an independent reviewer, fixed by a fixer applying only findings judged real.
 - 2026-11-29: course moved from separate Claude pages into this repo; links between lessons and the hub are now relative, nothing else changed. Publishing a lesson now means a pull request, not a new Claude page.
+- 2026-11-29: **the course stays on its own engine for good.** Reason: its lessons are large single pages (150–340 KB) with dozens of custom widgets and their own design system; converting them is slow and risky and gives the learner nothing new. Its "Σ Notation" drawer may be offered to `shared/` for other courses instead (T-005).

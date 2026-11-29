@@ -4,10 +4,10 @@ Format and statuses: see `/AGENTS.md` → "Tracking file formats".
 
 ## Open
 
-## T-001 · Move the course onto the shared engine
-Status: todo · Owner: agent · From: —
-What: rebuild the hub on `shared/engine` (catalog.js from `assets/course-data.js`, `storeKey: "dbprep"`) and convert lessons I.1 and III.2 to the shared lesson format (`shared/COMPONENTS.md`), keeping their content and widgets. Lesson widgets go in `lessons/<id>.js` and `assets/databases.css`.
-Done when: the course runs on the shared engine, both lessons keep every section and widget, checked at 390 px and 1280 px in light and dark mode, and this file's rules in `AGENTS.md` are updated.
+## T-001 · Move the course onto the shared engine (plan)
+Status: todo · Owner: agent · From: decision 2026-11-29
+What: umbrella for the move. Do the steps in order, one branch and pull request each: T-005 (hub and catalog), T-006 (shared lab component), T-007 (lesson I.1), T-008 (lesson III.2). New lessons wait until all four are done.
+Done when: T-005 to T-008 are done, `AGENTS.md` "How this course is built" describes the shared engine, and `PLAN.md` says so.
 
 ## T-002 · Copy the per-lesson plan details into the repo
 Status: todo · Owner: agent · From: —
@@ -23,5 +23,25 @@ Done when: each is `done` in `PLAN.md` or has feedback entries.
 Status: todo · Lesson: III.2 · Owner: agent · From: —
 What: at 390 px wide the page is wider than the screen (found by the import check). Find the element that overflows and make it wrap or scroll inside its own box.
 Done when: no sideways page scroll at 390 px, light and dark mode.
+
+## T-005 · Hub and catalog on the shared engine
+Status: todo · Owner: agent · From: T-001
+What: write `assets/catalog.js` from `assets/course-data.js`: Parts I–VII become modules 1–7, lesson ids become `m01-l01` style (I.1 → `m01-l01`, III.2 → `m03-l02`), `pri` from each part's interview weight (Very high → core, High → important), `home` text from the hub's intro. Set `storeKey: "dbcourse"`. Replace `index.html` with the shared shell (`shared/templates/course/index.html`). Add `assets/databases.css`. The shared engine has no "mark lesson complete" yet, and both this course and Kubernetes have one: add it to `shared/engine` (a button at the end of each lesson, a tick on the course map; a shared change, so run `tools/screens.py` on every course). Migrate saved progress once: on first load, copy "complete" flags and best quiz scores from `dbcourse.progress.v1` into the new store, then leave the old key alone. Keep the old lesson files working until T-007 and T-008 replace them (link them from the catalog if needed).
+Done when: the course map shows all 42 lessons with the right parts and weights, old progress shows up, checked at 390 px and 1280 px in light and dark mode.
+
+## T-006 · Shared "lab" component (copyable commands)
+Status: todo · Owner: agent · From: T-001
+What: both Databases and Kubernetes have hands-on labs: numbered steps, where to run them (which terminal or VM), a command block with a Copy button, and expected output. Build one shared component in `shared/engine` (markup + CSS + script, copy with a select-text fallback), document it in `shared/COMPONENTS.md`, and design it so Kubernetes can later add its environment values (`{{K1_PRIV}}`-style placeholders filled from the learner's own IPs and domains) and per-step "done" ticks.
+Done when: the component is documented, used by at least one Databases lab, and `tools/screens.py` shows no change in the CV course.
+
+## T-007 · Convert lesson I.1 (storage and WAL) to the shared format
+Status: todo · Lesson: I.1 → m01-l01 · Owner: agent · From: T-001
+What: split the page into `lessons/m01-l01.html` (sections and slides, see `shared/COMPONENTS.md`) and `lessons/m01-l01.js` (the write-path simulator and other widgets, cards, quiz, interview questions). Keep every section, widget, number and diagram. Mapping: flip cards → `CARDS`; quiz → `QS` (the quiz has one explanation per question: write a short explanation for every wrong option too, as the shared quiz requires); "Interview answers" → `OES` (Middle answer as the model answer plus `must`, Senior points as `senior`); "Common wrong answers" stays a section; the lab uses T-006. Keep the Middle / Senior / Senior+ depth labels. Update this course's `AGENTS.md` lesson-structure section to the new format.
+Done when: side-by-side check against the old page shows nothing lost, quiz and cards work, checked at 390 px and 1280 px in light and dark mode, old file removed.
+
+## T-008 · Convert lesson III.2 (isolation levels) to the shared format
+Status: todo · Lesson: III.2 → m03-l02 · Owner: agent · From: T-001
+What: as T-007. The PostgreSQL anomaly simulator becomes a lesson widget. This also fixes T-004 (sideways scroll on phones) if the new page has no overflow.
+Done when: as T-007, and T-004 closed.
 
 ## Done
