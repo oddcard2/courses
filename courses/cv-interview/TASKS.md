@@ -4,14 +4,9 @@ Format and statuses: see `/AGENTS.md` → "Tracking file formats". Newest tasks 
 
 ## Open
 
-## T-003 · Rewrite lesson 3.5 (ResNet) in the 3.2 style
-Status: todo · Lesson: m03-l05 · Owner: agent · From: —
-What: as T-002. First propose an outline (sections, which old widgets stay, new widgets) and get your approval, then write the lesson. One branch and pull request.
-Done when: as T-002; plus a review task for you.
-
 ## T-009 · Rewrite lesson 3.6 (ResNet descendants) in the 3.2 style
 Status: todo · Lesson: m03-l06 · Owner: agent · From: split from T-003
-What: as T-003. The outline must also settle scope: which descendants (for example pre-activation ResNet, Wide ResNet, ResNeXt, DenseNet, ResNet-D/RS) get full coverage and which only a mention.
+What: as T-003. The outline must also settle scope: which descendants (Wide ResNet, stochastic depth, ResNeXt, DenseNet, the ResNet-B/C/D tweaks, ResNet-RS) get full coverage and which only a mention. Pre-activation is already covered in 3.5 (decision of 2026-11-30); 3.5 links to 3.6 for ResNet-D and Wide ResNets.
 Done when: as T-002; plus a review task for you.
 
 ## T-010 · Rewrite lesson 3.7 (Channel and spatial attention) in the 3.2 style
@@ -44,7 +39,18 @@ Status: todo · Lesson: m03-l01 · Owner: you · From: —
 What: read the rewritten lesson 3.1 (PR #4) and approve it or write feedback in `FEEDBACK.md`.
 Done when: lesson 3.1 is `done` in `PLAN.md`, or has feedback entries.
 
+## T-011 · Review lesson 3.5
+Status: todo · Lesson: m03-l05 · Owner: you · From: T-003
+What: read the rewritten lesson 3.5 (PR #15) and approve it or write feedback in `FEEDBACK.md`.
+Done when: lesson 3.5 is `done` in `PLAN.md`, or has feedback entries.
+
 ## Done
+
+## T-003 · Rewrite lesson 3.5 (ResNet) in the 3.2 style
+Status: done (2026-11-30, PR #15) · Lesson: m03-l05 · Owner: agent · From: —
+What: as T-002. First propose an outline (sections, which old widgets stay, new widgets) and get your approval, then write the lesson. One branch and pull request.
+Done when: as T-002; plus a review task for you.
+Result: two parts, about 115 min, 17 Why blocks, 5 widgets (3 kept, 2 new: degradation lab, residual stream at initialization), 5 derivations, 14 quiz and 5 open-ended questions; catalog version 18; review task T-011.
 
 ## T-002 · Rewrite lesson 3.1 (VGG) in the 3.2 style
 Status: done (2026-11-29, PR #4) · Lesson: m03-l01 · Owner: agent · From: —
