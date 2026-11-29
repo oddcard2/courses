@@ -6,7 +6,13 @@ Interactive courses that run as static web pages (HTML, CSS, JavaScript, no back
 
 | Course | Folder | Lessons |
 |---|---|---|
-| CV Interview Prep | [`courses/cv-interview/`](courses/cv-interview/) | 61 published |
+| CV Interview Prep | [`courses/cv-interview/`](courses/cv-interview/) | 61 of 115 published |
+| Experimentation Interview Course (A/B testing and causal inference) | [`courses/ab-testing/`](courses/ab-testing/) | 13 of 28 published |
+| Databases for Backend Interviews | [`courses/databases/`](courses/databases/) | 2 of 42 published |
+| Kubernetes on Two VMs | [`courses/kubernetes/`](courses/kubernetes/) | 10 of 61 published |
+| Quantum Mechanics for Linear Algebra Graduates | [`courses/quantum-mechanics/`](courses/quantum-mechanics/) | 4 of 8 published |
+
+Only CV Interview Prep runs on the shared engine so far; the others keep their own engines until they move (a task in each course's `TASKS.md`).
 
 ## Viewing a course locally
 
