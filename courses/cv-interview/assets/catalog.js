@@ -6,6 +6,16 @@
 window.COURSE = {
   version: "16",
   title: "CV Interview Prep",
+  storeKey: "cvprep",
+  home: {
+    eyebrow: "Interview preparation · Senior computer vision engineer",
+    lede: "A theory course that follows computer vision through its landmark papers, from receptive fields in 1962 to 3D foundation models in 2025. Every lesson has interactive widgets, step-by-step derivations and interview questions with model answers."
+  },
+  priorities: [
+    { id: "core", label: "Core", note: "asked in almost every senior interview" },
+    { id: "important", label: "Important", note: "often asked, or specialist roles" },
+    { id: "aware", label: "Awareness", note: "know what it is and why" }
+  ],
   modules: [
     { n: 0, title: "From Dense Networks to Images", era: "1960s–1980s", pri: "core", hours: 5, lessons: [
       "Images as tensors", "Why dense layers fail on images", "Biological inspiration",
