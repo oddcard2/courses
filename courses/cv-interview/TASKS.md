@@ -4,11 +4,6 @@ Format and statuses: see `/AGENTS.md` → "Tracking file formats". Newest tasks 
 
 ## Open
 
-## T-001 · Review lessons 3.3 and 3.4
-Status: todo · Lessons: m03-l03, m03-l04 · Owner: you · From: —
-What: read both rewritten lessons and approve them or write feedback in `FEEDBACK.md`.
-Done when: each lesson is marked `done` in `PLAN.md`, or has feedback entries.
-
 ## T-002 · Rewrite lesson 3.1 (VGG) in the 3.2 style
 Status: todo · Lesson: m03-l01 · Owner: agent · From: —
 What: rewrite to match `AGENTS.md` and lesson 3.2: full section structure, `why` blocks, about 14 quiz questions, 3 to 5 open-ended questions. Keep the existing widgets if they still fit.
@@ -30,3 +25,9 @@ What: the repo is private. GitHub Pages from a private repo needs a paid GitHub 
 Done when: the course has a working link, written in the root `README.md`.
 
 ## Done
+
+## T-001 · Review lessons 3.3 and 3.4
+Status: done (2026-11-29, PR #3) · Lessons: m03-l03, m03-l04 · Owner: you · From: —
+What: read both rewritten lessons and approve them or write feedback in `FEEDBACK.md`.
+Done when: each lesson is marked `done` in `PLAN.md`, or has feedback entries.
+Result: both approved by you; marked `done` in `PLAN.md`.
