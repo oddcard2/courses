@@ -52,7 +52,7 @@ Done when: you've decided, and the chosen items are tasks (or the topics are sav
 ## Done
 
 ## T-005 · Hub and catalog on the shared engine
-Status: done (2026-11-29, PR #PRNUM) · Owner: agent · From: T-001
+Status: done (2026-11-29, PR #15) · Owner: agent · From: T-001
 What: write `assets/catalog.js` from `assets/course-data.js`: Parts I–VII become modules 1–7, lesson ids become `m01-l01` style (I.1 → `m01-l01`, III.2 → `m03-l02`), `pri` from each part's interview weight (Very high → core, High → important), `home` text from the hub's intro. Set `storeKey: "dbcourse"`. Replace `index.html` with the shared shell (`shared/templates/course/index.html`). Add `assets/databases.css`. The shared engine has no "mark lesson complete" yet, and both this course and Kubernetes have one: add it to `shared/engine` (a button at the end of each lesson, a tick on the course map; a shared change, so run `tools/screens.py` on every course). Migrate saved progress once: on first load, copy "complete" flags and best quiz scores from `dbcourse.progress.v1` into the new store, then leave the old key alone. Keep the old lesson files working until T-007 and T-008 replace them (link them from the catalog if needed).
 Done when: the course map shows all 42 lessons with the right parts and weights, old progress shows up, checked at 390 px and 1280 px in light and dark mode.
 
