@@ -4,11 +4,6 @@ Format and statuses: see `/AGENTS.md` → "Tracking file formats". Newest tasks 
 
 ## Open
 
-## T-009 · Rewrite lesson 3.6 (ResNet descendants) in the 3.2 style
-Status: todo · Lesson: m03-l06 · Owner: agent · From: split from T-003
-What: as T-003. The outline must also settle scope: which descendants (Wide ResNet, stochastic depth, ResNeXt, DenseNet, the ResNet-B/C/D tweaks, ResNet-RS) get full coverage and which only a mention. Pre-activation is already covered in 3.5 (decision of 2026-11-30); 3.5 links to 3.6 for ResNet-D and Wide ResNets.
-Done when: as T-002; plus a review task for you.
-
 ## T-010 · Rewrite lesson 3.7 (Channel and spatial attention) in the 3.2 style
 Status: todo · Lesson: m03-l07 · Owner: agent · From: split from T-003
 What: as T-003. Finishes module 3.
@@ -44,7 +39,23 @@ Status: todo · Lesson: m03-l05 · Owner: you · From: T-003
 What: read the rewritten lesson 3.5 (PR #18) and approve it or write feedback in `FEEDBACK.md`.
 Done when: lesson 3.5 is `done` in `PLAN.md`, or has feedback entries.
 
+## T-012 · Review lesson 3.6
+Status: todo · Lesson: m03-l06 · Owner: you · From: T-009
+What: read the rewritten lesson 3.6 (see its pull request) and approve it or write feedback in `FEEDBACK.md`.
+Done when: lesson 3.6 is `done` in `PLAN.md`, or has feedback entries.
+
+## T-013 · Stop lesson widget styles leaking between lessons
+Status: todo · Owner: agent · From: —
+What: `assets/cv.css` is loaded for every lesson, and widget rules are written against element ids (for example `#svgShat`). Ids are reused across lessons (3.6's drop-path chart was first called `svgSd`, which 6.5 already uses for its SSD diagram, so 3.6's `min-width` rule widened 6.5's diagram on phones; 2.4 already has `svgDrop`). Find existing collisions between the ids used in `cv.css` and all lessons, and pick a rule to prevent new ones (for example: prefix widget ids with the lesson id, or scope rules under the bench id).
+Done when: no id in `cv.css` is used by more than one lesson, the rule is written in the course `AGENTS.md`, and `tools/screens.py` shows no unintended change.
+
 ## Done
+
+## T-009 · Rewrite lesson 3.6 (ResNet descendants) in the 3.2 style
+Status: done (2026-11-30, PR #PRNUM) · Lesson: m03-l06 · Owner: agent · From: split from T-003
+What: as T-003. The outline must also settle scope: which descendants (Wide ResNet, stochastic depth, ResNeXt, DenseNet, the ResNet-B/C/D tweaks, ResNet-RS) get full coverage and which only a mention. Pre-activation is already covered in 3.5 (decision of 2026-11-30); 3.5 links to 3.6 for ResNet-D and Wide ResNets.
+Done when: as T-002; plus a review task for you.
+Result: two parts, about 115 min, 19 Why blocks, 5 widgets (2 kept, 3 new: drop-path sampler, downsampling-block coverage grid, compute-budget allocator), 5 derivations, 14 quiz and 5 open-ended questions; catalog version 19; review task T-012.
 
 ## T-003 · Rewrite lesson 3.5 (ResNet) in the 3.2 style
 Status: done (2026-11-30, PR #18) · Lesson: m03-l05 · Owner: agent · From: —

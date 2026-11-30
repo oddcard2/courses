@@ -2,6 +2,14 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-11-30 · Claude · branch cv-interview/rewrite-3-6 · PR #PRNUM
+Done: rewrote 3.6 (ResNet descendants) from the approved outline: two parts, 19 Why blocks, 3 new widgets (drop-path sampler, downsampling-block coverage grid for ResNet-B/C/D, compute-budget allocator), new sections on ResNet-B/C/D, ResNet-RS and spending a compute budget; T-009 done, lesson now `review` (T-012).
+Checked: facts against the papers (WRN, stochastic depth, DenseNet, ResNeXt, Bag of tricks, ResNet-RS, Identity Mappings, memory-efficient DenseNet, CheXNet, Mahajan et al.), timm and ConvNeXt source for drop path; parameter and MAC counts in code (matches torchvision exactly: ResNet-50 25,557,032, ResNeXt-50 25,028,904, WRN-50-2 68,883,240, DenseNet-121 7,978,856); 390/1280 px light and dark; `tools/screens.py` on the whole course (only 3.6 and the course map's 3.6 duration changed; 4.1 and 5.4 differ between any two runs).
+Fixed from the old lesson: the 85.4% Instagram ResNeXt was pretrained on 940 M images, not 3.5 B.
+Found: T-013 (widget ids in `cv.css` collide across lessons; 3.6's first chart id `svgSd` widened 6.5's SSD diagram, renamed before the PR).
+Next: you review 3.6 (T-012), 3.5 (T-011) and 3.1 (T-008); then T-010 (3.7).
+Notes: the budget widget shows no speed estimate on purpose: a roofline estimate on a V100 put almost every layer above the ridge point and so just followed FLOPs, contradicting ResNeXt's measured 36% slowdown.
+
 ## 2026-11-30 · Claude · branch cv-interview/rewrite-3-5 · PR #18
 Done: rewrote 3.5 (ResNet) from the approved outline: two parts, 17 Why blocks, 2 new widgets (degradation lab with live training, residual stream at initialization), a new "Training a ResNet" section; T-003 done, lesson now `review` (T-011).
 Checked: facts against the papers (ResNet, Identity Mappings, Veit et al., Balduzzi et al., Goyal et al., ResNet strikes back, torchvision docs); counts in code (ResNet-50 = 25,557,032 parameters); widget claims measured in the browser; 390/1280 px light and dark; `tools/screens.py` on the whole course (only 3.5 and the home page's 3.5 duration changed; 3.2, 4.1 and 5.4 show rendering noise that also appears main-vs-main).

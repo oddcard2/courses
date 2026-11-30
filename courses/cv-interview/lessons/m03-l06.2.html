@@ -1,0 +1,261 @@
+    <!-- ===================== RESNET-B/C/D ===================== -->
+    <section class="sec" id="tweaks" data-title="ResNet-B, C and D">
+      <div class="slide">
+        <h2>ResNet-B, C and D: fixing the details</h2>
+        <div class="prose">
+          <p><b>Where they come from.</b> In 2018, Tong He, Mu Li and colleagues at Amazon collected refinements that were used in practice but mostly appeared only in code ("Bag of tricks"). Three of them change ResNet-50's architecture. Each one is cumulative: C includes B, and D includes C.</p>
+          <p><b>ResNet-B: move the stride to the 3×3.</b> In the original downsampling block, the main path's first layer is a 1×1 convolution with stride 2. A 1×1 kernel with stride 2 only looks at every second row and column, so it reads one input position in four and throws the rest away before anything has seen them. Moving the stride to the 3×3 convolution, whose windows overlap, fixes this. This is the change lesson 3.5 called ResNet v1.5, and it is what torchvision's ResNet-50 uses. It costs about 6% more multiply-adds (3.86 G to 4.09 G).</p>
+          <p><b>ResNet-C: a deep stem.</b> The 7×7 convolution at the input is replaced by three 3×3 convolutions (32, 32 and 64 channels, the first with stride 2), the same idea as VGG's stacked 3×3 kernels (lesson 3.1). It costs another 0.24 G multiply-adds, because the stem runs at 112×112.</p>
+          <p><b>ResNet-D: fix the shortcut too.</b> The projection shortcut of each downsampling block is also a 1×1 convolution with stride 2, so it also ignores three quarters of its input. ResNet-D puts a 2×2 average pooling with stride 2 in front of it and gives the 1×1 a stride of 1. Every input position now contributes to the shortcut. It adds no parameters and almost no compute.</p>
+          <p><b>Results (table 5, same training recipe).</b> ResNet-50: 76.21% top-1. ResNet-50-B: 76.66%. ResNet-50-C: 76.87%. ResNet-50-D: 77.16%. Almost a point in total, for 25 M parameters in every case and FLOPs within 15% of the original; the paper reports training throughput only about 3% lower. The same paper's training refinements (cosine learning-rate decay, label smoothing, knowledge distillation and mixup, module 4) lifted ResNet-50-D further to 79.29%. The "D" variant is what libraries usually mean by "resnet50d", and ResNet-RS builds on it.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does a stride-2 1×1 convolution ignore three quarters of its input, and why does it matter?</summary><div class="why-body">
+          <p><b>The geometry.</b> A 1×1 kernel reads exactly one position. With stride 2, output \((i, j)\) reads input \((2i, 2j)\). The input positions with an odd row or an odd column (three of every four) are never read by any output. A 3×3 kernel with stride 2 and padding 1 reads rows \(2i - 1\) to \(2i + 1\), so neighbouring windows overlap and every position is read at least once.</p>
+          <p><b>Why it matters.</b> In v1, the main path and the shortcut both used stride-2 1×1 layers, so at every downsampling block, the whole block saw only a quarter of the positions. This happens three times in ResNet-50. Features that are only one pixel wide at that resolution, such as thin edges or small objects, can be missed entirely. It also makes the network more sensitive to one-pixel shifts of the input, because a shift moves features between read and unread positions.</p>
+          <p><b>Why averaging in the shortcut, not a 3×3.</b> A 3×3 convolution with stride 2 in the shortcut would also read everything, but would add \(9 \times\) the shortcut's weights. The 2×2 average pool reads every position for free and keeps the shortcut close to an identity (lesson 3.5: the shortcut should stay as simple as possible).</p>
+          <div class="eg"><p><b>Example.</b> In the widget below, put the ★ on an odd row or column with v1 selected: neither path's outputs respond. With B, the main path responds and the shortcut does not. With D, both respond, and the shortcut sees it with weight ¼ from the average.</p></div>
+          <p class="tip"><b>In an interview:</b> "A 1×1 with stride 2 is subsampling followed by a 1×1. Put the stride where the kernel overlaps, or average before subsampling." The same reasoning is behind anti-aliased downsampling (blur before subsampling) for shift invariance.</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why replace the 7×7 stem with three 3×3 convolutions?</summary><div class="why-body">
+          <p><b>The VGG argument (lesson 3.1).</b> Stacked 3×3 layers cover a large receptive field with nonlinearities in between. Here the three layers (stride 2 on the first) reach a receptive field of 11 pixels on the input, against 7 for the single 7×7, and apply three ReLUs instead of one.</p>
+          <p><b>Why it costs more here, not less.</b> In VGG, three 3×3 layers replace a 7×7 at the same width and save weights: \(27C^2\) against \(49C^2\). In the stem, the input has only 3 channels, so the 7×7 is cheap (\(49 \cdot 3 \cdot 64 = 9{,}408\) weights), and the 3×3 layers have 32 to 64 channels on both sides: \(27 \cdot 32 + 9 \cdot 32 \cdot 32 + 9 \cdot 32 \cdot 64 = 28{,}512\) weights. All of them run at 112×112, so the multiply-adds rise from 118 M to 358 M.</p>
+          <p><b>Why it is still worth it.</b> +0.24 G multiply-adds (about 6%) bought 0.21 points of top-1 in the paper's table 5. The stem is the only place where the network sees raw pixels, and more nonlinearity there helps the first features. ConvNeXt (lesson 10.6) later went the other way, to a single 4×4 "patchify" stem with stride 4, for a different design.</p>
+          <p class="tip"><b>In an interview:</b> "A deep stem is VGG's stacking idea applied to the input layer. It costs compute because it runs at high resolution, but it is a small, reliable gain."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="tw">
+          <header><h3>What the downsampling block reads</h3><span class="eyebrow">Exact arithmetic</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Variant (cumulative)</span><div class="seg" id="twV"><button type="button" data-v="0">v1</button><button type="button" data-v="1">B</button><button type="button" data-v="2">C</button><button type="button" data-v="3">D</button></div></div>
+            </div>
+            <div class="tw-wrap">
+              <figure><figcaption class="small">Input, 8×8 (click to move the ★)</figcaption><div class="tw-grid tw-in" id="twIn" role="group" aria-label="Input positions"></div>
+                <div class="tw-key small"><span><i class="a"></i>read by main path</span><span><i class="b"></i>read by shortcut</span></div></figure>
+              <figure><figcaption class="small">Main path output, 4×4</figcaption><div class="tw-grid tw-o" id="twA" role="img"></div></figure>
+              <figure><figcaption class="small">Shortcut output, 4×4</figcaption><div class="tw-grid tw-o" id="twB" role="img"></div></figure>
+            </div>
+            <div class="readout" id="twStem"></div>
+            <div class="results" id="twRes"></div>
+            <p class="figcap">One downsampling block, shown on an 8×8 map. Main path: 1×1 then 3×3 (padding 1), with the stride on the first (v1) or on the 3×3 (B, C, D). Shortcut: 1×1 with stride 2, or (D) 2×2 average pooling then a 1×1 with stride 1. An output cell shows 1 if the ★ position reaches it, ¼ if it reaches it through the average pool. ResNet-50 costs are computed for a 224×224 input with the same layer model as lesson 3.5 (v1: 3.86 G, B: 4.09 G); C changes only the stem; D adds only pooling, which has no multiply-adds. Accuracies: Bag of tricks, table 5.</p>
+          </div>
+        </div>
+        <div class="note"><b>What to notice.</b> With v1, the input shows a checkerboard of coverage: only 16 of 64 positions are read by either path. The ★ starts at row 2, column 2: with v1 no output of either path responds, because rows and columns 2, 4, 6 and 8 are never read. Switch to B: the main path now reads all 64 positions, and the ★ reaches up to 4 main-path outputs, but the shortcut still reads 16. C changes nothing in this block, only the stem readout (three times the weights, three times the multiply-adds of the 7×7). D: the shortcut reads all 64 positions, each with weight ¼, and the parameter count does not change. Accuracy rises at every step: 76.21 → 76.66 → 76.87 → 77.16.</div>
+      </div>
+    </section>
+
+    <!-- ===================== RESNET-RS ===================== -->
+    <section class="sec" id="rs" data-title="ResNet-RS">
+      <div class="slide">
+        <h2>ResNet-RS: training and scaling versus architecture</h2>
+        <div class="prose">
+          <p><b>The question.</b> Papers that introduce a new architecture usually also bring a new training recipe and a new way of scaling it to larger sizes. Irwan Bello, Barret Zoph and colleagues at Google asked how much of the progress since 2015 came from each, by changing one thing at a time on a plain ResNet (2021).</p>
+          <p><b>The additive study (table 1)</b>, on ResNet-200 at 256×256, starting from 79.0% top-1 with the 90-epoch, step-decay recipe: cosine decay 79.3%; training longer 78.8% (worse, because the model now overfits); weight averaging (EMA) 79.1%; label smoothing 80.4%; stochastic depth 80.6%; RandAugment 81.0%; dropout on the classifier 80.7%; lower weight decay 82.2%. Then two architecture changes: squeeze-and-excitation (lesson 3.7) 82.9%, and ResNet-D 83.4%. Of 4.4 points, 3.2 came from training and regularization, 1.2 from architecture.</p>
+          <p><b>Order matters.</b> Some steps only help together. Training longer hurt until there was enough regularization, and lowering weight decay (from 1e-4 to 4e-5) helped only because augmentation and stochastic depth were already regularizing.</p>
+          <p><b>Scaling rules.</b> Which dimension to grow depends on the training regime. With long training (350 epochs), where overfitting is possible, scaling depth beat scaling width by a large margin; with very short training (10 epochs), width was best. Image resolution should grow more slowly than EfficientNet's compound rule suggests (lesson 5.3); returns diminished beyond about 320 pixels.</p>
+          <p><b>The result.</b> The ResNet-RS family matched EfficientNets' accuracy while being 1.7 to 2.7 times faster on TPUs and 2.1 to 3.3 times faster on GPUs. At 84.0% top-1, ResNet-RS-350 (256 px) against EfficientNet-B6 (528 px): 1.1 s against 3.0 s on TPU, 4.7 s against 15.7 s on a V100, and 7.3 GB against 16.6 GB of training memory, although ResNet-RS has 3.8 times the parameters and 1.8 times the FLOPs. The authors' conclusion: FLOPs and parameters are not representative of latency or memory.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why is "training matters more than architecture" the lesson senior interviewers want to hear?</summary><div class="why-body">
+          <p><b>Comparisons are confounded.</b> If model A is trained with a 2021 recipe and model B with a 2015 one, a 4-point gap says little about A's architecture. Bag of tricks (2018) had already shown that ResNet-50 with better training (79.29%) beat SE-ResNeXt-50 trained the standard way (78.90%). ResNet-RS measured it on one model, step by step.</p>
+          <div class="eg"><p><b>The same effect in torchvision's own weights.</b> ResNet-50 with the original recipe: 76.13% top-1; with torchvision's newer recipe (V2 weights): 80.86%. ResNeXt-50 32×4d: 77.62% to 81.20%. Wide ResNet-50-2: 78.47% to 81.60%. The recipe moved each model by 3 to 5 points; the architectures differ by 1 to 2 points under either recipe.</p></div>
+          <p><b>Architecture still matters, at fixed recipe.</b> Under the same recipe, SE and ResNet-D added 1.2 points, and the ranking of ResNet-50, ResNeXt-50 and WRN-50-2 stayed the same with the new torchvision weights. The lesson is not "architecture is irrelevant" but "compare architectures only under the same recipe, epochs and resolution".</p>
+          <p class="tip"><b>In an interview:</b> when asked "is architecture X better than Y?", ask what the training recipes, epochs and resolutions were. Then say what an honest comparison needs: same recipe, same budget, several seeds, and measured latency rather than FLOPs.</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why would depth win in one regime and width in another?</summary><div class="why-body">
+          <p><b>Short training favours width.</b> With few epochs, the model that learns fastest wins. Wide networks have fewer sequential layers and an easier optimization path: the WRN paper's networks reached their accuracy in fewer steps of wall-clock time, and ResNet-RS found width scaling best at 10 epochs.</p>
+          <p><b>Long training favours depth.</b> With 350 epochs and strong regularization, every candidate gets close to fitting the training set, and the question becomes which one generalizes. ResNet-RS found depth scaling clearly better there, which fits the idea that depth gives more levels of composition per parameter. It also fits stochastic depth's 1,202-layer result: very deep networks win once they are regularized.</p>
+          <p><b>Reconciling WRN.</b> Wide ResNets beat very deep thin ones on CIFAR with about 200 epochs and moderate regularization. That does not contradict ResNet-RS; it is a different point in the regime and size space. The thin networks there were also very far from a balanced shape (1,001 layers of 16 to 64 channels).</p>
+          <p class="tip"><b>In an interview:</b> "Scaling rules are empirical and regime-dependent. Short schedule or latency-bound: widen. Long schedule, large data, strong regularization: deepen. And grow resolution slowly." Then say you would verify with a small sweep.</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== BUDGET ===================== -->
+    <section class="sec" id="budget" data-title="Spending a compute budget">
+      <div class="slide">
+        <h2>Spending a compute budget</h2>
+        <div class="prose">
+          <p><b>Three ways to spend the same FLOPs.</b> Depth adds blocks: cost, parameters and activations all grow linearly, and so does the number of layers that must run one after another. Width multiplies channels: cost and parameters grow with the square of the width factor, activations only linearly, and the layers get larger and more efficient on GPUs. Cardinality adds groups: cost grows linearly with the number of groups at a fixed group width, the block gets wider in the middle, and the grouped layers move less arithmetic per byte.</p>
+          <p><b>What the measurements say.</b> At about twice ResNet-101's compute, the ResNeXt paper measured 21.7% top-1 error for depth (ResNet-200), 21.3% for width (bottleneck width 100), and 20.4% for cardinality (64×4d). But accuracy is only one column. The widget computes the other columns for each option, and the table below gives five well-known models with their torchvision weights.</p>
+        </div>
+        <div class="scroll-x">
+          <table>
+            <thead><tr><th>Model</th><th class="num">Params</th><th class="num">Multiply-adds</th><th class="num">Top-1, original recipe</th><th class="num">Top-1, torchvision V2 recipe</th><th>Main idea</th></tr></thead>
+            <tbody>
+              <tr><td>ResNet-50</td><td class="num">25.6 M</td><td class="num">4.1 G</td><td class="num">76.1%</td><td class="num">80.9%</td><td>Bottleneck residual blocks (v1.5)</td></tr>
+              <tr><td>ResNeXt-50 32×4d</td><td class="num">25.0 M</td><td class="num">4.2 G</td><td class="num">77.6%</td><td class="num">81.2%</td><td>Cardinality via grouped 3×3</td></tr>
+              <tr><td>DenseNet-121</td><td class="num">8.0 M</td><td class="num">2.8 G</td><td class="num">74.4%</td><td class="num">—</td><td>Concatenate all earlier features</td></tr>
+              <tr><td>Wide ResNet-50-2</td><td class="num">68.9 M</td><td class="num">11.4 G</td><td class="num">78.5%</td><td class="num">81.6%</td><td>Double bottleneck width</td></tr>
+              <tr><td>ResNet-101</td><td class="num">44.5 M</td><td class="num">7.8 G</td><td class="num">77.4%</td><td class="num">81.9%</td><td>More blocks</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="figcap">ImageNet top-1 of torchvision's reference weights, single 224 crop. Parameter and multiply-add counts are reproduced exactly by this lesson's layer model. Compare architectures within one column only: the recipe moves every model by several points.</p>
+        <details class="why"><summary data-k="Why">Why are FLOPs a poor predictor of speed and memory?</summary><div class="why-body">
+          <p><b>FLOPs count arithmetic, not memory traffic.</b> A layer's time is set by whichever takes longer: doing its arithmetic or moving its data. Layers with few multiply-adds per byte (grouped and depthwise convolutions, concatenations, BatchNorm, element-wise operations) are limited by memory bandwidth, and their FLOPs understate their time.</p>
+          <p><b>FLOPs ignore sequencing and launches.</b> A network with many small layers pays a fixed cost per layer and cannot fill the GPU at small batch sizes. WRN-40-4 against ResNet-1001: about the same FLOPs, 8 times the speed.</p>
+          <p><b>Training memory is activations.</b> Parameters are a small part of training memory; the stored activations dominate, and they depend on resolution, width and depth in different ways from FLOPs. DenseNet-121 has the fewest parameters in the table above and the most awkward memory profile. EfficientNet-B6 uses 2.3 times ResNet-RS-350's training memory at equal accuracy, partly because it runs at 528 px against 256 px.</p>
+          <p><b>Hardware and software decide.</b> The same model can rank differently on a GPU, a TPU and a phone CPU, and differently with float32, float16 or int8, depending on which kernels are well optimized.</p>
+          <p class="tip"><b>In an interview:</b> "I report parameters, FLOPs, peak memory and measured latency or throughput on the target device at the production batch size and precision. FLOPs are a design-time proxy, not a measurement."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="bg">
+          <header><h3>Spend the budget: deeper, wider or more paths</h3><span class="eyebrow">Exact arithmetic · paper measurements</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <label class="ctl"><span>Budget, × ResNet-101's multiply-adds</span><input type="range" id="bgM" min="1" max="3" step="0.25" value="2"><output id="bgMo">2.00×</output></label>
+            </div>
+            <div class="scroll-x"><table id="bgTable"></table></div>
+            <p class="figcap">Starting from ResNet-101 (7.8 G multiply-adds), each column spends the budget one way: more blocks in every stage, a wider bottleneck, or more groups of 4 channels. Every number except the last row is computed layer by layer for a 224×224 input, with the same model that reproduces torchvision's counts. Activations count convolution outputs per image. Arithmetic intensity is multiply-adds per byte if each layer reads its input and weights and writes its output once from GPU memory, in float32, at batch 32; a V100 needs about 8.7 to keep its float32 units busy (15.7 TFLOPS, 900 GB/s). Highlighted: the best value in each row. The last row is the ResNeXt paper's measured top-1 error, available at 1× and 2×.</p>
+          </div>
+        </div>
+        <div class="note"><b>What to notice.</b> At 2×, the three options have almost the same parameters (84 to 88 M), so parameters do not separate them. Depth doubles the layers in sequence (212 against 104) and nearly doubles the activation memory. Width has the fewest activations (about 19 M per image against 31 M) and the highest arithmetic intensity, because its 3×3 layers are dense and wide. Cardinality has the best measured accuracy (20.4%) but also the most activation memory, and its stage-1 3×3 does only 4.5 multiply-adds per byte, below the V100's ridge: those layers are memory-bound, which is why ResNeXt runs slower than its FLOPs. Move the slider to 1×: the deeper and wider columns are both just ResNet-101, while ResNeXt-101 32×4d is already 0.8 points better at the same cost. The model does not give a speed estimate on purpose: whether a layer is memory-bound depends on caches, fused kernels and the library, so measure it.</div>
+      </div>
+    </section>
+
+    <!-- ===================== MATH ===================== -->
+    <section class="sec" id="math" data-title="Math deep-dive">
+      <div class="slide">
+        <h2>Math deep-dive</h2>
+        <p class="muted">Dense block arithmetic, grouped convolutions, complexity matching, stochastic depth, and the cost of width and of the tweaks.</p>
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M1</span> Dense block channels, parameters and memory</h3>
+          <ol class="steps">
+            <li><div><p>Layer \(\ell\) (counting from 1) of a block with input width \(k_0\) and growth rate \(k\) receives the block input and \(\ell - 1\) earlier outputs: \(k_0 + (\ell - 1)k\) channels. The block outputs \(k_0 + Lk\).</p></div></li>
+            <li><div><p>With the bottleneck, layer \(\ell\) has a 1×1 from \(k_0 + (\ell - 1)k\) to \(4k\) channels and a 3×3 from \(4k\) to \(k\):</p>\[ W_\ell = \big(k_0 + (\ell-1)k\big)\cdot 4k + 9 \cdot 4k \cdot k. \]<p>Linear in \(\ell\), so the block's total is quadratic in \(L\), with a small constant because \(k\) is small.</p></div></li>
+            <li><div><p>A naive implementation stores every layer's concatenated input separately. Summing the input widths:</p>\[ \sum_{\ell=1}^{L} \big(k_0 + (\ell - 1)k\big) = L k_0 + k\,\frac{L(L-1)}{2}, \]<p>against \(k_0 + Lk\) channels if all layers write into one shared, preallocated buffer.</p></div></li>
+            <li><div><p>DenseNet-121's third block: \(k_0 = 256\), \(k = 32\), \(L = 24\):</p>\[ 24 \cdot 256 + 32 \cdot \frac{24 \cdot 23}{2} = 6{,}144 + 8{,}832 = 14{,}976 \ \text{vs}\ 256 + 768 = 1{,}024, \]<p>about 15 times more, before the BN and ReLU copies. The ratio grows linearly with \(L\).</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M2</span> Grouped convolution and ResNeXt's equivalence</h3>
+          <ol class="steps">
+            <li><div><p>A \(k\times k\) convolution from \(C_{\text{in}}\) to \(C_{\text{out}}\) channels in \(g\) groups splits both into \(g\) slices and convolves slice \(i\) only with slice \(i\):</p>\[ \text{weights} = g \cdot k^2 \cdot \frac{C_{\text{in}}}{g}\cdot\frac{C_{\text{out}}}{g} = \frac{k^2 C_{\text{in}} C_{\text{out}}}{g}. \]<p>Weights and multiply-adds both drop by \(g\). \(g = C_{\text{in}}\) is a depthwise convolution (lesson 5.1); AlexNet's two-GPU split was \(g = 2\) (lesson 2.4).</p></div></li>
+            <li><div><p>ResNeXt form (a): \(y = x + \sum_{i=1}^{C} T_i(x)\), each \(T_i\) = 1×1 (256 → \(d\)), 3×3 (\(d\) → \(d\)), 1×1 (\(d\) → 256).</p></div></li>
+            <li><div><p>The first 1×1 layers of all paths read the same input \(x\). Stacking their weight matrices gives one 1×1 convolution from 256 to \(Cd\) channels, with path \(i\)'s outputs in channels \(id\) to \((i+1)d - 1\).</p></div></li>
+            <li><div><p>The 3×3 of path \(i\) reads only path \(i\)'s \(d\) channels and writes only its own \(d\) channels. Together: a 3×3 convolution \(Cd \to Cd\) with \(C\) groups, whose weight tensor is block-diagonal across channels.</p></div></li>
+            <li><div><p>The last 1×1 layers each write 256 channels, and their outputs are summed. A sum of matrix-vector products is one product with the matrices side by side:</p>\[ \sum_{i=1}^{C} W_i z_i = [\,W_1 \;\cdots\; W_C\,] \begin{bmatrix} z_1 \\ \vdots \\ z_C \end{bmatrix}, \]<p>one 1×1 convolution \(Cd \to 256\) on the concatenated paths. Hence forms (a), (b) and (c) compute the same function. BN is per channel, so it commutes with the regrouping.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M3</span> Matching ResNeXt's complexity to ResNet</h3>
+          <ol class="steps">
+            <li><div><p>A ResNeXt block at 256 channels with cardinality \(C\) and path width \(d\) has</p>\[ C\,(256d + 9d^2 + 256d) = C\,(512d + 9d^2) \]<p>weights. ResNet's bottleneck is \(C = 1\), \(d = 64\): \(512\cdot64 + 9\cdot64^2 = 32{,}768 + 36{,}864 = 69{,}632\).</p></div></li>
+            <li><div><p>For a given \(C\), solve \(9C d^2 + 512 C d - 69{,}632 = 0\) for \(d\):</p>\[ d = \frac{-512C + \sqrt{(512C)^2 + 36 C \cdot 69{,}632}}{18C}. \]<p>\(C = 32\): \(d = 4.09\), rounded to 4: \(32\cdot(2{,}048 + 144) = 70{,}144\).</p></div></li>
+            <li><div><p>The paper's five settings, with their weights and middle width \(Cd\):</p>\[ \begin{array}{rrrr} C &amp; d &amp; \text{weights} &amp; Cd \\ 1 &amp; 64 &amp; 69{,}632 &amp; 64 \\ 2 &amp; 40 &amp; 69{,}760 &amp; 80 \\ 4 &amp; 24 &amp; 69{,}888 &amp; 96 \\ 8 &amp; 14 &amp; 71{,}456 &amp; 112 \\ 32 &amp; 4 &amp; 70{,}144 &amp; 128 \end{array} \]</div></li>
+            <li><div><p>For large \(C\), the 1×1 terms dominate (\(512Cd\) against \(9Cd^2\)), so \(Cd\) is roughly constant at the budget divided by 512, about 136. The total middle width grows towards that limit while each path shrinks. More cardinality buys a wider middle layer at the same cost, because grouping makes the 3×3 cheap.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M4</span> Stochastic depth: expected depth and rescaling</h3>
+          <ol class="steps">
+            <li><div><p>Block \(\ell\) of \(L\) survives with \(p_\ell = 1 - \tfrac{\ell}{L}(1 - p_L)\). The number of active blocks is \(\tilde L = \sum_\ell b_\ell\) with \(b_\ell \sim \text{Bernoulli}(p_\ell)\), so by linearity of expectation:</p>\[ \mathbb{E}[\tilde L] = \sum_{\ell=1}^{L} p_\ell = L - \frac{1 - p_L}{L}\sum_{\ell=1}^{L}\ell = L - (1 - p_L)\,\frac{L+1}{2}. \]</div></li>
+            <li><div><p>With \(p_L = 0.5\): \(\mathbb{E}[\tilde L] = L - \tfrac{L+1}{4} = \tfrac{3L - 1}{4}\). For \(L = 54\): \(161/4 = 40.25\). With per-batch skipping, compute per step falls to \(40.25/54 = 74.5\%\) of the full network.</p></div></li>
+            <li><div><p>Training output of block \(\ell\): \(x_{\ell+1} = x_\ell + b_\ell F_\ell(x_\ell)\). Given its input, its expected value is</p>\[ \mathbb{E}_b[x_{\ell+1} \mid x_\ell] = x_\ell + p_\ell F_\ell(x_\ell). \]<p>So the test-time network uses \(x_{\ell+1} = x_\ell + p_\ell F_\ell(x_\ell)\): each block outputs its training-time average, as in dropout (lesson 2.4).</p></div></li>
+            <li><div><p>Inverted form: train with \(x_{\ell+1} = x_\ell + \tfrac{b_\ell}{p_\ell} F_\ell(x_\ell)\). Then \(\mathbb{E}_b[\,b_\ell / p_\ell\,] = 1\), and the test-time network is the plain \(x_{\ell+1} = x_\ell + F_\ell(x_\ell)\). The two forms learn the same function up to a rescaling of each branch; the inverted one needs no change at test time, which is why libraries use it.</p></div></li>
+            <li><div><p>Per-sample masks (timm): \(b_\ell\) is drawn for each sample \(n\). The expectation is the same, but every block is used by about \(p_\ell N\) of the \(N\) samples in each step, so every block gets a gradient every step, and the branch is computed for all \(N\) samples: no compute is saved.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M5</span> The cost of width, and of the tweaks</h3>
+          <ol class="steps">
+            <li><div><p>A \(k\times k\) convolution on an \(H\times W\) map costs \(k^2 C_{\text{in}} C_{\text{out}}\) weights and \(k^2 C_{\text{in}} C_{\text{out}} H W\) multiply-adds, and stores \(C_{\text{out}} H W\) activations. Multiplying all channels by a width factor \(w\):</p>\[ \text{weights},\ \text{MACs} \propto w^2, \qquad \text{activations} \propto w. \]<p>Adding blocks scales all three linearly.</p></div></li>
+            <li><div><p>WRN-28-10 on CIFAR (\(N = 4\) basic blocks per stage, widths 160, 320, 640): its 3×3 layers dominate, about \(9\cdot 4 \cdot 2 \cdot (160^2 + 320^2 + 640^2) \approx 39\) M weights by this rough count, and the exact count, with the first layer of each stage narrower, is 36.5 M. The thin ResNet of the same depth has 100 times fewer weights per block.</p></div></li>
+            <li><div><p>Bottleneck networks widen only the inner layers. WRN-50-2 doubles the 1×1 → 3×3 → 1×1 inner width: the 3×3 grows 4 times, but the 1×1 layers grow only 2 times because one of their sides (the block's output width) stays fixed. Total: 25.6 M → 68.9 M parameters (2.7×), 4.1 G → 11.4 G multiply-adds (2.8×), less than 4×. The same reason makes 2× compute buy about 1.6× inner width for ResNet-101 (64 → about 100).</p></div></li>
+            <li><div><p>ResNet-C's stem at 112×112 output:</p>\[ \underbrace{49\cdot3\cdot64}_{7\times7} = 9{,}408 \quad\text{vs}\quad \underbrace{9\cdot3\cdot32 + 9\cdot32\cdot32 + 9\cdot32\cdot64}_{3\times3\ \text{stem}} = 28{,}512 \]<p>weights; times \(112^2 = 12{,}544\) positions: 118 M against 358 M multiply-adds, +0.24 G. Receptive field of the stem: \(3 + 2\cdot2 + 2\cdot2 = 11\) (each 3×3 after the stride-2 layer adds 2 steps of 2 pixels), against 7.</p></div></li>
+            <li><div><p>ResNet-D's shortcut: the 1×1 now runs at stride 1 on the pooled map, so it has the same weights and the same multiply-adds as before (same output size). The 2×2 average pool adds 4 additions per output value and no parameters. ResNet-50-D therefore has exactly ResNet-50-C's 25,576,264 parameters and 4.33 G multiply-adds.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== DOMAINS ===================== -->
+    <section class="sec" id="domains" data-title="Domain lens">
+      <div class="slide">
+        <h2>Domain lens</h2>
+        <div class="domains">
+          <article class="domain"><span class="code">MED · Medical imaging</span><h4>DenseNet-121 for chest X-rays</h4><p class="small">CheXNet (2017) fine-tuned an ImageNet DenseNet-121 on ChestX-ray14, 112,120 frontal chest X-rays labelled for 14 diseases. On a 420-image test set annotated by four radiologists, it reached a pneumonia F1 of 0.435 against the radiologists' average of 0.387. DenseNet-121 became a common medical baseline: few parameters suit small datasets, and its reused features transfer well.</p></article>
+          <article class="domain"><span class="code">WEB · Billion-scale pretraining</span><h4>ResNeXt at the largest scale</h4><p class="small">Facebook pretrained ResNeXt-101 models on up to 3.5 billion Instagram images, using hashtags as labels (2018). A 32×48d model with 829 M parameters, pretrained on 940 M images and fine-tuned on ImageNet, reached 85.4% top-1, the best single-crop result reported at the time. Grouped convolutions let the width grow to 48 channels per path across 32 paths.</p></article>
+          <article class="domain"><span class="code">AV · Detection</span><h4>Tweaks and recipes transfer</h4><p class="small">In Bag of tricks, swapping the Faster R-CNN backbone on PASCAL VOC from a standard ResNet-50 to ResNet-50-D raised mAP from 77.54 to 78.30, and the fully refined backbone reached 81.33. Better classification backbones carried over to detection. For segmentation (FCN on ADE20K), ResNet-D and the cosine schedule helped, but label smoothing, distillation and mixup gave worse results than the cosine schedule alone.</p></article>
+          <article class="domain"><span class="code">FM · Modern training</span><h4>Drop path in every large model</h4><p class="small">Drop path is the standard regularizer for large vision backbones. Its rate is tuned to model and data size: ConvNeXt uses 0.1 to 0.5 on ImageNet-1K but 0.0 to 0.2 when pretraining on ImageNet-22K; Swin-T, S and B use 0.2, 0.3 and 0.5. ResNet-RS uses none for its small models and 0.1 for the largest.</p></article>
+          <article class="domain"><span class="code">EDGE · Mobile</span><h4>Groups taken to the limit</h4><p class="small">Grouped convolutions with as many groups as channels are depthwise convolutions, and ShuffleNet mixes grouped layers with a channel shuffle: the basis of efficient mobile networks (lessons 5.1 and 5.2). The memory-bound behaviour that slows ResNeXt on GPUs matters on phones too, which is why mobile design measures latency directly.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== SENIOR ===================== -->
+    <section class="sec" id="senior" data-title="Senior discussion">
+      <div class="slide">
+        <h2>Senior discussion points</h2>
+        <div class="senior">
+          <div><h4>FLOPs, parameters, memory, latency</h4><p>DenseNet minimizes parameters, ResNeXt maximizes accuracy per FLOP, Wide ResNets maximize GPU efficiency. None of the three numbers predicts latency on its own: memory traffic (concatenations, grouped convolutions), the number of sequential layers and the library's kernels often dominate. Measure on the deployment device, at the production batch size and precision.</p></div>
+          <div><h4>Which dimension to scale</h4><p>At fixed cost, ResNeXt found cardinality better than depth or width for its block. Wide ResNets found width better than extreme depth on CIFAR. ResNet-RS found depth better with long training and width with short training. EfficientNet scaled depth, width and resolution together (lesson 5.3), and RegNet searched for simple width rules. The answer depends on the block, the regime and the hardware; say so, and say how you would test it.</p></div>
+          <div><h4>Compare under the same recipe</h4><p>Training changes moved ResNet-200 by 3.2 points and torchvision's ResNet-50 by 4.7 points. A new architecture trained with a new recipe against an old baseline proves little. Ask for the same epochs, augmentation, regularization and resolution, and several seeds.</p></div>
+          <div><h4>Addition or concatenation</h4><p>Addition keeps width fixed and mixes features; concatenation preserves them but grows width and memory. The same choice appears in U-Nets (concatenate, lesson 7.3), feature pyramids (add, lesson 6.6) and transformers (add). Be ready to argue either way for a given task.</p></div>
+          <div><h4>Regularization is architecture too</h4><p>Stochastic depth, dropout inside wide blocks and the implicit ensemble of paths are design choices that act as regularizers, and their strength must follow the data: ConvNeXt's drop path rates fall from up to 0.5 to at most 0.2 when the data grows tenfold. Expect to be asked how you would set drop path for a new model.</p></div>
+          <div><h4>Ideas outlive models</h4><p>DenseNet and ResNeXt are rarely chosen as new backbones today, but grouped convolutions, drop path, dense feature aggregation and the B/C/D fixes are everywhere: ConvNeXt uses depthwise convolutions and drop path, and ResNet-RS and the "d" variants in libraries such as timm use the deep stem and the average-pool shortcut. Interviewers care about the ideas and their trade-offs.</p></div>
+        </div>
+        <div class="optional"><span class="eyebrow">Optional practice</span><p>Benchmark torchvision's <code>resnet50</code>, <code>resnext50_32x4d</code>, <code>wide_resnet50_2</code> and <code>densenet121</code> on your GPU: images per second at batch 1 and 64, for inference and for training, and peak memory (<code>torch.cuda.max_memory_allocated</code>). Then try <code>densenet121(memory_efficient=True)</code>. Compare the ranking with the FLOPs column of the table in "Spending a compute budget".</p></div>
+      </div>
+    </section>
+
+    <!-- ===================== CHEAT SHEET ===================== -->
+    <section class="sec" id="cheats" data-title="Cheat sheet">
+      <div class="slide">
+        <h2>Cheat sheet</h2>
+        <p class="muted">Click a card to flip it. Try to answer before flipping.</p>
+        <div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div>
+        <div class="cards" id="cards"></div>
+      </div>
+    </section>
+
+    <!-- ===================== QUIZ ===================== -->
+    <section class="sec" id="quiz" data-title="Check yourself">
+      <div class="slide">
+        <h2>Check yourself</h2>
+        <div class="quiz-summary">
+          <div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div>
+          <div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div>
+          <p class="muted small" style="flex:1 1 240px">Every option has an explanation, shown after you check. Results are saved in this browser.</p>
+          <button class="btn sm" type="button" id="qsReset">Reset answers</button>
+        </div>
+      </div>
+      <div class="qlist" id="qlist"></div>
+    </section>
+
+    <!-- ===================== PRACTICE ===================== -->
+    <section class="sec" id="practice" data-title="Interview practice">
+      <div class="slide">
+        <h2>Interview practice</h2>
+        <div class="prose"><p>Answer out loud or in writing first, as you would in an interview. Then reveal the model answer, tick the checklist items your answer covered, and read the follow-up questions an interviewer would ask next.</p></div>
+      </div>
+      <div class="qlist" id="oelist"></div>
+    </section>
+
+    <!-- ===================== NEXT ===================== -->
+    <section class="sec" id="next" data-title="What comes next">
+      <div class="slide">
+        <h2>What comes next</h2>
+        <div class="prose"><p>All the blocks in this lesson treat every channel of a feature map the same way, whatever the image. The last lesson of the module adds a cheap mechanism that lets the network reweight its channels, and later its spatial positions, depending on the input: the squeeze-and-excitation block that won the last ImageNet challenge, and one of the two architecture changes in ResNet-RS. Drop path and the other regularizers come back in module 4, and grouped convolutions taken to one channel per group start module 5.</p></div>
+        <div class="bridge">
+          <a href="#m03-l07"><span class="eyebrow">3.7 · 2017–2018</span><b>Channel and spatial attention</b><span class="muted small">SENet and CBAM on the residual branch</span></a>
+          <a href="#m04-l01"><span class="eyebrow">4.1</span><b>Regularization</b><span class="muted small">Dropout, drop path, label smoothing and data</span></a>
+          <a href="#m05-l01"><span class="eyebrow">5.1 · 2017</span><b>Depthwise separable convolutions</b><span class="muted small">Groups equal to channels</span></a>
+        </div>
+      </div>
+    </section>

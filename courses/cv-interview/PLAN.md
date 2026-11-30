@@ -6,7 +6,7 @@ Prepare engineers for senior computer vision engineer interviews of any kind: ap
 ## Status
 Statuses: `planned` → `draft` → `review` → `done`; `rework` = published in the old, shorter style and must be rewritten to match lesson 3.2.
 
-**Totals:** 115 lessons in 18 modules, about 141 study hours. 3 done, 2 review, 56 rework, 54 planned.
+**Totals:** 115 lessons in 18 modules, about 141 study hours. 3 done, 3 review, 55 rework, 54 planned.
 
 ### Module 0 · From Dense Networks to Images (1960s–1980s · Core · 5 h)
 
@@ -46,7 +46,7 @@ Statuses: `planned` → `draft` → `review` → `done`; `rework` = published in
 | m03-l03 | 3.3 Initialization and gradient flow | done | Approved 2026-11-29 (new style) |
 | m03-l04 | 3.4 Batch Normalization | done | Approved 2026-11-29 (new style) |
 | m03-l05 | 3.5 ResNet | review | Rewritten 2026-11-30 in the new style (two parts), awaiting your review |
-| m03-l06 | 3.6 ResNet descendants | rework | Old, shorter style |
+| m03-l06 | 3.6 ResNet descendants | review | Rewritten 2026-11-30 in the new style (two parts), awaiting your review |
 | m03-l07 | 3.7 Channel and spatial attention | rework | Old, shorter style |
 
 ### Module 4 · Training CNNs Well (and at Scale) (2014–2019 · Core · 8 h)
@@ -225,3 +225,4 @@ Statuses: `planned` → `draft` → `review` → `done`; `rework` = published in
 - 2026-11-29: the course moved from a Claude page into this repo; its engine became the shared engine for all courses.
 - 2026-11-29: lesson 3.1 rewritten in two parts (about 110 min). Approved outline: keep both old widgets, add a receptive-field tracker and a dense-evaluation widget, and include RepVGG (2021) as VGG's modern afterlife even though it is outside the module's 2014–2018 era.
 - 2026-11-30: lesson 3.5 rewritten in two parts (about 115 min). Approved outline: keep the three old widgets, add a live-training degradation lab and a residual-stream-at-initialization widget, add a "Training a ResNet" section. Scope split with 3.6: 3.5 covers v1, v1.5 and pre-activation; the "Bag of tricks" tweaks (ResNet-B/C/D) and ResNet-RS belong to 3.6, alongside Wide ResNet, stochastic depth, ResNeXt and DenseNet.
+- 2026-11-30: lesson 3.6 rewritten in two parts (about 115 min). Approved outline: full coverage of Wide ResNet, stochastic depth / drop path, ResNeXt, DenseNet and the ResNet-B/C/D tweaks; a short ResNet-RS section (training and scaling against architecture; details stay in 5.3 and 10.6); PyramidNet, FractalNet and Dual Path Networks only mentioned; keep the two old widgets and add three (drop-path sampler, downsampling-block coverage grid, compute-budget allocator), no live-training lab.
