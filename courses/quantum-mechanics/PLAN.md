@@ -49,3 +49,5 @@ The course goes from qubits (2 dimensions) to wavefunctions (infinite dimensions
 - 2026-11-29: lesson 7 implemented (T-008). Detector accepts complex amplitudes and computes singular values using the Gram-matrix spectral gap and normalized determinant; rank tolerance 1e-10. Bell lab uses Φ+ with spin axes in the x–z plane, samples joint outcomes and includes CHSH. Browser verification remains T-009.
 
 - 2026-11-30: lesson 8 implemented on the existing engine (T-010). q0 is most significant; the circuit uses pairwise complex amplitude updates, selected measurement branches and classical feed-forward. Drag insertion has a button-based equivalent for touch and keyboard. The capstone and reference are in review, not owner-approved. Browser verification and course-wide final pass remain T-011 and T-012.
+
+- 2026-11-30: T-012 static/numerical audit of all eight lessons, hub and reference; corrected the distinction between normalized pure-state vectors and their ambient vector space, filled diffraction glossary gaps and aligned MathJax documentation. See `AUDIT.md`. All lessons remain `review`; browser checks and exhaustive formula/solution review remain outstanding.

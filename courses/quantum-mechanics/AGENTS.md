@@ -30,7 +30,7 @@ The hub links every lesson (unbuilt ones show "Coming soon"); `reference.html` i
 
 - All images are inline SVG: apparatus diagrams, geometry (projections, change of basis, phasors, labeled Bloch sphere), plots, and circuit diagrams in standard notation.
 - One colour code across the course: blue for state vectors, orange for basis vectors, green for measurement results. Light and dark theme.
-- Formulas render with KaTeX, with symbols tagged so the notation decoder can explain them.
+- Formulas render with MathJax (SVG output); use the existing formula-level `data-decoder` markup and symbol glossary so the notation decoder can explain them.
 - Check every formula and simulation against a hand calculation.
 
 ## How this course is built (its own engine, by decision)
@@ -38,7 +38,7 @@ The hub links every lesson (unbuilt ones show "Coming soon"); `reference.html` i
 This course came from a Claude page and still uses its own engine:
 - Pages sit at the course root: `index.html` (hub), `lesson-1.html` … `lesson-8.html`, `reference.html`.
 - `assets/course.js` holds the shared page widgets (refresher, step reveal, quiz, flip cards, notation decoder); its header documents the markup. `assets/quantum-widgets.js` holds the simulations (Bloch sphere, amplitude editor, shot simulator, matrix explorer and the rest); `assets/course.css` the styles.
-- KaTeX loads from cdn.jsdelivr.net: an allowed exception to the repo's MathJax rule for this course.
+- MathJax 3.2.2 loads from cdn.jsdelivr.net; the course keeps its own page engine.
 - Saved state uses the prefix `qmla:` (quiz scores, theme). Never change it.
 - Reuse the planned shared widgets (Bloch sphere, amplitude editor, shot simulator, matrix explorer, time-evolution animator, function plotter, refresher box, quiz and flip cards, step reveal) instead of building new ones.
 - **This course stays on its own engine** (decision 2026-11-29, see `PLAN.md`). Build lessons 5–8 with the pattern above.
