@@ -4,9 +4,9 @@ Format and statuses: see `/AGENTS.md` → "Tracking file formats".
 
 ## Open
 
-## T-001 · Review lessons 1 to 4 and the reference page
-Status: todo · Lessons: 1–4, reference · Owner: you · From: —
-What: all were published before the move. Approve them or add feedback in `FEEDBACK.md`.
+## T-001 · Owner review of all lessons and reference page
+Status: todo · Lessons: 1–8, reference · Owner: you · From: —
+What: review the complete published course; approve individual lessons or add feedback in `FEEDBACK.md`.
 Done when: each is `done` in `PLAN.md` or has feedback entries.
 
 ## T-004 · Offer the refresher box and notation decoder to shared/
@@ -35,9 +35,15 @@ What: check lesson 8, lesson 7 navigation, hub and reference at 390 px and 1280 
 Done when: all checks pass or defects are fixed.
 
 ## T-012 · Final course-wide review
-Status: todo · Lessons: 1–8, reference · Owner: agent · From: PLAN.md final pass
+Status: blocked (real-browser checks and remaining exhaustive content review) · Lessons: 1–8, reference · Owner: agent · From: PLAN.md final pass
 What: audit formulas, simulations, glossary consistency, navigation, both themes and mobile/desktop layout across the course; coordinate with browser checks T-005/T-007/T-009/T-011 and owner review T-001.
 Done when: checks are recorded, defects fixed or tracked, and owner review is requested for all lessons.
+Result so far: static audit, 1066 passing numerical assertions and 40 quiz keys reviewed; corrections made; see `AUDIT.md`. Complete T-005/T-007/T-009/T-011/T-013 and remaining line-by-line formula/solution and glossary review before closing. Owner review requested in T-001.
+
+## T-013 · Verify lessons 1–4 and hub/reference in browsers
+Status: todo · Lessons: 1–4, hub, reference · Owner: agent · From: T-012
+What: run the original lessons and reference/hub at 390px and 1280px in light and dark themes; check all labs, equation rendering, quiz, decoder, step reveals, navigation, progress, keyboard/touch, overflow and console. Use the checklist in AUDIT.md.
+Done when: the browser matrix is recorded and defects fixed or tracked.
 
 ## Done
 
