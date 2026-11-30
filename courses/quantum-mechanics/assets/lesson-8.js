@@ -89,9 +89,14 @@ function mountCircuit(root, math, C) {
     if(type==="CX"&&(n<2||t===c)){status.textContent="CNOT needs distinct control and target qubits.";return;}
     ops.splice(at,0,math.g(type,t,c,+outcome.value));selected=at;step=at+1;render();
   }
+  function focusGate(i){
+    const b=sequence.querySelector("[data-gate-index='"+i+"']");
+    if(b)b.focus();
+    else {const slot=sequence.querySelector("button");if(slot)slot.focus();}
+  }
   function move(i,delta){
     const j=i+delta;if(j<0||j>=ops.length)return;
-    [ops[i],ops[j]]=[ops[j],ops[i]];selected=j;step=j+1;render();sequence.querySelector("[data-gate-index='"+j+"']")?.focus();
+    [ops[i],ops[j]]=[ops[j],ops[i]];selected=j;step=j+1;render();focusGate(j);
   }
   function load(preset){
     if(preset==="bell"){n=2;ops=[math.g("H",0),math.g("CX",1,0)];}
@@ -131,13 +136,13 @@ function mountCircuit(root, math, C) {
     sequence.replaceChildren();
     for(let i=0;i<=ops.length;i++){
       const slot=node("div",null,"qc-slot");
-      slot.append(button("＋",()=>add(el("qc-insert").value,i),"Insert chosen gate at position "+(i+1)));
+      slot.append(button("＋",()=>{add(el("qc-insert").value,i);focusGate(i);},"Insert chosen gate at position "+(i+1)));
       slot.addEventListener("dragover",e=>{e.preventDefault();e.dataTransfer.dropEffect="copy";slot.classList.add("qc-over");});
       slot.addEventListener("dragleave",()=>slot.classList.remove("qc-over"));
       slot.addEventListener("drop",e=>{e.preventDefault();slot.classList.remove("qc-over");add(e.dataTransfer.getData("text/plain"),i);});
       sequence.append(slot);
       if(i===ops.length)break;
-      const b=button((i+1)+". "+label(ops[i]),()=>{selected=i;step=i+1;render();sequence.querySelector("[data-gate-index='"+i+"']")?.focus();});
+      const b=button((i+1)+". "+label(ops[i]),()=>{selected=i;step=i+1;render();focusGate(i);});
       b.dataset.gateIndex=i;b.setAttribute("aria-pressed",String(i===selected));sequence.append(b);
     }
   }
@@ -179,8 +184,8 @@ function mountCircuit(root, math, C) {
   el("qc-end").addEventListener("click",()=>{step=result.history.length-1;render();});
   el("qc-earlier").addEventListener("click",()=>move(selected,-1));
   el("qc-later").addEventListener("click",()=>move(selected,1));
-  el("qc-remove").addEventListener("click",()=>{ops.splice(selected,1);selected=Math.max(0,Math.min(selected,ops.length-1));step=Math.min(step,ops.length);render();});
-  el("qc-edit-outcome").addEventListener("change",()=>{if(ops[selected]?.type==="M"){ops[selected].outcome=+el("qc-edit-outcome").value;step=ops.length;render();}});
+  el("qc-remove").addEventListener("click",()=>{ops.splice(selected,1);selected=Math.max(0,Math.min(selected,ops.length-1));step=Math.min(step,ops.length);render();focusGate(selected);});
+  el("qc-edit-outcome").addEventListener("change",()=>{if(ops[selected]&&ops[selected].type==="M"){ops[selected].outcome=+el("qc-edit-outcome").value;step=ops.length;render();}});
   count.value=n;choices();render();
 }
 (function(){ function init(){const root=document.getElementById('qc-lab');if(root&&window.Course)mountCircuit(root,circuitMath(Course.C),Course.C);} if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init);else init();})();
