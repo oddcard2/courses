@@ -6,7 +6,7 @@ The core of quantum mechanics as applied linear algebra, for linear algebra grad
 ## Status
 Statuses: `planned` → `draft` → `review` → `done`; `rework` = published but must be rewritten.
 
-**Totals:** 8 lessons plus the reference page. 7 published (`review`: not yet marked approved), 1 planned.
+**Totals:** 8 lessons plus the reference page. 8 published (`review`: not yet marked approved).
 
 The course goes from qubits (2 dimensions) to wavefunctions (infinite dimensions) to systems of several particles; each lesson builds on the one before.
 
@@ -19,7 +19,7 @@ The course goes from qubits (2 dimensions) to wavefunctions (infinite dimensions
 | 5 | Time evolution | Schrödinger equation, Hamiltonians, precession | Unitary matrices, matrix exponential via diagonalization | Spin precession and Rabi oscillations | review |
 | 6 | Infinite dimensions | Wavefunctions, particle in a box, harmonic oscillator | Function spaces, inner product as an integral, discretization | Wave packet in a box plus a discretized eigen-solver | review |
 | 7 | Two particles | Tensor products, entanglement, Bell states | Kronecker product, SVD and rank | Entanglement detector; Bell-pair correlation game | review |
-| 8 | Capstone: quantum circuits | Gates, circuits, teleportation | Matrix products of unitaries | Drag-and-drop circuit simulator (up to 3 qubits) | planned |
+| 8 | Capstone: quantum circuits | Gates, circuits, teleportation | Matrix products of unitaries | Drag-and-drop circuit simulator (up to 3 qubits) | review |
 | — | Reference: cheat sheet and notation | | Every refresher from every lesson | | review |
 
 ### Lessons 5–6 implementation and plans for lessons 7–8
@@ -47,3 +47,5 @@ The course goes from qubits (2 dimensions) to wavefunctions (infinite dimensions
 - 2026-11-29: lesson 6 implemented on the existing engine (T-006). Wave evolution uses four normalized real weights and dimensionless time; numerical comparison uses symmetric Jacobi diagonalization on 16, 32 or 64 interior points with fixed Dirichlet endpoints. Browser verification is still outstanding (T-007).
 
 - 2026-11-29: lesson 7 implemented (T-008). Detector accepts complex amplitudes and computes singular values using the Gram-matrix spectral gap and normalized determinant; rank tolerance 1e-10. Bell lab uses Φ+ with spin axes in the x–z plane, samples joint outcomes and includes CHSH. Browser verification remains T-009.
+
+- 2026-11-30: lesson 8 implemented on the existing engine (T-010). q0 is most significant; the circuit uses pairwise complex amplitude updates, selected measurement branches and classical feed-forward. Drag insertion has a button-based equivalent for touch and keyboard. The capstone and reference are in review, not owner-approved. Browser verification and course-wide final pass remain T-011 and T-012.

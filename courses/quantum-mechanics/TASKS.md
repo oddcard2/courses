@@ -29,7 +29,23 @@ Status: todo · Lesson: 7 · Owner: agent · From: T-008
 What: verify lesson 7, hub, lesson 6 navigation and reference at 390 px and 1280 px in both themes; test both labs including zero/invalid/complex input, presets, angle changes, CHSH sampling, quiz, decoder, progress and console.
 Done when: all checks pass or defects are fixed.
 
+## T-011 · Verify lesson 8 in browsers
+Status: todo · Lesson: 8 · Owner: agent · From: T-010
+What: check lesson 8, lesson 7 navigation, hub and reference at 390 px and 1280 px in both themes; test palette click, drag, touch/keyboard insertion, ordering, step display, impossible measurement, all teleportation branches, quiz, decoder, progress and console.
+Done when: all checks pass or defects are fixed.
+
+## T-012 · Final course-wide review
+Status: todo · Lessons: 1–8, reference · Owner: agent · From: PLAN.md final pass
+What: audit formulas, simulations, glossary consistency, navigation, both themes and mobile/desktop layout across the course; coordinate with browser checks T-005/T-007/T-009/T-011 and owner review T-001.
+Done when: checks are recorded, defects fixed or tracked, and owner review is requested for all lessons.
+
 ## Done
+
+## T-010 · Build lesson 8: Quantum circuits
+Status: done (2026-11-30, this PR) · Lesson: 8 · Owner: agent · From: PLAN.md
+What: gates, controlled gates, circuit products, Bell pair and teleportation; drag-and-drop simulator for up to three qubits, quiz, exercises, reference and navigation.
+Done when: linked on the hub and lesson 7, plan set to review.
+Result: implementation and numerical tests complete; browser verification T-011 and course-wide final pass T-012 remain open.
 
 ## T-008 · Build lesson 7: Two particles
 Status: done (2026-11-29, PR #16) · Lesson: 7 · Owner: agent · From: PLAN.md

@@ -2,6 +2,12 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-11-30 · ChatGPT · branch quantum-mechanics/lesson-8-quantum-circuits · this PR
+Done: T-010 implemented; lesson 8, circuit editor, teleportation branches, quiz, exercises, reference and navigation.
+Checks: 2,280 numerical assertions using the simulator math and shared complex operations; static self-review. Browser verification remains T-011.
+Next: T-011, T-012 (course-wide final pass) and owner review; earlier browser tasks remain open.
+Decisions: q0 most significant; selected measurement outcomes and explicit classical conditions; native drag and keyboard/touch insertion. Retained existing engine, MathJax and palette.
+
 ## 2026-11-29 · ChatGPT · branch quantum-mechanics/lesson-7-two-particles · PR #16
 Done: implemented lesson 7, two labs, five quiz questions, five exercises, reference and navigation; T-008 implemented.
 Checks: 540 numerical assertions and four structural assertions; separate static self-review pass. Real browser verification not performed; T-009 added.
