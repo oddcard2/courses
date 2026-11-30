@@ -42,7 +42,7 @@ Done when: checks are recorded, defects fixed or tracked, and owner review is re
 ## Done
 
 ## T-010 · Build lesson 8: Quantum circuits
-Status: done (2026-11-30, this PR) · Lesson: 8 · Owner: agent · From: PLAN.md
+Status: done (2026-11-30, PR #19) · Lesson: 8 · Owner: agent · From: PLAN.md
 What: gates, controlled gates, circuit products, Bell pair and teleportation; drag-and-drop simulator for up to three qubits, quiz, exercises, reference and navigation.
 Done when: linked on the hub and lesson 7, plan set to review.
 Result: implementation and numerical tests complete; browser verification T-011 and course-wide final pass T-012 remain open.
