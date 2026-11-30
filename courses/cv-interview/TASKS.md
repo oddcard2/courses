@@ -41,7 +41,7 @@ Done when: lesson 3.5 is `done` in `PLAN.md`, or has feedback entries.
 
 ## T-012 · Review lesson 3.6
 Status: todo · Lesson: m03-l06 · Owner: you · From: T-009
-What: read the rewritten lesson 3.6 (see its pull request) and approve it or write feedback in `FEEDBACK.md`.
+What: read the rewritten lesson 3.6 (PR #21) and approve it or write feedback in `FEEDBACK.md`.
 Done when: lesson 3.6 is `done` in `PLAN.md`, or has feedback entries.
 
 ## T-013 · Stop lesson widget styles leaking between lessons
@@ -52,7 +52,7 @@ Done when: no id in `cv.css` is used by more than one lesson, the rule is writte
 ## Done
 
 ## T-009 · Rewrite lesson 3.6 (ResNet descendants) in the 3.2 style
-Status: done (2026-11-30, PR #PRNUM) · Lesson: m03-l06 · Owner: agent · From: split from T-003
+Status: done (2026-11-30, PR #21) · Lesson: m03-l06 · Owner: agent · From: split from T-003
 What: as T-003. The outline must also settle scope: which descendants (Wide ResNet, stochastic depth, ResNeXt, DenseNet, the ResNet-B/C/D tweaks, ResNet-RS) get full coverage and which only a mention. Pre-activation is already covered in 3.5 (decision of 2026-11-30); 3.5 links to 3.6 for ResNet-D and Wide ResNets.
 Done when: as T-002; plus a review task for you.
 Result: two parts, about 115 min, 19 Why blocks, 5 widgets (2 kept, 3 new: drop-path sampler, downsampling-block coverage grid, compute-budget allocator), 5 derivations, 14 quiz and 5 open-ended questions; catalog version 19; review task T-012.
