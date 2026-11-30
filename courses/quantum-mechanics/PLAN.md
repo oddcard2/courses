@@ -6,7 +6,7 @@ The core of quantum mechanics as applied linear algebra, for linear algebra grad
 ## Status
 Statuses: `planned` → `draft` → `review` → `done`; `rework` = published but must be rewritten.
 
-**Totals:** 8 lessons plus the reference page. 6 published (`review`: not yet marked approved), 2 planned.
+**Totals:** 8 lessons plus the reference page. 7 published (`review`: not yet marked approved), 1 planned.
 
 The course goes from qubits (2 dimensions) to wavefunctions (infinite dimensions) to systems of several particles; each lesson builds on the one before.
 
@@ -18,7 +18,7 @@ The course goes from qubits (2 dimensions) to wavefunctions (infinite dimensions
 | 4 | Observables | Hermitian operators, expectation values, uncertainty | Eigendecomposition, spectral theorem, commutators | Hermitian matrix explorer | review |
 | 5 | Time evolution | Schrödinger equation, Hamiltonians, precession | Unitary matrices, matrix exponential via diagonalization | Spin precession and Rabi oscillations | review |
 | 6 | Infinite dimensions | Wavefunctions, particle in a box, harmonic oscillator | Function spaces, inner product as an integral, discretization | Wave packet in a box plus a discretized eigen-solver | review |
-| 7 | Two particles | Tensor products, entanglement, Bell states | Kronecker product, SVD and rank | Entanglement detector; Bell-pair correlation game | planned |
+| 7 | Two particles | Tensor products, entanglement, Bell states | Kronecker product, SVD and rank | Entanglement detector; Bell-pair correlation game | review |
 | 8 | Capstone: quantum circuits | Gates, circuits, teleportation | Matrix products of unitaries | Drag-and-drop circuit simulator (up to 3 qubits) | planned |
 | — | Reference: cheat sheet and notation | | Every refresher from every lesson | | review |
 
@@ -45,3 +45,5 @@ The course goes from qubits (2 dimensions) to wavefunctions (infinite dimensions
 - 2026-11-29: built lesson 5 on the existing engine. The precession lab uses the Hamiltonian-axis convention and the Rabi lab uses a constant effective rotating-frame Hamiltonian including detuning. Owner will review all lessons later.
 
 - 2026-11-29: lesson 6 implemented on the existing engine (T-006). Wave evolution uses four normalized real weights and dimensionless time; numerical comparison uses symmetric Jacobi diagonalization on 16, 32 or 64 interior points with fixed Dirichlet endpoints. Browser verification is still outstanding (T-007).
+
+- 2026-11-29: lesson 7 implemented (T-008). Detector accepts complex amplitudes and computes singular values using the Gram-matrix spectral gap and normalized determinant; rank tolerance 1e-10. Bell lab uses Φ+ with spin axes in the x–z plane, samples joint outcomes and includes CHSH. Browser verification remains T-009.

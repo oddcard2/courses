@@ -24,7 +24,18 @@ Status: todo · Lesson: 6 · Owner: agent · From: T-006
 What: run lesson 6, hub, lesson 5 navigation and reference at 390 px and 1280 px in both themes; exercise both labs (including zero weights, animation, all grid sizes and potentials), quiz, progress, decoder and console.
 Done when: all checks pass or defects are fixed.
 
+## T-009 · Verify lesson 7 in browsers
+Status: todo · Lesson: 7 · Owner: agent · From: T-008
+What: verify lesson 7, hub, lesson 6 navigation and reference at 390 px and 1280 px in both themes; test both labs including zero/invalid/complex input, presets, angle changes, CHSH sampling, quiz, decoder, progress and console.
+Done when: all checks pass or defects are fixed.
+
 ## Done
+
+## T-008 · Build lesson 7: Two particles
+Status: done (2026-11-29, PR #16) · Lesson: 7 · Owner: agent · From: PLAN.md
+What: implement tensor products, pure-state entanglement, Bell states and correlations, both labs, reference and navigation.
+Done when: available on hub, linked from lesson 6, PLAN.md set to review.
+Result: implementation and numerical checks complete; browser verification remains T-009.
 
 ## T-006 · Build lesson 6: Infinite dimensions
 Status: done (2026-11-29, PR #13) · Lesson: 6 · Owner: agent · From: PLAN.md
