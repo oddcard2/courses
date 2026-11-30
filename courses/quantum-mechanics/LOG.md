@@ -2,7 +2,7 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
-## 2026-11-30 · ChatGPT · branch quantum-mechanics/final-review · PR pending
+## 2026-11-30 · ChatGPT · branch quantum-mechanics/final-review · PR #20
 Done: T-012 partial audit, corrected L1 pure-state/ambient-space wording, glossary omissions and MathJax documentation; recorded AUDIT.md.
 Checks: 1066 numerical assertions passed; all 40 quiz keys reviewed; navigation, duplicate IDs, JS syntax, glossary sections and static responsive/theme rules checked.
 Next: browser tasks T-005/T-007/T-009/T-011/T-013, exhaustive formula/solution and glossary pass, owner review T-001 (now all lessons).
