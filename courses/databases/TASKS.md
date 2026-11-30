@@ -24,19 +24,14 @@ Status: todo · Lesson: III.2 · Owner: agent · From: —
 What: at 390 px wide the page is wider than the screen (found by the import check). Find the element that overflows and make it wrap or scroll inside its own box.
 Done when: no sideways page scroll at 390 px, light and dark mode.
 
-## T-006 · Shared "lab" component (copyable commands)
-Status: todo · Owner: agent · From: T-001
-What: both Databases and Kubernetes have hands-on labs: numbered steps, where to run them (which terminal or VM), a command block with a Copy button, and expected output. Build one shared component in `shared/engine` (markup + CSS + script, copy with a select-text fallback), document it in `shared/COMPONENTS.md`, and design it so Kubernetes can later add its environment values (`{{K1_PRIV}}`-style placeholders filled from the learner's own IPs and domains) and per-step "done" ticks.
-Done when: the component is documented, used by at least one Databases lab, and `tools/screens.py` shows no change in the CV course.
-
 ## T-007 · Convert lesson I.1 (storage and WAL) to the shared format
 Status: todo · Lesson: I.1 → m01-l01 · Owner: agent · From: T-001
-What: split the page into `lessons/m01-l01.html` (sections and slides, see `shared/COMPONENTS.md`) and `lessons/m01-l01.js` (the write-path simulator and other widgets, cards, quiz, interview questions). Keep every section, widget, number and diagram. Mapping: flip cards → `CARDS`; quiz → `QS` (the quiz has one explanation per question: write a short explanation for every wrong option too, as the shared quiz requires); "Interview answers" → `OES` (Middle answer as the model answer plus `must`, Senior points as `senior`); "Common wrong answers" stays a section; the lab uses T-006. Keep the Middle / Senior / Senior+ depth labels. Update this course's `AGENTS.md` lesson-structure section to the new format.
+What: split the page into `lessons/m01-l01.html` (sections and slides, see `shared/COMPONENTS.md`) and `lessons/m01-l01.js` (the write-path simulator and other widgets, cards, quiz, interview questions). Keep every section, widget, number and diagram. Mapping: flip cards → `CARDS`; quiz → `QS` (the quiz has one explanation per question: write a short explanation for every wrong option too, as the shared quiz requires); "Interview answers" → `OES` (Middle answer as the model answer plus `must`, Senior points as `senior`); "Common wrong answers" stays a section; the lab is already in the shared lab markup (T-006): move the `ol.lab-steps` block over unchanged. Keep the Middle / Senior / Senior+ depth labels. Update this course's `AGENTS.md` lesson-structure section to the new format.
 Done when: side-by-side check against the old page shows nothing lost, quiz and cards work, checked at 390 px and 1280 px in light and dark mode, old file removed.
 
 ## T-008 · Convert lesson III.2 (isolation levels) to the shared format
 Status: todo · Lesson: III.2 → m03-l02 · Owner: agent · From: T-001
-What: as T-007. The PostgreSQL anomaly simulator becomes a lesson widget. This also fixes T-004 (sideways scroll on phones) if the new page has no overflow.
+What: as T-007. The PostgreSQL anomaly simulator becomes a lesson widget. Rebuild the lab with the shared lab steps, one step per terminal turn (A, then B, …), so each `lab-where` says which terminal. This also fixes T-004 (sideways scroll on phones) if the new page has no overflow.
 Done when: as T-007, and T-004 closed.
 
 ## T-009 · Delete the old engine once both lessons are converted
@@ -50,6 +45,13 @@ What: the old hub had things the shared course map doesn't: a search box, filter
 Done when: you've decided, and the chosen items are tasks (or the topics are saved in `PLAN.md`).
 
 ## Done
+
+## T-006 · Shared "lab" component (copyable commands)
+Status: done (2026-11-29, PR #17) · Owner: agent · From: T-001
+What: both Databases and Kubernetes have hands-on labs: numbered steps, where to run them (which terminal or VM), a command block with a Copy button, and expected output. Build one shared component in `shared/engine` (markup + CSS + script, copy with a select-text fallback), document it in `shared/COMPONENTS.md`, and design it so Kubernetes can later add its environment values (`{{K1_PRIV}}`-style placeholders filled from the learner's own IPs and domains) and per-step "done" ticks.
+Done when: the component is documented, used by at least one Databases lab, and `tools/screens.py` shows no change in the CV course.
+
+Result: `shared/engine/lab.css` + `lab.js`, loaded by this course's `index.html` and the course template; the engine sets labs up on every lesson. Placeholders (`Lab.setValues`) and done ticks (`data-ticks`) are built and tested, ready for Kubernetes. Lesson I.1's lab already uses it (6 steps, same commands).
 
 ## T-005 · Hub and catalog on the shared engine
 Status: done (2026-11-29, PR #15) · Owner: agent · From: T-001
