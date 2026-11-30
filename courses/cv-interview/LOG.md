@@ -2,6 +2,12 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-11-30 · Claude · branch cv-interview/rewrite-3-5 · PR #18
+Done: rewrote 3.5 (ResNet) from the approved outline: two parts, 17 Why blocks, 2 new widgets (degradation lab with live training, residual stream at initialization), a new "Training a ResNet" section; T-003 done, lesson now `review` (T-011).
+Checked: facts against the papers (ResNet, Identity Mappings, Veit et al., Balduzzi et al., Goyal et al., ResNet strikes back, torchvision docs); counts in code (ResNet-50 = 25,557,032 parameters); widget claims measured in the browser; 390/1280 px light and dark; `tools/screens.py` on the whole course (only 3.5 and the home page's 3.5 duration changed; 3.2, 4.1 and 5.4 show rendering noise that also appears main-vs-main).
+Next: you review 3.5 (T-011) and 3.1 (T-008); then T-009 (3.6).
+Notes: the kept wide widgets (shattered gradients, paths) now scroll sideways on phones instead of shrinking (part of T-007, for this lesson only). Veit et al.'s text says deleting 10 of 54 blocks leaves "a factor of roughly 10⁻⁶" of the paths, but 2⁴⁴/2⁵⁴ ≈ 10⁻³; the lesson gives 2⁴⁴ and avoids the ratio.
+
 ## 2026-11-29 · Claude · branch cv-interview/split-t-003
 Done: split T-003 (rewrite 3.5 to 3.7) into one task per lesson: T-003 (3.5 ResNet), T-009 (3.6 ResNet descendants), T-010 (3.7 attention). Each starts with an outline for your approval.
 Next: T-003, starting with the 3.5 outline.
