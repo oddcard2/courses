@@ -37,19 +37,19 @@ Done when: no id in `cv.css` is used by more than one lesson, the rule is writte
 ## Done
 
 ## T-012 · Review lesson 3.6
-Status: done (2026-12-01, PR #PRNUM) · Lesson: m03-l06 · Owner: you · From: T-009
+Status: done (2026-12-01, PR #22) · Lesson: m03-l06 · Owner: you · From: T-009
 What: read the rewritten lesson 3.6 (PR #21) and approve it or write feedback in `FEEDBACK.md`.
 Done when: lesson 3.6 is `done` in `PLAN.md`, or has feedback entries.
 Result: approved by you in chat.
 
 ## T-011 · Review lesson 3.5
-Status: done (2026-12-01, PR #PRNUM) · Lesson: m03-l05 · Owner: you · From: T-003
+Status: done (2026-12-01, PR #22) · Lesson: m03-l05 · Owner: you · From: T-003
 What: read the rewritten lesson 3.5 (PR #18) and approve it or write feedback in `FEEDBACK.md`.
 Done when: lesson 3.5 is `done` in `PLAN.md`, or has feedback entries.
 Result: approved by you in chat.
 
 ## T-008 · Review lesson 3.1
-Status: done (2026-12-01, PR #PRNUM) · Lesson: m03-l01 · Owner: you · From: —
+Status: done (2026-12-01, PR #22) · Lesson: m03-l01 · Owner: you · From: —
 What: read the rewritten lesson 3.1 (PR #4) and approve it or write feedback in `FEEDBACK.md`.
 Done when: lesson 3.1 is `done` in `PLAN.md`, or has feedback entries.
 Result: approved by you in chat.

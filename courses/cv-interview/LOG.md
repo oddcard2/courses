@@ -2,7 +2,7 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
-## 2026-12-01 · Claude · branch cv-interview/approve-3-1-3-5-3-6 · PR #PRNUM
+## 2026-12-01 · Claude · branch cv-interview/approve-3-1-3-5-3-6 · PR #22
 Done: you approved lessons 3.1, 3.5 and 3.6 in chat; marked them `done` in `PLAN.md`; T-008, T-011 and T-012 done. Module 3 now has 6 of 7 lessons done.
 Next: T-010 (rewrite 3.7, starting with an outline for your approval); then T-004 (which module next).
 
