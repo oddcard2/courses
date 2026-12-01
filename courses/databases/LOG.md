@@ -2,6 +2,11 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-11-29 · Claude · branch databases/shared-lab · PR #17
+Done: T-006. Shared lab component in `shared/engine/lab.css` + `lab.js` (steps, where, Copy with select fallback, expected output, optional done ticks and `{{NAME}}` placeholders for Kubernetes), documented in `shared/COMPONENTS.md`. Lesson I.1's lab rebuilt with it, commands unchanged; I wrote the "You should see" lines from the lesson's own recorded run. CV screenshots unchanged. Branch is stacked on PR #15.
+Next: T-007 (convert I.1), then T-008. Yours: T-003 (review I.1 and III.2, including the new lab), T-010.
+Open questions: none.
+
 ## 2026-11-29 · Claude · branch databases/shared-hub · PR #15
 Done: T-005. The hub is the shared shell with `assets/catalog.js` (42 lessons, modules 1–7, `storeKey: "dbcourse"`); old progress is imported once (`assets/migrate.js`). Shared engine: opt-in "Mark lesson complete" (`markComplete`), `href` for lessons that are still old pages, `quizBest` fallback on the map; documented in the engine header and `shared/COMPONENTS.md`. CV screenshots unchanged (only differences are ones `main` also shows between two runs).
 Next: T-006 (shared lab component), then T-007, T-008, T-009. T-003 and T-010 are yours.
