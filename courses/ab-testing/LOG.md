@@ -2,6 +2,11 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-12-01 · Claude · branch ab-testing/verify-overflow · PR #24
+Done: T-004 closed. The PR #12 fix holds: `tools/check_ab_overflow.py` passes all 52 runs (13 lessons, 390/1280 px, light/dark), and a stricter 390 px pass (whole page scrolled, all flashcards flipped) shows no sideways scroll and no console errors. No lesson files changed.
+Found: without network the script failed 11 lessons at 390 px, but only because unrendered TeX is wider than MathJax output. The script now waits for MathJax and refuses to report when it is missing. In a sandbox without CDN access, serve MathJax 3.2.2 and the fonts from npm copies (how: PR #24).
+Next: T-003 (lesson 7.1). Yours: T-001.
+
 ## 2026-11-29 · ChatGPT · branch ab-testing/fix-mobile-overflow
 Done: patched all 13 notation drawers and lesson 2.1 flashcards; added a checklist item and a browser regression script. No lesson content or approval status changed.
 Checks: isolated Chromium reproduction passed at 390/1280 px, 2x density, both themes; full repository pages could not be loaded in the test environment.

@@ -4,6 +4,8 @@
 From the repo root, run python3 -m http.server 8765 in another terminal.
 Then run python3 tools/check_ab_overflow.py (requires Python Playwright/Chromium).
 External assets are requested normally; use an environment with network access for MathJax and fonts.
+Without MathJax, raw TeX source is wider than rendered math and the check reports false overflows,
+so each page stops with "MathJax did not load" instead of a result.
 """
 import argparse
 import shutil
@@ -35,6 +37,12 @@ def main():
                     try:
                         response = page.goto(f"http://localhost:{args.port}/courses/ab-testing/lessons/{lesson.name}")
                         assert response and response.ok, "HTTP error"
+                        try:
+                            page.wait_for_function("window.MathJax && MathJax.startup && MathJax.startup.promise",
+                                                   timeout=15000)
+                        except Exception:
+                            raise AssertionError("MathJax did not load (no network?); overflow results would be wrong")
+                        page.evaluate("MathJax.startup.promise")
                         page.evaluate("document.fonts.ready")
                         page.wait_for_timeout(350)
                         def no_overflow():
