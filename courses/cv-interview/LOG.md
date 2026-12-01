@@ -2,6 +2,12 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-12-01 · Claude · branch cv-interview/rewrite-3-7 · PR #25
+Done: rewrote 3.7 (Channel and spatial attention) from the approved outline: two parts, 21 Why blocks, 2 new widgets (context-switch lab with live training: a plain GAP head stays at 70–76%, SE reaches 93–97%; sigmoid-versus-softmax gates), kept widgets extended; T-010 done, lesson now `review` (T-014). Module 3 is fully rewritten.
+Checked: facts against the papers (SENet incl. ablation tables 10–16, CBAM, ECA-Net, SKNet, Gather-Excite, Coordinate Attention, scSE, MnasNet, MobileNetV3, ResNet-RS, X3D, ConvNeXt V2) and torchvision source for SE sizing in MobileNetV3/EfficientNet/RegNetY; counts in code (SE overhead per r matches the paper's 45.7/35.7/30.7/28.1/26.9 M); lab results for seeds 1–5 in Node and the browser; 390/1280 px light and dark; `tools/screens.py` on the whole course (only 3.7 and the course map's 3.7 duration changed; 3.4, 4.1 and 5.4 also differ main-vs-main).
+Fixed from the old lesson: MobileNetV3 does not say SE was placed selectively for latency (it reports "no discernible latency cost"); SENet's ablation numbers use a different baseline (23.30%) from its headline table (24.80%); the old toy widget hard-coded a dark background in light mode.
+Next: you review 3.7 (T-014); then T-004 (which module next).
+
 ## 2026-12-01 · Claude · branch cv-interview/approve-3-1-3-5-3-6 · PR #22
 Done: you approved lessons 3.1, 3.5 and 3.6 in chat; marked them `done` in `PLAN.md`; T-008, T-011 and T-012 done. Module 3 now has 6 of 7 lessons done.
 Next: T-010 (rewrite 3.7, starting with an outline for your approval); then T-004 (which module next).
