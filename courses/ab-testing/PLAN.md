@@ -66,3 +66,4 @@ What each published lesson owns (later lessons link back instead of repeating), 
 - 2026-11-29: **the course stays on its own engine for good.** Reason: its lessons are large single pages (150–340 KB) with dozens of custom widgets and their own design system; converting them is slow and risky and gives the learner nothing new. Its "Σ Notation" drawer may be offered to `shared/` for other courses instead (T-005).
 
 - 2026-11-29: T-004 uses a fixed, clipped, pointer-transparent viewport around the notation drawer in all 13 published lessons, including reference 4.1. Closed drawer is inert; the slide animation remains. Lesson 2.1 also constrains flashcard grid tracks and wraps long text. Lesson approval statuses remain `review`; full-page verification is pending.
+- 2026-12-01: T-004 verified on all 13 lessons in a real browser at 390 and 1280 px, both themes; no lesson changes were needed.
