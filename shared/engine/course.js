@@ -43,6 +43,7 @@
  *   Derivations:  .deriv[data-steps] > ol.steps > li, plus buttons [data-next] and [data-allsteps]
  *   Cheat sheet:  #cards, #fcShuffle, #fcReset      Quiz: #qlist, #qsScore, #qsDone, #qsReset
  *   Open-ended:   #oelist
+ *   Lab steps:    ol.lab-steps > li.lab-step (needs lab.css + lab.js in the course's index.html; see lab.js)
  *   Links to other lessons: href="#m00-l02".
  *   Math: TeX inside \( \) and \[ \]. In HTML write "<" as &lt; and "&" as &amp;.
  *
@@ -659,6 +660,7 @@ function lesson(cfg) {
   initTOC();
   initWhy(main);
   initDone(store);
+  if (window.Lab) window.Lab.init(main, { store }); // shared lab steps (lab.js, loaded by the course's index.html)
   Slides.reindex();
   typeset([main]);
 }

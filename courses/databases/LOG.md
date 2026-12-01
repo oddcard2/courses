@@ -2,6 +2,17 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-12-01 · Claude · branch databases/lab-to-main · PR #23
+Done: PR #17 (T-006, shared lab component) had been merged into `databases/shared-hub`, not `main`, so the lab never reached the site. Merged that branch into `main` unchanged; T-006 now records both PRs.
+Checked: `tools/screens.py` on CV and Databases, `main` vs this branch, 1280 and 390 px, light and dark. CV: every difference also shows between two runs of `main` (animations, flip cards, 1 px specks). Databases: only lesson I.1 changed (the rebuilt lab); at 390 px dark it was 1165 px wide on `main` and now fits.
+Next: T-007 (convert I.1), then T-008. Kubernetes T-005 can start. Yours: T-003, T-010.
+Lesson for stacked PRs: after merging the base PR, check the stacked one targets `main` before merging it.
+
+## 2026-11-29 · Claude · branch databases/shared-lab · PR #17
+Done: T-006. Shared lab component in `shared/engine/lab.css` + `lab.js` (steps, where, Copy with select fallback, expected output, optional done ticks and `{{NAME}}` placeholders for Kubernetes), documented in `shared/COMPONENTS.md`. Lesson I.1's lab rebuilt with it, commands unchanged; I wrote the "You should see" lines from the lesson's own recorded run. CV screenshots unchanged. Branch is stacked on PR #15.
+Next: T-007 (convert I.1), then T-008. Yours: T-003 (review I.1 and III.2, including the new lab), T-010.
+Open questions: none.
+
 ## 2026-11-29 · Claude · branch databases/shared-hub · PR #15
 Done: T-005. The hub is the shared shell with `assets/catalog.js` (42 lessons, modules 1–7, `storeKey: "dbcourse"`); old progress is imported once (`assets/migrate.js`). Shared engine: opt-in "Mark lesson complete" (`markComplete`), `href` for lessons that are still old pages, `quizBest` fallback on the map; documented in the engine header and `shared/COMPONENTS.md`. CV screenshots unchanged (only differences are ones `main` also shows between two runs).
 Next: T-006 (shared lab component), then T-007, T-008, T-009. T-003 and T-010 are yours.
