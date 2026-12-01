@@ -22,7 +22,7 @@ Done when: documented shared component, no sideways scroll at 390 px, `tools/scr
 ## Done
 
 ## T-004 · Fix sideways scrolling on phones (notation drawer)
-Status: done (2026-12-01, PR #NN) · Lessons: 0.1 … 6.2 · Owner: agent · From: —
+Status: done (2026-12-01, PR #24) · Lessons: 0.1 … 6.2 · Owner: agent · From: —
 What: found by the import check at 390 px. The closed "Σ Notation" drawer sits off the right edge of the screen and widens the page, so it can be panned sideways; 2.1's flashcard faces are also 4 px too wide. Lessons 0.1, 1.1 and 4.1 don't have the problem: compare their drawer CSS. Fix the shared cause in each lesson, then add "no horizontal overflow with the drawer closed" to the checklist in `AGENTS.md`.
 Done when: no sideways page scroll at 390 px in any lesson, drawer still opens and closes, light and dark mode.
 Progress (2026-11-29): patched all 13 lessons (including reference 4.1) with a viewport-clipped drawer, closed-state inert behavior, and 2.1 flashcard sizing. Focused Chromium reproduction passed; full-page regression run pending (`python3 tools/check_ab_overflow.py` with a local server). Do not close until verified.
