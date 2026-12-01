@@ -4,11 +4,6 @@ Format and statuses: see `/AGENTS.md` → "Tracking file formats". Newest tasks 
 
 ## Open
 
-## T-010 · Rewrite lesson 3.7 (Channel and spatial attention) in the 3.2 style
-Status: todo · Lesson: m03-l07 · Owner: agent · From: split from T-003
-What: as T-003. Finishes module 3.
-Done when: as T-002; plus a review task for you.
-
 ## T-004 · Decide the rewrite order for the other modules
 Status: todo · Owner: you · From: —
 What: 58 published lessons are in the old style. Choose the order to rewrite them (for example by priority: Core modules 0, 2, 4, 6, 7, 10 first) and whether to write new modules (1, 11 to 17) before, after or alongside.
@@ -34,7 +29,18 @@ Status: todo · Owner: agent · From: —
 What: `assets/cv.css` is loaded for every lesson, and widget rules are written against element ids (for example `#svgShat`). Ids are reused across lessons (3.6's drop-path chart was first called `svgSd`, which 6.5 already uses for its SSD diagram, so 3.6's `min-width` rule widened 6.5's diagram on phones; 2.4 already has `svgDrop`). Find existing collisions between the ids used in `cv.css` and all lessons, and pick a rule to prevent new ones (for example: prefix widget ids with the lesson id, or scope rules under the bench id).
 Done when: no id in `cv.css` is used by more than one lesson, the rule is written in the course `AGENTS.md`, and `tools/screens.py` shows no unintended change.
 
+## T-014 · Review lesson 3.7
+Status: todo · Lesson: m03-l07 · Owner: you · From: T-010
+What: read the rewritten lesson 3.7 (PR #25) and approve it or write feedback in `FEEDBACK.md`.
+Done when: lesson 3.7 is `done` in `PLAN.md`, or has feedback entries.
+
 ## Done
+
+## T-010 · Rewrite lesson 3.7 (Channel and spatial attention) in the 3.2 style
+Status: done (2026-12-01, PR #25) · Lesson: m03-l07 · Owner: agent · From: split from T-003
+What: as T-003. Finishes module 3.
+Done when: as T-002; plus a review task for you.
+Result: two parts, about 115 min, 21 Why blocks, 4 widgets (2 kept and extended: SE toy map with a small-blob image, overhead calculator for SE/CBAM/ECA/Coordinate Attention with memory passes; 2 new: context-switch lab with live training, sigmoid-versus-softmax gates), 5 derivations, 14 quiz and 5 open-ended questions; catalog version 20; review task T-014.
 
 ## T-012 · Review lesson 3.6
 Status: done (2026-12-01, PR #22) · Lesson: m03-l06 · Owner: you · From: T-009
