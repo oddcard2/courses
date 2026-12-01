@@ -29,27 +29,30 @@ Status: todo · Owner: agent · From: —
 What: many older widgets draw a wide SVG (viewBox about 680 px) inside `.scroll-x` with no minimum width, so at 390 px the whole diagram shrinks to about half size and its text becomes hard to read (for example 3.2's Inception builder). Lesson 3.1 fixes its own widgets (stacked figures, or a `min-width` so the diagram scrolls sideways). Decide on one approach for the course or for `shared/` and apply it.
 Done when: every widget's text is readable at 390 px, and `tools/screens.py` shows no unintended change at 1280 px.
 
-## T-008 · Review lesson 3.1
-Status: todo · Lesson: m03-l01 · Owner: you · From: —
-What: read the rewritten lesson 3.1 (PR #4) and approve it or write feedback in `FEEDBACK.md`.
-Done when: lesson 3.1 is `done` in `PLAN.md`, or has feedback entries.
-
-## T-011 · Review lesson 3.5
-Status: todo · Lesson: m03-l05 · Owner: you · From: T-003
-What: read the rewritten lesson 3.5 (PR #18) and approve it or write feedback in `FEEDBACK.md`.
-Done when: lesson 3.5 is `done` in `PLAN.md`, or has feedback entries.
-
-## T-012 · Review lesson 3.6
-Status: todo · Lesson: m03-l06 · Owner: you · From: T-009
-What: read the rewritten lesson 3.6 (PR #21) and approve it or write feedback in `FEEDBACK.md`.
-Done when: lesson 3.6 is `done` in `PLAN.md`, or has feedback entries.
-
 ## T-013 · Stop lesson widget styles leaking between lessons
 Status: todo · Owner: agent · From: —
 What: `assets/cv.css` is loaded for every lesson, and widget rules are written against element ids (for example `#svgShat`). Ids are reused across lessons (3.6's drop-path chart was first called `svgSd`, which 6.5 already uses for its SSD diagram, so 3.6's `min-width` rule widened 6.5's diagram on phones; 2.4 already has `svgDrop`). Find existing collisions between the ids used in `cv.css` and all lessons, and pick a rule to prevent new ones (for example: prefix widget ids with the lesson id, or scope rules under the bench id).
 Done when: no id in `cv.css` is used by more than one lesson, the rule is written in the course `AGENTS.md`, and `tools/screens.py` shows no unintended change.
 
 ## Done
+
+## T-012 · Review lesson 3.6
+Status: done (2026-12-01, PR #22) · Lesson: m03-l06 · Owner: you · From: T-009
+What: read the rewritten lesson 3.6 (PR #21) and approve it or write feedback in `FEEDBACK.md`.
+Done when: lesson 3.6 is `done` in `PLAN.md`, or has feedback entries.
+Result: approved by you in chat.
+
+## T-011 · Review lesson 3.5
+Status: done (2026-12-01, PR #22) · Lesson: m03-l05 · Owner: you · From: T-003
+What: read the rewritten lesson 3.5 (PR #18) and approve it or write feedback in `FEEDBACK.md`.
+Done when: lesson 3.5 is `done` in `PLAN.md`, or has feedback entries.
+Result: approved by you in chat.
+
+## T-008 · Review lesson 3.1
+Status: done (2026-12-01, PR #22) · Lesson: m03-l01 · Owner: you · From: —
+What: read the rewritten lesson 3.1 (PR #4) and approve it or write feedback in `FEEDBACK.md`.
+Done when: lesson 3.1 is `done` in `PLAN.md`, or has feedback entries.
+Result: approved by you in chat.
 
 ## T-009 · Rewrite lesson 3.6 (ResNet descendants) in the 3.2 style
 Status: done (2026-11-30, PR #21) · Lesson: m03-l06 · Owner: agent · From: split from T-003

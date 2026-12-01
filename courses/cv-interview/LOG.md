@@ -2,6 +2,10 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-12-01 · Claude · branch cv-interview/approve-3-1-3-5-3-6 · PR #22
+Done: you approved lessons 3.1, 3.5 and 3.6 in chat; marked them `done` in `PLAN.md`; T-008, T-011 and T-012 done. Module 3 now has 6 of 7 lessons done.
+Next: T-010 (rewrite 3.7, starting with an outline for your approval); then T-004 (which module next).
+
 ## 2026-11-30 · Claude · branch cv-interview/rewrite-3-6 · PR #21
 Done: rewrote 3.6 (ResNet descendants) from the approved outline: two parts, 19 Why blocks, 3 new widgets (drop-path sampler, downsampling-block coverage grid for ResNet-B/C/D, compute-budget allocator), new sections on ResNet-B/C/D, ResNet-RS and spending a compute budget; T-009 done, lesson now `review` (T-012).
 Checked: facts against the papers (WRN, stochastic depth, DenseNet, ResNeXt, Bag of tricks, ResNet-RS, Identity Mappings, memory-efficient DenseNet, CheXNet, Mahajan et al.), timm and ConvNeXt source for drop path; parameter and MAC counts in code (matches torchvision exactly: ResNet-50 25,557,032, ResNeXt-50 25,028,904, WRN-50-2 68,883,240, DenseNet-121 7,978,856); 390/1280 px light and dark; `tools/screens.py` on the whole course (only 3.6 and the course map's 3.6 duration changed; 4.1 and 5.4 differ between any two runs).
