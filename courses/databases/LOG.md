@@ -2,7 +2,7 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
-## 2026-12-01 · Claude · branch databases/lab-to-main · PR #NN
+## 2026-12-01 · Claude · branch databases/lab-to-main · PR #23
 Done: PR #17 (T-006, shared lab component) had been merged into `databases/shared-hub`, not `main`, so the lab never reached the site. Merged that branch into `main` unchanged; T-006 now records both PRs.
 Checked: `tools/screens.py` on CV and Databases, `main` vs this branch, 1280 and 390 px, light and dark. CV: every difference also shows between two runs of `main` (animations, flip cards, 1 px specks). Databases: only lesson I.1 changed (the rebuilt lab); at 390 px dark it was 1165 px wide on `main` and now fits.
 Next: T-007 (convert I.1), then T-008. Kubernetes T-005 can start. Yours: T-003, T-010.
