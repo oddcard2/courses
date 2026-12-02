@@ -2,6 +2,10 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-12-02 · Claude · branch cv-interview/approve-3-7 · PR #26
+Done: you approved lesson 3.7 in chat; marked it `done` in `PLAN.md`; T-014 done. Module 3 is complete: all 7 lessons approved in the new style.
+Next: T-004 (your decision on which module to rewrite next). Agent tasks open meanwhile: T-013 (id collisions in `cv.css`), T-007 (wide diagrams on phones), T-006 (3.2's part split). T-005 is out of date: the repo is public and the site is live on GitHub Pages, so it only needs closing with the link in the README.
+
 ## 2026-12-01 · Claude · branch cv-interview/rewrite-3-7 · PR #25
 Done: rewrote 3.7 (Channel and spatial attention) from the approved outline: two parts, 21 Why blocks, 2 new widgets (context-switch lab with live training: a plain GAP head stays at 70–76%, SE reaches 93–97%; sigmoid-versus-softmax gates), kept widgets extended; T-010 done, lesson now `review` (T-014). Module 3 is fully rewritten.
 Checked: facts against the papers (SENet incl. ablation tables 10–16, CBAM, ECA-Net, SKNet, Gather-Excite, Coordinate Attention, scSE, MnasNet, MobileNetV3, ResNet-RS, X3D, ConvNeXt V2) and torchvision source for SE sizing in MobileNetV3/EfficientNet/RegNetY; counts in code (SE overhead per r matches the paper's 45.7/35.7/30.7/28.1/26.9 M); lab results for seeds 1–5 in Node and the browser; 390/1280 px light and dark; `tools/screens.py` on the whole course (only 3.7 and the course map's 3.7 duration changed; 3.4, 4.1 and 5.4 also differ main-vs-main).

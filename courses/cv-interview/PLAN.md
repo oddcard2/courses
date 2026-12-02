@@ -6,7 +6,7 @@ Prepare engineers for senior computer vision engineer interviews of any kind: ap
 ## Status
 Statuses: `planned` → `draft` → `review` → `done`; `rework` = published in the old, shorter style and must be rewritten to match lesson 3.2.
 
-**Totals:** 115 lessons in 18 modules, about 141 study hours. 6 done, 1 review, 54 rework, 54 planned.
+**Totals:** 115 lessons in 18 modules, about 141 study hours. 7 done, 0 review, 54 rework, 54 planned.
 
 ### Module 0 · From Dense Networks to Images (1960s–1980s · Core · 5 h)
 
@@ -47,7 +47,7 @@ Statuses: `planned` → `draft` → `review` → `done`; `rework` = published in
 | m03-l04 | 3.4 Batch Normalization | done | Approved 2026-11-29 (new style) |
 | m03-l05 | 3.5 ResNet | done | Approved 2026-12-01 (new style) |
 | m03-l06 | 3.6 ResNet descendants | done | Approved 2026-12-01 (new style) |
-| m03-l07 | 3.7 Channel and spatial attention | review | Rewritten 2026-12-01 in the new style (two parts), awaiting your review |
+| m03-l07 | 3.7 Channel and spatial attention | done | Approved 2026-12-02 (new style) |
 
 ### Module 4 · Training CNNs Well (and at Scale) (2014–2019 · Core · 8 h)
 
