@@ -356,7 +356,7 @@ const RF = (function () {
       rows.map((rw, i) => `<tr><td>${i === 0 ? "input" : "L" + i}</td><td class="num">${rw.k}</td><td class="num">${rw.s}</td><td class="num">${rw.d}</td><td class="num">${rw.j}</td><td class="num">${rw.r}</td></tr>`).join("") + "</tbody>";
     if (r > 300) {
       $("#svgRF").innerHTML = ""; $("#svgRF").setAttribute("width", 0); $("#svgRF").setAttribute("height", 0);
-      $("#rfTable").innerHTML = tableHTML;
+      $("#rfLayerTable").innerHTML = tableHTML;
       $("#rfInfo").innerHTML = `Receptive field span = <b>${r}</b> input pixels, too wide to draw here. Final jump = ${j}.`;
       return;
     }
@@ -387,7 +387,7 @@ const RF = (function () {
           fill: isTop ? css("--hot") : on ? css("--accent") : css("--sunk"), stroke: on ? "none" : css("--line"), "stroke-width": 0.8 }, svg);
       }
     }
-    $("#rfTable").innerHTML = tableHTML;
+    $("#rfLayerTable").innerHTML = tableHTML;
     const used = sets[0].size;
     $("#rfInfo").innerHTML = `Receptive field span = <b>${r}</b> input pixels · pixels actually used = <b>${used}</b>${used < r ? " · <b>" + (r - used) + " holes</b> inside the span" : ""} · final jump = ${j}`;
   }

@@ -4,11 +4,6 @@ Format and statuses: see `/AGENTS.md` → "Tracking file formats". Newest tasks 
 
 ## Open
 
-## T-005 · Choose how to publish the course
-Status: todo · Owner: you · From: —
-What: the repo is private. GitHub Pages from a private repo needs a paid GitHub plan; the free alternative is publishing from here as a Claude page with a private link. Decide which, then set it up.
-Done when: the course has a working link, written in the root `README.md`.
-
 ## T-006 · Keep each section inside one part in lesson 3.2
 Status: todo · Lesson: m03-l02 · Owner: agent · From: —
 What: `m03-l02.html` ends in the middle of the `v3` section (inside the factorization-cost widget) and `m03-l02.2.html` continues it. It works because the parts are joined as text, but `shared/COMPONENTS.md` says a section must not start in one part and end in another. Move the split to a section boundary.
@@ -18,11 +13,6 @@ Done when: both parts start and end at section boundaries, and the page looks th
 Status: todo · Owner: agent · From: —
 What: many older widgets draw a wide SVG (viewBox about 680 px) inside `.scroll-x` with no minimum width, so at 390 px the whole diagram shrinks to about half size and its text becomes hard to read (for example 3.2's Inception builder). Lesson 3.1 fixes its own widgets (stacked figures, or a `min-width` so the diagram scrolls sideways). Decide on one approach for the course or for `shared/` and apply it.
 Done when: every widget's text is readable at 390 px, and `tools/screens.py` shows no unintended change at 1280 px.
-
-## T-013 · Stop lesson widget styles leaking between lessons
-Status: todo · Owner: agent · From: —
-What: `assets/cv.css` is loaded for every lesson, and widget rules are written against element ids (for example `#svgShat`). Ids are reused across lessons (3.6's drop-path chart was first called `svgSd`, which 6.5 already uses for its SSD diagram, so 3.6's `min-width` rule widened 6.5's diagram on phones; 2.4 already has `svgDrop`). Find existing collisions between the ids used in `cv.css` and all lessons, and pick a rule to prevent new ones (for example: prefix widget ids with the lesson id, or scope rules under the bench id).
-Done when: no id in `cv.css` is used by more than one lesson, the rule is written in the course `AGENTS.md`, and `tools/screens.py` shows no unintended change.
 
 ## T-015 · Rewrite module 4 (Training CNNs well), 7 lessons
 Status: todo · Lesson: m04-l01 to m04-l07 · Owner: agent · From: T-004
@@ -110,6 +100,18 @@ What: step 17 of the rewrite order (phase 7), see `PLAN.md` → Decisions. Start
 Done when: all 6 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
 
 ## Done
+
+## T-013 · Stop lesson widget styles leaking between lessons
+Status: done (2026-12-03, PR #28) · Owner: agent · From: —
+What: `assets/cv.css` is loaded for every lesson, and widget rules are written against element ids (for example `#svgShat`). Ids are reused across lessons (3.6's drop-path chart was first called `svgSd`, which 6.5 already uses for its SSD diagram, so 3.6's `min-width` rule widened 6.5's diagram on phones; 2.4 already has `svgDrop`). Find existing collisions between the ids used in `cv.css` and all lessons, and pick a rule to prevent new ones (for example: prefix widget ids with the lesson id, or scope rules under the bench id).
+Done when: no id in `cv.css` is used by more than one lesson, the rule is written in the course `AGENTS.md`, and `tools/screens.py` shows no unintended change.
+Result: only one id in `cv.css` was shared: `#rfTable` (rule from 2.5, clickable rows) also matched 0.5's table, giving its non-clickable rows a pointer cursor; renamed to `rfLayerTable` in 0.5. New checker `tools/css_ids.py` (0 shared ids now; also 0 for Databases and Kubernetes). Classes checked too: every class shared between lessons is deliberate reuse or a qualified selector, no leaks. Rule written in the course `AGENTS.md`.
+
+## T-005 · Choose how to publish the course
+Status: done (2026-12-03, PR #28) · Owner: you · From: —
+What: the repo is private. GitHub Pages from a private repo needs a paid GitHub plan; the free alternative is publishing from here as a Claude page with a private link. Decide which, then set it up.
+Done when: the course has a working link, written in the root `README.md`.
+Result: settled outside this task: you made the repo public and configured GitHub Pages; the site is live at https://oddcard2.github.io/courses/ (checked 2026-12-03), now linked at the top of the root `README.md`.
 
 ## T-004 · Decide the rewrite order for the other modules
 Status: done (2026-12-03, PR #27) · Owner: you · From: —

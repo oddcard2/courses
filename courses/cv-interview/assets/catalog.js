@@ -4,7 +4,7 @@
  * Lesson ids are m<module, 2 digits>-l<lesson, 2 digits>, e.g. m03-l05 is lesson 3.5.
  */
 window.COURSE = {
-  version: "20",
+  version: "21",
   title: "CV Interview Prep",
   storeKey: "cvprep",
   home: {
