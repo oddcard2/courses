@@ -50,4 +50,5 @@ Sections in this order, with these `id`s and `data-title`s (topic sections in th
   - An id that `cv.css` targets must exist in one lesson only. Before adding or renaming a `#id` rule or a widget id, run `python3 tools/css_ids.py cv-interview` from the repo root; it must report 0 shared ids. If an id is shared, rename it in the lesson that does not own the rule.
   - A new class for one lesson's widget gets a prefix that no other lesson uses (as `se-` and `sl-` in 3.7); check with `grep -r` over `lessons/` before choosing it.
   - Reusing another lesson's class is fine when you want exactly its style (`.imgstage`, `.ks-t`, `rs-*`, `table.wrap`, `tr.tot` are used this way). Changing such a rule changes every lesson that uses it, so check them with `tools/screens.py`.
+- Approved lesson outlines for a module are kept in `outlines/module-NN.md`; read the one for your lesson before writing it.
 - Lesson ids follow the catalog: module 3 lesson 2 is `m03-l02`. Module 1 and modules 11 to 17 are not written yet.

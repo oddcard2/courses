@@ -2,6 +2,10 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-12-03 · Claude · branch cv-interview/module-4-outlines · PR #29
+Done: you approved the module 4 outlines (T-015, now `doing`); recorded in `outlines/module-04.md` with a decision in `PLAN.md`; added empty `cv.css` groups for 4.1, 4.6 and 4.7 so parallel lesson branches do not conflict.
+Next: seven agents write 4.1–4.7 in parallel (branches `cv-interview/rewrite-4-1` … `-4-7`, one pull request each, branched from this one); then a wrap-up pull request (catalog version, T-015 done, module review task, log, whole-course screenshot check).
+
 ## 2026-12-03 · Claude · branch cv-interview/scope-widget-styles · PR #28
 Done: T-013: the only id in `cv.css` shared by two lessons was `#rfTable` (2.5's rule gave 0.5's non-clickable rows a pointer cursor); renamed to `rfLayerTable` in 0.5; added `tools/css_ids.py` and the rule in the course `AGENTS.md`; catalog version 21. T-005 closed: the site is live on GitHub Pages, link at the top of the root `README.md`.
 Checked: `tools/css_ids.py` reports 0 shared ids for CV, Databases and Kubernetes; class reuse across lessons reviewed (all deliberate); `tools/screens.py` before and after on the whole CV course.
