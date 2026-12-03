@@ -2,6 +2,10 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-12-03 · Claude · branch cv-interview/rewrite-order · PR #27
+Done: you agreed the rewrite order for the remaining 108 lessons and per-module review; written under Decisions in `PLAN.md`; T-004 done; one task per module added in order (T-015 module 4 … T-031 module 17).
+Next: T-015, outlines for all 7 lessons of module 4 for your approval. Agent tasks T-013 (id collisions in `cv.css`), T-007, T-006 remain open; T-013 is worth doing before many new widgets are added. T-005 is out of date (the site is live on GitHub Pages) and only needs closing.
+
 ## 2026-12-02 · Claude · branch cv-interview/approve-3-7 · PR #26
 Done: you approved lesson 3.7 in chat; marked it `done` in `PLAN.md`; T-014 done. Module 3 is complete: all 7 lessons approved in the new style.
 Next: T-004 (your decision on which module to rewrite next). Agent tasks open meanwhile: T-013 (id collisions in `cv.css`), T-007 (wide diagrams on phones), T-006 (3.2's part split). T-005 is out of date: the repo is public and the site is live on GitHub Pages, so it only needs closing with the link in the README.

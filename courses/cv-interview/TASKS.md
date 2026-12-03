@@ -4,11 +4,6 @@ Format and statuses: see `/AGENTS.md` → "Tracking file formats". Newest tasks 
 
 ## Open
 
-## T-004 · Decide the rewrite order for the other modules
-Status: todo · Owner: you · From: —
-What: 58 published lessons are in the old style. Choose the order to rewrite them (for example by priority: Core modules 0, 2, 4, 6, 7, 10 first) and whether to write new modules (1, 11 to 17) before, after or alongside.
-Done when: the order is written under "Decisions" in `PLAN.md` and turned into tasks here.
-
 ## T-005 · Choose how to publish the course
 Status: todo · Owner: you · From: —
 What: the repo is private. GitHub Pages from a private repo needs a paid GitHub plan; the free alternative is publishing from here as a Claude page with a private link. Decide which, then set it up.
@@ -29,7 +24,98 @@ Status: todo · Owner: agent · From: —
 What: `assets/cv.css` is loaded for every lesson, and widget rules are written against element ids (for example `#svgShat`). Ids are reused across lessons (3.6's drop-path chart was first called `svgSd`, which 6.5 already uses for its SSD diagram, so 3.6's `min-width` rule widened 6.5's diagram on phones; 2.4 already has `svgDrop`). Find existing collisions between the ids used in `cv.css` and all lessons, and pick a rule to prevent new ones (for example: prefix widget ids with the lesson id, or scope rules under the bench id).
 Done when: no id in `cv.css` is used by more than one lesson, the rule is written in the course `AGENTS.md`, and `tools/screens.py` shows no unintended change.
 
+## T-015 · Rewrite module 4 (Training CNNs well), 7 lessons
+Status: todo · Lesson: m04-l01 to m04-l07 · Owner: agent · From: T-004
+What: step 1 of the rewrite order (phase 1), see `PLAN.md` → Decisions. This is the first one. Propose outlines for all 7 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson.
+Done when: all 7 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
+
+## T-016 · Rewrite module 6 (Object detection), 10 lessons
+Status: todo · Lesson: m06-l01 to m06-l10 · Owner: agent · From: T-004
+What: step 2 of the rewrite order (phase 1), see `PLAN.md` → Decisions. Start after T-015. First propose outlines for all 10 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson.
+Done when: all 10 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
+
+## T-017 · Rewrite module 7 (Segmentation), 7 lessons
+Status: todo · Lesson: m07-l01 to m07-l07 · Owner: agent · From: T-004
+What: step 3 of the rewrite order (phase 2), see `PLAN.md` → Decisions. Start after T-016. First propose outlines for all 7 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson.
+Done when: all 7 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
+
+## T-018 · Rewrite module 10 (Attention and transformers in vision), 6 lessons
+Status: todo · Lesson: m10-l01 to m10-l06 · Owner: agent · From: T-004
+What: step 4 of the rewrite order (phase 2), see `PLAN.md` → Decisions. Start after T-017. First propose outlines for all 6 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson.
+Done when: all 6 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
+
+## T-019 · Write module 11 (Self-supervised representation learning), 5 lessons
+Status: todo · Lesson: m11-l01 to m11-l05 · Owner: agent · From: T-004
+What: step 5 of the rewrite order (phase 3), see `PLAN.md` → Decisions. Start after T-018. First propose outlines for all 5 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. New lessons: add them to `ready` in the catalog when they reach `review`.
+Done when: all 5 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
+
+## T-020 · Write module 12 (Vision–language and open-vocabulary models), 6 lessons
+Status: todo · Lesson: m12-l01 to m12-l06 · Owner: agent · From: T-004
+What: step 6 of the rewrite order (phase 3), see `PLAN.md` → Decisions. Start after T-019. First propose outlines for all 6 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. New lessons: add them to `ready` in the catalog when they reach `review`.
+Done when: all 6 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
+
+## T-021 · Write module 16 (CV system design and production), 7 lessons
+Status: todo · Lesson: m16-l01 to m16-l07 · Owner: agent · From: T-004
+What: step 7 of the rewrite order (phase 4), see `PLAN.md` → Decisions. Start after T-020. First propose outlines for all 7 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. New lessons: add them to `ready` in the catalog when they reach `review`.
+Done when: all 7 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
+
+## T-022 · Rewrite module 5 (Efficient networks and deployment), 5 lessons
+Status: todo · Lesson: m05-l01 to m05-l05 · Owner: agent · From: T-004
+What: step 8 of the rewrite order (phase 5), see `PLAN.md` → Decisions. Start after T-021. First propose outlines for all 5 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson.
+Done when: all 5 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
+
+## T-023 · Rewrite module 8 (Metric learning, faces and retrieval), 5 lessons
+Status: todo · Lesson: m08-l01 to m08-l05 · Owner: agent · From: T-004
+What: step 9 of the rewrite order (phase 5), see `PLAN.md` → Decisions. Start after T-022. First propose outlines for all 5 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson.
+Done when: all 5 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
+
+## T-024 · Rewrite module 9 (Interpretability, robustness and failure modes), 4 lessons
+Status: todo · Lesson: m09-l01 to m09-l04 · Owner: agent · From: T-004
+What: step 10 of the rewrite order (phase 5), see `PLAN.md` → Decisions. Start after T-023. First propose outlines for all 4 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson.
+Done when: all 4 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
+
+## T-025 · Write module 13 (Generative models for vision), 11 lessons
+Status: todo · Lesson: m13-l01 to m13-l11 · Owner: agent · From: T-004
+What: step 11 of the rewrite order (phase 6), see `PLAN.md` → Decisions. Start after T-024. First propose outlines for all 11 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. New lessons: add them to `ready` in the catalog when they reach `review`. Full depth (course rules).
+Done when: all 11 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
+
+## T-026 · Write module 15 (3D vision, depth and scene reconstruction), 10 lessons
+Status: todo · Lesson: m15-l01 to m15-l10 · Owner: agent · From: T-004
+What: step 12 of the rewrite order (phase 6), see `PLAN.md` → Decisions. Start after T-025. First propose outlines for all 10 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. New lessons: add them to `ready` in the catalog when they reach `review`. Full depth (course rules).
+Done when: all 10 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
+
+## T-027 · Write module 14 (Video, motion, tracking and pose), 5 lessons
+Status: todo · Lesson: m14-l01 to m14-l05 · Owner: agent · From: T-004
+What: step 13 of the rewrite order (phase 6), see `PLAN.md` → Decisions. Start after T-026. First propose outlines for all 5 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. New lessons: add them to `ready` in the catalog when they reach `review`.
+Done when: all 5 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
+
+## T-028 · Rewrite module 0 (From dense networks to images), 5 lessons
+Status: todo · Lesson: m00-l01 to m00-l05 · Owner: agent · From: T-004
+What: step 14 of the rewrite order (phase 7), see `PLAN.md` → Decisions. Start after T-027. First propose outlines for all 5 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson.
+Done when: all 5 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
+
+## T-029 · Rewrite module 2 (The birth and breakthrough of CNNs), 5 lessons
+Status: todo · Lesson: m02-l01 to m02-l05 · Owner: agent · From: T-004
+What: step 15 of the rewrite order (phase 7), see `PLAN.md` → Decisions. Start after T-028. First propose outlines for all 5 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson.
+Done when: all 5 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
+
+## T-030 · Write module 1 (Classical computer vision), 4 lessons
+Status: todo · Lesson: m01-l01 to m01-l04 · Owner: agent · From: T-004
+What: step 16 of the rewrite order (phase 7), see `PLAN.md` → Decisions. Start after T-029. First propose outlines for all 4 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. New lessons: add them to `ready` in the catalog when they reach `review`. Awareness level: keep lessons short (the course rules keep module 1 brief).
+Done when: all 4 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
+
+## T-031 · Write module 17 (Final review and mock interviews), 6 lessons
+Status: todo · Lesson: m17-l01 to m17-l06 · Owner: agent · From: T-004
+What: step 17 of the rewrite order (phase 7), see `PLAN.md` → Decisions. Start after T-030. First propose outlines for all 6 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. New lessons: add them to `ready` in the catalog when they reach `review`.
+Done when: all 6 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
+
 ## Done
+
+## T-004 · Decide the rewrite order for the other modules
+Status: done (2026-12-03, PR #27) · Owner: you · From: —
+What: 58 published lessons are in the old style. Choose the order to rewrite them (for example by priority: Core modules 0, 2, 4, 6, 7, 10 first) and whether to write new modules (1, 11 to 17) before, after or alongside.
+Done when: the order is written under "Decisions" in `PLAN.md` and turned into tasks here.
+Result: order agreed in chat (proposed by the agent, approved by you): written under Decisions in `PLAN.md`; tasks T-015 to T-031, one per module.
 
 ## T-014 · Review lesson 3.7
 Status: done (2026-12-02, PR #26) · Lesson: m03-l07 · Owner: you · From: T-010
