@@ -13,6 +13,7 @@ shared/engine/            theme.css, course.css, course.js: the engine every cou
 shared/COMPONENTS.md      how to build lessons with the shared components
 shared/templates/course/  starter files for a new course
 tools/screens.py          screenshot every page, to compare before and after a change
+tools/css_ids.py          list ids a course stylesheet targets that more than one lesson uses
 courses/<course>/
   AGENTS.md  CLAUDE.md    course rules (CLAUDE.md imports AGENTS.md)
   PLAN.md                 goal, audience, lessons and their status, decisions

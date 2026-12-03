@@ -2,6 +2,11 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-12-03 · Claude · branch cv-interview/scope-widget-styles · PR #28
+Done: T-013: the only id in `cv.css` shared by two lessons was `#rfTable` (2.5's rule gave 0.5's non-clickable rows a pointer cursor); renamed to `rfLayerTable` in 0.5; added `tools/css_ids.py` and the rule in the course `AGENTS.md`; catalog version 21. T-005 closed: the site is live on GitHub Pages, link at the top of the root `README.md`.
+Checked: `tools/css_ids.py` reports 0 shared ids for CV, Databases and Kubernetes; class reuse across lessons reviewed (all deliberate); `tools/screens.py` before and after on the whole CV course.
+Next: T-015, outlines for all 7 lessons of module 4 for your approval. T-007 and T-006 remain as agent tasks.
+
 ## 2026-12-03 · Claude · branch cv-interview/rewrite-order · PR #27
 Done: you agreed the rewrite order for the remaining 108 lessons and per-module review; written under Decisions in `PLAN.md`; T-004 done; one task per module added in order (T-015 module 4 … T-031 module 17).
 Next: T-015, outlines for all 7 lessons of module 4 for your approval. Agent tasks T-013 (id collisions in `cv.css`), T-007, T-006 remain open; T-013 is worth doing before many new widgets are added. T-005 is out of date (the site is live on GitHub Pages) and only needs closing.

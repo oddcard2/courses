@@ -2,6 +2,8 @@
 
 Interactive courses that run as static web pages (HTML, CSS, JavaScript, no backend).
 
+**Live site:** https://oddcard2.github.io/courses/ (GitHub Pages, published from `main`).
+
 ## Courses
 
 | Course | Folder | Lessons |
