@@ -8,7 +8,7 @@ window.COURSE = {
       id: "I", title: "Foundations", blurb: "How one database stores and protects data, and how to pick a data model on purpose.",
       lessons: [
         { id: "I.1", title: "How a database stores and protects data", topics: "Pages, buffer pool, WAL, checkpoints, crash recovery", engines: ["PostgreSQL", "MySQL"], weight: "High",
-          status: "available", href: "lessons/01-01-storage-and-wal.html", minutes: 70 },
+          status: "available", href: "index.html#m01-l01", minutes: 70 },
         { id: "I.2", title: "B-tree vs LSM-tree storage engines", topics: "Read, write and space amplification; compaction", engines: ["PostgreSQL", "MySQL", "Cassandra"], weight: "High" },
         { id: "I.3", title: "Data modeling for backend systems", topics: "Normalization, keys, hierarchies, multi-tenancy", engines: ["PostgreSQL", "MySQL"], weight: "High" },
         { id: "I.4", title: "SQL vs NoSQL: choosing on purpose", topics: "ACID vs BASE, data models, schema-on-read", engines: ["All"], weight: "High" }

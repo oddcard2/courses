@@ -28,7 +28,7 @@ Done when: no sideways page scroll at 390 px, light and dark mode.
 Status: doing · Lesson: I.1 → m01-l01 · Owner: agent · From: T-001
 What: split the page into `lessons/m01-l01.html` (sections and slides, see `shared/COMPONENTS.md`) and `lessons/m01-l01.js` (the write-path simulator and other widgets, cards, quiz, interview questions). Keep every section, widget, number and diagram. Mapping: flip cards → `CARDS`; quiz → `QS` (the quiz has one explanation per question: write a short explanation for every wrong option too, as the shared quiz requires); "Interview answers" → `OES` (Middle answer as the model answer plus `must`, Senior points as `senior`); "Common wrong answers" stays a section; the lab is already in the shared lab markup (T-006): move the `ol.lab-steps` block over unchanged. Keep the Middle / Senior / Senior+ depth labels. Update this course's `AGENTS.md` lesson-structure section to the new format.
 Done when: side-by-side check against the old page shows nothing lost, quiz and cards work, checked at 390 px and 1280 px in light and dark mode, old file removed.
-Progress (2026-12-03): conversion implemented; source-level preservation and JavaScript data checks passed. Browser checks at both widths/themes and end-to-end widget interactions remain required before marking done.
+Progress (2026-12-03): conversion implemented; source-level preservation, JavaScript data checks and stub-DOM widget rendering (34 write-path states, 12 checkpoint configurations, 18 matrix cells) passed. Browser checks at both widths/themes and end-to-end widget interactions remain required before marking done.
 
 ## T-008 · Convert lesson III.2 (isolation levels) to the shared format
 Status: todo · Lesson: III.2 → m03-l02 · Owner: agent · From: T-001
