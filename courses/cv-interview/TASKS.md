@@ -29,12 +29,13 @@ Status: todo · Owner: agent · From: —
 What: `assets/cv.css` is loaded for every lesson, and widget rules are written against element ids (for example `#svgShat`). Ids are reused across lessons (3.6's drop-path chart was first called `svgSd`, which 6.5 already uses for its SSD diagram, so 3.6's `min-width` rule widened 6.5's diagram on phones; 2.4 already has `svgDrop`). Find existing collisions between the ids used in `cv.css` and all lessons, and pick a rule to prevent new ones (for example: prefix widget ids with the lesson id, or scope rules under the bench id).
 Done when: no id in `cv.css` is used by more than one lesson, the rule is written in the course `AGENTS.md`, and `tools/screens.py` shows no unintended change.
 
+## Done
+
 ## T-014 · Review lesson 3.7
-Status: todo · Lesson: m03-l07 · Owner: you · From: T-010
+Status: done (2026-12-02, PR #26) · Lesson: m03-l07 · Owner: you · From: T-010
 What: read the rewritten lesson 3.7 (PR #25) and approve it or write feedback in `FEEDBACK.md`.
 Done when: lesson 3.7 is `done` in `PLAN.md`, or has feedback entries.
-
-## Done
+Result: approved by you in chat.
 
 ## T-010 · Rewrite lesson 3.7 (Channel and spatial attention) in the 3.2 style
 Status: done (2026-12-01, PR #25) · Lesson: m03-l07 · Owner: agent · From: split from T-003
