@@ -15,7 +15,8 @@ What: many older widgets draw a wide SVG (viewBox about 680 px) inside `.scroll-
 Done when: every widget's text is readable at 390 px, and `tools/screens.py` shows no unintended change at 1280 px.
 
 ## T-015 · Rewrite module 4 (Training CNNs well), 7 lessons
-Status: todo · Lesson: m04-l01 to m04-l07 · Owner: agent · From: T-004
+Status: doing · Lesson: m04-l01 to m04-l07 · Owner: agent · From: T-004
+Outlines: approved 2026-12-03, in `outlines/module-04.md`; lessons written in parallel, one pull request each, then a wrap-up pull request.
 What: step 1 of the rewrite order (phase 1), see `PLAN.md` → Decisions. This is the first one. Propose outlines for all 7 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson.
 Done when: all 7 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
 
