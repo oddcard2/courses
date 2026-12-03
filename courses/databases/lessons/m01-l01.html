@@ -1,0 +1,644 @@
+<!-- Migrated from 01-01-storage-and-wal.html; lesson chrome and practice are provided by the shared engine. -->
+<section class="sec wal-lesson" id="intro" data-title="Introduction"><div class="slide hero">
+      <div class="eyebrow">Lesson I.1 &middot; Foundations</div>
+      <h1>How a database stores and protects data</h1>
+      <p class="lede">A committed transaction must survive a crash, yet databases do not write your rows to the table files when you commit. This lesson follows one UPDATE through memory, the write-ahead log and the data files, then crashes the server on purpose to see what recovery does. Everything shown in the simulators was recorded on real PostgreSQL and MySQL servers.</p>
+      <div class="meta">
+        <span class="pill">About 70 min</span>
+        <span class="pill">PostgreSQL 16</span>
+        <span class="pill">MySQL 8.0 InnoDB</span>
+        <span class="pill pri-important">Interview weight: high</span>
+      </div>
+    </div></section>
+<section class="sec wal-lesson" id="hook" data-title="Interview hook">
+<div class="slide">
+<h2 id="h-hook">Interview hook</h2>
+<p class="prose">These questions test whether you know what a database physically does, not just which settings exist. By the end you should answer each with a mechanism, a cost and a way to verify it.</p>
+<ul class="hook">
+        <li>What happens between COMMIT and the data being safe on disk?</li>
+        <li>Why does a database write a log before it writes the data files?</li>
+        <li>The database server crashed mid-write. How does it come back consistent, and what decides how long that takes?</li>
+      </ul>
+</div>
+</section>
+<section class="sec wal-lesson" id="problem" data-title="Memory is fast, disk is durable">
+<div class="slide">
+<h2 id="h-problem">Memory is fast, disk is durable</h2>
+<div class="prose">
+        <p>Every storage engine is squeezed between two facts. Reading and changing data in RAM takes nanoseconds, but RAM forgets everything when the process or the machine dies. Disk survives a crash, but a random write costs microseconds on NVMe and milliseconds on network or spinning storage, and the only way to know a write is really on stable media is to call <code>fsync</code> and wait.</p>
+        <p>If an engine wrote every changed row to its table file and fsynced it before saying "committed", one transaction touching five pages would wait for five random writes plus their flushes. If it only changed memory, a crash would lose committed work. Real engines do neither. They keep data pages in a memory cache, and they make durability cheap with a <b>log</b>: a sequential, append-only file that records every change before the change reaches the data files.</p>
+      </div>
+</div>
+<div class="slide">
+<figure class="diagram">
+        <svg viewBox="0 0 760 330" role="img" aria-label="An UPDATE changes a page in the shared buffer cache and appends a record to the WAL buffers. COMMIT flushes the WAL file sequentially. The data file page is written later by the checkpointer or background writer.">
+          <defs>
+            <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:currentColor"/></marker>
+            <marker id="ar-acc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--accent)"/></marker>
+            <marker id="ar-warn" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--warn)"/></marker>
+          </defs>
+          <rect class="p1" x="300" y="10" width="160" height="34" rx="8"/>
+          <text class="sv-text" x="380" y="32" text-anchor="middle">UPDATE ... ; COMMIT</text>
+
+          <text class="sv-head" x="14" y="76" style="fill:currentColor">Memory</text>
+          <text class="sv-small" x="14" y="92">lost on crash</text>
+          <rect class="soft-box" x="110" y="60" width="300" height="96" rx="8"/>
+          <text class="sv-head" x="122" y="80" style="fill:currentColor">Buffer cache (shared_buffers)</text>
+          <rect class="soft-box" x="124" y="94" width="50" height="46" rx="4"/>
+          <rect class="soft-box" x="182" y="94" width="50" height="46" rx="4"/>
+          <rect class="warn-box" x="240" y="94" width="50" height="46" rx="4"/>
+          <text class="sv-tiny" x="265" y="121" text-anchor="middle" style="fill:var(--warn)">dirty</text>
+          <rect class="soft-box" x="298" y="94" width="50" height="46" rx="4"/>
+          <rect class="soft-box" x="356" y="94" width="42" height="46" rx="4"/>
+          <rect class="acc-box" x="450" y="60" width="296" height="96" rx="8"/>
+          <text class="sv-head" x="462" y="80" style="fill:currentColor">WAL buffers</text>
+          <rect class="soft-box" x="464" y="96" width="60" height="26" rx="3"/><rect class="soft-box" x="528" y="96" width="60" height="26" rx="3"/><rect class="acc-box" x="592" y="96" width="60" height="26" rx="3"/>
+          <text class="sv-tiny" x="622" y="113" text-anchor="middle">new rec</text>
+          <text class="sv-small" x="464" y="142">append-only records, each with an LSN</text>
+
+          <path class="arrow" d="M345,44 L282,92" marker-end="url(#ar)"/>
+          <text class="sv-small" x="246" y="56">1 change the page</text>
+          <path class="arrow" d="M415,44 L590,94" marker-end="url(#ar)"/>
+          <text class="sv-small" x="520" y="52">2 describe it in WAL</text>
+
+          <line class="sv-muted-line" x1="14" y1="182" x2="746" y2="182"/>
+          <text class="sv-small" x="14" y="200">OS page cache sits between the two: a write() lands there first; fsync() forces it to the device</text>
+
+          <text class="sv-head" x="14" y="248" style="fill:currentColor">Disk</text>
+          <text class="sv-small" x="14" y="264">survives a crash</text>
+          <rect class="soft-box" x="110" y="226" width="300" height="80" rx="8"/>
+          <text class="sv-head" x="122" y="246" style="fill:currentColor">Data files (tables, indexes)</text>
+          <text class="sv-small" x="122" y="266">random 8 KB page writes,</text>
+          <text class="sv-small" x="122" y="282">done later by the checkpointer</text>
+          <text class="sv-small" x="122" y="298">and background writer</text>
+          <rect class="ok-box" x="450" y="226" width="296" height="80" rx="8"/>
+          <text class="sv-head" x="462" y="246" style="fill:currentColor">WAL files (pg_wal)</text>
+          <text class="sv-small" x="462" y="266">sequential appends; COMMIT waits for</text>
+          <text class="sv-small" x="462" y="282">write() + fdatasync() of these only</text>
+
+          <path class="arrow-acc" d="M622,156 L622,222" marker-end="url(#ar-acc)"/>
+          <text class="sv-small" x="630" y="214" style="fill:var(--accent)">3 at COMMIT</text>
+          <path class="arrow-warn" d="M265,140 L265,222" marker-end="url(#ar-warn)"/>
+          <text class="sv-small" x="273" y="214" style="fill:var(--warn)">4 minutes later</text>
+        </svg>
+        <figcaption>The write path in PostgreSQL. Step 3 is the only disk wait a committing transaction pays. Step 4 happens in the background, often long after the client has moved on. InnoDB has the same shape with different names: buffer pool, log buffer, redo log, tablespace files.</figcaption>
+      </figure>
+</div>
+<div class="slide">
+<div class="callout"><b>Analogy: the accountant's journal and ledger.</b>A bookkeeper does not rewrite the ledger page for every receipt. Each receipt goes first into a journal, one line after another, in ink. The ledger pages are brought up to date in batches. If the office floods and the ledger's latest pages are lost, the bookkeeper takes the last ledger state that was fully checked (the checkpoint) and re-posts every journal line written after it. The WAL is the journal, the data files are the ledger, and crash recovery is the re-posting.</div>
+</div>
+</section>
+<section class="sec wal-lesson" id="pages" data-title="Pages and the buffer pool">
+<div class="slide">
+<h2 id="h-pages">Pages and the buffer pool</h2>
+<div class="prose">
+        <p>Databases never read or write single rows to disk. They move fixed-size <b>pages</b> (blocks): 8 KB in PostgreSQL, fixed when the server is compiled, and 16 KB by default in InnoDB, fixed when the data directory is initialized. A table file is just an array of pages, and a row's physical address is "page number plus slot".</p>
+        <p>Inside a page, rows are kept in a <b>slotted</b> layout. An array of small line pointers grows from the front, row data grows from the back, and free space sits in the middle. Indexes point at the line pointer, not at a byte offset, so the engine can move a row inside the page (to compact free space) without updating any index.</p>
+      </div>
+</div>
+<div class="slide">
+<figure class="diagram">
+        <svg viewBox="0 0 760 236" role="img" aria-label="A PostgreSQL heap page: 24-byte header with the page LSN, line pointers growing forward, free space, and tuples growing backward from the end of the 8 KB page.">
+          <rect class="soft-box" x="20" y="40" width="720" height="110" rx="6"/>
+          <rect class="acc-box" x="20" y="40" width="110" height="110" rx="6"/>
+          <text class="sv-head" x="75" y="70" text-anchor="middle" style="fill:currentColor">Header</text>
+          <text class="sv-mono" x="75" y="92" text-anchor="middle">24 bytes</text>
+          <text class="sv-mono" x="75" y="110" text-anchor="middle" style="fill:var(--accent)">pd_lsn</text>
+          <text class="sv-tiny" x="75" y="126" text-anchor="middle">checksum, flags</text>
+          <text class="sv-tiny" x="75" y="140" text-anchor="middle">lower, upper</text>
+          <rect class="p1" x="134" y="56" width="34" height="30" rx="3"/><text class="sv-mono" x="151" y="76" text-anchor="middle">1</text>
+          <rect class="p1" x="172" y="56" width="34" height="30" rx="3"/><text class="sv-mono" x="189" y="76" text-anchor="middle">2</text>
+          <rect class="p1" x="210" y="56" width="34" height="30" rx="3"/><text class="sv-mono" x="227" y="76" text-anchor="middle">3</text>
+          <path class="arrow" d="M250,71 L290,71" marker-end="url(#ar)"/>
+          <text class="sv-small" x="136" y="106">line pointers</text>
+          <text class="sv-small" x="136" y="122">(4 bytes each)</text>
+          <text class="sv-small" x="380" y="100" text-anchor="middle">free space</text>
+          <path class="arrow" d="M500,120 L460,120" marker-end="url(#ar)"/>
+          <rect class="soft-box" x="508" y="100" width="72" height="40" rx="3"/><text class="sv-mono" x="544" y="124" text-anchor="middle">row 3</text>
+          <rect class="soft-box" x="584" y="100" width="72" height="40" rx="3"/><text class="sv-mono" x="620" y="124" text-anchor="middle">row 2</text>
+          <rect class="soft-box" x="660" y="100" width="76" height="40" rx="3"/><text class="sv-mono" x="698" y="124" text-anchor="middle">row 1</text>
+          <path class="sv-muted-line" d="M151,56 C151,14 698,14 698,98"/>
+          <text class="sv-small" x="250" y="168">tuples: 23-byte header (xmin, xmax, ctid) + data</text>
+          <text class="sv-small" x="20" y="168">byte 0</text>
+          <text class="sv-small" x="740" y="168" text-anchor="end">byte 8191</text>
+          <text class="sv-small" x="20" y="200">A row's address is its ctid: (page, line pointer). Row 1 in page 0 is ctid (0,1).</text>
+          <text class="sv-small" x="20" y="220">pd_lsn = position in the WAL of the last record that changed this page. It links every page to the log.</text>
+        </svg>
+        <figcaption>A PostgreSQL heap page. InnoDB index pages use the same idea with different details: 16 KB, a page directory of slots, records chained in key order, and FIL_PAGE_LSN at byte 16 of the page.</figcaption>
+      </figure>
+</div>
+<div class="slide">
+<div class="prose">
+        <p>Pages are cached in a shared memory area: <b>shared buffers</b> in PostgreSQL (default 128 MB, commonly set to about a quarter of RAM) and the <b>buffer pool</b> in InnoDB (default 128 MB, commonly 50–75% of RAM on a dedicated server). A query never touches a data file directly; it asks the cache for a page, and the cache reads it from disk on a miss. A page changed in memory but not yet written back is <b>dirty</b>.</p>
+        <p>The two engines differ in how they use the operating system. PostgreSQL reads and writes through the OS page cache, so a page can be cached twice and the OS does read-ahead and write-back for it; that is why shared_buffers stays modest. InnoDB usually bypasses the OS cache with <code>O_DIRECT</code> (the default on Linux since MySQL 8.4; 8.0 defaulted to <code>fsync</code>) and gives the buffer pool most of the RAM instead.</p>
+        <p>Eviction is where the designs differ most. PostgreSQL uses a <b>clock sweep</b>: each buffer has a usage count (0–5) that a sweeping hand decrements, and a buffer at zero can be reused. InnoDB uses an LRU list with <b>midpoint insertion</b>: new pages enter at the head of the "old" sublist (the last 37% by default) and move to the young part only if they are touched again, so one big table scan cannot wipe out the hot set. Both must write a dirty page before reusing its buffer, which is one reason background writers clean pages ahead of time.</p>
+      </div>
+</div>
+<div class="slide">
+<details class="deeper">
+        <summary>Go deeper (Senior+): a SELECT that writes</summary>
+        <p>PostgreSQL stores <b>hint bits</b> in each tuple header: "the inserting transaction is known committed" or "known aborted". The first reader to check a new row's transaction status in the commit log sets these bits so later readers skip the lookup. Setting them dirties the page.</p>
+        <p>We measured it on PostgreSQL 16: load 50,000 rows, run CHECKPOINT (0 dirty pages), then one <code>SELECT count(*)</code>. Afterwards 516 of the table's 519 cached pages were dirty, and no WAL was written. So the first read after a bulk load can cause a burst of writes at the next checkpoint. With data checksums or <code>wal_log_hints</code> on, the first hint-bit change to a page after a checkpoint is also WAL-logged as a full-page image. Running VACUUM after a bulk load sets the bits in one pass.</p>
+      </details>
+</div>
+</section>
+<section class="sec wal-lesson" id="tables" data-title="Heap tables vs clustered tables">
+<div class="slide">
+<h2 id="h-tables">Heap tables vs clustered tables</h2>
+<div class="prose">
+        <p>Where the rows live decides how every index works. PostgreSQL stores rows in a <b>heap</b>: pages in no particular order, rows placed wherever there is room. Every index, including the primary key, is a separate B-tree whose leaf entries point to a ctid. InnoDB stores the table <b>as</b> its primary-key B+tree (an index-organized or <b>clustered</b> table): the leaf pages of the primary key hold the full rows in key order, and every secondary index stores the primary-key value instead of a physical address.</p>
+      </div>
+</div>
+<div class="slide">
+<figure class="diagram">
+        <svg viewBox="0 0 760 330" role="img" aria-label="PostgreSQL: primary key and email indexes both point to tuple addresses in an unordered heap. InnoDB: the primary key B+tree leaves contain the rows; the email index leaves contain the primary key, so a lookup by email walks two trees.">
+          <text class="sv-head" x="20" y="24" style="fill:currentColor">PostgreSQL: heap + indexes with ctid</text>
+          <rect class="soft-box" x="20" y="40" width="150" height="34" rx="6"/><text class="sv-text" x="95" y="62" text-anchor="middle">PK index (id)</text>
+          <rect class="soft-box" x="200" y="40" width="150" height="34" rx="6"/><text class="sv-text" x="275" y="62" text-anchor="middle">index (email)</text>
+          <rect class="soft-box" x="20" y="96" width="34" height="24" rx="3"/><text class="sv-tiny" x="37" y="112" text-anchor="middle">1</text>
+          <rect class="soft-box" x="58" y="96" width="34" height="24" rx="3"/><text class="sv-tiny" x="75" y="112" text-anchor="middle">2</text>
+          <rect class="soft-box" x="96" y="96" width="34" height="24" rx="3"/><text class="sv-tiny" x="113" y="112" text-anchor="middle">3</text>
+          <rect class="soft-box" x="200" y="96" width="44" height="24" rx="3"/><text class="sv-tiny" x="222" y="112" text-anchor="middle">ann@</text>
+          <rect class="soft-box" x="248" y="96" width="44" height="24" rx="3"/><text class="sv-tiny" x="270" y="112" text-anchor="middle">bob@</text>
+          <rect class="soft-box" x="296" y="96" width="44" height="24" rx="3"/><text class="sv-tiny" x="318" y="112" text-anchor="middle">cy@</text>
+          <rect class="soft-box" x="20" y="196" width="330" height="100" rx="8"/>
+          <rect class="p1" x="32" y="208" width="96" height="24" rx="3"/><text class="sv-tiny" x="80" y="224" text-anchor="middle">(0,1) id 2 bob</text>
+          <rect class="p1" x="134" y="208" width="96" height="24" rx="3"/><text class="sv-tiny" x="182" y="224" text-anchor="middle">(0,2) id 3 cy</text>
+          <rect class="p1" x="236" y="208" width="102" height="24" rx="3"/><text class="sv-tiny" x="287" y="224" text-anchor="middle">(1,1) id 1 ann</text>
+          <text class="sv-head" x="32" y="258" style="fill:currentColor">Heap (unordered pages)</text>
+          <text class="sv-small" x="32" y="280">one heap fetch after any index</text>
+          <path class="sv-muted-line" d="M37,120 L270,207"/>
+          <path class="sv-muted-line" d="M75,120 L80,207"/>
+          <path class="sv-muted-line" d="M113,120 L182,207"/>
+          <path class="sv-muted-line" d="M222,120 L300,207"/>
+          <text class="sv-small" x="262" y="160">&rarr; ctid</text>
+
+          <line class="sv-axis" x1="380" y1="30" x2="380" y2="310"/>
+
+          <text class="sv-head" x="400" y="24" style="fill:currentColor">InnoDB: the table is the PK B+tree</text>
+          <rect class="soft-box" x="400" y="40" width="150" height="34" rx="6"/><text class="sv-text" x="475" y="62" text-anchor="middle">PK root (id)</text>
+          <rect class="soft-box" x="590" y="40" width="150" height="34" rx="6"/><text class="sv-text" x="665" y="62" text-anchor="middle">index (email)</text>
+          <rect class="p2" x="590" y="96" width="46" height="34" rx="3"/><text class="sv-tiny" x="613" y="110" text-anchor="middle">ann@</text><text class="sv-tiny" x="613" y="124" text-anchor="middle">id 1</text>
+          <rect class="p2" x="640" y="96" width="46" height="34" rx="3"/><text class="sv-tiny" x="663" y="110" text-anchor="middle">bob@</text><text class="sv-tiny" x="663" y="124" text-anchor="middle">id 2</text>
+          <rect class="p2" x="690" y="96" width="46" height="34" rx="3"/><text class="sv-tiny" x="713" y="110" text-anchor="middle">cy@</text><text class="sv-tiny" x="713" y="124" text-anchor="middle">id 3</text>
+          <rect class="soft-box" x="400" y="196" width="340" height="100" rx="8"/>
+          <rect class="p1" x="412" y="208" width="100" height="24" rx="3"/><text class="sv-tiny" x="462" y="224" text-anchor="middle">id 1 ann ...</text>
+          <rect class="p1" x="518" y="208" width="100" height="24" rx="3"/><text class="sv-tiny" x="568" y="224" text-anchor="middle">id 2 bob ...</text>
+          <rect class="p1" x="624" y="208" width="104" height="24" rx="3"/><text class="sv-tiny" x="676" y="224" text-anchor="middle">id 3 cy ...</text>
+          <text class="sv-head" x="412" y="258" style="fill:currentColor">PK leaf pages: full rows, in id order</text>
+          <text class="sv-small" x="412" y="280">email = ? &rarr; email tree &rarr; id &rarr; PK tree &rarr; row</text>
+          <path class="sv-muted-line" d="M475,74 L475,206"/>
+          <path d="M613,130 C600,160 520,160 482,200" style="stroke:var(--t2);stroke-width:1.6;fill:none" marker-end="url(#ar)"/>
+          <text class="sv-small" x="560" y="176">2nd descent by PK</text>
+        </svg>
+        <figcaption>Same three rows, two layouts. In InnoDB a secondary-index lookup that needs other columns descends two B+trees, but a secondary index always "covers" the primary key: on MySQL 8.0.46, <code>SELECT id FROM users WHERE email = ?</code> showed <code>Using index</code>.</figcaption>
+      </figure>
+</div>
+<div class="slide">
+<div class="tbl-wrap scroll-x">
+        <table class="cmp">
+          <colgroup><col style="width:26%"><col style="width:37%"><col style="width:37%"></colgroup>
+          <thead><tr><th>Consequence</th><th>PostgreSQL heap</th><th>InnoDB clustered index</th></tr></thead>
+          <tbody>
+            <tr><th>Lookup by primary key</th><td>Index descent, then one heap page fetch</td><td>One descent; the leaf already has the row</td></tr>
+            <tr><th>Lookup by secondary index</th><td>Index descent, then heap fetch by ctid (same cost as PK)</td><td>Two descents: secondary, then PK. Avoided if the query only needs indexed columns plus the PK</td></tr>
+            <tr><th>Range scan by PK</th><td>Rows can be scattered across the heap</td><td>Rows are physically adjacent: very cheap</td></tr>
+            <tr><th>UPDATE of a non-indexed column</th><td>Writes a new tuple version; if it fits in the same page, a <b>HOT</b> update skips touching indexes</td><td>Updates the row in place and saves the old version in the undo log; secondary indexes untouched</td></tr>
+            <tr><th>Wide or random primary keys</th><td>Mostly harmless for the heap; the PK index itself grows</td><td>Every secondary index repeats the PK. Random keys (UUIDv4) scatter inserts across leaf pages and cause page splits (lesson I.3)</td></tr>
+            <tr><th>Table without a primary key</th><td>Fine: the heap needs no key</td><td>InnoDB uses the first UNIQUE NOT NULL index, otherwise a hidden 6-byte row ID index (we saw <code>GEN_CLUST_INDEX</code> in <code>information_schema.innodb_indexes</code>)</td></tr>
+          </tbody>
+        </table>
+      </div>
+</div>
+<div class="slide">
+<details class="deeper">
+        <summary>Go deeper (Senior+): why PostgreSQL never became clustered</summary>
+        <p>PostgreSQL's MVCC keeps old row versions in the heap itself (lesson III.3). A new version gets a new ctid, so a clustered layout would force every index entry to move on every update. HOT updates exist to soften exactly that cost: when no indexed column changes and the page has room, indexes keep pointing at the old line pointer, which redirects to the new version.</p>
+        <p>The <code>CLUSTER</code> command rewrites a table once in index order, but the order is not maintained afterwards, and it takes an exclusive lock. Index-only scans give some of the clustered benefit for covering indexes, but they still consult the visibility map, so they only skip the heap on pages VACUUM has marked all-visible.</p>
+      </details>
+</div>
+</section>
+<section class="sec wal-lesson" id="wal" data-title="The write-ahead log">
+<div class="slide">
+<h2 id="h-wal">The write-ahead log</h2>
+<div class="prose">
+        <p>The whole design rests on one rule, the <b>write-ahead rule</b>: a log record describing a change must be on durable storage before the changed data page is. Each log record has a <b>log sequence number</b> (LSN), which in PostgreSQL is simply its byte position in the WAL stream, written like <code>0/158E310</code>. Each page header stores the LSN of the last record that changed it. Before the buffer manager writes a dirty page to disk, it checks that the WAL has been flushed at least up to that page LSN, and flushes it first if not.</p>
+        <p>That rule buys three things at once:</p>
+        <ul>
+          <li><b>Cheap durability.</b> COMMIT only needs the log flushed: one sequential write that also carries every other session's records (group commit), instead of random writes of every touched page.</li>
+          <li><b>Atomicity across pages.</b> A transaction that changed a heap page and two index pages either has its commit record in the log or not. Recovery replays all of it or treats it as never committed.</li>
+          <li><b>Freedom to write pages lazily.</b> Data pages can be written in any order, minutes later, in big batches. The engine is <i>no-force</i> (commit does not force pages out) and <i>steal</i> (a page holding uncommitted changes may be written anyway). These are the terms from the ARIES recovery papers, and both PostgreSQL and InnoDB work this way.</li>
+        </ul>
+        <p>The same log has other jobs. In PostgreSQL the WAL <i>is</i> the physical replication stream and the basis of point-in-time recovery (lessons IV.1 and IV.7). InnoDB keeps its redo log for crash recovery only and replicates through a separate logical log, the <b>binary log</b>, which it keeps consistent with the redo log by an internal two-phase commit.</p>
+      </div>
+</div>
+<div class="slide">
+<figure class="diagram">
+        <svg viewBox="0 0 760 210" role="img" aria-label="The WAL stream: records with increasing LSNs. The redo point marks where recovery would start, the flush pointer marks what is durable, and the insert pointer marks the end of records still in memory. A dirty page with LSN beyond the flush pointer may not be written yet.">
+          <rect class="ok-box" x="20" y="60" width="430" height="40" rx="4"/>
+          <rect class="warn-box" x="450" y="60" width="200" height="40" rx="4"/>
+          <rect class="soft-box" x="650" y="60" width="90" height="40" rx="4" style="stroke-dasharray:4 3"/>
+          <g class="sv-mono">
+            <text x="70" y="85" text-anchor="middle">UPDATE</text><line class="sv-axis" x1="120" y1="60" x2="120" y2="100"/>
+            <text x="170" y="85" text-anchor="middle">INSERT</text><line class="sv-axis" x1="220" y1="60" x2="220" y2="100"/>
+            <text x="270" y="85" text-anchor="middle">COMMIT</text><line class="sv-axis" x1="320" y1="60" x2="320" y2="100"/>
+            <text x="385" y="85" text-anchor="middle">UPDATE</text>
+            <text x="500" y="85" text-anchor="middle">UPDATE</text><line class="sv-axis" x1="550" y1="60" x2="550" y2="100"/>
+            <text x="600" y="85" text-anchor="middle">COMMIT</text>
+          </g>
+          <text class="sv-small" x="695" y="85" text-anchor="middle">free</text>
+          <line x1="20" y1="44" x2="20" y2="116" style="stroke:var(--muted);stroke-width:2"/><text class="sv-small" x="22" y="36">redo point (last checkpoint)</text>
+          <line x1="450" y1="44" x2="450" y2="116" style="stroke:var(--ok);stroke-width:2.5"/><text class="sv-small" x="450" y="36" text-anchor="middle" style="fill:var(--ok)">flushed LSN</text>
+          <line x1="650" y1="44" x2="650" y2="116" style="stroke:var(--accent);stroke-width:2.5"/><text class="sv-small" x="652" y="36" style="fill:var(--accent)">insert LSN</text>
+          <text class="sv-small" x="235" y="134" text-anchor="middle">durable: survives any crash</text>
+          <text class="sv-small" x="550" y="134" text-anchor="middle">in WAL buffers only</text>
+          <rect class="warn-box" x="470" y="152" width="150" height="40" rx="6"/>
+          <text class="sv-text" x="545" y="170" text-anchor="middle">dirty page</text>
+          <text class="sv-tiny" x="545" y="185" text-anchor="middle">page LSN = 550</text>
+          <path class="pbad" d="M545,152 L545,104" style="fill:none" marker-end="url(#ar)"/>
+          <text class="sv-small" x="160" y="170">Writing this page now would put a change on disk</text>
+          <text class="sv-small" x="160" y="186">whose log record is not. Flush WAL to 550 first.</text>
+        </svg>
+        <figcaption>Three pointers explain most WAL behavior: where recovery would start (redo point), what is durable (flushed LSN), and what exists only in memory (insert LSN). The simulator below shows all three, recorded at every step.</figcaption>
+      </figure>
+</div>
+<div class="slide">
+<details class="deeper">
+        <summary>Go deeper (Senior+): physical, logical and "physiological" logs</summary>
+        <p>A purely physical log records bytes ("page 17, offset 312, these 8 bytes"). A purely logical log records operations ("insert row (1, 'ann') into users"). PostgreSQL WAL and InnoDB redo are <b>physiological</b>: each record targets a specific page but describes the change logically within it ("heap page 0: HOT update of tuple 1 to tuple 121"). That keeps records small and replay simple, but ties the log to the physical layout, which is why PostgreSQL physical replicas must run the same major version and architecture.</p>
+        <p>InnoDB's binary log is logical (row images or statements), so replicas can differ in physical layout and even version. The cost is a second log and the two-phase commit between them: the redo log records a prepare, the binlog is written and flushed, then the redo log records the commit. On restart, a prepared transaction is committed if its binlog event exists and rolled back if not.</p>
+      </details>
+</div>
+</section>
+<section class="sec wal-lesson" id="commit" data-title="What COMMIT physically waits for">
+<div class="slide">
+<h2 id="h-commit">What COMMIT physically waits for</h2>
+<div class="prose">
+        <p>With PostgreSQL defaults, COMMIT appends a commit record to the WAL buffers, then calls <code>XLogFlush</code>: <code>write()</code> the WAL buffers up to the commit record into the current 16 MB segment file, then <code>fdatasync()</code> it (the Linux default <code>wal_sync_method</code>). Only when fdatasync returns does the client get "COMMIT". The heap page with your new row version is still dirty in shared buffers and usually stays that way until the next checkpoint.</p>
+        <p>So "committed" physically means: <b>the commit record, and every WAL record before it, is on stable storage</b>. Not the table file, not the index file, and not a replica, unless you configured synchronous replication (lesson IV.1).</p>
+      </div>
+</div>
+<div class="slide">
+<figure class="diagram">
+        <svg viewBox="0 0 760 236" role="img" aria-label="Three sessions commit at almost the same time. The first to arrive becomes the group leader and flushes WAL once; the other two find their commit records already flushed and return. The data page is written only at the next checkpoint.">
+          <text class="sv-small" x="20" y="22">time &rarr;</text>
+          <text class="sv-head" x="20" y="56" style="fill:currentColor">Session A</text>
+          <rect class="p1" x="120" y="40" width="110" height="26" rx="5"/><text class="sv-tiny" x="175" y="57" text-anchor="middle">commit record</text>
+          <rect class="acc-box" x="232" y="40" width="250" height="26" rx="5"/><text class="sv-tiny" x="357" y="57" text-anchor="middle">leader: write() + fdatasync() WAL</text>
+          <rect class="p1c" x="486" y="40" width="70" height="26" rx="5"/><text class="t-on" x="521" y="57" text-anchor="middle">OK</text>
+          <text class="sv-head" x="20" y="96" style="fill:currentColor">Session B</text>
+          <rect class="p2" x="160" y="80" width="110" height="26" rx="5"/><text class="sv-tiny" x="215" y="97" text-anchor="middle">commit record</text>
+          <rect class="soft-box" x="272" y="80" width="210" height="26" rx="5"/><text class="sv-tiny" x="377" y="97" text-anchor="middle">waits; covered by A's flush</text>
+          <rect class="p2c" x="486" y="80" width="70" height="26" rx="5"/><text class="t-on" x="521" y="97" text-anchor="middle">OK</text>
+          <text class="sv-head" x="20" y="136" style="fill:currentColor">Session C</text>
+          <rect class="soft-box" x="190" y="120" width="110" height="26" rx="5"/><text class="sv-tiny" x="245" y="137" text-anchor="middle">commit record</text>
+          <rect class="soft-box" x="302" y="120" width="180" height="26" rx="5"/><text class="sv-tiny" x="392" y="137" text-anchor="middle">waits</text>
+          <rect class="soft-box" x="486" y="120" width="70" height="26" rx="5"/><text class="sv-tiny" x="521" y="137" text-anchor="middle">OK</text>
+          <line class="sv-muted-line" x1="20" y1="166" x2="740" y2="166"/>
+          <text class="sv-head" x="20" y="196" style="fill:currentColor">Data page</text>
+          <rect class="warn-box" x="120" y="180" width="500" height="26" rx="5"/><text class="sv-tiny" x="370" y="197" text-anchor="middle">dirty in shared buffers: committed data lives only in memory + WAL</text>
+          <rect class="ok-box" x="624" y="180" width="116" height="26" rx="5"/><text class="sv-tiny" x="682" y="197" text-anchor="middle">checkpoint writes</text>
+          <text class="sv-small" x="20" y="228">One fdatasync can make many commits durable. That is group commit, and it is why commit throughput scales better than 1 / fsync latency.</text>
+        </svg>
+        <figcaption>Group commit. PostgreSQL does it without configuration; <code>commit_delay</code> (default 0) can make the leader wait a few microseconds to collect more commits. InnoDB groups redo flushes the same way, and with the binlog on it also groups binlog fsyncs.</figcaption>
+      </figure>
+</div>
+<div class="slide">
+<div class="tbl-wrap scroll-x">
+        <table class="cmp">
+          <colgroup><col style="width:22%"><col style="width:42%"><col style="width:36%"></colgroup>
+          <thead><tr><th>synchronous_commit</th><th>COMMIT returns after</th><th>Can lose acknowledged commits when</th></tr></thead>
+          <tbody>
+            <tr><th>off</th><td>The commit record is in WAL buffers. The WAL writer flushes within <code>wal_writer_delay</code> (200 ms); the risk window is at most three times that</td><td>The server process crashes or the machine fails within that window. The database stays consistent; the newest commits are simply missing</td></tr>
+            <tr><th>local</th><td>Local WAL flush; does not wait for synchronous standbys</td><td>Only if storage loses flushed data</td></tr>
+            <tr><th>on (default)</th><td>Local WAL flush, plus the standby's flush if synchronous replication is configured</td><td>Only if storage loses flushed data</td></tr>
+            <tr><th>remote_write / remote_apply</th><td>Standby has written to its OS / has applied the WAL (replication settings, lesson IV.1)</td><td>Trade-offs between standby durability and read-your-writes on the standby</td></tr>
+          </tbody>
+        </table>
+      </div>
+</div>
+<div class="slide">
+<details class="deeper">
+        <summary>Go deeper (Senior+): when fsync is not enough</summary>
+        <p>A flush is only as honest as the storage below it. A drive with a volatile write cache that acknowledges flushes before data is safe, or a virtual disk that ignores them, breaks durability no matter what the database does. Production storage needs power-loss protection on the device or the controller, or a cache that honors flush commands. <code>pg_test_fsync</code> measures how long flushes take on your disk; an impossibly fast result on consumer hardware is a warning sign.</p>
+        <p>In 2018 ("fsyncgate") PostgreSQL developers found that Linux could report an fsync error once, drop the dirty pages, and report success on the next fsync, so a retry silently lost data. Since the February 2019 minor releases PostgreSQL treats a data-file fsync failure as a <code>PANIC</code>: it crashes and recovers from WAL, which may hold the only good copy. The setting <code>data_sync_retry</code> (default off) controls this. Alert on PANIC lines in your logs.</p>
+      </details>
+</div>
+</section>
+<section class="sec wal-lesson" id="simulator" data-title="Follow a write on a real engine">
+<div class="slide">
+<h2 id="h-sim">Follow a write on a real engine</h2>
+<p class="prose">Pick a scenario and step through it. Every value below was recorded on a real server: PostgreSQL 16.15 for the first three, MySQL 8.0.46 for the last. At each step a separate observer session read the WAL pointers, the page as it sits in memory (<code>pageinspect</code>, <code>pg_buffercache</code>), the same page read straight from the data file on disk, and the WAL records the step produced (<code>pg_walinspect</code>). Crashes are real: <code>pg_ctl stop -m immediate</code>, which PostgreSQL treats as a crash, and <code>kill -9</code> for mysqld.</p>
+</div>
+<div class="slide">
+<div class="bench"><div class="bench-body wsim">
+        <div class="sim-controls">
+          <div class="row"><span class="lbl">Scenario</span><div class="seg" role="group" aria-label="Scenario" id="ws-sc"></div></div>
+        </div>
+        <div class="story" id="ws-story"></div>
+        <div class="wsim-body">
+          <div class="steps" id="ws-steps"></div>
+          <div class="state" id="ws-state" aria-live="polite"></div>
+        </div>
+        <div class="sim-buttons">
+          <button class="btn" type="button" id="ws-reset">Reset</button>
+          <button class="btn" type="button" id="ws-back">&larr; Back</button>
+          <button class="btn primary" type="button" id="ws-next">Next step &rarr;</button>
+          <button class="btn" type="button" id="ws-all">Show all</button>
+          <span class="count" id="ws-count"></span>
+        </div>
+        <div class="verdict" id="ws-verdict" aria-live="polite"></div>
+        <p class="provenance" id="ws-prov"></p>
+      </div><div class="note"><b>What to notice.</b> Step through COMMIT and CHECKPOINT, then compare the crash and async-commit traces. Watch the WAL flush pointer, memory and disk page LSNs, and the final visible balances.</div></div>
+</div>
+</section>
+<section class="sec wal-lesson" id="checkpoints" data-title="Checkpoints and full-page writes">
+<div class="slide">
+<h2 id="h-ckpt">Checkpoints and full-page writes</h2>
+<div class="prose">
+        <p>If the WAL were never trimmed, recovery would have to replay it from the day the cluster was created. A <b>checkpoint</b> bounds that work. In PostgreSQL the checkpointer:</p>
+        <ol>
+          <li>notes the current WAL insert position as the <b>redo point</b>;</li>
+          <li>writes every buffer that was dirty at that moment, spread over <code>checkpoint_completion_target</code> (0.9) of the interval to avoid an I/O spike;</li>
+          <li>fsyncs the data files it touched;</li>
+          <li>writes a checkpoint record to the WAL and stores its location in <code>pg_control</code>.</li>
+        </ol>
+        <p>After that, recovery can start at the redo point, and older WAL segments can be recycled (unless archiving, replication slots or <code>wal_keep_size</code> still need them). A checkpoint starts every <code>checkpoint_timeout</code> (5 min) or when the WAL since the last one approaches <code>max_wal_size</code> (1 GB), whichever comes first.</p>
+        <p>InnoDB checkpoints continuously instead (a <i>fuzzy</i> checkpoint). Page cleaner threads flush dirty pages in order of their oldest modification, and the checkpoint LSN advances to the oldest change still not on disk. The gap between the current LSN and the checkpoint LSN is the <b>checkpoint age</b>. When it approaches the redo log capacity (<code>innodb_redo_log_capacity</code>, 100 MB by default in 8.0, spread over 32 files in <code>#innodb_redo</code>), InnoDB flushes aggressively and can stall writes.</p>
+      </div>
+</div>
+<div class="slide">
+<h3 style="margin-top:28px">Torn pages: why the first change after a checkpoint is expensive</h3>
+<div class="prose">
+        <p>An 8 KB PostgreSQL page is written by an OS that works in 4 KB pages onto a device that may only guarantee 512-byte or 4 KB atomic writes. Power can fail halfway, leaving a <b>torn page</b>: half old, half new. A WAL record that says "change tuple 1 on page 0" cannot be replayed onto a page whose header and line pointers are garbage.</p>
+        <p>PostgreSQL's answer is <b>full-page writes</b>: the first time a page is modified after a checkpoint, the WAL record carries a full image of the page. Recovery restores that image first, then replays later records on top of it. InnoDB's answer is the <b>doublewrite buffer</b>: before writing pages to their real location, it writes them to a separate doublewrite file (<code>#ib_16384_0.dblwr</code> on our server) and flushes it, so recovery always finds one intact copy.</p>
+      </div>
+</div>
+<div class="slide">
+<figure class="diagram">
+        <svg viewBox="0 0 760 220" role="img" aria-label="A crash during an 8 KB page write leaves the first 4 KB new and the second 4 KB old. PostgreSQL recovers with a full-page image from WAL; InnoDB recovers with the intact copy in the doublewrite file.">
+          <text class="sv-head" x="20" y="24" style="fill:currentColor">Crash during a page write</text>
+          <rect class="ok-box" x="20" y="40" width="130" height="50" rx="4"/><text class="sv-tiny" x="85" y="70" text-anchor="middle">first 4 KB: new</text>
+          <rect class="bad-box" x="150" y="40" width="130" height="50" rx="4"/><text class="sv-tiny" x="215" y="70" text-anchor="middle">last 4 KB: old</text>
+          <text class="sv-small" x="20" y="112">The page on disk matches neither version.</text>
+          <text class="sv-small" x="20" y="128">A checksum (if on) fails to match.</text>
+          <text class="sv-head" x="330" y="24" style="fill:currentColor">PostgreSQL: full-page image in WAL</text>
+          <rect class="acc-box" x="330" y="40" width="190" height="50" rx="4"/><text class="sv-tiny" x="425" y="61" text-anchor="middle">1st change after checkpoint</text><text class="sv-tiny" x="425" y="77" text-anchor="middle">record + whole page image</text>
+          <rect class="soft-box" x="526" y="40" width="98" height="50" rx="4"/><text class="sv-tiny" x="575" y="69" text-anchor="middle">small record</text>
+          <rect class="soft-box" x="630" y="40" width="98" height="50" rx="4"/><text class="sv-tiny" x="679" y="69" text-anchor="middle">small record</text>
+          <text class="sv-small" x="330" y="112">Recovery overwrites the torn page with the image,</text>
+          <text class="sv-small" x="330" y="128">then replays the small records. Measured: 6,381 vs 71 bytes.</text>
+          <line class="sv-muted-line" x1="20" y1="146" x2="740" y2="146"/>
+          <text class="sv-head" x="20" y="172" style="fill:currentColor">InnoDB: doublewrite</text>
+          <rect class="soft-box" x="20" y="184" width="150" height="28" rx="4"/><text class="sv-tiny" x="95" y="202" text-anchor="middle">1 write + flush .dblwr</text>
+          <path class="arrow" d="M172,198 L204,198" marker-end="url(#ar)"/>
+          <rect class="soft-box" x="208" y="184" width="170" height="28" rx="4"/><text class="sv-tiny" x="293" y="202" text-anchor="middle">2 write to tablespace</text>
+          <text class="sv-small" x="392" y="196">If step 2 tears, recovery copies the page back from the</text>
+          <text class="sv-small" x="392" y="212">doublewrite file. The redo log itself stays small.</text>
+        </svg>
+        <figcaption>Two answers to one problem. Full-page images make WAL volume depend on checkpoint frequency; the doublewrite buffer doubles page writes instead. Both can be turned off only on storage that guarantees atomic page writes (for example ZFS for PostgreSQL), never "because we have SSDs".</figcaption>
+      </figure>
+</div>
+<div class="slide">
+<h3 style="margin-top:28px">Explore it: how often should you checkpoint?</h3>
+<p class="prose">We ran the same workload on PostgreSQL 16 several times: 100,000 single-row UPDATEs at random ids of a 200,000-row table (2,598 heap pages), forcing a CHECKPOINT every N updates. We then read every WAL record the run produced, crashed the server, and timed crash recovery. Click a bar or use the buttons.</p>
+</div>
+<div class="slide">
+<div class="bench"><div class="bench-body ckx">
+        <div class="sim-controls">
+          <div class="row"><span class="lbl">Checkpoint</span><div class="seg" role="group" aria-label="Checkpoint every N updates" id="ck-k"></div></div>
+          <div class="row"><span class="lbl">wal_compression</span><div class="seg" role="group" aria-label="wal_compression" id="ck-c"></div></div>
+        </div>
+        <div class="chart-legend"><span class="l-fpi">Full-page images</span><span class="l-rec">Other WAL records</span></div>
+        <div class="ckx-chart" id="ck-chart"></div>
+        <div class="tiles" id="ck-tiles"></div>
+        <div class="verdict v-pending" id="ck-say"></div>
+        <details class="deeper" style="max-width:none">
+          <summary>Show all runs as a table</summary>
+          <div class="tbl-wrap scroll-x" id="ck-table"></div>
+        </details>
+        <p class="provenance">Recorded on PostgreSQL 16.15 in a container, with autovacuum off and <code>max_wal_size</code> raised so only our CHECKPOINTs fired. Recovery times are small because the WAL is tens of megabytes; production recovery replays gigabytes, so the same ratio becomes minutes.</p>
+      </div><div class="note"><b>What to notice.</b> Select shorter checkpoint intervals and toggle compression. Compare full-page-image bytes, total WAL and redo remaining at the crash.</div></div>
+</div>
+<div class="slide">
+<details class="deeper">
+        <summary>Go deeper (Senior+): tuning checkpoints without guessing</summary>
+        <p>Most production tuning raises <code>max_wal_size</code> (often to tens of GB) and <code>checkpoint_timeout</code> (often 15–30 min) so that checkpoints are triggered by time, not WAL volume. Check <code>checkpoints_timed</code> vs <code>checkpoints_req</code> in <code>pg_stat_bgwriter</code> (PostgreSQL 16) or <code>pg_stat_checkpointer</code> (17+). Many requested checkpoints, plus the log warning <i>checkpoints are occurring too frequently</i>, mean max_wal_size is too small for the write rate.</p>
+        <p>The price is recovery time and disk: more WAL to keep in <code>pg_wal</code> and to replay. PostgreSQL replays WAL in a single startup process (since 15, <code>recovery_prefetch</code> reads ahead the pages it will need), so recovery speed is roughly bounded by one core and random reads. Estimate it by timing replay on a replica or a restored backup, not by formula.</p>
+      </details>
+</div>
+</section>
+<section class="sec wal-lesson" id="recovery" data-title="Crash recovery">
+<div class="slide">
+<h2 id="h-rec">Crash recovery</h2>
+<div class="prose">
+        <p>After a crash, PostgreSQL's startup process reads <code>pg_control</code> to find the last checkpoint, then replays every WAL record from its redo point forward. For each record it compares the record's LSN with the page LSN on disk: if the page already contains the change, it skips it. Replay stops at the first record that is missing or invalid, which is how it finds the end of the WAL (our logs show <i>invalid record length ... got 0</i>: just zeroes past the last record). Then it writes an end-of-recovery checkpoint and accepts connections.</p>
+        <p>Notice what PostgreSQL does <i>not</i> do: undo. Changes of transactions that never committed are replayed like everything else. They stay invisible because the transaction status log (<code>pg_xact</code>) has no commit for their transaction id, so readers skip those row versions and VACUUM removes them later. InnoDB stores changes in place, so it must undo: after redo, it rolls back incomplete transactions from the undo log, and it does that in a background thread after it has started accepting connections.</p>
+      </div>
+</div>
+<div class="slide">
+<figure class="diagram">
+        <svg viewBox="0 0 760 250" role="img" aria-label="PostgreSQL recovery: read pg_control, redo from the redo point to the end of WAL, end-of-recovery checkpoint, open. Uncommitted versions stay as dead tuples. InnoDB recovery: find checkpoint, apply redo, open for connections while a background thread rolls back uncommitted transactions using undo logs.">
+          <text class="sv-head" x="20" y="28" style="fill:currentColor">PostgreSQL 16 (recorded log lines, shortened)</text>
+          <rect class="soft-box" x="20" y="40" width="150" height="46" rx="6"/><text class="sv-tiny" x="95" y="60" text-anchor="middle">pg_control:</text><text class="sv-tiny" x="95" y="76" text-anchor="middle">"was interrupted"</text>
+          <rect class="acc-box" x="176" y="40" width="200" height="46" rx="6"/><text class="sv-tiny" x="276" y="60" text-anchor="middle">"redo starts at 0/15B9DA8"</text><text class="sv-tiny" x="276" y="76" text-anchor="middle">replay every record</text>
+          <rect class="soft-box" x="382" y="40" width="170" height="46" rx="6"/><text class="sv-tiny" x="467" y="60" text-anchor="middle">end-of-recovery</text><text class="sv-tiny" x="467" y="76" text-anchor="middle">checkpoint</text>
+          <rect class="ok-box" x="558" y="40" width="182" height="46" rx="6"/><text class="sv-tiny" x="649" y="60" text-anchor="middle">"ready to accept</text><text class="sv-tiny" x="649" y="76" text-anchor="middle">connections"</text>
+          <text class="sv-small" x="20" y="108">No undo phase. Uncommitted versions remain in the heap, invisible (xid aborted in pg_xact), removed later by VACUUM.</text>
+
+          <text class="sv-head" x="20" y="152" style="fill:currentColor">MySQL 8.0 InnoDB (recorded log lines, shortened)</text>
+          <rect class="soft-box" x="20" y="164" width="150" height="46" rx="6"/><text class="sv-tiny" x="95" y="184" text-anchor="middle">"latest found</text><text class="sv-tiny" x="95" y="200" text-anchor="middle">checkpoint at lsn ..."</text>
+          <rect class="acc-box" x="176" y="164" width="170" height="46" rx="6"/><text class="sv-tiny" x="261" y="184" text-anchor="middle">"Applying a batch of</text><text class="sv-tiny" x="261" y="200" text-anchor="middle">5 redo log records"</text>
+          <rect class="ok-box" x="352" y="164" width="150" height="46" rx="6"/><text class="sv-tiny" x="427" y="184" text-anchor="middle">XA recovery with</text><text class="sv-tiny" x="427" y="200" text-anchor="middle">binlog, then open</text>
+          <rect class="warn-box" x="508" y="164" width="232" height="46" rx="6"/><text class="sv-tiny" x="624" y="184" text-anchor="middle">background: "Rolling back trx</text><text class="sv-tiny" x="624" y="200" text-anchor="middle">with id 25380, 1 rows to undo"</text>
+          <text class="sv-small" x="20" y="232">Rollback runs while new transactions arrive; they can block on rows the recovered transaction still locks.</text>
+        </svg>
+        <figcaption>The ARIES pattern has three phases: analysis, redo, undo. PostgreSQL's MVCC lets it skip undo entirely. InnoDB redoes everything, including uncommitted changes, then undoes the losers. Open the simulator's "Crash after commit" and "InnoDB" scenarios to see both on real servers.</figcaption>
+      </figure>
+</div>
+<div class="slide">
+<div class="callout"><b>What decides recovery time</b>The amount of WAL (or redo) between the last checkpoint's redo point and the end of the log, times the cost of replaying it (mostly random reads of the pages it touches). In PostgreSQL that is bounded by <code>max_wal_size</code> and <code>checkpoint_timeout</code>; in InnoDB by <code>innodb_redo_log_capacity</code>. InnoDB's undo phase can run long after a crash that interrupted one huge transaction, though the server is already up. Unlogged PostgreSQL tables skip WAL entirely, so recovery has nothing to rebuild them from: we crashed a server holding an unlogged table with 2,000 rows and found it empty after restart.</div>
+</div>
+</section>
+<section class="sec wal-lesson" id="durability" data-title="Durability settings, tested">
+<div class="slide">
+<h2 id="h-dur">Durability settings, tested</h2>
+<div class="prose">
+        <p>Both engines let you trade durability for commit latency. To see what each setting really loses, we ran the same test for every row below: one client commits single-row INSERTs in autocommit for one second and counts every acknowledged commit, then the database process is killed at once (immediate shutdown for PostgreSQL, <code>kill -9</code> for mysqld). After restart we counted the rows. Each setting ran three times. Click a cell for the details.</p>
+      </div>
+</div>
+<div class="slide">
+<div class="bench"><div class="bench-body"><div class="matrix-wrap scroll-x"><table class="dmx" id="dmx"></table></div>
+<div class="legend"><span class="l-no">No acknowledged commit lost</span><span class="l-yes">Acknowledged commits lost or corruption possible</span><span class="l-abort">Loses recent commits, stays consistent</span><span class="l-na">Measurement</span></div>
+<div class="card matrix-detail" id="dmx-detail" aria-live="polite"></div>
+<p class="wide-note">A process crash is not a power loss. When only the database process dies, everything it already handed to the kernel with <code>write()</code> is still in the OS page cache and reaches disk later. That is why <code>fsync = off</code> and <code>innodb_flush_log_at_trx_commit = 2</code> lost nothing here. The "OS crash or power loss" column cannot be reproduced in a container, so it is taken from the PostgreSQL and MySQL manuals. Commit rates are from one client in this container's disk; on real hardware the absolute numbers differ, the gap between settings is the point.</p></div><div class="note"><b>What to notice.</b> Compare process crashes with OS crashes, and select a measured commit-rate cell. A setting that survives a process crash can still lose data or corrupt files on power loss.</div></div>
+</div>
+</section>
+<section class="sec wal-lesson" id="compare" data-title="PostgreSQL vs InnoDB, side by side">
+<div class="slide">
+<h2 id="h-cmp">PostgreSQL vs InnoDB, side by side</h2>
+<div class="tbl-wrap scroll-x">
+        <table class="cmp">
+          <colgroup><col style="width:22%"><col style="width:39%"><col style="width:39%"></colgroup>
+          <thead><tr><th>Question</th><th>PostgreSQL 16</th><th>MySQL 8.0 InnoDB</th></tr></thead>
+          <tbody>
+            <tr><th>Page size</th><td>8 KB (compile time)</td><td>16 KB default; 4–64 KB chosen at initialization</td></tr>
+            <tr><th>Page cache</th><td><code>shared_buffers</code> (128 MB default) on top of the OS page cache</td><td>Buffer pool (128 MB default); <code>O_DIRECT</code> common, default on Linux since 8.4</td></tr>
+            <tr><th>Table layout</th><td>Heap; all indexes point to ctid</td><td>Clustered by primary key; secondary indexes store the PK</td></tr>
+            <tr><th>Durability log</th><td>WAL in <code>pg_wal</code>, 16 MB segments</td><td>Redo log in <code>#innodb_redo</code>, 32 files, <code>innodb_redo_log_capacity</code> (100 MB in 8.0)</td></tr>
+            <tr><th>Old row versions</th><td>In the heap, next to the current version</td><td>In undo tablespaces</td></tr>
+            <tr><th>Torn-page protection</th><td>Full-page images in WAL (<code>full_page_writes</code>)</td><td>Doublewrite buffer files</td></tr>
+            <tr><th>Commit durability knob</th><td><code>synchronous_commit</code>, settable per transaction</td><td><code>innodb_flush_log_at_trx_commit</code> (global) plus <code>sync_binlog</code></td></tr>
+            <tr><th>Checkpoints</th><td>Periodic, spread over 90% of the interval; <code>checkpoint_timeout</code>, <code>max_wal_size</code></td><td>Continuous fuzzy checkpointing by page cleaners, driven by checkpoint age and dirty-page ratio</td></tr>
+            <tr><th>Crash recovery</th><td>Redo only; aborted versions invisible via <code>pg_xact</code>; end-of-recovery checkpoint before opening</td><td>Redo, XA recovery against the binlog, open, then background rollback via undo</td></tr>
+            <tr><th>Replication log</th><td>The WAL itself (physical); logical decoding also reads WAL</td><td>Separate binary log (logical), kept in sync by two-phase commit</td></tr>
+          </tbody>
+        </table>
+      </div>
+</div>
+</section>
+<section class="sec wal-lesson" id="choices" data-title="Design choices in practice">
+<div class="slide">
+<h2 id="h-fix">Design choices in practice</h2>
+<p class="prose">Senior answers name the narrowest change, what it costs, and how you would notice if it went wrong.</p>
+</div>
+<div class="slide">
+<div class="fixes">
+        <div class="card fix">
+          <h3>Async commit for low-value writes</h3>
+          <pre><code>BEGIN;
+SET LOCAL synchronous_commit = off;
+INSERT INTO page_views ...;
+COMMIT;</code></pre>
+          <p class="when">Use for data you can afford to lose a fraction of a second of: analytics events, "last seen" timestamps. Commits stop waiting for fsync. Cost: a crash can drop the newest of these transactions (we lost 2 to 44 per run), never corrupt anything. Keep payments and anything a user was told "saved" on the default.</p>
+        </div>
+        <div class="card fix">
+          <h3>Fewer, longer checkpoints</h3>
+          <pre><code>ALTER SYSTEM SET max_wal_size = '16GB';
+ALTER SYSTEM SET checkpoint_timeout = '15min';
+SELECT pg_reload_conf();</code></pre>
+          <p class="when">Use when <code>checkpoints_req</code> grows or WAL volume is dominated by full-page images. Less WAL, smoother I/O, less replica traffic. Cost: longer crash recovery and more disk in <code>pg_wal</code>. Measure recovery on a replica before and after.</p>
+        </div>
+        <div class="card fix">
+          <h3>Compress full-page images</h3>
+          <pre><code>ALTER SYSTEM SET wal_compression = 'lz4';
+SELECT pg_reload_conf();</code></pre>
+          <p class="when">PostgreSQL 15+ supports <code>pglz</code>, <code>lz4</code> and <code>zstd</code>. In our run total WAL fell from 30.6 MB to 11.5 MB with rare checkpoints and from 382 MB to 89 MB with frequent ones. Cost: some CPU on the writing backend. Helps replication bandwidth and archive size too.</p>
+        </div>
+        <div class="card fix">
+          <h3>Turn on data checksums</h3>
+          <pre><code>initdb --data-checksums ...       # new cluster
+pg_checksums --enable -D $PGDATA  # existing, offline</code></pre>
+          <p class="when">Detects pages corrupted by storage or memory faults instead of reading garbage silently. Default from PostgreSQL 18; off by default before. Cost: hint-bit changes now WAL-log full-page images, so WAL grows somewhat. <code>pg_upgrade</code> requires both clusters to match.</p>
+        </div>
+        <div class="card fix">
+          <h3>Unlogged tables for rebuildable data</h3>
+          <pre><code>CREATE UNLOGGED TABLE import_staging (...);
+-- load, transform, then INSERT INTO real tables</code></pre>
+          <p class="when">Skips WAL for that table: much faster bulk loads. Cost: the table is emptied after any crash (we verified it) and is not replicated to physical standbys. Never for data that is not reproducible.</p>
+        </div>
+        <div class="card fix">
+          <h3>InnoDB: keep 1 + 1 on the primary</h3>
+          <pre><code>innodb_flush_log_at_trx_commit = 1
+sync_binlog = 1
+innodb_redo_log_capacity = 4G   # size for peak writes</code></pre>
+          <p class="when">The defaults are the only fully durable combination, and they keep the binlog and the engine consistent for replicas. Relaxing to 2/0 is common on replicas you can rebuild. Size redo capacity so checkpoint age at peak stays well below it, or writes stall during flush storms.</p>
+        </div>
+      </div>
+</div>
+</section>
+<section class="sec wal-lesson" id="production" data-title="Production signals">
+<div class="slide">
+<h2 id="h-prod">Production signals</h2>
+<div class="prose">
+        <ul>
+          <li><b>Checkpoint logs.</b> <code>log_checkpoints</code> is on by default since PostgreSQL 15. Each line shows buffers written, write and sync time, and <i>distance</i> (WAL since the previous checkpoint). Long sync times point at slow storage; frequent <i>checkpoints are occurring too frequently</i> warnings (threshold <code>checkpoint_warning</code>, 30 s) mean max_wal_size is too small.</li>
+          <li><b>Checkpoint and writer stats.</b> PostgreSQL 16: <code>pg_stat_bgwriter</code> (<code>checkpoints_timed</code>, <code>checkpoints_req</code>, <code>buffers_checkpoint</code>, <code>buffers_clean</code>, <code>buffers_backend</code>). From 17 the checkpoint columns move to <code>pg_stat_checkpointer</code>. A high <code>buffers_backend</code> means queries are evicting dirty pages themselves; <code>pg_stat_io</code> (16+) breaks this down by backend type.</li>
+          <li><b>WAL volume.</b> <code>pg_stat_wal</code>: <code>wal_bytes</code>, <code>wal_fpi</code> (full-page images), <code>wal_buffers_full</code> (WAL buffers too small). A jump in WAL rate after a deploy often means more full-page images or non-HOT updates.</li>
+          <li><b>pg_wal filling the disk.</b> A failing <code>archive_command</code> or an inactive replication slot pins WAL forever. When the WAL disk fills, PostgreSQL PANICs and stops. Alert on the size of <code>pg_wal</code> and on slot lag.</li>
+          <li><b>Commit latency.</b> With <code>synchronous_commit = on</code> it tracks WAL fsync latency: watch storage flush latency and <code>wal_sync_time</code> (needs <code>track_wal_io_timing</code>).</li>
+          <li><b>InnoDB.</b> <code>SHOW ENGINE INNODB STATUS</code>, LOG section: <i>Log sequence number</i> minus <i>Last checkpoint at</i> is the checkpoint age; compare it with redo capacity. Also <code>Innodb_buffer_pool_pages_dirty</code>, <code>Innodb_log_waits</code> (log buffer too small) and <code>Innodb_redo_log_*</code> status variables in 8.0.30+.</li>
+          <li><b>Corruption and fsync.</b> PANIC lines about fsync, checksum failures (<code>checksum_failures</code> in <code>pg_stat_database</code>) and InnoDB "page corrupted" errors mean storage problems. Do not "fix" them by restarting; check the hardware.</li>
+        </ul>
+      </div>
+</div>
+</section>
+<section class="sec wal-lesson" id="lab" data-title="Lab: watch WAL and crash it yourself">
+<div class="slide">
+<h2 id="h-lab">Lab: watch WAL and crash it yourself</h2>
+<p class="prose">You need Docker. <code>docker kill</code> stops the container's main process with SIGKILL, which is a process crash: shared memory is lost, the host's page cache is not. Run the SQL in one terminal.</p>
+</div>
+<div class="slide">
+<ol class="lab-steps" id="wal-lab">
+        <li class="lab-step">
+          <h3 class="lab-t">Start PostgreSQL and open psql</h3>
+          <p class="lab-where">Your laptop</p>
+          <pre class="lab-cmd"><code>docker run --name wal-lab -e POSTGRES_PASSWORD=pg -d postgres:16
+docker exec -it wal-lab psql -U postgres</code></pre>
+          <p class="lab-look">a <code>postgres=#</code> prompt. Keep this terminal open for steps 2 to 5.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Create a table and take a checkpoint</h3>
+          <p class="lab-where">psql</p>
+          <pre class="lab-cmd"><code>CREATE EXTENSION pageinspect;
+CREATE EXTENSION pg_walinspect;
+CREATE TABLE accounts(id int PRIMARY KEY, balance int);
+INSERT INTO accounts SELECT g, 1000 FROM generate_series(1, 100) g;
+CHECKPOINT;</code></pre>
+          <p class="lab-look"><code>INSERT 0 100</code>, then <code>CHECKPOINT</code>.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Page LSN and WAL position before the change</h3>
+          <p class="lab-where">psql</p>
+          <pre class="lab-cmd"><code>SELECT lsn FROM page_header(get_raw_page('accounts', 0));
+SELECT pg_current_wal_insert_lsn() AS before \gset</code></pre>
+          <p class="lab-look">one LSN: the position of the last WAL record that changed page 0. <code>\gset</code> prints nothing; it saves the current WAL position as <code>:before</code> for the next query.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Change one row and look at the WAL it produced</h3>
+          <p class="lab-where">psql</p>
+          <pre class="lab-cmd"><code>UPDATE accounts SET balance = 900 WHERE id = 1;
+SELECT record_type, record_length, fpi_length
+FROM pg_get_wal_records_info(:'before', pg_current_wal_insert_lsn());</code></pre>
+          <p class="lab-look">a heap record with a large <code>fpi_length</code>: the first change to a page after a checkpoint carries a full image of the page.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Same again: no full-page image this time</h3>
+          <p class="lab-where">psql</p>
+          <pre class="lab-cmd"><code>SELECT pg_current_wal_insert_lsn() AS before \gset
+UPDATE accounts SET balance = 800 WHERE id = 1;
+SELECT record_type, record_length, fpi_length
+FROM pg_get_wal_records_info(:'before', pg_current_wal_insert_lsn());</code></pre>
+          <p class="lab-look"><code>fpi_length</code> is 0 and the heap record is small: the page already has an image in the WAL since the last checkpoint.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Lose an acknowledged commit on purpose (async commit), then crash</h3>
+          <p class="lab-where">Your laptop, a second terminal</p>
+          <pre class="lab-cmd"><code>docker exec wal-lab psql -U postgres -c "SET synchronous_commit = off; UPDATE accounts SET balance = 1 WHERE id = 2" \
+  &amp;&amp; docker kill wal-lab
+docker start wal-lab
+docker logs wal-lab 2&gt;&amp;1 | tail -n 8
+docker exec wal-lab psql -U postgres -c "SELECT balance FROM accounts WHERE id = 2"</code></pre>
+          <p class="lab-look"><code>redo starts at ...</code> and <code>redo done at ...</code> in the log. The last query prints <b>1000</b> if the commit was lost, or <b>1</b> if the WAL writer flushed it in time. Repeat a few times, then try the same with <code>synchronous_commit = on</code>: it is never lost.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<div class="callout"><b>Things to try next</b>Run <code>SELECT * FROM pg_stat_bgwriter;</code> before and after a manual <code>CHECKPOINT</code>. In MySQL (<code>docker run -e MYSQL_ALLOW_EMPTY_PASSWORD=1 mysql:8.4</code>), compare the LOG section of <code>SHOW ENGINE INNODB STATUS\G</code> before and after an UPDATE, then set <code>innodb_flush_log_at_trx_commit = 0</code>, insert in a loop and <code>docker kill</code> the container.</div>
+</div>
+</section>
+<section class="sec wal-lesson" id="cheats" data-title="Flip cards">
+<div class="slide"><h2 id="h-cards">Flip cards</h2><p class="prose">Say the definition out loud before you flip. Click or press Enter on a card.</p><div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div><div class="cards" id="cards"></div></div>
+</section>
+<section class="sec wal-lesson" id="quiz" data-title="Quiz">
+<div class="slide"><h2 id="h-quiz">Quiz</h2><p class="prose">Ten questions at Senior depth. Several use numbers recorded in this lesson. Results are saved in this browser.</p><div class="quiz-summary"><div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div><div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div><p class="muted small" style="flex:1 1 240px">Every option has an explanation, shown after you check.</p><button class="btn sm" type="button" id="qsReset">Reset answers</button></div></div><div class="qlist" id="qlist"></div>
+</section>
+<section class="sec wal-lesson" id="interview" data-title="Interview answers">
+<div class="slide"><h2 id="h-iv">Interview answers</h2><p class="prose">Answer each question aloud first, then open the model answer. The Middle answer is what passes; the Senior answer adds mechanism, trade-off, a production signal and an engine nuance.</p></div><div class="qlist" id="oelist"></div>
+</section>
+<section class="sec wal-lesson" id="mistakes" data-title="Common wrong answers">
+<div class="slide">
+<h2 id="h-wrong">Common wrong answers</h2>
+<div class="wrong-list" id="wrong"></div>
+</div>
+</section>

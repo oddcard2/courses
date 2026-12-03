@@ -6,7 +6,7 @@
  * pri: from each part's interview weight in the plan doc (Very high → core, High → important, Practice → practice).
  */
 window.COURSE = {
-  version: "1",
+  version: "2",
   title: "Databases for Backend Interviews",
   storeKey: "dbcourse",
   markComplete: true,
@@ -48,7 +48,7 @@ window.COURSE = {
   /* Published lessons. q = multiple-choice questions, min = study time.
      href: the lesson is still its old self-contained page (until T-007 / T-008 convert it). */
   ready: {
-    "m01-l01": { q: 10, min: 70, href: "lessons/01-01-storage-and-wal.html" },
+    "m01-l01": { q: 10, min: 70 },
     "m03-l02": { q: 9, min: 60, href: "lessons/03-02-isolation-levels.html" }
   }
 };

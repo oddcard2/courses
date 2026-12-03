@@ -2,6 +2,11 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-12-03 · ChatGPT · branch databases/convert-storage-wal
+Done: converted I.1 into shared lesson HTML/JS, preserved the six-step lab and trace data, migrated 14 cards, 10 quiz questions (same order and correct-option positions), five interview answers and eight common mistakes; catalog version bumped, old page removed.
+Checked: source-level lab and SVG preservation, unique IDs, script syntax, question and answer counts, per-option explanations and quiz timeline. Browser viewport/theme and interaction checks could not run in the connector environment; T-007 stays doing until verified.
+Next: verify T-007 in a real browser, then T-008; T-003/T-010 still need the learner.
+
 ## 2026-12-01 · Claude · branch databases/lab-to-main · PR #23
 Done: PR #17 (T-006, shared lab component) had been merged into `databases/shared-hub`, not `main`, so the lab never reached the site. Merged that branch into `main` unchanged; T-006 now records both PRs.
 Checked: `tools/screens.py` on CV and Databases, `main` vs this branch, 1280 and 390 px, light and dark. CV: every difference also shows between two runs of `main` (animations, flip cards, 1 px specks). Databases: only lesson I.1 changed (the rebuilt lab); at 390 px dark it was 1165 px wide on `main` and now fits.

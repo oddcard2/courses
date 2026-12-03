@@ -25,9 +25,10 @@ What: at 390 px wide the page is wider than the screen (found by the import chec
 Done when: no sideways page scroll at 390 px, light and dark mode.
 
 ## T-007 · Convert lesson I.1 (storage and WAL) to the shared format
-Status: todo · Lesson: I.1 → m01-l01 · Owner: agent · From: T-001
+Status: doing · Lesson: I.1 → m01-l01 · Owner: agent · From: T-001
 What: split the page into `lessons/m01-l01.html` (sections and slides, see `shared/COMPONENTS.md`) and `lessons/m01-l01.js` (the write-path simulator and other widgets, cards, quiz, interview questions). Keep every section, widget, number and diagram. Mapping: flip cards → `CARDS`; quiz → `QS` (the quiz has one explanation per question: write a short explanation for every wrong option too, as the shared quiz requires); "Interview answers" → `OES` (Middle answer as the model answer plus `must`, Senior points as `senior`); "Common wrong answers" stays a section; the lab is already in the shared lab markup (T-006): move the `ol.lab-steps` block over unchanged. Keep the Middle / Senior / Senior+ depth labels. Update this course's `AGENTS.md` lesson-structure section to the new format.
 Done when: side-by-side check against the old page shows nothing lost, quiz and cards work, checked at 390 px and 1280 px in light and dark mode, old file removed.
+Progress (2026-12-03): conversion implemented; source-level preservation and JavaScript data checks passed. Browser checks at both widths/themes and end-to-end widget interactions remain required before marking done.
 
 ## T-008 · Convert lesson III.2 (isolation levels) to the shared format
 Status: todo · Lesson: III.2 → m03-l02 · Owner: agent · From: T-001
@@ -36,7 +37,7 @@ Done when: as T-007, and T-004 closed.
 
 ## T-009 · Delete the old engine once both lessons are converted
 Status: todo · Owner: agent · From: T-005
-What: after T-007 and T-008, remove `href` from both catalog entries, delete `assets/course-data.js`, `assets/course.js`, `assets/course.css` and the two old lesson files, and update `AGENTS.md` "How this course is built". Keep `assets/migrate.js` (readers who haven't opened the course since the move still need it). Each converted quiz should reuse the old question order where it can, since the map shows a carried-over best score (`quizBest`) until the reader answers the new quiz.
+What: after T-007 and T-008, remove `href` from both catalog entries, delete `assets/course-data.js`, `assets/course.js`, `assets/course.css` and any remaining old lesson files, and update `AGENTS.md` "How this course is built". Keep `assets/migrate.js` (readers who haven't opened the course since the move still need it). Each converted quiz should reuse the old question order where it can, since the map shows a carried-over best score (`quizBest`) until the reader answers the new quiz.
 Done when: no file loads `course-data.js` or the old `course.js`, and the map still shows imported progress.
 
 ## T-010 · Decide which old hub features to bring back

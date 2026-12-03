@@ -18,7 +18,7 @@ How one database stores and protects data, and how to pick a data model on purpo
 
 | Id | Lesson | Status | Notes |
 |---|---|---|---|
-| I.1 | How a database stores and protects data | review | `m01-l01`; still the old page `lessons/01-01-storage-and-wal.html` (T-007) |
+| I.1 | How a database stores and protects data | review | `m01-l01`; migrated to shared lesson files in T-007; visual verification pending |
 | I.2 | B-tree vs LSM-tree storage engines | planned |  |
 | I.3 | Data modeling for backend systems | planned |  |
 | I.4 | SQL vs NoSQL: choosing on purpose | planned |  |
@@ -112,3 +112,5 @@ Rehearse the four formats a database topic takes in a real loop.
 - 2026-11-29: **the course moves onto the shared engine before any new lesson is built.** Reason: only 2 of 42 lessons exist, so the move is cheap now and every later lesson gets the shared quiz, flashcards, slides and saved progress for free. Plan: T-001 in `TASKS.md`. The lab block (copyable commands) becomes a shared component, because Kubernetes needs it too.
 - 2026-11-29: hub moved onto the shared engine (T-005). Module priorities from the parts' interview weight: II, III, VI Core; I, IV, V Important; VII Practice. Planning estimate of about 1 hour per lesson (42 h). Progress saved by the old engine is imported once per browser; the old key is kept.
 - 2026-11-29: labs use the shared lab component (T-006): numbered steps, where to run each, Copy button, "You should see". Lesson I.1's lab was rebuilt with it (same commands, split into 6 steps).
+
+- 2026-12-03: I.1 converted to the shared engine; its recorded traces, lab, quiz order and existing content are preserved. Review status unchanged; browser verification remains outstanding.
