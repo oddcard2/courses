@@ -141,7 +141,7 @@ const Adm = (function () {
   function steady(s, r) { const tr = trace(s, r, b2).cor; let a = 0; for (let t = 501; t <= T1; t++) a += tr[t]; return a / 500; }
   function render() {
     const lg = +$("#admS").value, s = Math.pow(10, lg), r = +$("#admR").value;
-    $("#admSOut").textContent = "10^" + lg; $("#admROut").textContent = r.toFixed(2);
+    $("#admSOut").textContent = lg === 0 ? "1" : "1e" + lg; $("#admROut").textContent = r.toFixed(2);
     const acc = css("--accent"), hot = css("--hot"), line = css("--line"), mut = css("--muted"), ink = css("--ink");
     const tr = trace(s, r, b2);
     /* chart 1: step size over the first 1,000 steps, log x */
@@ -167,7 +167,7 @@ const Adm = (function () {
     txt(svg, { x: x1, y: y1 + 27, "text-anchor": "end", class: "rs-n" }, "mean gradient (log scale)");
     svgEl("line", { x1: XS(-8), y1: y0, x2: XS(-8), y2: y1, stroke: mut, "stroke-dasharray": "3 3" }, svg);
     txt(svg, { x: XS(-8) + 4, y: y0 + 10, class: "rs-n" }, "ε = 1e-8");
-    let d = ""; for (let l = sx0; l <= sx1; l += 0.5) d += (l > sx0 ? "L" : "M") + XS(l).toFixed(1) + " " + YS(l).toFixed(1);
+    let d = ""; for (let l = lo; l <= sx1; l += 0.5) d += (l > lo ? "L" : "M") + XS(l).toFixed(1) + " " + YS(l).toFixed(1);
     svgEl("path", { d, fill: "none", stroke: mut, "stroke-width": 2 }, svg);
     d = ""; for (let l = sx0; l <= sx1 + 1e-9; l += 0.5) d += (l > sx0 ? "L" : "M") + XS(l).toFixed(1) + " " + YS(Math.log10(Math.max(1e-9, steady(Math.pow(10, l), r)))).toFixed(1);
     svgEl("path", { d, fill: "none", stroke: acc, "stroke-width": 2.5 }, svg);
@@ -259,7 +259,7 @@ const Dwl = (function () {
       ["Adam + L2: test error A / B", `${f(last(runs[0]))} / ${f(last(runs[1]))}`, done ? `‖w‖ ${f(norm(runs[0].w))} / ${f(norm(runs[1].w))}` : `step ${s} of ${STEPS}`],
       ["AdamW: test error A / B", `${f(last(runs[2]))} / ${f(last(runs[3]))}`, done ? `‖w‖ ${f(norm(runs[2].w))} / ${f(norm(runs[3].w))}` : "same batches, same data"],
       ["No regularization", f(last(runs[4])), "Adam, λ = 0"],
-      ["Adam + L2: √v̂, head B ÷ head A", s ? (vB / vA).toFixed(0) + "×" : "–", `so B's decay step is about ${s ? (vB / vA).toFixed(0) : "k"} times smaller`]
+      ["Adam + L2: √v̂, head B ÷ head A", s ? (vB / vA).toFixed(0) + "×" : "–", "median over weights; B's decay step is that many times smaller"]
     ]);
   }
   function init() {
