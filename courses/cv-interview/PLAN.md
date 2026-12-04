@@ -53,7 +53,7 @@ Statuses: `planned` → `draft` → `review` → `done`; `rework` = published in
 
 | Id | Lesson | Status | Notes |
 |---|---|---|---|
-| m04-l01 | 4.1 Regularization | review | Rewritten 2026-12-04 in the new style (two parts), awaiting module review |
+| m04-l01 | 4.1 Regularization | rework | Old, shorter style |
 | m04-l02 | 4.2 Optimizers and schedules | rework | Old, shorter style |
 | m04-l03 | 4.3 Normalization family | rework | Old, shorter style |
 | m04-l04 | 4.4 Data augmentation | rework | Old, shorter style |
