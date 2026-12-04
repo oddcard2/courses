@@ -519,7 +519,7 @@ const OES = [
     model: `<p><b>Constraint:</b> cosine and linear decay need the total length in advance; stopping a cosine run early leaves a model trained at a high learning rate, which is noisy and worse than a decayed one.</p>
 <p><b>Plan:</b></p>
 <ol>
-<li><b>Optimizer:</b> the one the backbone was pretrained with, or SGD + momentum for a classic CNN detector (detectron2's "1×": lr 0.02 at batch 16, 90k iterations, about 12 COCO epochs); AdamW for transformer-style detectors. Exclude norms and biases from decay.</li>
+<li><b>Optimizer:</b> the one the backbone was pretrained with, or SGD + momentum for a classic CNN detector (detectron2's "1×": batch 16, 90k iterations, about 12 COCO epochs); AdamW for transformer-style detectors. Exclude norms and biases from decay.</li>
 <li><b>Find the peak lr</b> with a short range test: raise it exponentially over a few hundred steps, note where the loss falls fastest and where it blows up; take a value somewhat below the blow-up.</li>
 <li><b>Warmup:</b> linear, about 1,000 iterations (detectron2's default ramps from 0.001 × lr).</li>
 <li><b>Schedule:</b> warmup–stable–decay: hold the peak, save checkpoints, and when a model is needed, branch off a short decay (for example the last 10–20% of the steps, linear to zero). Step decay at fixed iterations is the classic equivalent.</li>
