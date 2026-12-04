@@ -6,7 +6,7 @@ Prepare engineers for senior computer vision engineer interviews of any kind: ap
 ## Status
 Statuses: `planned` → `draft` → `review` → `done`; `rework` = published in the old, shorter style and must be rewritten to match lesson 3.2.
 
-**Totals:** 115 lessons in 18 modules, about 141 study hours. 7 done, 0 review, 54 rework, 54 planned.
+**Totals:** 115 lessons in 18 modules, about 141 study hours. 7 done, 7 review, 47 rework, 54 planned.
 
 ### Module 0 · From Dense Networks to Images (1960s–1980s · Core · 5 h)
 
@@ -53,13 +53,13 @@ Statuses: `planned` → `draft` → `review` → `done`; `rework` = published in
 
 | Id | Lesson | Status | Notes |
 |---|---|---|---|
-| m04-l01 | 4.1 Regularization | rework | Old, shorter style |
-| m04-l02 | 4.2 Optimizers and schedules | rework | Old, shorter style |
-| m04-l03 | 4.3 Normalization family | rework | Old, shorter style |
-| m04-l04 | 4.4 Data augmentation | rework | Old, shorter style |
-| m04-l05 | 4.5 Transfer learning and fine-tuning | rework | Old, shorter style |
-| m04-l06 | 4.6 Tricks, imbalance and calibration | rework | Old, shorter style |
-| m04-l07 | 4.7 Training at scale | rework | Old, shorter style |
+| m04-l01 | 4.1 Regularization | review | Rewritten 2026-12-04 in the new style (two parts), awaiting module review |
+| m04-l02 | 4.2 Optimizers and schedules | review | Rewritten 2026-12-04 in the new style (two parts), awaiting module review |
+| m04-l03 | 4.3 Normalization family | review | Rewritten 2026-12-04 in the new style (two parts), awaiting module review |
+| m04-l04 | 4.4 Data augmentation | review | Rewritten 2026-12-04 in the new style (two parts), awaiting module review |
+| m04-l05 | 4.5 Transfer learning and fine-tuning | review | Rewritten 2026-12-04 in the new style (two parts), awaiting module review |
+| m04-l06 | 4.6 Tricks, imbalance and calibration | review | Rewritten 2026-12-04 in the new style (two parts), awaiting module review |
+| m04-l07 | 4.7 Training at scale | review | Rewritten 2026-12-04 in the new style (two parts), awaiting module review |
 
 ### Module 5 · Efficient Networks and Deployment (2015–2019 · Important · 7 h)
 
@@ -238,3 +238,4 @@ Statuses: `planned` → `draft` → `review` → `done`; `rework` = published in
 - 2026-12-03: review per module instead of per lesson, so reviews do not become the bottleneck. For each module the agent first proposes outlines for all its lessons in one message; after you approve them, it writes the lessons (still one branch and pull request per lesson, each ending in `review`); you then review the finished module once, and its lessons become `done` together.
 - 2026-12-03: widget styles in `assets/cv.css` must not leak between lessons: an id the stylesheet targets belongs to one lesson only (checked with `tools/css_ids.py`), and new lesson-specific classes get a prefix no other lesson uses (T-013; rule in the course `AGENTS.md`).
 - 2026-12-03: module 4 outlines approved (T-015), recorded in `outlines/module-04.md`. 4.6 stays one lesson in two parts; all three live training labs are built (4.1 double descent, 4.2 Adam + L2 against AdamW, 4.5 LP-FT); parameter-efficient fine-tuning gets a short section in 4.5 and full treatment in module 12. The seven lessons are written in parallel by separate agents, one branch and pull request each; to keep their pull requests from conflicting, each lesson pull request changes only its own lesson files, its own group in `cv.css`, its catalog line and its row in this table, and one wrap-up pull request bumps the catalog version and updates `TASKS.md` and `LOG.md`.
+- 2026-12-04: module 4 written by seven parallel agents (PRs #31–#36, #38). Deviations from the approved outlines: 4.2's lab shows that weights with *large* gradients escape coupled L2 in Adam (the AdamW paper's claim); the outline's "rarely updated weights" was wrong, because Adam decays rarely active weights more (outline file corrected). 4.6 splits imbalance into two sections (`imbalance`, `longtail`); 4.4 gives "when augmentation breaks labels" its own section; 4.7's FP16 widget also covers BF16 and FP8; 4.1 moves the old toolbox table into the senior section. Because neighbouring lessons' PLAN rows and catalog lines conflict on merge, those edits were moved from the lesson PRs into the module wrap-up PR; use the same split for future parallel modules.

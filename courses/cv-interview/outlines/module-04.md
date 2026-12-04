@@ -21,7 +21,7 @@ Approved by you in chat on 2026-12-03 (T-015). Each lesson is rewritten in the s
 
 - **Part 1:** SGD and momentum (heavy ball, Nesterov; the condition number sets the speed). Adaptive methods: AdaGrad → RMSProp → Adam, with bias correction. AdamW: why L2 inside Adam is not weight decay. Does Adam generalize worse on CNNs? The evidence and the recipes.
 - **Part 2:** Schedules: step, cosine (SGDR), one-cycle, linear decay, warmup. Why warmup (Adam's early variance, large early updates). The learning-rate range test. Weight EMA. Newer optimizers in brief (Lion, 2023); LARS and LAMB belong to 4.7.
-- **Widgets:** Optimizer race and Schedule visualizer (kept). New: Adam's per-coordinate steps (bias correction in the first steps; step size against gradient scale). New: a live Adam + L2 versus AdamW lab (rarely updated weights are barely regularized under coupled L2).
+- **Widgets:** Optimizer race and Schedule visualizer (kept). New: Adam's per-coordinate steps (bias correction in the first steps; step size against gradient scale). New: a live Adam + L2 versus AdamW lab (weights with large gradients are barely regularized under coupled L2; corrected while writing: the outline first said "rarely updated weights", but Adam's division by √v̂ decays those more, not less).
 - **Math:** M1 momentum as an EMA, effective step η/(1−β). M2 gradient descent on a quadratic: optimal learning rate, κ against √κ with momentum. M3 Adam's bias correction. M4 coupled against decoupled weight decay. M5 cosine schedule with warmup, worked numbers.
 - **Boundaries:** the BatchNorm and weight-decay effective-learning-rate argument stays in 3.4.
 
