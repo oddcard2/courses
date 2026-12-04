@@ -201,7 +201,7 @@ const Gs = (function () {
       [`G = ${G}: values per statistic`, comma(k * HW), `${k} channel${k > 1 ? "s" : ""} × ${HW === 1 ? "1 position" : comma(HW) + " positions"}` + (G === 1 ? " (LayerNorm)" : G === C ? " (InstanceNorm)" : "")],
       ["Channel information kept", s.r2.toFixed(2), `mean subtraction alone predicts ${(1 - G / C).toFixed(2)} on large maps`],
       ["Error of the group mean", s.noise.toFixed(3), "pixel noise only; identical in training and inference"],
-      [`BatchNorm's batch mean, B = ${B}`, bnv.toFixed(2), `${(bnv / s.noise).toFixed(0)}× larger, and replaced by running averages at inference`]
+      [`BatchNorm's batch mean, B = ${B}`, bnv.toFixed(2), (bnv >= s.noise ? `${(bnv / s.noise).toFixed(bnv / s.noise < 10 ? 1 : 0)}× larger than GroupNorm's` : `${(s.noise / bnv).toFixed(1)}× smaller than GroupNorm's`) + ", and replaced by running averages at inference"]
     ]);
   }
   function init() {
@@ -243,7 +243,9 @@ const Agc = (function () {
     });
     const before = gr.map((gi, i) => gi / Math.max(w[i], EPS)), after = before.map((r, i) => r * c[i]);
     const svg = $("#svgAc"); svg.innerHTML = "";
-    const x0 = 52, x1 = 672, y0 = 22, y1 = 222, lo = -5, hi = 1, bw = (x1 - x0) / U;
+    const narrow = (svg.parentElement.clientWidth || 680) < 520, W = narrow ? 400 : 680;
+    svg.setAttribute("viewBox", `0 0 ${W} 260`);
+    const x0 = 44, x1 = W - 8, y0 = 22, y1 = 222, lo = -5, hi = 1, bw = (x1 - x0) / U;
     const Y = (v) => y1 - (Math.log10(Math.max(v, 1e-5)) - lo) / (hi - lo) * (y1 - y0);
     const acc = css("--accent"), mut = css("--muted"), hot = css("--hot"), line = css("--line"), bad = css("--bad");
     txt(svg, { x: 4, y: 13, class: "rs-t" }, "‖Gᵢ‖ / ‖Wᵢ‖*  per unit");
@@ -252,10 +254,10 @@ const Agc = (function () {
       const x = x0 + i * bw;
       svgEl("rect", { x: x + bw * 0.1, y: Y(before[i]), width: bw * 0.38, height: y1 - Y(before[i]), fill: mut, "fill-opacity": 0.45 }, svg);
       svgEl("rect", { x: x + bw * 0.52, y: Y(after[i]), width: bw * 0.38, height: y1 - Y(after[i]), fill: special(i) ? bad : acc }, svg);
-      if (i % 2 === 0 || special(i)) txt(svg, { x: x + bw / 2, y: y1 + 13, "text-anchor": "middle", class: "rs-n" }, i + 1);
+      if (i % (narrow ? 4 : 2) === 0 || special(i)) txt(svg, { x: x + bw / 2, y: y1 + 13, "text-anchor": "middle", class: "rs-n" }, i + 1);
     }
     if (mode >= 2) { svgEl("line", { x1: x0, y1: Y(lam), x2: x1, y2: Y(lam), stroke: hot, "stroke-width": 1.5, "stroke-dasharray": "6 4" }, svg); txt(svg, { x: x1, y: Y(lam) - 5, "text-anchor": "end", class: "rs-n" }, `λ = ${lam}`); }
-    txt(svg, { x: x1, y: y1 + 30, "text-anchor": "end", class: "rs-n" }, "unit (output filter); red = unusual units in this scenario");
+    txt(svg, { x: x1, y: y1 + 30, "text-anchor": "end", class: "rs-n" }, narrow ? "unit; red = unusual in this scenario" : "unit (output filter); red = unusual units in this scenario");
     const clipped = c.filter(v => v < 1 - 1e-12).length;
     const live = [...Array(U).keys()].filter(i => w[i] > 0);
     let jmax = live[0]; live.forEach(i => { if (after[i] > after[jmax]) jmax = i; });
@@ -268,13 +270,16 @@ const Agc = (function () {
       ["Normal units' updates kept", pct(kept), "average of cᵢ over the units that are not unusual"],
       ["Total gradient norm", `${tot.toFixed(3)} → ${totAfter.toFixed(3)}`, "before → after clipping"]
     ];
-    if (scen === 2) rows.push(["Unit 17 (weights all zero)", `‖G‖ ${gr[ZERO].toFixed(3)} → ${(gr[ZERO] * c[ZERO]).toExponential(1)}`, mode === 3 ? "capped at λ·ε, not at 0, so it can start to grow" : "its relative change is undefined; only per-unit AGC bounds it"]);
+    if (scen === 2) rows.push(["Unit 17 (weights all zero)", `‖G‖ ${gr[ZERO].toExponential(1)} → ${(gr[ZERO] * c[ZERO]).toExponential(1)}`, mode === 3 ? "capped at λ·ε, not at 0, so it can start to grow" : "its relative change is undefined; only per-unit AGC bounds it"]);
     $("#acRes").innerHTML = resHTML(rows);
   }
   function init() {
     segInit("acS", scen, v => { scen = v; render(); });
     segInit("acM", mode, v => { mode = v; render(); });
     $("#acL").addEventListener("input", render);
+    let t = 0; const onResize = () => { clearTimeout(t); t = setTimeout(render, 150); };
+    window.addEventListener("resize", onResize);
+    Course.onCleanup(() => { window.removeEventListener("resize", onResize); clearTimeout(t); });
     render();
   }
   return { init, render };
@@ -385,7 +390,7 @@ const QS = [
     stem: "<p>ConvNeXt uses a <code>channels_first</code> LayerNorm on N×C×H×W maps. Over which values is each of its means computed, and what does that imply?</p>",
     options: [
       ["All C·H·W values of one image: it is GroupNorm(1, C).", "That is the GroupNorm paper's LN, not ConvNeXt's."],
-      ["The C channel values of one pixel of one image: each pixel's feature vector is normalized like a transformer token.", "Correct. It removes the level and contrast of each pixel's feature vector, and keeps differences between pixels only through the direction of those vectors."],
+      ["The C channel values of one pixel of one image: each pixel's feature vector is normalized like a transformer token.", "Correct. It removes the level and contrast of each pixel's feature vector; differences between pixels survive only in the pattern across channels."],
       ["One channel over all images: it is BatchNorm with a different name.", "It never uses the batch."],
       ["The H·W values of one channel: it is InstanceNorm.", "That would remove each channel's per-image mean, which ConvNeXt does not."]
     ], correct: [1],
