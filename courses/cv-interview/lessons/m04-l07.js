@@ -26,11 +26,11 @@ const Cb = (function () {
     $("#cbNOut").textContent = comma(bn); $("#cbBOut").textContent = comma(B);
     const S = (b) => 1 + bn / b, E = (b) => 1 + b / bn, LR = (b) => 1 / (1 + bn / b);
     const svg = $("#svgCb"); svg.innerHTML = "";
-    const x0 = 56, x1 = 600, y0 = 22, y1 = 238, lx0 = 5, lx1 = 20, ly0 = -2, ly1 = 2;
+    const x0 = 56, x1 = 600, y0 = 22, y1 = 238, lx0 = 5, lx1 = 20, ly0 = -3, ly1 = 3;
     const X = (b) => x0 + (Math.log2(b) - lx0) / (lx1 - lx0) * (x1 - x0);
     const Y = (v) => y1 - (Math.max(ly0, Math.min(ly1, Math.log10(v))) - ly0) / (ly1 - ly0) * (y1 - y0);
     const line = css("--line"), mut = css("--muted"), acc = css("--accent"), hot = css("--hot"), good = css("--good"), ink = css("--ink");
-    [0.01, 0.1, 1, 10, 100].forEach(v => { svgEl("line", { x1: x0, y1: Y(v), x2: x1, y2: Y(v), stroke: line, "stroke-width": v === 1 ? 1 : 0.5 }, svg); txt(svg, { x: x0 - 6, y: Y(v) + 4, "text-anchor": "end", class: "rs-n" }, v >= 1 ? v + "×" : String(v)); });
+    [0.001, 0.01, 0.1, 1, 10, 100, 1000].forEach(v => { svgEl("line", { x1: x0, y1: Y(v), x2: x1, y2: Y(v), stroke: line, "stroke-width": v === 1 ? 1 : 0.5 }, svg); txt(svg, { x: x0 - 6, y: Y(v) + 4, "text-anchor": "end", class: "rs-n" }, v >= 1 ? v + "×" : String(v)); });
     for (let e = 5; e <= 20; e += 3) txt(svg, { x: X(Math.pow(2, e)), y: y1 + 15, "text-anchor": "middle", class: "rs-n" }, comma(Math.pow(2, e)));
     txt(svg, { x: (x0 + x1) / 2, y: y1 + 32, "text-anchor": "middle", class: "rs-n" }, "batch size B (log scale)");
     txt(svg, { x: 4, y: 12, class: "rs-t" }, "relative to minimum (steps, data) or maximum (learning rate)");
@@ -42,7 +42,11 @@ const Cb = (function () {
     [[S, acc], [E, hot], [LR, good]].forEach(([f, col]) => svgEl("circle", { cx: X(B), cy: Y(f(B)), r: 4.5, fill: col, stroke: css("--bg"), "stroke-width": 1.5 }, svg));
     svgEl("line", { x1: X(B), y1: y0, x2: X(B), y2: y1, stroke: ink, "stroke-width": 0.6, "stroke-opacity": 0.5 }, svg);
     const labs = [["steps S/S_min", S, acc], ["data E/E_min", E, hot], ["lr: best / max", LR, good]];
-    labs.forEach(([l, f, col]) => { const yy = Y(f(Math.pow(2, lx1))); txt(svg, { x: x1 + 6, y: Math.max(y0 + 8, Math.min(y1 - 4, yy + 4)), class: "rs-n", style: "fill:" + col }, l.split(" ")[0].replace(":", "")); });
+    const clampB = (b) => Math.max(Math.pow(2, lx0 + 0.3), Math.min(Math.pow(2, lx1 - 0.3), b));
+    const bs = clampB(bn / 6), bl = clampB(bn / 24);
+    txt(svg, { x: X(bs) + 6, y: Y(S(bs)) - 6, class: "rs-n", style: "fill:" + acc }, "steps");
+    txt(svg, { x: X(bl) + 6, y: Y(LR(bl)) + 16, class: "rs-n", style: "fill:" + good }, "lr");
+    txt(svg, { x: x1 + 6, y: Math.max(y0 + 8, Y(E(Math.pow(2, lx1))) + 4), class: "rs-n", style: "fill:" + hot }, "data");
     $("#cbLeg").innerHTML = labs.map(([l, , col], i) => `<span class="rs-key"><i style="border-top:2px ${i === 2 ? "dashed" : "solid"} ${col}"></i>${l}</span>`).join("");
     const s2 = S(2 * B), e2 = E(2 * B);
     $("#cbRes").innerHTML = resCells([
