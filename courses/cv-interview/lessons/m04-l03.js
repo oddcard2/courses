@@ -33,7 +33,7 @@ const Ax = (function () {
     svg.setAttribute("viewBox", narrow ? `0 0 360 ${4 * ph}` : "0 0 680 290");
     const hot = css("--hot"), acc = css("--accent"), sunk = css("--sunk"), line = css("--line");
     names.forEach((nm, m) => {
-      const px = 24 + (narrow ? 0 : (m % 2) * 340), py = 24 + (narrow ? m : Math.floor(m / 2)) * ph;
+      const px = (narrow ? 24 : 20 + (m % 2) * 330), py = 24 + (narrow ? m : Math.floor(m / 2)) * ph;
       txt(svg, { x: px, y: py - 8, class: "ks-t" }, nm);
       txt(svg, { x: px + C * cw + 8, y: py + 12, class: "ks-t" }, comma(counts[m]));
       txt(svg, { x: px + C * cw + 8, y: py + 26, class: "rs-n" }, "values/stat");
