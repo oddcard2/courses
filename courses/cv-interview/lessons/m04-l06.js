@@ -66,7 +66,7 @@ const Ladder = (function () {
     const svg = $("#svgLadder"); svg.innerHTML = "";
     const vals = D.map(d => d[1]);
     const lo = Math.floor(Math.min(...vals) - 0.6), hi = Math.ceil(Math.max(...vals) + 0.4);
-    const x0 = 128, x1 = 352, rowH = 30, y0 = 24, X = v => x0 + (v - lo) / (hi - lo) * (x1 - x0);
+    const x0 = 126, x1 = 316, rowH = 30, y0 = 24, X = v => x0 + (v - lo) / (hi - lo) * (x1 - x0);
     const yEnd = y0 + D.length * rowH;
     for (let v = lo; v <= hi; v++) {
       svgEl("line", { x1: X(v), y1: y0 - 6, x2: X(v), y2: yEnd, stroke: css("--line"), "stroke-width": v === lo ? 1.2 : 0.6 }, svg);
@@ -86,10 +86,10 @@ const Ladder = (function () {
     });
     txt(svg, { x: 4, y: yEnd + 22 }, `axis starts at ${lo}, not 0`);
     [["gain", css("--accent")], ["loss vs parent", css("--bad")]].forEach(([lab, c], k) => {
-      svgEl("rect", { x: 186 + k * 76, y: yEnd + 12, width: 11, height: 11, rx: 2, fill: c }, svg);
-      txt(svg, { x: 201 + k * 76, y: yEnd + 22 }, lab);
+      svgEl("rect", { x: 172 + k * 72, y: yEnd + 12, width: 11, height: 11, rx: 2, fill: c }, svg);
+      txt(svg, { x: 187 + k * 72, y: yEnd + 22 }, lab);
     });
-    svg.setAttribute("viewBox", `0 0 400 ${yEnd + 32}`);
+    svg.setAttribute("viewBox", `0 0 364 ${yEnd + 32}`);
     const [lab, v, par, note] = D[sel];
     const parTxt = par < 0 ? "starting point" : `${sgn(v - D[par][1], 2)} vs “${D[par][0]}”`;
     $("#ldRes").innerHTML = resCells([
