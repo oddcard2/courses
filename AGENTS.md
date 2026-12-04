@@ -8,6 +8,7 @@ These rules apply to every course. Each course also has its own `courses/<course
 
 ```
 AGENTS.md                 these rules (CLAUDE.md just imports this file)
+.claude/settings.json     lets Claude Code read web pages and search without asking each time
 index.html                hub page listing all courses
 shared/engine/            theme.css, course.css, course.js: the engine every course uses
 shared/COMPONENTS.md      how to build lessons with the shared components
