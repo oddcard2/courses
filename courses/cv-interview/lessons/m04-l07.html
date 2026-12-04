@@ -3,23 +3,28 @@
       <div class="slide hero">
         <div class="eyebrow">Module 4 · Training CNNs Well (and at Scale)</div>
         <h1>Training at Scale</h1>
-        <p class="lede">In 2017, training a ResNet-50 on ImageNet took about a day on eight GPUs. Goyal et al. did it in one hour on 256 GPUs by changing one hyperparameter correctly: the learning rate, scaled with the batch size and warmed up. Since then, mixed precision, sharded optimizers and activation checkpointing have become standard tools for training large vision models. Senior interviews expect you to reason about batch size and learning rate, memory per GPU, numeric formats, and communication cost, often with quick back-of-the-envelope numbers.</p>
+        <p class="lede">In 2017 a ResNet-50 took 29 hours to train on ImageNet with eight GPUs. Goyal and colleagues at Facebook trained it in one hour on 256 GPUs, with the same accuracy, mostly by setting the learning rate correctly for a batch 32 times larger and warming it up. That result opened a set of questions every senior candidate should be able to answer. How far can the batch grow before extra GPUs stop paying off? Why do some layers need their own learning rate? Why can a network train in 16-bit numbers, and when does it break? Where does the memory of a training run go, and what does it cost to split the work across GPUs? Why is the GPU often waiting for the CPU to decode JPEGs? And why do two runs with the same seed end with different accuracy? This lesson answers each with the paper's numbers and a back-of-the-envelope calculation you can do in an interview.</p>
         <div class="meta">
-          <span class="pill core">Core · expected in senior interviews</span>
-          <span class="pill">≈ 60 min</span>
-          <span class="pill">Builds on <a href="#m04-l02">4.2</a>, <a href="#m04-l03">4.3</a></span>
+          <span class="pill core">Core · batch size, precision, memory, throughput</span>
+          <span class="pill">≈ 120 min</span>
+          <span class="pill">Builds on <a href="#m03-l04">3.4</a>, <a href="#m04-l02">4.2</a>, <a href="#m04-l03">4.3</a></span>
           <span class="pill">Leads to <a href="#m05-l05">5.5</a>, <a href="#m11-l05">11.5</a></span>
         </div>
       </div>
       <div class="slide">
         <h3>After this lesson you can</h3>
         <ul class="objectives">
-          <li><span>derive the linear scaling rule, explain why warmup is needed and where the rule breaks down;</span></li>
-          <li><span>explain FP16 and BF16 formats, loss scaling and why master weights stay in FP32;</span></li>
-          <li><span>estimate the memory of a training run: weights, gradients, optimizer states and activations;</span></li>
-          <li><span>compare data parallelism, sharded data parallelism (ZeRO/FSDP), tensor and pipeline parallelism, gradient accumulation and activation checkpointing;</span></li>
-          <li><span>compute the communication cost of a ring all-reduce.</span></li>
+          <li><span>derive the linear scaling rule, explain why warmup is needed, and say where the rule stops working and why;</span></li>
+          <li><span>define the gradient noise scale, use it to predict the critical batch size, and trade training steps against training data;</span></li>
+          <li><span>explain the layer-wise trust ratio of LARS and LAMB and why one global learning rate fails at very large batches;</span></li>
+          <li><span>weigh the evidence on the large-batch generalization gap and name the fixes that close it;</span></li>
+          <li><span>explain FP16 loss scaling, BF16 and FP8, and why master weights stay in FP32;</span></li>
+          <li><span>estimate the memory and communication of a training run, and choose between data parallelism, ZeRO/FSDP, checkpointing, accumulation and model or pipeline parallelism;</span></li>
+          <li><span>find out whether a run is limited by the input pipeline, and explain where run-to-run differences come from and how to remove them.</span></li>
         </ul>
+        <details class="why"><summary data-k="How to use">How the "Why?" blocks in this lesson work</summary><div class="why-body">
+          <p>The main text gives every claim with a short reason. Blocks like this one hold the full explanation: the step-by-step argument, a worked example with numbers, and what to say in an interview. They are optional. Skip them on a first read if the short reason is enough, and open them when you could not defend the claim to an interviewer who keeps asking "why?". The buttons in the overview open or close all of them at once.</p>
+        </div></details>
       </div>
     </section>
 
@@ -28,19 +33,33 @@
       <div class="slide">
         <h2>Where this comes from</h2>
         <div class="prose">
-          <p>AlexNet (2012) was split across two GPUs because one did not have enough memory: an early form of model parallelism. The same year, Google's DistBelief trained large networks on thousands of CPU cores with asynchronous updates through parameter servers. Synchronous data parallelism won for vision: every GPU holds a copy of the model, processes its share of the batch, and the gradients are averaged before every step. The question was how to keep accuracy when the total batch grows.</p>
-          <p>Goyal et al. (2017) answered it for ImageNet: multiply the learning rate by the factor by which the batch grows, and ramp it up gradually over the first 5 epochs. With a batch of 8,192 on 256 Tesla P100 GPUs they trained ResNet-50 in one hour with 23.74% top-1 error, against 23.60% for the batch-256 baseline. Beyond about 8K the rule broke down; layer-wise adaptive rates (LARS, LAMB) pushed further. Micikevicius et al. (2017) made 16-bit training reliable with FP32 master weights and loss scaling, which roughly halves activation memory and uses tensor cores. Chen et al. (2016) traded compute for memory with activation checkpointing, and ZeRO (Rajbhandari et al., 2019) removed the redundant copies of optimizer state across data-parallel workers. Together these tools let a few nodes train billion-parameter vision models.</p>
+          <p><b>Two ways to use many machines.</b> AlexNet (2012) was split across two GPUs because a single 3 GB card could not hold it: an early form of <i>model parallelism</i>, where different devices hold different parts of the network. The same year Google's DistBelief trained networks on thousands of CPU cores with <i>asynchronous</i> updates: each worker computed a gradient on its own data and sent it to a parameter server without waiting for the others. For vision, <i>synchronous data parallelism</i> won. Every GPU holds a full copy of the model, processes its own slice of the batch, and the gradients are averaged across GPUs before every step. Mathematically this is ordinary SGD with a batch that is N times larger.</p>
+          <p><b>The question this raised.</b> With 256 GPUs and 32 images each, the batch is 8,192 instead of the usual 256. If you keep the learning rate, each epoch has 32 times fewer steps, and the model ends far worse. Goyal et al. (2017) showed the fix for ImageNet: multiply the learning rate by the batch growth factor and ramp it up over the first five epochs. Their ResNet-50 at batch 8,192 reached 23.74% top-1 error against 23.60% at batch 256, in one hour on 256 Tesla P100 GPUs instead of 29 hours on eight.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why did synchronous data parallelism beat asynchronous parameter servers?</summary><div class="why-body">
+          <p><b>Stale gradients.</b> In asynchronous SGD a worker reads the weights, spends a while computing a gradient, and sends it. Meanwhile other workers have already updated the weights several times. The gradient is applied to weights it was not computed for. With few workers the staleness is small; with hundreds it is large and acts like noise that grows with the number of workers, so the learning rate has to shrink.</p>
+          <p><b>Fast collective communication.</b> Synchronous training needs every GPU to wait for the slowest one, which looked expensive. But GPUs in one server are linked by fast NVLink, and all-reduce algorithms (part 2) move gradients efficiently between servers. Goyal et al. measured about 90% scaling efficiency from 8 to 256 GPUs.</p>
+          <p><b>Same math as one big batch.</b> The synchronous result is exactly SGD with the combined batch, so everything known about SGD (learning rates, schedules, BatchNorm) still applies, and results reproduce on fewer GPUs with gradient accumulation. That predictability matters more in practice than the last few percent of throughput.</p>
+          <p class="tip"><b>In an interview:</b> "Asynchronous updates apply gradients to weights that have since changed. Synchronous data parallelism is plain large-batch SGD, which we know how to tune, and modern all-reduce makes the waiting cheap."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>How far can the batch grow?</b> Beyond about 8,192 images, Goyal's ResNet-50 got worse (24.79% error at 16,384). Three lines of work followed. McCandlish et al. (2018) at OpenAI measured the <i>gradient noise scale</i>, which predicts the batch size beyond which extra samples per step stop shortening training. You, Gitman and Ginsburg (2017) gave every layer its own learning rate (LARS), reaching batch 32,768 on ResNet-50; LAMB (2019) carried the idea to Adam. And a debate about whether large batches generalize worse, which Hoffer et al. (2017) and Shallue et al. (2018) largely settled: with enough training steps and tuned hyperparameters, they do not.</p>
+          <p><b>Fitting the model and keeping the GPU fed.</b> Micikevicius et al. (2017) made 16-bit training reliable with FP32 master weights and loss scaling. Chen et al. (2016) traded compute for memory by recomputing activations. ZeRO (2019) removed the duplicate optimizer state that data parallelism keeps on every GPU, and PyTorch's FSDP made it standard. Once the GPUs got fast enough, the bottleneck often moved to the CPU that decodes and augments the images.</p>
         </div>
       </div>
       <div class="slide">
         <ol class="timeline" aria-label="Milestones">
           <li><span class="yr">2012</span><span class="ev">AlexNet split over two GPUs; DistBelief parameter servers</span></li>
-          <li><span class="yr">2016</span><span class="ev">Chen et al.: training with sublinear memory (activation checkpointing)</span></li>
-          <li class="now"><span class="yr">2017</span><span class="ev">Goyal et al.: ImageNet in 1 hour; linear scaling and gradual warmup</span></li>
-          <li class="now"><span class="yr">2017</span><span class="ev">Micikevicius et al.: mixed-precision training</span></li>
-          <li><span class="yr">2017–19</span><span class="ev">LARS and LAMB: layer-wise adaptive rates for very large batches</span></li>
-          <li><span class="yr">2018</span><span class="ev">Ring all-reduce becomes standard (Horovod, NCCL); gradient noise scale</span></li>
-          <li><span class="yr">2019–21</span><span class="ev">ZeRO and FSDP: sharded optimizer state, gradients and weights</span></li>
+          <li><span class="yr">2016</span><span class="ev">Chen et al.: activation checkpointing; Keskar et al.: large batches and sharp minima</span></li>
+          <li class="now"><span class="yr">2017</span><span class="ev">Goyal et al.: ImageNet in 1 hour with linear scaling and gradual warmup</span></li>
+          <li><span class="yr">2017</span><span class="ev">LARS; Hoffer et al.: "train longer, generalize better"; mixed-precision training</span></li>
+          <li><span class="yr">2018</span><span class="ev">Horovod brings ring all-reduce to TensorFlow and PyTorch; MegDet: cross-GPU BatchNorm</span></li>
+          <li class="now"><span class="yr">2018</span><span class="ev">McCandlish et al.: gradient noise scale; Shallue et al.: 100,000 models on batch size</span></li>
+          <li><span class="yr">2018</span><span class="ev">ResNet-50 on ImageNet in 2.2 minutes on 1,024 TPU v3 chips</span></li>
+          <li><span class="yr">2019</span><span class="ev">LAMB; ZeRO: sharded optimizer state, gradients and weights</span></li>
+          <li><span class="yr">2022</span><span class="ev">FP8 formats for training (E4M3, E5M2)</span></li>
         </ol>
       </div>
       <div class="slide">
@@ -50,25 +69,37 @@
             <span class="tag">Milestone</span>
             <h4><a href="https://arxiv.org/abs/1706.02677" target="_blank" rel="noopener">Accurate, Large Minibatch SGD: Training ImageNet in 1 Hour</a></h4>
             <span class="cite">Goyal, Dollár, Girshick, Noordhuis, Wesolowski, Kyrola, Tulloch, Jia &amp; He · 2017</span>
-            <p class="read"><b>Read:</b> section 2 (the linear scaling rule, its derivation and warmup) and section 3 (the implementation pitfalls: weight decay, momentum correction, loss normalization, shuffling). Figure 1 shows where it breaks.</p>
+            <p class="read"><b>Read:</b> section 2 (the linear scaling rule and warmup), section 3 (the implementation pitfalls), tables 1 and 2 (warmup and learning-rate ablations).</p>
           </article>
           <article class="paper">
-            <span class="tag">Milestone</span>
-            <h4><a href="https://arxiv.org/abs/1710.03740" target="_blank" rel="noopener">Mixed Precision Training</a></h4>
-            <span class="cite">Micikevicius, Narang, Alben, Diamos, Elsen, Garcia, Ginsburg, Houston, Kuchaiev, Venkatesh &amp; Wu · ICLR · 2018</span>
-            <p class="read"><b>Read:</b> section 3: FP32 master weights, loss scaling (with the SSD gradient histogram) and FP32 accumulation.</p>
+            <span class="tag">Core</span>
+            <h4><a href="https://arxiv.org/abs/1812.06162" target="_blank" rel="noopener">An Empirical Model of Large-Batch Training</a></h4>
+            <span class="cite">McCandlish, Kaplan, Amodei &amp; the OpenAI Dota team · 2018</span>
+            <p class="read"><b>Read:</b> section 2 (the noise scale and the steps–examples trade-off) and table 1 (critical batch sizes from MNIST to Dota).</p>
           </article>
           <article class="paper">
             <span class="tag">Core</span>
             <h4><a href="https://arxiv.org/abs/1708.03888" target="_blank" rel="noopener">Large Batch Training of Convolutional Networks (LARS)</a></h4>
             <span class="cite">You, Gitman &amp; Ginsburg · 2017</span>
-            <p class="read"><b>Read:</b> the ratio of weight norm to gradient norm per layer, and why one global learning rate fails for very large batches.</p>
+            <p class="read"><b>Read:</b> the table of weight and gradient norms per layer, and the LARS update.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Core</span>
+            <h4><a href="https://arxiv.org/abs/1710.03740" target="_blank" rel="noopener">Mixed Precision Training</a></h4>
+            <span class="cite">Micikevicius et al. · ICLR · 2018</span>
+            <p class="read"><b>Read:</b> section 3: FP32 master weights, loss scaling and FP32 accumulation.</p>
           </article>
           <article class="paper">
             <span class="tag">Senior depth</span>
             <h4><a href="https://arxiv.org/abs/1910.02054" target="_blank" rel="noopener">ZeRO: Memory Optimizations Toward Training Trillion Parameter Models</a></h4>
             <span class="cite">Rajbhandari, Rasley, Ruwase &amp; He · SC · 2020</span>
-            <p class="read"><b>Read:</b> section 3 (where the memory goes: 16 bytes per parameter for mixed-precision Adam) and the three stages of sharding.</p>
+            <p class="read"><b>Read:</b> section 3 (where the memory goes) and section 5 (the three sharding stages and their communication).</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Context</span>
+            <h4><a href="https://arxiv.org/abs/1811.03600" target="_blank" rel="noopener">Measuring the Effects of Data Parallelism on Neural Network Training</a></h4>
+            <span class="cite">Shallue, Lee, Antognini, Sohl-Dickstein, Frostig &amp; Dahl · JMLR · 2019</span>
+            <p class="read"><b>Read:</b> the summary of findings: three scaling regimes, no evidence that large batches hurt generalization when tuned, no universal learning-rate rule.</p>
           </article>
         </div>
       </div>
@@ -79,259 +110,196 @@
       <div class="slide">
         <h2>Large batches and the learning rate</h2>
         <div class="prose">
-          <ul>
-            <li><b>Linear scaling rule:</b> when the batch size is multiplied by k, multiply the learning rate by k. Goyal et al. used η = 0.1 · B/256 for ResNet-50 with SGD. Intuition: one step with batch kn should do what k steps with batch n would do (M1).</li>
-            <li><b>Gradual warmup:</b> the approximation behind the rule fails early in training, when weights change fast. Start at the small-batch rate and ramp linearly to the scaled rate over the first 5 epochs (0.1 to 3.2 for B = 8K). A constant low rate followed by a jump made training error spike and never fully recover (25.9% error).</li>
-            <li><b>Where it breaks:</b> on ImageNet, accuracy held from batch 64 to 8K, then degraded (24.8% error at 16K; divergence at 64K). Beyond a "critical batch size", larger batches give diminishing speed-ups per sample: the gradient noise is already small, so a bigger batch just wastes samples (McCandlish et al., 2018).</li>
-            <li><b>Layer-wise adaptive rates:</b> LARS scales each layer's step by the ratio of its weight norm to its gradient norm, because that ratio differs by orders of magnitude between layers; LAMB applies the same idea to Adam. They extend the useful batch size further.</li>
-            <li><b>Adam-type optimizers:</b> the linear rule is less reliable; a square-root rule (η ∝ √B) is often used as a starting point, with warmup, and the rate is then tuned.</li>
-            <li><b>Pitfalls from Goyal et al.:</b> normalize the loss by the total batch kn, not the per-GPU n; scaling the loss is not the same as scaling the learning rate when weight decay is part of the loss; apply momentum correction when the learning rate changes; shuffle the data once per epoch across all workers. BatchNorm statistics stayed per GPU (32 images), not over the full 8K batch.</li>
-          </ul>
-        </div>
-      </div>
-    </section>
-
-    <!-- ===================== PRECISION ===================== -->
-    <section class="sec" id="precision" data-title="Mixed precision">
-      <div class="slide">
-        <h2>Mixed precision</h2>
-        <div class="scroll-x">
-          <table class="wrap">
-            <thead><tr><th>Format</th><th>Exponent / mantissa bits</th><th>Largest value</th><th>Smallest normal</th><th>Relative step (ε)</th></tr></thead>
-            <tbody>
-              <tr><td>FP32</td><td>8 / 23</td><td>≈ 3.4 × 10³⁸</td><td>≈ 1.2 × 10⁻³⁸</td><td>2⁻²³ ≈ 1.2 × 10⁻⁷</td></tr>
-              <tr><td>FP16</td><td>5 / 10</td><td>65,504</td><td>2⁻¹⁴ ≈ 6.1 × 10⁻⁵ (subnormals to 2⁻²⁴ ≈ 6 × 10⁻⁸)</td><td>2⁻¹⁰ ≈ 9.8 × 10⁻⁴</td></tr>
-              <tr><td>BF16</td><td>8 / 7</td><td>≈ 3.4 × 10³⁸</td><td>≈ 1.2 × 10⁻³⁸</td><td>2⁻⁷ ≈ 7.8 × 10⁻³</td></tr>
-            </tbody>
-          </table>
-        </div>
-        <div class="prose">
-          <ul>
-            <li><b>Why 16 bits:</b> half the memory for activations and gradients, half the bandwidth, and much higher throughput on tensor cores.</li>
-            <li><b>FP32 master weights:</b> FP16 has 10 mantissa bits, so adding an update smaller than about 2⁻¹¹ of the weight leaves the weight unchanged. Keep an FP32 copy, apply updates to it, and cast to 16 bits for the forward and backward pass. Without it, Micikevicius et al. saw an 80% relative accuracy loss on a speech model.</li>
-            <li><b>Loss scaling:</b> many activation gradients are smaller than FP16 can represent (67% of the values in their SSD histogram were zero in FP16). Multiply the loss by S before backpropagation, which shifts every gradient up by log₂ S, then divide the gradients by S before the update. In the paper a factor of 8 was enough for SSD.</li>
-            <li><b>Dynamic loss scaling:</b> start high, halve S and skip the step when gradients overflow to inf/NaN, and double it after a run of good steps. PyTorch's GradScaler defaults: start at 2¹⁶, halve on overflow, double after 2,000 steps without overflow.</li>
-            <li><b>FP32 where it matters:</b> accumulate products into FP32 in matrix multiplies, and keep reductions such as softmax, normalization statistics and loss computation in FP32. Autocast does this per operation.</li>
-            <li><b>BF16:</b> same exponent range as FP32, so gradients practically never underflow and loss scaling is unnecessary; the cost is precision (8 significant bits). It is the default on TPUs and recent GPUs.</li>
-          </ul>
-        </div>
-      </div>
-      <div class="slide">
-        <div class="bench" id="fp">
-          <header><h3>Gradient magnitudes and the FP16 range</h3><span class="eyebrow">Interactive · toy distribution, exact format limits</span></header>
-          <div class="bench-body">
-            <div class="controls">
-              <div class="ctl"><label for="fpMu">Typical gradient magnitude: <output id="fpMuOut">2^-26</output></label><input type="range" id="fpMu" min="-36" max="-8" step="1" value="-26"></div>
-              <div class="ctl"><label for="fpS">Loss scale S: <output id="fpSOut">2^0 = 1</output></label><input type="range" id="fpS" min="0" max="36" step="1" value="0"></div>
-              <div class="ctl"><span>Format</span><div class="seg" id="fpF"><button type="button" data-v="0">FP16</button><button type="button" data-v="1">BF16</button></div></div>
-            </div>
-            <div class="scroll-x"><svg class="diag" id="svgFp" viewBox="0 0 680 250" role="img" aria-label="Distribution of gradient magnitudes on a log scale against the representable range"></svg></div>
-            <div class="results" id="fpRes"></div>
-            <p class="figcap">The curve is a toy model: log₂ of gradient magnitudes follows a normal distribution with standard deviation 4 around the chosen center, before scaling. Shares are computed exactly from that distribution. The format limits are exact: FP16 flushes magnitudes below 2⁻²⁴ to zero, stores 2⁻²⁴ to 2⁻¹⁴ as subnormals with fewer significant bits, and overflows above 65,504 (just under 2¹⁶). Overflowed gradients become inf or NaN, and dynamic loss scaling skips that step and lowers S.</p>
+          <p><b>The linear scaling rule.</b> When the batch size is multiplied by k, multiply the learning rate by k. Goyal et al. used \(\eta = 0.1 \cdot B/256\) for ResNet-50 with SGD and momentum 0.9: 0.1 at batch 256, 3.2 at batch 8,192.</p>
+          <p><b>Why it works.</b> One SGD step with batch \(kn\) should move the weights about as far as k steps with batch n. The k small steps each move by \(\eta\) times an average gradient, so together they move about \(k\eta\) times the average gradient. One big step averages the same gradients once, so it needs learning rate \(k\eta\) to cover the same distance. The argument assumes the gradient hardly changes during those k small steps (M1).</p>
+          <div class="eg">
+            <p><b>Example.</b> At batch 256, one ImageNet epoch (1,281,167 images) is 5,005 steps. At batch 8,192 it is 156 steps. Over 90 epochs that is about 14,000 steps instead of 450,000. Each large step must do the work of 32 small ones, and the only knob that makes a step bigger is the learning rate. Goyal's table 2 shows what happens without scaling: keeping \(\eta = 0.1\) at batch 8,192 gave 41.67% error instead of 23.74%.</p>
           </div>
+          <p><b>Gradual warmup.</b> The assumption fails at the start of training, when the weights and gradients change fastest. Goyal et al. started at the small-batch rate and raised it linearly to \(k\eta\) over the first 5 epochs (about 780 steps at batch 8,192). Without warmup the error was 24.84%; with a constant low rate for 5 epochs followed by a jump it was 25.88%; with the gradual ramp it was 23.74%, matching the baseline. Warmup itself is introduced in <a href="#m03-l05">lesson 3.5</a>; schedules are in <a href="#m04-l02">4.2</a>.</p>
         </div>
+        <details class="why"><summary data-k="Why">Why does a gradual ramp work when a constant warmup followed by a jump does not?</summary><div class="why-body">
+          <p><b>What goes wrong without warmup.</b> At initialization the loss surface is steep and badly conditioned in some directions. A step of size 3.2 along a steep direction overshoots: the loss rises instead of falling, gradients grow, and the next step overshoots further. Even if training does not diverge, the early chaos pushes the weights into a region the rest of training cannot fully recover from: 24.84% error against 23.60%.</p>
+          <p><b>Why constant warmup failed.</b> Five epochs at \(\eta = 0.1\) leave the network in a place that suits a small rate. Jumping straight to 3.2 then produces a spike in training error. Goyal et al. saw that spike, and the final error, 25.88%, was even worse than with no warmup. The problem is the size of the jump, not the time spent at a low rate.</p>
+          <p><b>Why gradual works.</b> Each step raises the rate only slightly, so the weights move into regions that tolerate a larger rate while the rate grows. One common explanation: early training with a small rate reduces the sharpest curvature of the loss, and a curvature \(\lambda\) is only stable for steps below about \(2/\lambda\) (lesson 4.2), so the rate can follow the curvature down.</p>
+          <div class="eg"><p><b>Example.</b> Batch 8,192, 156 steps per epoch, 5 epochs of warmup: the rate grows by \((3.2 - 0.1)/780 \approx 0.004\) per step, about a 0.1% increase at the end of the ramp. No single step changes much.</p></div>
+          <p class="tip"><b>In an interview:</b> "Warmup is needed because the linear rule assumes the gradient changes little over the steps it replaces, which is false early on. The ramp must be gradual: Goyal's constant warmup followed by a jump was worse than no warmup at all, 25.88% against 24.84%."</p>
+        </div></details>
       </div>
-    </section>
-
-    <!-- ===================== PARALLELISM ===================== -->
-    <section class="sec" id="parallel" data-title="Memory and parallelism">
       <div class="slide">
-        <h2>Where the memory goes, and how to split the work</h2>
         <div class="prose">
+          <p><b>The implementation details that made it work.</b> Goyal et al. list pitfalls that silently break large-batch training:</p>
           <ul>
-            <li><b>Model states:</b> with mixed precision and Adam, each parameter costs 16 bytes: FP16 weights (2) and gradients (2), FP32 master weights (4), and Adam's two moments (4 + 4). A 1-billion-parameter model needs 16 GB before any activations.</li>
-            <li><b>Activations:</b> every intermediate tensor kept for the backward pass, proportional to batch size and resolution. For CNNs at high resolution and for ViTs with many tokens they usually dominate. <b>Activation checkpointing</b> stores only some tensors (e.g. block inputs) and recomputes the rest in the backward pass: memory drops by a large factor for about one extra forward pass (≈ 30% more compute).</li>
-            <li><b>Data parallelism (DDP):</b> each GPU holds the full model and a slice of the batch; gradients are averaged with an all-reduce, overlapped with the backward pass by bucketing. Simple and efficient while the model fits on one GPU.</li>
-            <li><b>Sharded data parallelism (ZeRO, FSDP):</b> each GPU stores only 1/N of the optimizer states (stage 1), also of the gradients (stage 2), and also of the weights (stage 3), gathering weights just in time for each layer. Same math as DDP, much less memory, somewhat more communication at stage 3.</li>
-            <li><b>Tensor and pipeline parallelism:</b> split each layer's matrices across GPUs (tensor), or assign consecutive layers to different GPUs and stream micro-batches through them (pipeline, with "bubbles" of idle time). Needed for the largest models; rare for CNNs.</li>
-            <li><b>Gradient accumulation:</b> run k micro-batches, add their gradients, then step: a k-times larger effective batch with no extra memory. Equivalent to the large batch only for losses that are sums over samples; BatchNorm statistics and in-batch negatives still see only the micro-batch.</li>
-            <li><b>BatchNorm across GPUs:</b> per-GPU statistics are fine with 32 images per GPU; with 1–4 images per GPU (detection, segmentation, 3D) use SyncBN (statistics across GPUs), GroupNorm, or frozen BN (lesson 4.3).</li>
+            <li><b>Normalize the loss by the total batch.</b> Each worker should divide its loss by \(kn\) (the global batch), not by its own n, because the all-reduce then <i>sums</i> the workers' gradients into the global average. Frameworks such as PyTorch DDP divide the summed gradients by the number of workers for you.</li>
+            <li><b>Scaling the loss is not scaling the learning rate.</b> If weight decay is implemented as a loss term \(\tfrac{\lambda}{2}\lVert w\rVert^2\), multiplying the cross-entropy by k changes the balance between the two terms; multiplying the rate scales both.</li>
+            <li><b>Momentum correction.</b> If the code stores the momentum buffer with the rate already inside it (\(v \leftarrow m v + \eta g\)), changing \(\eta\) mid-training must rescale the buffer by \(\eta_{t+1}/\eta_t\), or the old velocity is applied with the old rate.</li>
+            <li><b>Shuffle globally.</b> One random permutation of the whole dataset per epoch, split among workers, rather than each worker shuffling a fixed shard.</li>
+            <li><b>Keep BatchNorm per worker.</b> Statistics were computed over each worker's 32 images, not over all 8,192, so the BN batch stayed the same as in the baseline (<a href="#m03-l04">lesson 3.4</a>). They also initialized the last BN scale γ of each residual block to zero, which helped at both batch sizes (23.84% → 23.60% at 256; 24.11% → 23.74% at 8K).</li>
           </ul>
         </div>
+        <details class="why"><summary data-k="Why">Why must the BatchNorm batch stay at 32 when the SGD batch grows to 8,192?</summary><div class="why-body">
+          <p>BatchNorm normalizes with the mean and variance of the images it sees together. That makes each image's output depend slightly on the other images in its BN group: a form of noise, which regularizes (lesson 3.4). The amount of noise is set by the BN group size, not by the SGD batch. Goyal et al. kept the group at 32 images per GPU, the same as the 8-GPU baseline, so the regularization was unchanged and only the optimization changed. Computing statistics over all 8,192 images would have removed most of that noise and required cross-GPU communication in every BN layer.</p>
+          <p>The opposite problem appears in detection, where each GPU holds only 1 or 2 large images: the per-GPU group is too small and the statistics are too noisy. That is what synchronized BatchNorm fixes (part 2).</p>
+          <p class="tip"><b>In an interview:</b> "The BN batch is its own hyperparameter. Goyal scaled the SGD batch and kept the BN batch at 32 per GPU on purpose."</p>
+        </div></details>
+        <details class="why"><summary data-k="Example">Momentum correction with numbers</summary><div class="why-body">
+          <p>Two common ways to write SGD with momentum:</p>
+          <ul>
+            <li>(a) \(u \leftarrow m u + g\), \(w \leftarrow w - \eta u\): the rate is applied at use time. Changing \(\eta\) needs no correction.</li>
+            <li>(b) \(v \leftarrow m v + \eta g\), \(w \leftarrow w - v\): the rate is stored inside the buffer. Goyal's correction for this form is \(v \leftarrow m\,(\eta_{t+1}/\eta_t)\, v + \eta_{t+1} g\).</li>
+          </ul>
+          <p>Suppose \(m = 0.9\) and the rate drops from 3.2 to 0.32 at a step boundary. With form (b) and no correction, the buffer still holds velocity built at rate 3.2. It decays by a factor 0.9 per step, so it takes about 22 steps (\(0.9^{22} \approx 0.1\)) before the old velocity falls to the size of the new one. During those steps the model keeps moving as if the rate had not dropped. During warmup the rate changes every step, so the same mismatch is applied continuously. PyTorch's SGD uses form (a), so the correction is not needed there; it matters when porting a recipe between frameworks.</p>
+        </div></details>
       </div>
       <div class="slide">
-        <div class="bench" id="mem">
-          <header><h3>Training memory and communication planner</h3><span class="eyebrow">Interactive · estimates</span></header>
-          <div class="bench-body">
-            <div class="controls">
-              <div class="ctl"><span>Model</span><div class="seg" id="mmM"><button type="button" data-v="0">ResNet-50</button><button type="button" data-v="1">ViT-B/16</button><button type="button" data-v="2">ViT-L/16</button><button type="button" data-v="3">ViT-g/14</button></div></div>
-              <div class="ctl"><span>Precision</span><div class="seg" id="mmP"><button type="button" data-v="0">FP32</button><button type="button" data-v="1">Mixed 16-bit</button></div></div>
-              <div class="ctl"><span>Optimizer</span><div class="seg" id="mmO"><button type="button" data-v="0">SGD + momentum</button><button type="button" data-v="1">AdamW</button></div></div>
-              <div class="ctl"><span>Sharding</span><div class="seg" id="mmZ"><button type="button" data-v="0">DDP</button><button type="button" data-v="1">ZeRO-1</button><button type="button" data-v="2">ZeRO-2</button><button type="button" data-v="3">ZeRO-3 / FSDP</button></div></div>
-              <div class="ctl"><label for="mmN">GPUs: <output id="mmNOut">8</output></label><input type="range" id="mmN" min="0" max="9" step="1" value="3"></div>
-              <div class="ctl"><label for="mmB">Images per GPU per micro-batch: <output id="mmBOut">32</output></label><input type="range" id="mmB" min="0" max="8" step="1" value="5"></div>
-              <div class="ctl"><label for="mmA">Accumulation steps: <output id="mmAOut">1</output></label><input type="range" id="mmA" min="1" max="16" step="1" value="1"></div>
-              <div class="ctl"><span>GPU memory</span><div class="seg" id="mmG"><button type="button" data-v="0">24 GB</button><button type="button" data-v="1">40 GB</button><button type="button" data-v="2">80 GB</button></div></div>
-              <div class="ctl"><span>Interconnect</span><div class="seg" id="mmI"><button type="button" data-v="0">12.5 GB/s</button><button type="button" data-v="1">50 GB/s</button><button type="button" data-v="2">300 GB/s</button></div></div>
-              <label class="check"><input type="checkbox" id="mmC"> Activation checkpointing</label>
-            </div>
-            <div class="scroll-x"><svg class="diag" id="svgMem" viewBox="0 0 680 150" role="img" aria-label="Memory per GPU by component"></svg></div>
-            <div class="results" id="mmRes"></div>
-            <p class="figcap">Model states use exact byte counts per parameter (FP32: 4 for weights, 4 for gradients, 4 per optimizer moment; mixed: 2 + 2 + 4 master + moments). Activations at 224×224 are rough estimates: about 27 million stored values per image for ResNet-50 (all layer outputs, BN and ReLU included), and the per-layer formula of Korthikanti et al. (2022) for ViTs, s·h·(34 + 5·a·s/h) bytes per sample in 16-bit. Checkpointing is modeled as keeping only block inputs. A fixed 1.5 GB covers the CUDA context, workspaces and fragmentation. Real numbers vary by framework and kernels; measure with the profiler. Interconnect speeds are illustrative (a 100 Gb/s network, a 400 Gb/s network, NVLink-class links inside a node), and all-reduce time ignores latency and overlap with the backward pass.</p>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- ===================== MATH ===================== -->
-    <section class="sec" id="math" data-title="Math deep-dive">
-      <div class="slide">
-        <h2>Math deep-dive</h2>
-        <div class="prose"><p>The linear scaling rule, gradient accumulation, the cost of a ring all-reduce, floating-point formats and the memory of model states.</p></div>
-      </div>
-
-      <div class="slide">
-        <div class="deriv" data-steps>
-          <h3><span class="eyebrow">M1</span> Deriving the linear scaling rule</h3>
-          <ol class="steps">
-            <li><div><p>Take k consecutive SGD steps with mini-batches \(B_j\) of size n and learning rate \(\eta\):</p>
-            \[ w_{t+k} = w_t - \eta\,\frac1n \sum_{j=0}^{k-1} \sum_{x \in B_j} \nabla \ell(x, w_{t+j}). \]</div></li>
-            <li><div><p>Compare with one step on the union of these batches (size kn) with rate \(\hat\eta\):</p>
-            \[ \hat w_{t+1} = w_t - \hat\eta\,\frac{1}{kn} \sum_{j} \sum_{x \in B_j} \nabla \ell(x, w_t). \]</div></li>
-            <li><div><p>If the gradients barely change over the k steps, \(\nabla \ell(x, w_{t+j}) \approx \nabla \ell(x, w_t)\), the two updates match when \(\hat\eta = k\eta\). That is the rule.</p></div></li>
-            <li><div><p>The assumption fails when weights change quickly: at the start of training, which is why warmup is needed, and when k is so large that one step would cover a stretch of training over which the gradient changes a lot, which is where the rule breaks (≈ 8K for ImageNet ResNet-50).</p></div></li>
-            <li><div><p>A noise view gives the same answer: the SGD update has mean \(-\eta g\) and covariance \(\frac{\eta^2}{B}\Sigma\) per step. Per unit of "time" \(\eta\), the injected noise scales as \(\eta / B\), so keeping \(\eta/B\) fixed keeps the training dynamics similar (Smith and Le, 2018). Once \(B\) is above the gradient noise scale \(\operatorname{tr}\Sigma / \lVert g\rVert^2\), there is little noise left to remove, and larger batches stop paying off.</p></div></li>
+        <div class="prose">
+          <p><b>Where the rule breaks.</b> In Goyal's ImageNet experiments error was flat from batch 64 to 8,192 and then rose (24.79% at 16,384). Three different limits meet here, and a senior answer separates them:</p>
+          <ol>
+            <li><b>The gradient changes during the replaced steps.</b> One step of rate \(k\eta\) is only equivalent to k small steps if the gradient stays the same along the way. For large k the path covers a stretch of the loss surface where it does not (M1).</li>
+            <li><b>Stability.</b> A step is only stable if \(\eta\) is below about \(2/\lambda_{\max}\), where \(\lambda_{\max}\) is the largest curvature (lesson 4.2). No batch size changes that bound, so the scaled rate eventually crosses it.</li>
+            <li><b>The noise is gone.</b> The linear rule works because a larger batch removes gradient noise, which lets a larger step be safe. Once the batch is so large that the gradient is almost exact, a larger batch removes nothing more, and the step cannot grow further. That point is the critical batch size (next section).</li>
           </ol>
-          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+          <p><b>The square-root alternative.</b> Some papers scale the rate by \(\sqrt{k}\), arguing that it keeps the variance of the update constant. For Goyal's SGD it was clearly worse: \(0.1 \cdot \sqrt{32}\) at batch 8,192 gave 26.22% error. For Adam-type optimizers the square-root rule is sometimes a better starting point, because Adam already divides by a running estimate of the gradient's size. Shallue et al. trained over 100,000 models and found that the best rate followed neither rule reliably. Treat both as starting points for a short sweep, not as laws.</p>
         </div>
-      </div>
-
-      <div class="slide">
-        <div class="deriv">
-          <h3><span class="eyebrow">M2</span> Gradient accumulation: when it is exact</h3>
-          <p>For a loss that averages per-sample terms, split a batch of size \(kb\) into k micro-batches of size b with gradients \(g_j\):</p>
-          \[ g = \frac{1}{kb}\sum_{j=1}^{k}\sum_{i \in B_j} \nabla \ell_i = \frac1k \sum_{j=1}^{k} g_j. \]
-          <p>So dividing each micro-batch loss by k and summing gradients reproduces the large-batch gradient exactly. It is <i>not</i> exact when the loss couples samples within a batch: BatchNorm normalizes with micro-batch statistics, contrastive losses see only the micro-batch's negatives, and batch-dependent losses (some ranking losses, set-based matching) change. In DDP, skip the gradient synchronization on the first k − 1 micro-batches (<code>no_sync()</code>) so the all-reduce happens once per step.</p>
-        </div>
-      </div>
-
-      <div class="slide">
-        <div class="deriv">
-          <h3><span class="eyebrow">M3</span> The cost of a ring all-reduce</h3>
-          <p>N GPUs each hold a gradient of S bytes and must all end with the sum. Arrange them in a ring and split the gradient into N chunks. In <b>reduce-scatter</b>, N − 1 steps each pass one chunk of size \(S/N\) to the neighbor and add; afterward each GPU holds one fully summed chunk. In <b>all-gather</b>, N − 1 more steps circulate the summed chunks. Each GPU sends</p>
-          \[ 2\,\frac{N-1}{N}\, S \;\text{bytes}, \]
-          \[ T \approx 2\,\frac{N-1}{N}\,\frac{S}{\beta} + 2(N-1)\,\alpha, \]
-          <p>with bandwidth \(\beta\) and per-message latency \(\alpha\). The bandwidth term barely grows with N (it approaches \(2S/\beta\)), which is why data parallelism scales to many GPUs; the latency term grows, which is why frameworks bucket many small gradients into larger messages and overlap communication with the backward pass. ResNet-50's 25.6 M parameters in FP16 are about 51 MB per step; at 12.5 GB/s that is about 8 ms, small next to a step's compute.</p>
-        </div>
-      </div>
-
-      <div class="slide">
-        <div class="deriv">
-          <h3><span class="eyebrow">M4</span> Floating-point formats and swamping</h3>
-          <p>A normal binary float with exponent bias \(b\) and \(p\) mantissa bits stores</p>
-          \[ x = (-1)^{s}\, 2^{\,e - b}\left(1 + \frac{m}{2^{p}}\right). \]
-          <p>FP16 has 5 exponent bits (\(b = 15\), usable \(e - b\) from −14 to 15) and \(p = 10\):</p>
-          \[ x_{\max} = (2 - 2^{-10})\cdot 2^{15} = 65504, \]
-          \[ x_{\min,\text{normal}} = 2^{-14}, \quad x_{\min,\text{sub}} = 2^{-24}. \]
-          <p>The spacing between neighboring values near \(w\) is about \(2^{-10}|w|\), so \(w + u\) rounds back to \(w\) when \(|u| \lt 2^{-11}|w|\). With a learning rate of \(10^{-4}\) and typical gradients, many updates are that small: they vanish in FP16 but survive in FP32 master weights. BF16 keeps 8 exponent bits (FP32's range) and only 7 mantissa bits, so the swamping threshold is even worse (\(2^{-8}\)): master weights remain necessary, but loss scaling does not.</p>
-        </div>
-      </div>
-
-      <div class="slide">
-        <div class="deriv">
-          <h3><span class="eyebrow">M5</span> Memory of model states, with and without sharding</h3>
-          <p>With \(\Psi\) parameters, mixed precision and Adam (ZeRO's accounting):</p>
-          \[ \underbrace{2\Psi}_{\text{fp16 } w} + \underbrace{2\Psi}_{\text{fp16 } g} + \underbrace{4\Psi + 4\Psi + 4\Psi}_{\text{fp32 } w,\, m,\, v} = 16\Psi. \]
-          <p>Sharding over \(N_d\) data-parallel GPUs divides the sharded parts:</p>
-          \[ \text{ZeRO-1: } 4\Psi + \frac{12\Psi}{N_d}, \]
-          \[ \text{ZeRO-2: } 2\Psi + \frac{14\Psi}{N_d}, \]
-          \[ \text{ZeRO-3: } \frac{16\Psi}{N_d}. \]
-          <p>For a 1 B-parameter ViT on 8 GPUs: 16 GB per GPU with DDP, 5.5 GB with ZeRO-1, 3.75 GB with ZeRO-2, 2 GB with ZeRO-3. Stages 1 and 2 add no communication over DDP (a reduce-scatter plus an all-gather equals one all-reduce); stage 3 adds about 50% for gathering weights in the forward and backward passes.</p>
-        </div>
+        <details class="why"><summary data-k="Why">Linear or square root? The two arguments side by side</summary><div class="why-body">
+          <p><b>Matching the mean (linear).</b> k small steps move the weights by about \(k\eta\,\bar g\), where \(\bar g\) is the true gradient. One big step moves by \(\hat\eta\,\bar g\). Equal movement needs \(\hat\eta = k\eta\). The noise is reduced as a side effect: the variance of a batch-\(kn\) gradient is k times smaller.</p>
+          <p><b>Matching the noise (square root).</b> The update's random part has standard deviation \(\eta\,\sigma/\sqrt{B}\). Keeping that constant when B grows by k needs \(\hat\eta = \sqrt{k}\,\eta\). But then the mean movement per epoch falls by \(\sqrt{k}\), so the model needs \(\sqrt{k}\) times more epochs to travel the same distance. Hoffer et al. used exactly this pairing (square-root rate plus longer training).</p>
+          <p><b>What SGD dynamics suggest.</b> Viewing SGD as a noisy process in continuous time, with time measured in units of \(\eta\) per step, the noise injected per unit time scales as \(\eta/B\) (Smith and Le, 2018). Keeping \(\eta/B\) fixed keeps both the drift per epoch and the noise per epoch the same, which is the linear rule. Smith et al. used the same idea in reverse: instead of dividing the rate by 10, multiply the batch by 10, and get the same test accuracy with fewer steps.</p>
+          <div class="eg"><p><b>Example (Goyal, table 2a, batch 8,192, 90 epochs).</b> \(\eta = 0.1\): 41.67%; \(0.1\sqrt{32} = 0.57\): 26.22%; \(0.1\cdot 32 = 3.2\): 23.74%; \(0.05\cdot32\): 24.27%; \(0.2\cdot32\): 24.05%. With a fixed number of epochs, linear wins clearly.</p></div>
+          <p class="tip"><b>In an interview:</b> "Linear keeps the distance travelled per epoch; square root keeps the noise per step and needs more epochs. For SGD on ImageNet with a fixed epoch budget, linear was 2.5 points better. For Adam I start from square root or from the tuned small-batch rate and sweep."</p>
+        </div></details>
       </div>
     </section>
 
-    <!-- ===================== DOMAIN ===================== -->
-    <section class="sec" id="domains" data-title="Domain lens">
+    <!-- ===================== CRITICAL BATCH ===================== -->
+    <section class="sec" id="critical" data-title="The critical batch size">
       <div class="slide">
-        <h2>Domain lens</h2>
-        <div class="domains">
-          <article class="domain">
-            <span class="code">GEO · Remote sensing</span>
-            <h4>Huge images, tiny batches</h4>
-            <p class="small">Satellite tiles of thousands of pixels per side and many bands leave room for one or two images per GPU. Combine tiling, activation checkpointing and mixed precision; replace BatchNorm with GroupNorm or SyncBN; use gradient accumulation for a stable effective batch.</p>
-          </article>
-          <article class="domain">
-            <span class="code">MED · 3D imaging</span>
-            <h4>Volumes do not fit</h4>
-            <p class="small">CT and MRI volumes make 3D activations enormous. Train on random 3D patches, use checkpointing and mixed precision, and run sliding-window inference over the full volume. Check that FP16 does not overflow in intensity-based losses; BF16 avoids most such issues.</p>
-          </article>
-          <article class="domain">
-            <span class="code">AV · Perception</span>
-            <h4>The input pipeline is the bottleneck</h4>
-            <p class="small">Multi-camera video at petabyte scale often starves GPUs before compute does. Decode on GPU, cache preprocessed crops, shard data across nodes and measure data-loader wait time per step before adding GPUs.</p>
-          </article>
-          <article class="domain">
-            <span class="code">RET · Contrastive pretraining</span>
-            <h4>Negatives need a real batch</h4>
-            <p class="small">CLIP-style losses improve with more negatives, so features are all-gathered across GPUs to form a global batch of tens of thousands. Gradient accumulation does not add negatives; techniques like gradient caching or memory banks do.</p>
-          </article>
+        <h2>The critical batch size</h2>
+        <div class="prose">
+          <p><b>The question.</b> Doubling the batch on twice as many GPUs is only useful if it cuts the number of training steps nearly in half. When does it stop doing that? McCandlish et al. (2018) answered with one measurable number, the <b>gradient noise scale</b>:</p>
+          \[ B_{\text{noise}} = \frac{\operatorname{tr}(\Sigma)}{\lvert G\rvert^2}. \]
+          <p>Here \(G\) is the true gradient (averaged over all data) and \(\Sigma\) is the covariance of single-example gradients, so \(\operatorname{tr}(\Sigma)\) is their total variance. A batch of B examples estimates \(G\) with noise variance \(\operatorname{tr}(\Sigma)/B\). So \(B_{\text{noise}}\) is the batch size at which the noise in the gradient estimate is as large as the gradient itself.</p>
+          <ul>
+            <li><b>\(B \ll B_{\text{noise}}\):</b> the estimate is mostly noise. Doubling the batch halves the noise, the optimal step doubles, and the steps needed halve. This is where the linear scaling rule holds: <i>perfect scaling</i>.</li>
+            <li><b>\(B \gg B_{\text{noise}}\):</b> the estimate is already nearly exact. A bigger batch barely improves it, so the number of steps stays almost the same while each step costs more data: <i>diminishing returns</i>, then no return at all.</li>
+          </ul>
+          <p><b>The trade-off.</b> In a simple model (M2), the steps S and the training examples E needed to reach a given loss are</p>
+          \[ S = S_{\min}\Big(1 + \frac{B_{\text{noise}}}{B}\Big), \quad E = E_{\min}\Big(1 + \frac{B}{B_{\text{noise}}}\Big). \]
+          <p>\(S_{\min}\) is what infinite batches would need, \(E_{\min}\) what batch size 1 would need. The <b>critical batch size</b> \(B_{\text{crit}} = E_{\min}/S_{\min}\) sits at the knee: there, both S and E are twice their minimum. The paper found \(B_{\text{crit}} \approx B_{\text{noise}}\) on average over training.</p>
         </div>
+        <details class="why"><summary data-k="Why">Why does the noise scale grow during training?</summary><div class="why-body">
+          <p>Early in training the model is wrong about almost every example in the same way, so single-example gradients mostly agree: \(\lvert G\rvert\) is large compared with their spread. Late in training the easy examples are learned and contribute little; what remains is a tug-of-war between hard and conflicting examples. Their gradients point in different directions, so they cancel in the average: \(\lvert G\rvert\) shrinks while the per-example spread stays large. The ratio \(\operatorname{tr}(\Sigma)/\lvert G\rvert^2\) therefore rises as the loss falls.</p>
+          <div class="eg"><p><b>Example (McCandlish, table 1).</b> ImageNet: critical batch about 1,000 at the start of training and about 15,000 averaged over training; the simple noise scale ranged from about 2,000 to 100,000 in the main phase. CIFAR-10: 300 at the start, 900 on average. MNIST: 20 and 200. The paper notes that the noise scale of a task grows mainly because better models reach lower loss, not because of model size itself.</p></div>
+          <p><b>Consequence.</b> A batch that is too large at the start can be fine later. That is one reading of why warmup helps, and why Smith et al. could increase the batch during training instead of decaying the learning rate.</p>
+          <p class="tip"><b>In an interview:</b> "The critical batch size is not a constant of the dataset. It grows by about an order of magnitude during training, because the true gradient shrinks while the per-example gradients still disagree."</p>
+        </div></details>
+        <details class="why"><summary data-k="How">How do you measure the noise scale on your own run?</summary><div class="why-body">
+          <p>You only need gradient norms at two batch sizes, which data parallelism gives you for free: the per-GPU gradient (batch \(B_{\text{small}}\)) and the all-reduced gradient (batch \(B_{\text{big}}\)). Since \(\mathbb{E}\lvert G_B\rvert^2 = \lvert G\rvert^2 + \operatorname{tr}(\Sigma)/B\), two equations give two unknowns:</p>
+          \[ \lvert G\rvert^2 \approx \frac{B_{\text{big}}\lvert G_{\text{big}}\rvert^2 - B_{\text{small}}\lvert G_{\text{small}}\rvert^2}{B_{\text{big}} - B_{\text{small}}}, \]
+          \[ \operatorname{tr}(\Sigma) \approx \frac{\lvert G_{\text{small}}\rvert^2 - \lvert G_{\text{big}}\rvert^2}{1/B_{\text{small}} - 1/B_{\text{big}}}. \]
+          <p>Each estimate is noisy, so the paper averages the numerator and denominator separately with exponential moving averages over many steps before dividing. The cost is two extra norms per step.</p>
+          <p class="tip"><b>In an interview:</b> "Log the per-GPU and the global gradient norm, solve for \(\lvert G\rvert^2\) and \(\operatorname{tr}\Sigma\), smooth both, and compare their ratio with your batch size. If the batch is far above it, more GPUs will mostly waste data."</p>
+        </div></details>
       </div>
-    </section>
-
-    <!-- ===================== SENIOR ===================== -->
-    <section class="sec" id="senior" data-title="Senior discussion">
       <div class="slide">
-        <h2>Senior discussion points</h2>
-        <div class="senior">
-          <div><h4>Scale is a budget question</h4><p>More GPUs shorten wall-clock time but rarely reduce total GPU-hours, and past the critical batch size they increase them. Decide whether you are optimizing iteration speed, cost or final accuracy.</p></div>
-          <div><h4>Profile before scaling</h4><p>Measure GPU utilization, data-loader wait time and communication share of each step. Many "scaling problems" are input pipelines or small per-GPU batches.</p></div>
-          <div><h4>Keep results reproducible across scales</h4><p>When the batch changes, rescale the learning rate and warmup, keep the number of epochs, check per-GPU BN batch, and compare learning curves against a small-scale reference.</p></div>
-          <div><h4>Choose the simplest parallelism that fits</h4><p>DDP first; then mixed precision and checkpointing; then FSDP/ZeRO; tensor and pipeline parallelism only when a single layer or the full model does not fit even when sharded.</p></div>
-          <div><h4>Numerics need monitoring</h4><p>Log loss scale, gradient norms and the number of skipped steps. A loss scale that keeps falling or frequent overflows point to a numerical problem, not bad luck.</p></div>
+        <div class="bench" id="l47cb">
+          <header><h3>Steps against data as the batch grows</h3><span class="eyebrow">Exact formulas · McCandlish model</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Noise scale preset</span><div class="seg" id="cbPre"><button type="button" data-v="300">CIFAR-10 start</button><button type="button" data-v="900">CIFAR-10 mean</button><button type="button" data-v="1000">ImageNet start</button><button type="button" data-v="15000">ImageNet mean</button></div></div>
+              <div class="ctl"><label for="cbN">B<sub>noise</sub>: <output id="cbNOut">15,000</output></label><input type="range" id="cbN" min="40" max="200" step="1" value="168"></div>
+              <div class="ctl"><label for="cbB">Batch size B: <output id="cbBOut">8,192</output></label><input type="range" id="cbB" min="5" max="20" step="1" value="13"></div>
+            </div>
+            <div class="scroll-x"><svg class="diag" id="svgCb" viewBox="0 0 680 290" role="img" aria-label="Steps and training examples needed, relative to their minimum, against batch size on log axes"></svg></div>
+            <div class="results" id="cbRes"></div>
+            <p class="figcap">Curves: \(S/S_{\min} = 1 + B_{\text{noise}}/B\), \(E/E_{\min} = 1 + B/B_{\text{noise}}\) and the optimal learning rate \(\varepsilon_{\text{opt}}/\varepsilon_{\max} = 1/(1 + B_{\text{noise}}/B)\), all on log axes. Presets are the critical batch sizes of McCandlish et al., table 1, at the start of training and averaged over training. The model assumes a fixed noise scale; in a real run it grows as the loss falls.</p>
+          </div>
         </div>
+        <div class="note"><b>What to notice.</b> At the ImageNet average (B<sub>noise</sub> = 15,000) and batch 8,192, training needs 2.83 times the minimum number of steps and 1.55 times the minimum data. Double the batch to 16,384: steps fall to 1.92× (32% fewer), data rises to 2.09×. Double again to 32,768: steps fall only to 1.46×, while data grows to 3.18×. Each doubling buys less. The dashed learning-rate curve rises in proportion to B at small batches (the linear scaling rule) and flattens near B<sub>noise</sub>: there is no point in scaling the rate further. Switch to "CIFAR-10 mean" (900): at batch 8,192 you are deep in the wasteful regime. Steps are already within 11% of their minimum and cannot fall further, while data has grown to 10.1 times its minimum.</div>
       </div>
       <div class="slide">
-        <div class="optional">
-          <span class="eyebrow">Optional practice</span>
-          <p>Train a ResNet-18 on CIFAR-10 with batch 128 and learning rate 0.1. Then use batch 1024 with (a) the same rate, (b) the rate scaled to 0.8 with no warmup, (c) 0.8 with 5 epochs of warmup, keeping the number of epochs fixed. Compare final accuracy. Repeat (c) with autocast in FP16 and log GradScaler's scale over training.</p>
+        <div class="prose">
+          <p><b>What this means in practice.</b> GPU-hours are proportional to E (examples processed); wall-clock time is proportional to S (steps) if each GPU keeps the same per-GPU batch. Below \(B_{\text{crit}}\), more GPUs shorten training at almost no extra cost. Above it, they still shorten it a little, but you pay for it in data and money. Shallue et al. saw the same three regimes in about 450 workloads: perfect scaling, diminishing returns, and a maximum beyond which nothing improves. The useful maximum varied widely: ResNet-8 on CIFAR-10 stopped improving at batch 1,024, while ResNet-50 on ImageNet kept improving up to at least 65,536. Adding momentum to plain SGD noticeably extended the range.</p>
         </div>
+        <details class="why"><summary data-k="Example">A budget decision with the formula</summary><div class="why-body">
+          <p>Your ResNet-50 recipe uses batch 1,024 on 8 GPUs and takes 30 hours. Assume an average noise scale of 15,000. You are offered 64 GPUs (batch 8,192, same per-GPU batch).</p>
+          <ul>
+            <li>Steps: \(1 + 15{,}000/1{,}024 = 15.6\) times the minimum at batch 1,024, against \(1 + 15{,}000/8{,}192 = 2.83\) at 8,192. Steps fall by a factor 5.5.</li>
+            <li>Wall clock: if each step takes the same time (same per-GPU batch, communication overlapped), 30 hours become about 5.4.</li>
+            <li>GPU-hours: 240 at batch 1,024; \(64 \times 5.4 \approx 348\) at batch 8,192, about 45% more.</li>
+          </ul>
+          <p>So the move is worth it if you value a 5× faster turnaround over 45% more compute. At batch 65,536 on 512 GPUs, steps would fall only another 2.3 times while GPU-hours would grow about 3.5 times. This is a model with one assumed constant; measure the real noise scale before committing a budget.</p>
+          <p class="tip"><b>In an interview:</b> "Below the critical batch, more GPUs buy time for free. Above it, you buy time with data and money. I would estimate the noise scale from gradient norms on a short run before choosing the cluster size."</p>
+        </div></details>
       </div>
     </section>
 
-    <!-- ===================== CHEATS ===================== -->
-    <section class="sec" id="cheats" data-title="Cheat sheet">
+    <!-- ===================== LARS / LAMB ===================== -->
+    <section class="sec" id="lars" data-title="LARS and LAMB">
       <div class="slide">
-        <h2>Cheat sheet</h2>
-        <p class="muted">Click a card to flip it. Try to answer before flipping.</p>
-        <div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div>
-        <div class="cards" id="cards"></div>
-      </div>
-    </section>
-
-    <!-- ===================== QUIZ ===================== -->
-    <section class="sec" id="quiz" data-title="Check yourself">
-      <div class="slide">
-        <h2>Check yourself</h2>
-        <div class="quiz-summary">
-          <div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div>
-          <div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div>
-          <p class="muted small" style="flex:1 1 240px">Multiple-choice, numeric, code-reading and ordering questions. Every option has an explanation, shown after you check. Results are saved in this browser.</p>
-          <button class="btn sm" type="button" id="qsReset">Reset answers</button>
+        <h2>LARS and LAMB: a learning rate per layer</h2>
+        <div class="prose">
+          <p><b>The observation.</b> You, Gitman and Ginsburg measured, for each layer of AlexNet at the first iteration, the ratio of the weight norm to the gradient norm, \(\lVert w\rVert/\lVert\nabla L(w)\rVert\). For the first convolution's weights it was 5.76; for the first fully connected layer's weights it was 1,345, more than 200 times larger. With one global learning rate, a step that is safe for the first layer barely moves the fully connected layer, and a step that moves the fully connected layer usefully destroys the first. At small batches the rate is small and this mismatch is tolerable; at very large batches, where the rate is pushed to its limit, the most sensitive layer sets the limit for all.</p>
+          <p><b>The LARS update.</b> Each layer l gets a local rate proportional to its own ratio:</p>
+          \[ \lambda^{l} = \eta_{\text{trust}}\, \frac{\lVert w^{l}\rVert}{\lVert \nabla L(w^{l})\rVert + \beta\,\lVert w^{l}\rVert}, \]
+          <p>where \(\beta\) is the weight decay and the trust coefficient \(\eta_{\text{trust}} = 0.001\) in the paper. The SGD-with-momentum step for that layer is multiplied by \(\lambda^l\) and by the usual global schedule. The effect: every layer changes by about the same <i>fraction</i> of its weight norm per step, about 0.1% times the global rate.</p>
+          <p><b>Results.</b> AlexNet with BatchNorm kept its accuracy from batch 512 (60.2% top-1) to 8,192 (60.1%) with LARS and 5 epochs of warmup, where plain SGD had dropped to 58.0%. ResNet-50 reached 72.3% at batch 32,768 against 73.0% at 256 in that paper's setup. LARS became the standard optimizer for record-speed ImageNet runs and for self-supervised methods with very large batches such as SimCLR and BYOL (module 11).</p>
         </div>
+        <details class="why"><summary data-k="Why">Why do layers differ so much in ‖w‖/‖∇w‖, and why is a relative step the right fix?</summary><div class="why-body">
+          <p><b>Layers followed by BatchNorm are scale-invariant.</b> If a convolution is followed by BN, multiplying its weights by c changes nothing downstream: \(L(c\,w) = L(w)\). Differentiating gives \(\nabla L(c\,w) = \nabla L(w)/c\). So a layer whose weights happen to be large gets a small gradient, and the same absolute step changes its function less. What matters for such a layer is the step <i>relative to its norm</i>, \(\eta\lVert g\rVert/\lVert w\rVert\), and that varies with the layer's (arbitrary) scale. Lesson 3.4 derives the same effect for weight decay.</p>
+          <p><b>Layers differ in fan-in and role.</b> Weight norms grow with the number of weights in the layer (the first fully connected layer of AlexNet has tens of millions); gradient norms depend on where the layer sits and how many positions share its weights. Nothing forces the ratio to be similar.</p>
+          <p><b>The fix.</b> LARS sets each layer's step so that \(\lVert\Delta w^l\rVert \approx \eta\,\eta_{\text{trust}}\lVert w^l\rVert\): every layer moves by the same fraction of itself, whatever its scale. The global rate then controls one thing, the relative speed of change, which is what has to stay below a stability limit.</p>
+          <div class="eg"><p><b>Example.</b> With \(\eta_{\text{trust}} = 0.001\) and no weight decay, the local rates are \(0.001 \times 5.76 \approx 0.0058\) for AlexNet's first convolution and \(0.001 \times 6.4/0.005 = 1.28\) for its first fully connected layer (the table's rounded norms give 1,280 rather than the printed ratio 1,345): a factor of about 220 between them, set automatically each step.</p></div>
+          <p class="tip"><b>In an interview:</b> "For a scale-invariant layer the meaningful step is the relative one. LARS normalizes each layer's step by its gradient norm and scales it by its weight norm, so all layers change by the same fraction per step and one global rate fits all of them."</p>
+        </div></details>
       </div>
-      <div class="qlist" id="qlist"></div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>LAMB: the same idea for Adam.</b> LARS applies the trust ratio to the SGD-with-momentum step. For BERT, You et al. (2019) found that LARS performed poorly: it reached 89.6 F1 at batch 16K and diverged at 32K. LAMB applies the ratio to the Adam update instead. With \(r_t = \hat m_t/(\sqrt{\hat v_t} + \epsilon)\) the usual Adam direction and \(\lambda\) the decoupled weight decay,</p>
+          \[ x^{l}_{t+1} = x^{l}_t - \eta_t\, \frac{\phi(\lVert x^{l}_t\rVert)}{\lVert r^{l}_t + \lambda x^{l}_t\rVert}\,(r^{l}_t + \lambda x^{l}_t), \]
+          <p>where \(\phi\) clips the weight norm to a range. LAMB trained BERT in 76 minutes on 1,024 TPU v3 chips, against about 3 days on 16, with the same accuracy. On ResNet-50 it reached 76.66% at batch 16K, against 75.20% reported for SGD at that batch, and 76.4% at 32K.</p>
+          <p><b>When to reach for them.</b> Below a few thousand images per batch, SGD with momentum or AdamW with the scaling rules and warmup is usually enough, and simpler. LARS and LAMB matter when you push past the point where plain scaling breaks, or when a recipe already uses them, as "ResNet strikes back" did with LAMB (<a href="#m04-l06">lesson 4.6</a>). Common practice excludes biases and normalization parameters from the trust ratio and from weight decay.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why would LARS fail on BERT while LAMB works?</summary><div class="why-body">
+          <p>LARS fixes the <i>layer-to-layer</i> scale problem, but inside a layer it still uses the raw SGD direction, in which coordinates with large gradients dominate. Transformers have very uneven gradient scales across coordinates (embedding rows for rare tokens, attention parameters), which is why they are normally trained with Adam: Adam divides each coordinate by its own running gradient size. LAMB keeps Adam's per-coordinate normalization and adds LARS's per-layer one on top. The authors report the failure of LARS on attention models as an empirical finding; the explanation above is the usual reading, not a proof.</p>
+          <p class="tip"><b>In an interview:</b> "Adam normalizes per coordinate, LARS per layer. LAMB does both: Adam's direction, rescaled so each layer moves by a fixed fraction of its norm."</p>
+        </div></details>
+      </div>
     </section>
 
-    <!-- ===================== PRACTICE ===================== -->
-    <section class="sec" id="practice" data-title="Interview practice">
+    <!-- ===================== GENERALIZATION GAP ===================== -->
+    <section class="sec" id="gap" data-title="The generalization gap">
       <div class="slide">
-        <h2>Interview practice</h2>
-        <div class="prose"><p>Answer out loud or in writing first, as you would in an interview. Then reveal the model answer, tick the checklist items your answer covered, and read the follow-up questions an interviewer would ask next.</p></div>
+        <h2>Do large batches generalize worse?</h2>
+        <div class="prose">
+          <p><b>The claim.</b> Keskar et al. (2017) trained networks with batches of 256 and with batches of 10% of the training set, using Adam and the same number of epochs. Large batches reached similar training accuracy but worse test accuracy: on a CIFAR-10 network, 80.04% against 77.26%. Their explanation: small batches are noisy, the noise knocks the weights out of narrow ("sharp") minima, and they settle in wide ("flat") ones that generalize better. Large batches lack that noise and stay in sharp minima. Flat and sharp minima, and SAM, are covered in <a href="#m04-l01">lesson 4.1</a>.</p>
+          <p><b>The rebuttal: it is the number of steps.</b> Hoffer, Hubara and Soudry (2017) argued that the large-batch runs were simply undertrained. With the same epochs, a batch 32 times larger takes 32 times fewer steps, and early in training the distance the weights travel from initialization grows only like the logarithm of the number of steps. They closed the gap with three changes: square-root learning-rate scaling, <i>ghost batch normalization</i> (BN statistics over virtual groups of 128 inside the large batch), and <i>regime adaptation</i> (train as many steps as the small batch did). ResNet-44 on CIFAR-10: 92.83% at batch 128, 86.10% at batch 4,096, then 89.30% with the rate scaled, 90.50% with ghost BN added, and 93.07% with the longer schedule.</p>
+          <p><b>The large-scale check.</b> Shallue et al. tuned the learning rate, momentum and schedule separately for every batch size in about 450 workloads, and found no evidence that larger batches degrade test performance once tuned; they did note that extra regularization can matter at very large batches. Goyal's batch-8,192 result, which matched the baseline in 90 epochs, points the same way: with the right rate and warmup, the gap was 0.14 points.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why is "sharp minima generalize worse" not the whole story?</summary><div class="why-body">
+          <ol>
+            <li><b>Sharpness depends on how you measure it.</b> Dinh et al. (2017) showed that for ReLU networks you can rescale the weights of consecutive layers (multiply one by c, divide the next by c) without changing the function at all, yet make any minimum look arbitrarily sharp or flat by the usual measures. A measure that changes while the function does not cannot be the cause of generalization by itself.</li>
+            <li><b>The comparisons fixed the epochs.</b> Keskar's large-batch runs took far fewer steps. Hoffer's regime adaptation, which only gives them back their steps, recovered all of the gap in their experiments.</li>
+            <li><b>Tuning matters at each batch size.</b> A learning rate and schedule tuned at batch 256 are not optimal at 8,192. Shallue's study re-tuned at every batch size and found no degradation; untuned comparisons mix the effect of the batch with the effect of a wrong rate.</li>
+            <li><b>Noise still matters.</b> SGD noise is one of the implicit regularizers of deep learning (lesson 4.1). When a large batch removes it, you may need to add regularization back: label smoothing, stronger augmentation, or ghost BN. That is the residual truth in Keskar's observation.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "The large-batch gap in early papers came mostly from fewer updates and untuned rates. Scale the rate, warm up, give the run enough steps, keep the BN batch small, and the gap closes up to the critical batch size. Beyond it you pay in data, not necessarily in accuracy."</p>
+        </div></details>
+        <details class="why"><summary data-k="Example">Hoffer's three fixes on ImageNet, with numbers</summary><div class="why-body">
+          <p>AlexNet on ImageNet, top-1 accuracy (Hoffer et al., table 2): batch 128: 57.10%. Batch 4,096 with the same rate and epochs: 41.23%. Scaling the rate by \(\sqrt{32}\): 53.25%. Adding ghost BN: 54.92%. Training for as many steps as the small batch: 59.5%, above the baseline.</p>
+          <p><b>Ghost BN, concretely.</b> A batch of 4,096 is split into 32 groups of 128, and each group is normalized with its own mean and variance during training; at test time the running averages are used as usual. That restores the BN noise of a batch of 128 and the regularization that comes with it. It is the same reason Goyal kept BN per GPU at 32 images.</p>
+          <p><b>The cost.</b> Regime adaptation gives back the steps, so it also gives back the time: the large batch is then only faster in wall-clock time if it runs on proportionally more hardware. The critical batch size of the previous section says when that trade is efficient.</p>
+        </div></details>
       </div>
-      <div class="qlist" id="oelist"></div>
-    </section>
-
-    <!-- ===================== NEXT ===================== -->
-    <section class="sec" id="next" data-title="What comes next">
       <div class="slide">
-        <h2>What comes next</h2>
-        <div class="prose"><p>This completes Module 4. Module 5 turns from training to deployment: networks designed for phones and edge devices, how to search for and scale architectures, and how to compress and serve models efficiently.</p></div>
-        <div class="bridge">
-          <a href="#m05-l01"><span class="eyebrow">5.1</span><b>Depthwise separable convolutions</b><span class="muted small">MobileNet and the FLOP arithmetic</span></a>
-          <a href="#m05-l05"><span class="eyebrow">5.5</span><b>Inference engineering</b><span class="muted small">Quantization, batching and serving</span></a>
-          <a href="#m11-l05"><span class="eyebrow">11.5</span><b>General-purpose features at scale</b><span class="muted small">Training foundation backbones</span></a>
+        <div class="prose">
+          <p><b>A checklist for scaling the batch up.</b></p>
+          <ol>
+            <li>Keep the number of epochs, scale the learning rate (linear for SGD, start from square root or a sweep for Adam), and warm it up over a few epochs.</li>
+            <li>Keep the BatchNorm group per GPU small (ghost BN in effect), or switch to a batch-independent norm (<a href="#m04-l03">lesson 4.3</a>).</li>
+            <li>Compare learning curves against a small-batch reference, not only the final number. A gap that opens early and never closes points to the rate or warmup; a gap that appears late points to missing noise and regularization.</li>
+            <li>Past a few thousand images, or if the curves diverge, try LARS (SGD) or LAMB (Adam), and exclude biases and norm parameters from them.</li>
+            <li>Estimate the noise scale. If the batch is far above it, you are spending data for little speed: use fewer GPUs per run and run more experiments in parallel instead.</li>
+          </ol>
         </div>
       </div>
     </section>
