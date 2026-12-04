@@ -59,7 +59,7 @@ Statuses: `planned` → `draft` → `review` → `done`; `rework` = published in
 | m04-l04 | 4.4 Data augmentation | rework | Old, shorter style |
 | m04-l05 | 4.5 Transfer learning and fine-tuning | rework | Old, shorter style |
 | m04-l06 | 4.6 Tricks, imbalance and calibration | rework | Old, shorter style |
-| m04-l07 | 4.7 Training at scale | review | Rewritten 2026-12-04 in the new style (two parts), awaiting module review |
+| m04-l07 | 4.7 Training at scale | rework | Old, shorter style |
 
 ### Module 5 · Efficient Networks and Deployment (2015–2019 · Important · 7 h)
 
