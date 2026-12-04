@@ -249,7 +249,7 @@ const Of = (function () {
     const showEs = $("#ofEs").checked && bestP;
     /* fit */
     const svg = $("#svgOfFit"); svg.innerHTML = "";
-    const x0 = 34, x1 = 470, y0 = 26, y1 = 250, X = x => x0 + (x + 1.6) / 3.2 * (x1 - x0), Y = y => y1 - (Math.max(-2.4, Math.min(2.4, y)) + 2.4) / 4.8 * (y1 - y0);
+    const x0 = 34, x1 = 370, y0 = 26, y1 = 250, X = x => x0 + (x + 1.6) / 3.2 * (x1 - x0), Y = y => y1 - (Math.max(-2.4, Math.min(2.4, y)) + 2.4) / 4.8 * (y1 - y0);
     [-2, -1, 0, 1, 2].forEach(v => { svgEl("line", { x1: x0, y1: Y(v), x2: x1, y2: Y(v), stroke: line, "stroke-width": 0.5 }, svg); txt(svg, { x: x0 - 6, y: Y(v) + 4, "text-anchor": "end" }, v); });
     const curve = (fn) => { const pts = []; for (let i = 0; i <= 200; i++) { const x = -1.6 + 3.2 * i / 200; pts.push([X(x), Y(fn(x))]); } return pathOf(pts); };
     svgEl("path", { d: curve(OF.f), fill: "none", stroke: mut, "stroke-width": 1.5, "stroke-dasharray": "5 4" }, svg);
@@ -258,7 +258,7 @@ const Of = (function () {
     D.xs.forEach((x, i) => svgEl("circle", { cx: X(x), cy: Y(D.ys[i]), r: 3.5, fill: hot }, svg));
     /* loss */
     const ls = $("#svgOfLoss"); ls.innerHTML = "";
-    const lx0 = 40, lx1 = 470, ly0 = 14, ly1 = 170, lo = -2.3, hi = 0.7;
+    const lx0 = 40, lx1 = 370, ly0 = 14, ly1 = 170, lo = -2.3, hi = 0.7;
     const LX = t => lx0 + t / T * (lx1 - lx0), LY = v => { const l = Math.log10(Math.max(v, 1e-6)); return ly1 - (Math.max(lo, Math.min(hi, l)) - lo) / (hi - lo) * (ly1 - ly0); };
     [0.01, 0.1, 1].forEach(v => { svgEl("line", { x1: lx0, y1: LY(v), x2: lx1, y2: LY(v), stroke: line, "stroke-width": 0.5 }, ls); txt(ls, { x: lx0 - 6, y: LY(v) + 4, "text-anchor": "end" }, v); });
     svgEl("line", { x1: lx0, y1: LY(OF.SIG ** 2), x2: lx1, y2: LY(OF.SIG ** 2), stroke: good, "stroke-dasharray": "2 3" }, ls);
@@ -309,7 +309,7 @@ const Dd = (function () {
   function chart(svg, rows, keys, lo, hi, label, ticks) {
     svg.innerHTML = "";
     const line = css("--line"), mut = css("--muted"), ink = css("--ink");
-    const x0 = 46, x1 = 470, y0 = 22, y1 = 196, P = sw.PMAX;
+    const x0 = 46, x1 = 370, y0 = 22, y1 = 196, P = sw.PMAX;
     const X = (p) => x0 + (p - 1) / (P - 1) * (x1 - x0), L = Math.log10;
     const Y = (v) => y1 - (Math.max(L(lo), Math.min(L(hi), L(Math.max(v, 1e-300)))) - L(lo)) / (L(hi) - L(lo)) * (y1 - y0);
     txt(svg, { x: 4, y: 12, class: "rs-t" }, label);
@@ -330,7 +330,7 @@ const Dd = (function () {
     const acc = css("--accent"), hot = css("--hot"), good = css("--good"), mut = css("--muted");
     const R = sw.rows;
     const g = chart($("#svgDdErr"), R, [["te", acc], ["tr", hot, "5 3"]], 0.01, 1000, "mean squared error (log scale)", [0.01, 0.1, 1, 10, 100, 1000]);
-    if (sigma > 0) { const svg = $("#svgDdErr"); svgEl("line", { x1: 46, y1: g.Y(sigma * sigma), x2: 470, y2: g.Y(sigma * sigma), stroke: good, "stroke-dasharray": "2 3" }, svg); txt(svg, { x: 470, y: g.Y(sigma * sigma) + 13, "text-anchor": "end", class: "rs-n" }, `noise floor ${(sigma * sigma).toFixed(2)}`); }
+    if (sigma > 0) { const svg = $("#svgDdErr"); svgEl("line", { x1: 46, y1: g.Y(sigma * sigma), x2: 370, y2: g.Y(sigma * sigma), stroke: good, "stroke-dasharray": "2 3" }, svg); txt(svg, { x: 52, y: g.Y(sigma * sigma) - 4, class: "rs-n" }, `noise floor ${(sigma * sigma).toFixed(2)}`); }
     chart($("#svgDdNorm"), R, [["wn", mut]], 1, 10000, "norm of the fitted weights ‖w‖ (log scale)", [1, 10, 100, 1000, 10000]);
     $("#ddLeg").innerHTML = [["test MSE", acc], ["training MSE", hot, 1], ["weight norm", mut]].map(([l, c, d]) => `<span class="rs-key"><i style="border-top:2px ${d ? "dashed" : "solid"} ${c}"></i>${l}</span>`).join("");
     const s = DD.summary(sw);
