@@ -2,7 +2,7 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
-## 2026-12-04 · Claude · branch cv-interview/module-4-wrapup · PR #WRAP
+## 2026-12-04 · Claude · branch cv-interview/module-4-wrapup · PR #39
 Done: module 4 rewritten by seven parallel agents (PRs #31–#36, #38, lesson files and own `cv.css` group only); this PR adds their PLAN rows (`review`) and catalog lines, bumps the catalog to version 22, closes T-015, adds review task T-032 and follow-ups T-033–T-037; outline corrected for 4.2's lab. Checked: all seven branches plus this one merge cleanly together; `tools/css_ids.py` 0 shared ids; every module 4 page loads without errors; `tools/screens.py` on the merged result against `main`.
 Notes: the agents hit the 5-hour usage limit twice and were resumed; several arXiv/GitHub pages were blocked by unanswered permission prompts, so papers were checked through other copies; NFNets' dropout and stochastic-depth rates could not be checked (4.3 describes them in words).
 Open question: new-style lessons run about 2 hours each; at that rate the full course would be about 220 hours against the planned ~140.

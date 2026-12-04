@@ -96,7 +96,7 @@ Done when: all 6 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `
 
 ## T-032 · Review module 4
 Status: todo · Lesson: m04-l01 to m04-l07 · Owner: you · From: T-015
-What: read the seven rewritten lessons of module 4 (PRs #31–#36, #38, merged with the wrap-up PR #WRAP) and approve the module or write feedback in `FEEDBACK.md`. Open questions from the writing agents: 4.1 has 22 Why blocks (trim?); 4.4's drawn scenes follow the theme, so they look like night scenes in dark mode (acceptable?); 4.7's JPEG decode costs were measured with Pillow on one cloud CPU core, no published per-core benchmark found (acceptable as a labelled estimate?); MathJax could not be loaded in the agents' checks, so long equations were split for phones by hand but never seen rendered (please glance at the math on a phone).
+What: read the seven rewritten lessons of module 4 (PRs #31–#36, #38, merged with the wrap-up PR #39) and approve the module or write feedback in `FEEDBACK.md`. Open questions from the writing agents: 4.1 has 22 Why blocks (trim?); 4.4's drawn scenes follow the theme, so they look like night scenes in dark mode (acceptable?); 4.7's JPEG decode costs were measured with Pillow on one cloud CPU core, no published per-core benchmark found (acceptable as a labelled estimate?); MathJax could not be loaded in the agents' checks, so long equations were split for phones by hand but never seen rendered (please glance at the math on a phone).
 Done when: the module 4 lessons are `done` in `PLAN.md`, or have feedback entries.
 
 ## T-033 · Move shared utility styles out of lesson groups in cv.css
@@ -127,7 +127,7 @@ Done when: no hard-coded colours remain in 2.4's widget.
 ## Done
 
 ## T-015 · Rewrite module 4 (Training CNNs well), 7 lessons
-Status: done (2026-12-04, PR #WRAP) · Lesson: m04-l01 to m04-l07 · Owner: agent · From: T-004
+Status: done (2026-12-04, PR #39) · Lesson: m04-l01 to m04-l07 · Owner: agent · From: T-004
 Outlines: approved 2026-12-03, in `outlines/module-04.md`; lessons written in parallel, one pull request each, then a wrap-up pull request.
 What: step 1 of the rewrite order (phase 1), see `PLAN.md` → Decisions. This is the first one. Propose outlines for all 7 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson.
 Done when: all 7 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
