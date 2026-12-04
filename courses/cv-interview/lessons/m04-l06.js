@@ -543,7 +543,7 @@ const QS = [
       ["Softmax cannot be combined with label smoothing", "It can; lesson 3.2 does exactly that."],
       ["BCE makes the network better calibrated, which raises top-1", "Calibration does not change the argmax, and the paper's reason concerns mixed images."]
     ], correct: [1],
-    explain: "The authors report that BCE slightly outperforms CE in their best configurations, and that all-ones targets for the mixed classes worked better than targets summing to 1. They also found SGD with BCE hard to make converge, one reason for using LAMB." },
+    explain: "In the paper's A2 ablation (one seed each), the best BCE setting reached 79.85% top-1 and the best CE setting 79.31%. The authors are careful: they do not conclude BCE is better than CE in general, only with their targets. They also found SGD with BCE hard to make converge, one reason for using LAMB." },
   { id: "prec", type: "numeric", diff: 1,
     stem: "<p>An inspection model screens 10,000 parts containing 50 real defects. It flags 200 parts, 40 of which are real defects. What is its precision? Two decimals.</p>",
     answer: 0.2, tol: 0.005, unit: "",
