@@ -95,7 +95,7 @@ const Lld = (function () {
     });
     const first = L.findIndex((_, i) => !(i < F && i < nL - 1));
     const ratio = Math.pow(d, nL - 1 - first);
-    $("#llInfo").innerHTML = `trainable parameters <b>${big(trainable)}</b> of ${big(total)} (${(100 * trainable / total).toFixed(0)}%) · lowest trained layer (${L[first][0]}) learns at <b>${ratio < 0.01 ? ratio.toExponential(1) : ratio.toFixed(ratio < 0.1 ? 4 : 3)}</b> × the head's rate (1/${(1 / ratio).toLocaleString("en-US", { maximumFractionDigits: 0 })})` + (F > 0 ? " · frozen layers need no gradients or optimizer state" : "");
+    $("#llInfo").innerHTML = `trainable parameters <b>${big(trainable)}</b> of ${big(total)} (${(100 * trainable / total).toFixed(0)}%) · lowest trained layer (${L[first][0]}) learns at <b>${ratio < 0.01 ? ratio.toExponential(1) : ratio.toFixed(ratio < 0.1 ? 4 : 3)}</b> × the head's rate (1/${(1 / ratio).toLocaleString("en-US", { maximumFractionDigits: 1 / ratio < 10 ? 1 : 0 })})` + (F > 0 ? " · frozen layers need no gradients or optimizer state" : "");
   }
   function init() {
     segInit("llB", net, v => { net = v; render(); });
@@ -178,16 +178,16 @@ const Lab = (function () {
     [0, 100, 200, 300].forEach(v => txt(svg, { x: X(v), y: y1 + 14, "text-anchor": "middle", class: "rs-n" }, v));
     txt(svg, { x: x1 + 14, y: y1 + 28, "text-anchor": "end", class: "rs-n" }, "gradient steps");
     S.models.forEach((m, i) => {
-      path(svg, m.hist.map(h => [h[0], h[1]]), X, Y, cols[i], "5 3", 1.3);
-      path(svg, m.hist.map(h => [h[0], h[2]]), X, Y, cols[i], null, 2.2);
+      path(svg, m.hist.map(h => [h[0], h[1]]), X, Y, cols[i], "5 3", i ? 1.3 : 3);
+      path(svg, m.hist.map(h => [h[0], h[2]]), X, Y, cols[i], null, i ? 2.2 : 5);
     });
     /* feature change chart */
     svg = $("#svgLfChg"); svg.innerHTML = "";
     let top = 0.1; S.models.forEach(m => m.hist.forEach(h => { top = Math.max(top, h[3]); }));
-    top = Math.ceil(top * 10) / 10;
+    const stp = top <= 0.2 ? 0.05 : 0.1; top = Math.ceil(top / stp - 1e-9) * stp;
     const Yc = (v) => y1 - Math.min(v, top) / top * (y1 - y0);
     txt(svg, { x: 4, y: 13, class: "rs-t" }, "how far the features moved");
-    for (let k = 0; k <= 4; k++) { const v = top * k / 4; svgEl("line", { x1: x0, y1: Yc(v), x2: x1, y2: Yc(v), stroke: line, "stroke-width": 0.5 }, svg); txt(svg, { x: x0 - 5, y: Yc(v) + 4, "text-anchor": "end", class: "rs-n" }, Math.round(v * 100) + "%"); }
+    for (let v = 0; v <= top + 1e-9; v += stp) { svgEl("line", { x1: x0, y1: Yc(v), x2: x1, y2: Yc(v), stroke: line, "stroke-width": 0.5 }, svg); txt(svg, { x: x0 - 5, y: Yc(v) + 4, "text-anchor": "end", class: "rs-n" }, Math.round(v * 100) + "%"); }
     [0, 100, 200, 300].forEach(v => txt(svg, { x: X(v), y: y1 + 14, "text-anchor": "middle", class: "rs-n" }, v));
     txt(svg, { x: x1 + 14, y: y1 + 28, "text-anchor": "end", class: "rs-n" }, "gradient steps");
     [1, 2].forEach(i => {
@@ -195,7 +195,7 @@ const Lab = (function () {
       path(svg, m.hist.map(h => [h[0], h[3]]), X, Yc, cols[i], null, 2.2);
       path(svg, m.hist.map(h => [h[0], h[4]]), X, Yc, cols[i], "2 3", 1.3);
     });
-    txt(svg, { x: x1, y: Yc(0) - 6, "text-anchor": "end", class: "rs-n" }, "outside S (dotted): 0% for both");
+    txt(svg, { x: x1, y: Yc(top * 0.55), "text-anchor": "end", class: "rs-n" }, "dotted: change outside S, 0% for both");
     $("#lfLeg").innerHTML = NAMES.map((n, i) => `<span class="rs-key"><i style="border-top:3px solid ${cols[i]}"></i>${n}</span>`).join("") +
       `<span class="rs-key"><i style="border-top:2px dashed ${mut}"></i>ID accuracy</span>`;
     const pct = (v) => (100 * v).toFixed(1) + "%";
@@ -246,12 +246,12 @@ const Peft = (function () {
     const { rows, net } = counts();
     const store = rows.map(([, p, full]) => 4 * (full ? N * p : net.backbone + N * p));
     $("#pfTable").innerHTML = `<thead><tr><th>Method</th><th class="num">Trainable per task</th><th class="num">% of backbone</th><th class="num">Storage, ${N} task${N > 1 ? "s" : ""}</th><th>Extra inference cost</th></tr></thead><tbody>` +
-      rows.map(([name, p, , inf], i) => `<tr><td>${name}</td><td class="num">${comma(p)}</td><td class="num">${(100 * p / net.backbone).toFixed(p / net.backbone < 0.01 ? 2 : 1)}%</td><td class="num">${mb(store[i])}</td><td>${inf}</td></tr>`).join("") + "</tbody>";
+      rows.map(([name, p, , inf], i) => `<tr><td>${name}</td><td class="num">${comma(p)}</td><td class="num">${i === 0 ? "100% + head" : (100 * p / net.backbone).toFixed(p / net.backbone < 0.01 ? 2 : 1) + "%"}</td><td class="num">${mb(store[i])}</td><td>${inf}</td></tr>`).join("") + "</tbody>";
     const svg = $("#svgPf"); svg.innerHTML = "";
-    const x0 = 132, x1 = 350, lo = 7, hi = 11.5, rh = 26, y0 = 22;
+    const x0 = 132, x1 = 346, lo = 7, hi = 10.8, rh = 26, y0 = 22;
     const X = (b) => x0 + (Math.log10(b) - lo) / (hi - lo) * (x1 - x0);
     txt(svg, { x: 4, y: 13, class: "rs-t" }, `storage for ${N} task${N > 1 ? "s" : ""} (log scale)`);
-    [1e7, 1e8, 1e9, 1e10, 1e11].forEach(v => { svgEl("line", { x1: X(v), y1: y0, x2: X(v), y2: y0 + rows.length * rh, stroke: css("--line"), "stroke-width": 0.5 }, svg); txt(svg, { x: X(v), y: y0 + rows.length * rh + 12, "text-anchor": "middle", class: "rs-n" }, mb(v)); });
+    [1e7, 1e8, 1e9, 1e10].forEach(v => { svgEl("line", { x1: X(v), y1: y0, x2: X(v), y2: y0 + rows.length * rh, stroke: css("--line"), "stroke-width": 0.5 }, svg); txt(svg, { x: X(v), y: y0 + rows.length * rh + 12, "text-anchor": "middle", class: "rs-n" }, ["10 MB", "100 MB", "1 GB", "10 GB"][Math.round(Math.log10(v)) - 7]); });
     rows.forEach(([name], i) => {
       const y = y0 + i * rh;
       txt(svg, { x: x0 - 6, y: y + rh / 2 + 4, "text-anchor": "end", class: "rs-n" }, name.split(",")[0].replace(" (head only)", ""));
