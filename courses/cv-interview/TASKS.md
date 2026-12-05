@@ -14,12 +14,6 @@ Status: todo · Owner: agent · From: —
 What: many older widgets draw a wide SVG (viewBox about 680 px) inside `.scroll-x` with no minimum width, so at 390 px the whole diagram shrinks to about half size and its text becomes hard to read (for example 3.2's Inception builder). Lesson 3.1 fixes its own widgets (stacked figures, or a `min-width` so the diagram scrolls sideways). Decide on one approach for the course or for `shared/` and apply it.
 Done when: every widget's text is readable at 390 px, and `tools/screens.py` shows no unintended change at 1280 px.
 
-## T-015 · Rewrite module 4 (Training CNNs well), 7 lessons
-Status: doing · Lesson: m04-l01 to m04-l07 · Owner: agent · From: T-004
-Outlines: approved 2026-12-03, in `outlines/module-04.md`; lessons written in parallel, one pull request each, then a wrap-up pull request.
-What: step 1 of the rewrite order (phase 1), see `PLAN.md` → Decisions. This is the first one. Propose outlines for all 7 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson.
-Done when: all 7 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
-
 ## T-016 · Rewrite module 6 (Object detection), 10 lessons
 Status: todo · Lesson: m06-l01 to m06-l10 · Owner: agent · From: T-004
 What: step 2 of the rewrite order (phase 1), see `PLAN.md` → Decisions. Start after T-015. First propose outlines for all 10 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson.
@@ -100,7 +94,44 @@ Status: todo · Lesson: m17-l01 to m17-l06 · Owner: agent · From: T-004
 What: step 17 of the rewrite order (phase 7), see `PLAN.md` → Decisions. Start after T-030. First propose outlines for all 6 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. New lessons: add them to `ready` in the catalog when they reach `review`.
 Done when: all 6 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
 
+## T-032 · Review module 4
+Status: todo · Lesson: m04-l01 to m04-l07 · Owner: you · From: T-015
+What: read the seven rewritten lessons of module 4 (PRs #31–#36, #38, merged with the wrap-up PR #39) and approve the module or write feedback in `FEEDBACK.md`. Open questions from the writing agents: 4.1 has 22 Why blocks (trim?); 4.4's drawn scenes follow the theme, so they look like night scenes in dark mode (acceptable?); 4.7's JPEG decode costs were measured with Pillow on one cloud CPU core, no published per-core benchmark found (acceptable as a labelled estimate?); MathJax could not be loaded in the agents' checks, so long equations were split for phones by hand but never seen rendered (please glance at the math on a phone).
+Done when: the module 4 lessons are `done` in `PLAN.md`, or have feedback entries.
+
+## T-033 · Move shared utility styles out of lesson groups in cv.css
+Status: todo · Lesson: — · Owner: agent · From: T-015
+What: `.pl-grid` is defined in the 4.5 group but used by 8 lessons, and the global `min-width: 0` rules for `.prose > *`, `.deriv > *` and `li` sit in the 4.2 group. Move such shared rules into a clearly named shared section of `cv.css`, without changing their effect.
+Done when: no rule used by several lessons lives in one lesson's group; `tools/screens.py` shows no change.
+
+## T-034 · Segmented controls with many buttons overflow on phones
+Status: todo · Lesson: — · Owner: agent · From: T-015
+What: the shared `.seg` style has `overflow: hidden`, so a row of five or more buttons is cut off at 390 px. 4.2 and 4.6 worked around it locally (`flex-wrap`, ids `#ldM`, `#imM`). Fix it once in `shared/engine/course.css` (wrap or scroll), check every course with `tools/screens.py`, then remove the local workarounds.
+Done when: no `.seg` row is cut off at 390 px in any course.
+
+## T-035 · Coloured SVG labels show grey
+Status: todo · Lesson: — · Owner: agent · From: T-015
+What: the engine's `svg.diag text` rule overrides a `fill` attribute on SVG text, so labels meant to be coloured show grey (found and fixed in 4.7 with inline styles). Find the other lessons where this happens and fix them the same way, or change the engine rule if that is safe for every course.
+Done when: coloured SVG labels show their colours in all lessons, in light and dark mode.
+
+## T-036 · Update links into the rewritten module 4
+Status: todo · Lesson: — · Owner: agent · From: T-015
+What: bridge cards in earlier lessons (for example 2.4, 3.6 and 3.7 linking to 4.1 as "Weight decay, dropout, label smoothing, mixup") describe the old module 4 lessons; update their subtitles to the new content. In 4.7, link to 4.2's warmup section instead of repeating it.
+Done when: every bridge card pointing into module 4 matches the lesson it links to.
+
+## T-037 · Theme colours in lesson 2.4's augmentation widget
+Status: todo · Lesson: m02-l04 · Owner: agent · From: T-015
+What: 2.4's augmentation widget hard-codes its scene colours (4.4's version now uses theme variables). Apply the same fix, following your answer to the T-032 question about dark-mode scenes.
+Done when: no hard-coded colours remain in 2.4's widget.
+
 ## Done
+
+## T-015 · Rewrite module 4 (Training CNNs well), 7 lessons
+Status: done (2026-12-04, PR #39) · Lesson: m04-l01 to m04-l07 · Owner: agent · From: T-004
+Outlines: approved 2026-12-03, in `outlines/module-04.md`; lessons written in parallel, one pull request each, then a wrap-up pull request.
+What: step 1 of the rewrite order (phase 1), see `PLAN.md` → Decisions. This is the first one. Propose outlines for all 7 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson.
+Done when: all 7 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
+Result: all seven lessons rewritten in two parts (PRs #31 4.6, #32 4.1, #33 4.7, #34 4.3, #35 4.2, #36 4.4, #38 4.5) and set to `review`; catalog version 22; module review task T-032.
 
 ## T-013 · Stop lesson widget styles leaking between lessons
 Status: done (2026-12-03, PR #28) · Owner: agent · From: —
