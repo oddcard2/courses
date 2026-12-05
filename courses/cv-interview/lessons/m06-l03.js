@@ -436,7 +436,7 @@ const CARDS = [
   ["Key idea of SPPnet and Fast R-CNN", "Run the convolutions once per image; pool a fixed-size feature for each proposal from the shared map. Only the small head runs per region."],
   ["Projecting a box", "Divide by the total stride (16): x/16. RoI pooling rounds (up to 8 px per corner); SPPnet moves edges inward (⌊x/S⌋+1, ⌈x/S⌉−1); RoIAlign keeps the fraction."],
   ["SPP layer", "Max-pool the region into n×n bins for n ∈ {1, 2, 3, 6}: 50 bins × 256 channels = 12,800, for any region size. Bins: ⌊iw/n⌋ to ⌈(i+1)w/n⌉ − 1."],
-  ["SPPnet results and limit", "VOC07 59.2% vs R-CNN 58.5%; convolutions 24–102× faster. Fine-tuned only fc layers: windows from many images made conv backprop too expensive."],
+  ["SPPnet results and limit", "VOC07 59.2% vs R-CNN 58.5%; network 24–102× faster per image. Fine-tuned only fc layers: windows from many images made conv backprop too expensive."],
   ["RoI pooling", "One-level SPP, 7×7 for VGG-16 → 7×7×512 = 25,088 = fc6's pretrained input. Backward: scatter-add each output's gradient to its argmax, summed over RoIs."],
   ["Hierarchical sampling", "N = 2 images × 64 RoIs = 128 per batch: two backbone passes, not 128 (~64× cheaper). 25% foreground (IoU ≥ 0.5), background IoU in [0.1, 0.5)."],
   ["Multi-task loss", "−log p_u + λ[u ≥ 1] Σ smoothL1(t^u_i − v_i). Box loss only for foreground, only the true class's 4 offsets; targets normalized, λ = 1."],
@@ -555,7 +555,7 @@ const OES = [
     prompt: "Compare R-CNN, SPPnet and Fast R-CNN: what each computes per image and per region, how each is trained, and what limits each.",
     model: `<ul>
 <li><b>R-CNN:</b> per region, warp the crop to 227×227 and run the whole CNN (about 2,000 passes per image, 47 s with VGG-16). Training in three stages: fine-tune the CNN, cache features and train per-class SVMs with hard negatives, train box regressors. Limits: test time, 2.5 GPU-days and hundreds of GB of cached features for VOC07 with VGG-16.</li>
-<li><b>SPPnet:</b> convolutions once per image (optionally at five scales); per window, a 1/2/3/6 spatial pyramid max pool (12,800-d) and the fully connected layers; SVMs and regressors as in R-CNN. Convolutions 24–102× faster at similar accuracy (59.2% against 58.5%). Limits: still multi-stage; only the fc layers are fine-tuned, because windows sampled from many images would each need a full-image backward pass.</li>
+<li><b>SPPnet:</b> convolutions once per image (optionally at five scales); per window, a 1/2/3/6 spatial pyramid max pool (12,800-d) and the fully connected layers; SVMs and regressors as in R-CNN. Network 24–102× faster per image at similar accuracy (59.2% against 58.5%). Limits: still multi-stage; only the fc layers are fine-tuned, because windows sampled from many images would each need a full-image backward pass.</li>
 <li><b>Fast R-CNN:</b> convolutions once at one scale; per RoI, 7×7 RoI pooling, fc6/fc7, a softmax over K + 1 classes and class-specific box offsets. One-stage training with the multi-task loss (cross-entropy + smooth L1), 2 images × 64 RoIs per batch so the convolutions are fine-tuned. VGG-16: 66.9% mAP, 8.8× faster training and 146× faster testing than R-CNN. Limits: selective search (~1.5 s on CPU) dominates; RoI pooling still rounds coordinates.</li>
 </ul>`,
     must: ["Per-image against per-region computation for each", "Training stages for each", "The remaining bottleneck for each"],
