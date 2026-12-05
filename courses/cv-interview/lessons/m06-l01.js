@@ -45,7 +45,7 @@ const Iou = (function () {
     const svg = $("#d61IouSvg"); svg.innerHTML = "";
     el = {};
     el.bg = svgEl("rect", { x: OX, y: OY, width: 400, height: 300 }, svg);
-    el.cap = txt(svg, { x: OX + 6, y: OY + 16 }, "400 × 300 image");
+    el.cap = txt(svg, { x: OX + 6, y: OY + 17, class: "d61-lab" }, "400 × 300 image");
     el.C = svgEl("rect", { fill: "none", "stroke-dasharray": "5 4", "pointer-events": "none" }, svg);
     el.box = [0, 1].map(k => svgEl("rect", { "stroke-width": 2, tabindex: 0, role: "button", style: "cursor:move", "aria-label": `${NAMES[k]}: drag, or use arrow keys to move and Shift with arrow keys to resize` }, svg));
     el.I = svgEl("rect", { "pointer-events": "none" }, svg);
@@ -257,7 +257,7 @@ const Ap = (function () {
     $("#d61ApTo").textContent = t.toFixed(2); $("#d61ApLo").textContent = noise.toFixed(2); $("#d61ApQo").textContent = q.toFixed(1);
     const D = make(noise, q, dup), E = evalAt(D, t);
     const svg = $("#d61ApA"); svg.innerHTML = "";
-    const x0 = 46, x1 = 320, y0 = 12, y1 = 236, X = r => x0 + r * (x1 - x0), Y = p => y1 - p * (y1 - y0);
+    const x0 = 56, x1 = 320, y0 = 12, y1 = 236, X = r => x0 + r * (x1 - x0), Y = p => y1 - p * (y1 - y0);
     [0, 0.25, 0.5, 0.75, 1].forEach(v => { svgEl("line", { x1: x0, y1: Y(v), x2: x1, y2: Y(v), stroke: css("--line"), "stroke-width": 0.5 }, svg); txt(svg, { x: x0 - 5, y: Y(v) + 4, "text-anchor": "end", class: "d61-lab" }, v.toFixed(2)); if (v) txt(svg, { x: X(v), y: y1 + 16, "text-anchor": v === 1 ? "end" : "middle", class: "d61-lab" }, v.toFixed(2)); });
     txt(svg, { x: x1, y: y1 + 33, "text-anchor": "end", class: "d61-lab" }, "recall →");
     txt(svg, { x: 12, y: (y0 + y1) / 2, "text-anchor": "middle", transform: `rotate(-90 12 ${(y0 + y1) / 2})`, class: "d61-lab" }, "precision");
