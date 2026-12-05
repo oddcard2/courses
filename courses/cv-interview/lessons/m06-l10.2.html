@@ -1,0 +1,398 @@
+    <!-- ===================== DEFORMABLE ===================== -->
+    <section class="sec" id="deformable" data-title="Deformable attention">
+      <div class="slide">
+        <h2>Deformable attention</h2>
+        <div class="prose">
+          <p><b>Background: deformable convolution (2017).</b> A 3×3 convolution reads its 9 inputs at fixed positions on a grid. Deformable convolution (Dai et al., ICCV 2017) adds a learned 2D offset to each of the 9 sampling positions, so the kernel can stretch over a long object or follow a curved one. The offsets are not free parameters: a separate ordinary convolution on the same input predicts them, \(2 \times 9 = 18\) channels per position (an x and a y offset for each kernel position), so they change with the image content. Offsets are fractional, so the input is read with bilinear interpolation between the four nearest grid values. The offset layer starts at zero weights, so training begins as an ordinary convolution.</p>
+          <p><b>What it bought.</b> Replacing the last three 3×3 convolutions of ResNet-101 (in conv5) raised Faster R-CNN from 29.4 to 33.1 AP on COCO test-dev. DCNv2 (Zhu et al., CVPR 2019) added a learned modulation weight in [0, 1] per sampling point (a sigmoid on 9 more channels, \(3 \times 9 = 27\) in total) and used deformable convolutions in all 12 of the 3×3 layers of ResNet-50's conv3 to conv5 stages; in its table 4, Faster R-CNN with ResNet-50 went from 35.1 (regular) to 38.4 (DCNv1) to 43.3 AP (DCNv2 with all its changes). For this lesson, its main legacy is the next idea: let the network decide where to read.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does bilinear interpolation make the offsets learnable?</summary><div class="why-body">
+          <p>Reading a feature map at a fractional position \((x, y)\) with bilinear interpolation gives</p>
+          \[ f(x,y) = \textstyle\sum_{(i,j)} \max(0, 1-|x-i|)\,\max(0, 1-|y-j|)\,F[j][i], \]
+          <p>a weighted sum of the four grid values around the point. The weights are piecewise linear in \(x\) and \(y\), so \(\partial f/\partial x\) exists almost everywhere: it is the difference between the right and left neighbours, weighted by the vertical position. The loss gradient therefore flows into the offset, and through the offset into the convolution that predicted it. With nearest-neighbour rounding the read value would be piecewise constant in \(x\), and its gradient would be zero.</p>
+          <div class="eg"><p><b>Example.</b> Values 0 at column 4 and 1 at column 5 in the same row; a point at \(x = 4.3\) reads 0.3. Moving it right by 0.1 reads 0.4: the derivative is 1 per pixel, so a loss that wants a larger value pushes the offset right, towards the object.</p></div>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Deformable attention (Deformable DETR, Zhu et al., ICLR 2021).</b> Apply the same idea to attention. Instead of comparing a query with every key, each query has a <b>reference point</b> \(p_q\) (its position on the image) and, per head \(m\), reads only \(K\) sampled points near it:</p>
+          \[ \text{DeformAttn}(z_q, p_q) = \sum_{m=1}^{M} W_m \sum_{k=1}^{K} A_{mqk}\; W'_m\, x\big(p_q + \Delta p_{mqk}\big). \]
+          <p>The offsets \(\Delta p_{mqk}\) and the weights \(A_{mqk}\) are both produced from the query feature \(z_q\) by a linear layer with \(3MK\) outputs: \(2MK\) for the offsets and \(MK\) for the weights, which pass through a softmax so each head's weights sum to 1. The feature \(x\) is read at the fractional positions by bilinear interpolation. Two things are missing compared with ordinary attention: there are no keys, and no query–key dot products. Where to look and how much to trust each point are predicted from the query alone.</p>
+          <p><b>Multi-scale.</b> Because each query reads only a few points, it can afford to read them on several feature maps. Deformable DETR uses \(L = 4\) levels: ResNet's C3, C4 and C5 (strides 8, 16, 32, each projected to 256 channels) plus a stride-64 map from a 3×3 stride-2 convolution on C5; \(M = 8\) heads and \(K = 4\) points per head and level, so 128 samples per query. The softmax runs over all \(L \cdot K = 16\) samples of a head, so a head can decide which scale to trust. No FPN is needed: the cross-level mixing happens inside attention.</p>
+          <p><b>Encoder and decoder.</b> In the encoder, every one of the roughly 22,000 multi-scale tokens is a query whose reference point is its own position. In the decoder, each of the 300 object queries predicts a reference point; with <b>iterative box refinement</b>, each decoder layer refines the box of the previous layer and the next layer samples around the refined box, and the offsets are scaled by the box's width and height. In the <b>two-stage</b> variant, the encoder's tokens first predict proposals, and the top-scoring ones initialize the decoder's queries.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does deformable attention converge 10 times faster?</summary><div class="why-body">
+          <ol>
+            <li><b>It starts focused.</b> In the official code the offset layer's weights start at zero and its bias at a fixed pattern: head \(m\) points in the direction at angle \(2\pi m/8\), and point \(k\) lies \(k\) grid cells away. The attention weights start uniform over the 16 samples. So from the first iteration each query looks at a small neighbourhood in 8 directions, on 4 scales: a sensible local prior, like a convolution. DETR's queries start by spreading their weight over every token of the image.</li>
+            <li><b>Smaller search space.</b> A query must learn 128 offsets and weights, not a distribution over 22,000 positions. Each gradient step moves the few points it uses; in global attention, most of each step is spent lowering the weights of thousands of irrelevant tokens.</li>
+            <li><b>Multi-scale features with focal loss and 300 queries</b> give more small objects a usable feature and more queries a chance to match.</li>
+          </ol>
+          <p><b>The result.</b> 43.8 AP in 50 epochs (DETR: 42.0 in 500), with AP<sub>S</sub> 26.4 against 20.5, and 325 GPU-hours of training against 2,000. With iterative refinement 45.4 AP, two-stage 46.2 AP. Inference was slower than DETR (19 against 28 FPS in the paper's table) because the scattered memory reads of bilinear sampling are less efficient on a GPU than dense matrix products: fewer FLOPs is not the same as less time.</p>
+          <p class="tip"><b>In an interview:</b> "Deformable attention replaces all-pairs attention with K learned sampling points per head and level around a reference point, with offsets and weights predicted from the query. It is linear in the number of tokens, which makes multi-scale stride-8 features affordable, and it starts local, which cuts training from 500 to 50 epochs."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="d610Ac">
+          <header><h3>Global against deformable attention</h3><span class="eyebrow">Interactive · arithmetic on token counts</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><label for="d610AcH">Input short side: <output id="d610AcHOut">800</output> px</label><input type="range" id="d610AcH" min="320" max="1344" step="32" value="800"></div>
+              <div class="ctl"><span>Finest feature stride</span><div class="seg" id="d610AcS"><button type="button" data-v="32">32</button><button type="button" data-v="16">16</button><button type="button" data-v="8">8</button></div></div>
+            </div>
+            <div class="scroll-x"><svg class="diag" id="d610AcSvg" viewBox="0 0 400 226" role="img" aria-label="Compute and memory of global and deformable attention for one encoder layer, on a log scale"></svg></div>
+            <div class="results" id="d610AcRes"></div>
+            <p class="figcap">One encoder layer, aspect ratio 5:3, d = 256. <b>Global:</b> tokens from every level between the chosen stride and 32 (DETR itself uses stride 32 only); compute \(4Nd^2\) (projections) \(+\,2N^2d\) (products); attention map \(8N^2\) FP32 values. <b>Deformable:</b> levels from the chosen stride to 64, M = 8, K = 4; compute \(2Nd^2\) (value and output projections) \(+\,3NdMLK\) (offset and weight projections) \(+\,5NLKd\) (bilinear sampling and weighted sum, the paper's appendix A.1 counting); memory: the offsets and weights, \(3NMLK\) FP32 values. The FFN, the same for both, is excluded.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> At 800 px and stride 32 the two are close: global attention costs 0.8 G MACs, deformable 0.2 G, a ratio of 3.3. At stride 8, global attention over 21,950 tokens needs 252 G MACs and 15.4 GB of attention weights per layer; deformable attention over 22,223 tokens (one more level) needs 5.6 G and 34 MB, 45 times less compute. Look at the last result cell: most of the deformable cost is the linear layer that predicts offsets and weights (39% at stride 8), and the sampling itself is only 8%. The \(N^2\) is gone; what remains is linear in \(N\).</div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="bench" id="d610Def">
+          <header><h3>Deformable attention sampler</h3><span class="eyebrow">Interactive · one query, one head, four levels</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><label for="d610DfX">Reference x: <output id="d610DfXOut">0.50</output></label><input type="range" id="d610DfX" min="0" max="100" value="50"></div>
+              <div class="ctl"><label for="d610DfY">Reference y: <output id="d610DfYOut">0.50</output></label><input type="range" id="d610DfY" min="0" max="100" value="50"></div>
+              <div class="ctl"><label for="d610DfH">Head m: <output id="d610DfHOut">0</output></label><input type="range" id="d610DfH" min="0" max="7" value="0"></div>
+              <div class="ctl"><span>Points K</span><div class="seg" id="d610DfK"><button type="button" data-v="1">1</button><button type="button" data-v="2">2</button><button type="button" data-v="4">4</button></div></div>
+              <div class="ctl"><span>Levels L</span><div class="seg" id="d610DfL"><button type="button" data-v="1">1</button><button type="button" data-v="2">2</button><button type="button" data-v="3">3</button><button type="button" data-v="4">4</button></div></div>
+              <div class="ctl"><span>Query</span><div class="seg" id="d610DfQ"><button type="button" data-v="0">At initialization</button><button type="button" data-v="1">Query A</button><button type="button" data-v="2">Query B</button></div></div>
+              <label class="check"><input type="checkbox" id="d610DfBox"> Reference is a box (box refinement)</label>
+              <div class="ctl"><label for="d610DfW">Box width: <output id="d610DfWOut">0.55</output></label><input type="range" id="d610DfW" min="5" max="100" value="55"></div>
+              <div class="ctl"><label for="d610DfBH">Box height: <output id="d610DfBHOut">0.31</output></label><input type="range" id="d610DfBH" min="5" max="100" value="31"></div>
+            </div>
+            <div class="d610-levels">
+              <figure><canvas id="d610Cv0" role="img" aria-label="Stride 8 feature map with the reference point and sampling points"></canvas><figcaption id="d610Cap0"></figcaption></figure>
+              <figure><canvas id="d610Cv1" role="img" aria-label="Stride 16 feature map with the reference point and sampling points"></canvas><figcaption id="d610Cap1"></figcaption></figure>
+              <figure><canvas id="d610Cv2" role="img" aria-label="Stride 32 feature map with the reference point and sampling points"></canvas><figcaption id="d610Cap2"></figcaption></figure>
+              <figure><canvas id="d610Cv3" role="img" aria-label="Stride 64 feature map with the reference point and sampling points"></canvas><figcaption id="d610Cap3"></figcaption></figure>
+            </div>
+            <div class="results" id="d610DfRes"></div>
+            <div class="scroll-x" id="d610DfTab"></div>
+            <p class="figcap">A 256 × 256 toy image with a large ellipse and a small square; each level holds the fraction of each cell covered by an object (one channel). The black dot is the reference point (click a map to move it); orange dots are the head's sampling points, their area proportional to their attention weight. "At initialization" uses the official code's starting values: offsets along the head's direction (angle \(2\pi m/8\)), point \(k\) at \(k\) cells of that level (scaled to the box, \(k/K\) of its half-size, in box mode), and uniform weights. Queries A and B add the output of fixed random, untrained projections of two made-up query vectors, to show that offsets and weights depend on the query; they are not a trained model. Sampling is bilinear with zeros outside the map.</p>
+          </div>
+          <div class="note" id="d610DefNote"><b>What to notice.</b> NOTE_DEF</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== QUERIES ===================== -->
+    <section class="sec" id="queries" data-title="Better queries and denoising">
+      <div class="slide">
+        <h2>Better queries and denoising</h2>
+        <div class="prose">
+          <p><b>Queries as positions.</b> In DETR a decoder slot's query mixes two things in one vector: content ("I have found a dog") and position ("I look around the lower left"). Two papers separated them.</p>
+          <ul>
+            <li><b>Conditional DETR</b> (Meng et al., ICCV 2021) computes, in each decoder layer, a "conditional spatial query" from the slot's current embedding and a reference point, so each cross-attention head can attend to a band around a distinct region, such as one extremity of the box. Training converged 6.7 times faster with R50 and R101 backbones and 10 times faster with the stronger DC5 backbones.</li>
+            <li><b>DAB-DETR</b> (Liu et al., ICLR 2022) makes each query an explicit anchor box \((x, y, w, h)\). The box's position builds the positional part of the query, its width and height scale the positional attention so the attention region matches the box's size, and every decoder layer predicts a correction to the box, which becomes the next layer's anchor. It reached 45.7 AP with ResNet-50-DC5 in 50 epochs.</li>
+          </ul>
+          <p>After DAB-DETR, a DETR query is best described as a learned anchor box plus a content vector, refined layer by layer, with deformable attention sampling around the current box: a cascade (lesson <a href="#m06-l04">6.4</a>) inside the decoder.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why do explicit anchor-box queries help, if DETR's selling point was "no anchors"?</summary><div class="why-body">
+          <p><b>"No anchors" meant "no hand-designed dense grid of anchors with IoU-threshold assignment".</b> DAB-DETR keeps that: its few hundred anchors are learned (or, in DINO, chosen from the encoder's output), and assignment is still one-to-one Hungarian matching.</p>
+          <p><b>What the explicit box adds.</b></p>
+          <ul>
+            <li>A clear positional prior for cross-attention: the query knows where its object should be, so attention does not have to discover it from content similarity, which is what made DETR's early training slow.</li>
+            <li>A size prior: attention on a large box should be spread wide and on a small box narrow; scaling the positional attention by \(w\) and \(h\) does exactly that.</li>
+            <li>Layer-wise refinement with a natural target: each layer predicts a small correction to a box rather than a box from scratch, like Cascade R-CNN's stages.</li>
+          </ul>
+          <p class="tip"><b>In an interview:</b> "Modern DETR queries are explicit anchor boxes refined layer by layer, but learned or data-dependent and few, and still assigned one-to-one. What DETR removed was the dense grid and the heuristic assignment, not the notion of a positional prior."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Denoising (DN-DETR, Li et al., CVPR 2022).</b> DN-DETR traced part of the slow convergence to unstable matching: early in training, a slot's matched object changes between epochs, so its targets contradict each other. Its fix adds a second group of queries during training only: copies of the ground-truth boxes with noise added, which the decoder must reconstruct into the original boxes and labels. Their targets are known by construction, so they need no matching.</p>
+          <ul>
+            <li><b>Box noise:</b> the center moves by up to \(\lambda_1/2\) of the box's width and height, and the width and height are scaled by a factor in \([1-\lambda_2, 1+\lambda_2]\); \(\lambda_1 = \lambda_2 = 0.4\).</li>
+            <li><b>Label noise:</b> 20% of the labels are flipped to another class, so the decoder must also correct classes.</li>
+            <li><b>Five denoising groups</b> of such copies, and an <b>attention mask</b>: the matching queries may not see the denoising queries (otherwise they could copy the answer), and denoising groups may not see each other.</li>
+          </ul>
+          <p>The result: +1.9 AP over the same model without denoising, comparable accuracy in half the epochs, and 43.4 AP at 12 epochs and 48.6 at 50 with ResNet-50. At inference the denoising queries are simply absent.</p>
+          <p><b>DINO (Zhang et al., ICLR 2023)</b> combined deformable attention, anchor-box queries and denoising with three changes:</p>
+          <ul>
+            <li><b>Contrastive denoising.</b> Each ground truth gets a positive copy with small noise (below \(\lambda_1\)), trained to reconstruct the object, and a negative copy with larger noise (between \(\lambda_1\) and \(\lambda_2\)), trained to predict ∅. The negatives teach the decoder to reject a box that is near an object but not on it: exactly the near-duplicate that NMS would otherwise remove.</li>
+            <li><b>Mixed query selection.</b> The anchor boxes of the 900 queries come from the highest-scoring encoder tokens, as in two-stage Deformable DETR, but their content vectors stay learned, because the selected encoder features are only preliminary and could mislead the decoder.</li>
+            <li><b>Look forward twice.</b> A layer's box is also trained by the next layer's loss: the gradient of layer \(i+1\)'s box error flows back into layer \(i\)'s prediction instead of being cut off.</li>
+          </ul>
+          <p>DINO reached 49.0 AP (4 scales) and 49.4 AP (5 scales) with ResNet-50 in 12 epochs, 51.3 in 24, and 63.3 AP on COCO test-dev with a Swin-L backbone pretrained on Objects365, with a smaller model and less pretraining data than the leaderboard models it compared against. DINO's design is the base of most later DETRs, including Grounding DINO (lesson <a href="#m12-l03">12.3</a>) and Mask DINO.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does denoising stabilize training, and why are the negatives needed?</summary><div class="why-body">
+          <p><b>A matching-free target.</b> A denoising query was made from object \(i\), so its target is object \(i\), always. Its gradient points the same way in every epoch, whatever the Hungarian pairing of the ordinary queries does. The decoder learns "refine a box near an object into that object" from a clean signal, and the matching queries share the same decoder weights, so they benefit.</p>
+          <p><b>An easier task first.</b> The noised boxes are close to their objects: with \(\lambda_1 = \lambda_2 = 0.4\), our calculation (scratch script, uniform noise) gives a mean IoU with the original box of 0.60, and 9% of copies below IoU 0.5; the worst case is a box shrunk to 0.6 of each side, IoU 0.36. Reconstructing them is a local refinement problem, like the second stage of a two-stage detector, while matching queries must first find their object.</p>
+          <p><b>Why negatives.</b> DN-DETR's copies are all positives: every box near an object is trained to become that object. Then the model has never been told what to do with a second box near an already-covered object, which is the duplicate case. DINO's negatives, slightly farther away, must predict ∅: they teach "close but not the one" directly.</p>
+          <p class="tip"><b>In an interview:</b> "Denoising queries are noised ground-truth boxes fed to the decoder during training only, with a mask so the matching queries cannot see them. Their targets do not depend on matching, which removes the epoch-to-epoch instability; DINO adds negative copies that must predict no-object, which trains duplicate rejection."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== HYBRID ===================== -->
+    <section class="sec" id="hybrid" data-title="One-to-one against one-to-many">
+      <div class="slide">
+        <h2>One-to-one against one-to-many</h2>
+        <div class="prose">
+          <p><b>The trade-off.</b> One-to-one matching gives a clean, NMS-free output, but only one positive per object per layer: few gradients per object, slow training. One-to-many assignment (every rule in lessons <a href="#m06-l04">6.4</a> to <a href="#m06-l08">6.8</a>) gives many positives per object and fast, rich training, but its output contains duplicates and needs NMS. In the lab, one-to-many reached AP 0.41–0.46 without NMS and 0.81–0.83 with it; one-to-one 0.83–0.89 without NMS. In 2022 three papers found the same way out: train with both, infer with one-to-one only.</p>
+          <ul>
+            <li><b>H-DETR</b> (Jia et al., CVPR 2023): a second set of \(T = 1{,}500\) queries is trained with the ground truth repeated \(K = 6\) times, so the Hungarian matching gives each object 6 positives in that branch; the branch's loss is added with weight 1, and the branch is dropped at inference. The two groups share the decoder's weights, and a masked self-attention keeps them from interacting. Deformable DETR (ResNet-50) improved from 47.0 to 48.7 AP at 12 epochs and from 49.0 to 50.0 at 36.</li>
+            <li><b>Group DETR</b> (Chen et al., ICCV 2023): \(K = 11\) groups of queries, each matched one-to-one, with self-attention only within a group. Across groups each object gets 11 positives. Conditional DETR (ResNet-50, 12 epochs) improved from 32.6 to 37.6 AP.</li>
+            <li><b>Co-DETR</b> (Zong et al., ICCV 2023): auxiliary heads of conventional detectors (ATSS, Faster R-CNN) on the encoder's output, trained with their own one-to-many rules, plus extra decoder queries built from their positive boxes. It reached 66.0 AP on COCO test-dev with a ViT-L backbone. The auxiliary heads are discarded at inference.</li>
+          </ul>
+        </div>
+        <details class="why"><summary data-k="Why">Why does an auxiliary one-to-many branch help the one-to-one branch?</summary><div class="why-body">
+          <p><b>Shared weights, more signal.</b> The one-to-many branch shares the backbone, the encoder and the decoder's weights with the one-to-one branch. Its many positives send many more gradient signals per object through those shared layers: more "this feature means person" per image. The one-to-one branch then has better features to choose from.</p>
+          <p><b>The duplicates stay in the discarded branch.</b> The one-to-one branch still has its own queries, its own self-attention group and its own one-to-one loss, so its output stays NMS-free. The duplicates the one-to-many branch learns never reach inference.</p>
+          <div class="eg"><p><b>In the lab.</b> The hybrid network shares its hidden layers between a one-to-one head and a one-to-many head. After 600 steps its one-to-one head was ahead of the plain one-to-one network in all five seeds (AP 0.59–0.73 against 0.58–0.64); at 2,400 steps its lead was −0.04 to +0.05, positive in four seeds. Faster early, similar in the end: the same pattern as H-DETR's gain shrinking from 1.7 AP at 12 epochs to 1.0 at 36.</p></div>
+          <p class="tip"><b>In an interview:</b> "One-to-one gives NMS-free output but sparse supervision; one-to-many gives dense supervision but duplicates. Hybrid training adds a one-to-many branch on shared weights during training only, so the shared features get dense gradients while inference keeps the one-to-one, NMS-free head."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>YOLOv10's consistent dual assignment (Wang et al., NeurIPS 2024).</b> The same idea in a convolutional YOLO (lesson <a href="#m06-l09">6.9</a> places it in the YOLO family). YOLOv10 has two heads on the same backbone and neck. The <b>one-to-many</b> head is trained as in YOLOv8, with task-aligned assignment (lesson <a href="#m06-l08">6.8</a>). The <b>one-to-one</b> head gets exactly one positive per object: the prediction with the highest value of the same matching metric,</p>
+          \[ m(\alpha, \beta) = s \cdot p^{\alpha} \cdot \text{IoU}(\hat b, b)^{\beta}, \]
+          <p>where \(p\) is the class score, \(s\) is 1 if the prediction's anchor point lies inside the object and 0 otherwise, and \(\alpha = 0.5\), \(\beta = 6\) for both heads. Using the same metric is the "consistent" part: the one-to-one head's single positive is then also the best positive of the one-to-many head, so the two heads push the shared features in the same direction. The paper measures the remaining disagreement between the two heads' supervision with a 1-Wasserstein distance, smallest when the metrics agree. At inference only the one-to-one head runs, with no NMS.</p>
+          <p><b>The numbers.</b> On a YOLOv8-S baseline (the paper's table 3): one-to-many only 44.9 AP at 7.07 ms with NMS; one-to-one only 43.4 AP at 2.44 ms; both heads in training, one-to-one at inference: 44.3 AP at 2.44 ms. Dual assignment recovers most of the accuracy that one-to-one alone loses, at the latency of the NMS-free model. That is the trade-off of this section in one row of a table.</p>
+          <p><b>Where the one-to-one head gets its coordination.</b> A YOLO head has no self-attention between predictions. Two things replace it: the single positive is chosen consistently (the location with the best metric), and late layers have large receptive fields, so neighbouring locations see enough context to learn which of them is the chosen one. A prediction that loses the competition is trained as a negative.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does a pure one-to-one YOLO lose accuracy, and why is NMS time worth removing?</summary><div class="why-body">
+          <p><b>Accuracy.</b> With one-to-one only, each object trains a single location per iteration, so the head sees about 10 times fewer positive gradients than with task-aligned assignment's top 10. The 1.5 AP gap in YOLOv10's table (43.4 against 44.9) is that loss of supervision; the dual head brings back 0.9 of it.</p>
+          <p><b>Latency.</b> NMS runs after the network, often on a different code path, and its time depends on how many boxes survive the score threshold: RT-DETR measured 2.24 to 2.46 ms for NMS on a T4 at score threshold 0.001, and 1.06 ms at threshold 0.05, which in turn costs AP. That is comparable to the whole network for small models, it varies with the image (a crowded image has more boxes), and it adds two hyperparameters to tune per deployment. Lesson <a href="#m06-l09">6.9</a> measures it.</p>
+          <p class="tip"><b>In an interview:</b> "Dual assignment trains a one-to-many head for rich supervision and a one-to-one head with the same matching metric, so their targets agree; at inference only the one-to-one head runs, which removes NMS: 44.3 against 44.9 AP, at 2.44 against 7.07 ms on YOLOv8-S."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== REAL TIME ===================== -->
+    <section class="sec" id="realtime" data-title="Real-time DETRs">
+      <div class="slide">
+        <h2>Real-time DETRs, 2023–2025</h2>
+        <div class="prose">
+          <p><b>RT-DETR (Zhao et al., CVPR 2024)</b> asked where a DETR's time goes and found the multi-scale encoder: thousands of stride-8 tokens. Its <b>hybrid encoder</b> splits the job. Attention (a single transformer layer, called AIFI) runs only on the stride-32 map S5, where there are few tokens and the features are semantic enough for relations between objects to matter; a convolutional module (CCFF) fuses adjacent scales. <b>Uncertainty-minimal query selection</b> picks the top 300 encoder features as initial queries, scoring them so that classification and localization quality agree. The decoder has 6 layers, and because every layer is trained with its own loss, later layers can be dropped at inference without retraining: 5 layers lose only 0.1 AP (53.1 to 53.0) and save 0.5 ms (9.3 to 8.8 ms). RT-DETR-R50 reached 53.1 AP at 108 FPS and R101 54.3 AP at 74 FPS on a T4 with TensorRT FP16, batch 1, and was 2.2 AP more accurate and about 21 times faster than DINO-R50. With Objects365 pretraining: 55.3 and 56.2 AP. Its paper also set a benchmarking rule: YOLO speeds must include NMS, measured with TensorRT's NMS plugin.</p>
+          <p><b>D-FINE (Peng et al., ICLR 2025)</b> builds on RT-DETR and changes what the decoder regresses. With <b>fine-grained distribution refinement</b> (FDR), each box is four edge distances from a reference box, and each distance is a probability distribution over \(N = 32\) bins, as in the distribution focal loss of lesson <a href="#m06-l09">6.9</a>; each decoder layer refines the previous layer's distributions residually. <b>Global optimal localization self-distillation</b> (GO-LSD) uses the final layer's refined distributions as a teacher for the earlier layers, through a KL-divergence-based loss. D-FINE-L: 54.0 AP at 124 FPS (8.07 ms); D-FINE-X: 55.8 AP at 78 FPS; with Objects365 pretraining 57.1 and 59.3 AP.</p>
+          <p><b>DEIM (Huang et al., CVPR 2025)</b> attacks the sparse supervision of one-to-one matching from the data side. <b>Dense O2O</b> keeps one-to-one matching but puts more objects in each training image, for example by tiling four copies of an image into one (mosaic-style), so each image yields more positives. Many of the extra matches are low quality, so a <b>matchability-aware loss</b> (MAL), a variant of varifocal loss (lesson <a href="#m06-l07">6.7</a>) with an IoU-based target, handles them. DEIM-D-FINE-L reached 54.7 AP and X 56.5 AP at the same 124 and 78 FPS, trained for 50 epochs instead of 72; the paper reports about half the training time.</p>
+          <p><b>RF-DETR (Robinson et al., Roboflow; arXiv 2511.09554, ICLR 2026)</b> modernizes LW-DETR with a DINOv2-pretrained ViT backbone (lesson <a href="#m10-l03">10.3</a>), multi-scale projected features and deformable cross-attention, and uses weight-sharing neural architecture search (lesson <a href="#m05-l03">5.3</a>) over input resolution, patch size, number of decoder layers, number of queries and windowed-attention settings, so one trained network yields a whole accuracy–latency curve for a target dataset. On COCO with a T4 and TensorRT: nano 48.0 AP at 2.3 ms, small 52.9 at 3.5 ms, medium 54.7 at 4.4 ms; the 2x-large model, 60.1 AP at 17.2 ms, is reported as the first real-time detector above 60 AP on COCO. (Checked against the arXiv paper.)</p>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="scroll-x">
+          <table class="wrap">
+            <thead><tr><th>Model</th><th>Main idea</th><th class="num">COCO AP</th><th class="num">T4 latency</th></tr></thead>
+            <tbody>
+              <tr><td>RT-DETR-R50 (2023)</td><td>Hybrid encoder: attention on S5 only; query selection</td><td class="num">53.1</td><td class="num">108 FPS</td></tr>
+              <tr><td>D-FINE-L (2024)</td><td>Edges as distributions, refined per layer; self-distillation</td><td class="num">54.0</td><td class="num">8.07 ms</td></tr>
+              <tr><td>DEIM-D-FINE-L (2024)</td><td>More objects per image for one-to-one; MAL</td><td class="num">54.7</td><td class="num">124 FPS</td></tr>
+              <tr><td>RF-DETR-M (2025)</td><td>DINOv2 backbone; NAS over resolution, patch size, layers, queries</td><td class="num">54.7</td><td class="num">4.4 ms</td></tr>
+              <tr><td>RF-DETR-2XL (2025)</td><td>Same, largest configuration</td><td class="num">60.1</td><td class="num">17.2 ms</td></tr>
+              <tr><td>YOLOv10 on YOLOv8-S (2024)</td><td>Consistent dual assignment, NMS-free</td><td class="num">44.3</td><td class="num">2.44 ms</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="figcap">As reported by each paper, COCO val2017, TensorRT on an NVIDIA T4 (FP16 where stated); the papers differ in TensorRT version and timing method, so compare within a paper's own table, not across rows. DETR-style models need no NMS; their latency is end to end.</p>
+        <details class="why"><summary data-k="Why">Why did attention on S5 only cost RT-DETR so little accuracy?</summary><div class="why-body">
+          <p><b>Where the tokens are.</b> At 640 × 640, S3 (stride 8) has 6,400 tokens, S4 1,600 and S5 400. Two thirds of Deformable DETR's encoder tokens sit on S3, and the encoder runs six layers over all of them. Attention only on S5 touches 400 tokens: \(2 \cdot 400^2 \cdot 256 = 82\) M MACs for the products, trivial.</p>
+          <p><b>What attention is for.</b> RT-DETR's argument: relations between objects ("this is a rider because there is a horse") are semantic and live in high-level features; low-level S3 features are about edges and textures, where attention adds little that a convolution cannot do. Cross-scale fusion of the details is then done by cheap convolutions. In the paper's ablation, attention on S5 only was 35% faster than attention within every scale (7.9 against 12.2 ms) and 0.4 AP more accurate (46.8 against 46.4).</p>
+          <p class="tip"><b>In an interview:</b> "RT-DETR keeps global attention only on the 400-token stride-32 map and fuses scales with a convolutional neck, plus top-300 query selection from the encoder; that made a DETR real-time without NMS."</p>
+        </div></details>
+        <details class="why"><summary data-k="How">How to read a real-time DETR against YOLO benchmark</summary><div class="why-body">
+          <ul>
+            <li><b>Is NMS in the YOLO number?</b> RT-DETR and later papers add TensorRT's NMS plugin; many YOLO tables report the network only. NMS can be 1–2.5 ms on a T4, comparable to a small model's whole latency.</li>
+            <li><b>Precision and engine.</b> FP16 against FP32 differs by about 4.7 times for RF-DETR-M in its own table (4.4 against 20.5 ms). INT8 changes the picture again, and attention and deformable sampling quantize less easily than convolutions.</li>
+            <li><b>Pretraining.</b> D-FINE's 59.3 AP and RT-DETR's 56.2 use Objects365; RF-DETR uses a DINOv2 backbone. Compare like with like.</li>
+            <li><b>Target hardware.</b> Deformable attention's scattered reads (grid sampling) are well supported in TensorRT but may fall back to slow paths on mobile NPUs, where a convolutional YOLO is often the safer choice (lesson <a href="#m05-l05">5.5</a>). Measure on the device.</li>
+          </ul>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== CHOOSE ===================== -->
+    <section class="sec" id="choose" data-title="Choosing a detector">
+      <div class="slide">
+        <h2>Choosing a DETR-style, YOLO-style or two-stage detector</h2>
+        <div class="scroll-x">
+          <table class="wrap">
+            <thead><tr><th>Need</th><th>Lean towards</th><th>Why</th></tr></thead>
+            <tbody>
+              <tr><td>Highest accuracy on a server GPU</td><td>DETR family (DINO, Co-DETR, D-FINE, RF-DETR)</td><td>Holds the top of the COCO tables; no NMS to tune; scales with large pretrained backbones.</td></tr>
+              <tr><td>Real time on an NVIDIA GPU with TensorRT</td><td>Either: RT-DETR / D-FINE / DEIM / RF-DETR or a recent YOLO</td><td>Comparable speed–accuracy in the papers; benchmark both end to end, NMS included.</td></tr>
+              <tr><td>Mobile NPU, microcontroller, INT8</td><td>YOLO-style (convolutional), NMS-free variant if available</td><td>Convolutions are the best-supported, best-quantized operators; deformable sampling may not be.</td></tr>
+              <tr><td>Crowds and heavy overlap</td><td>DETR family or an NMS-free YOLO</td><td>NMS deletes true objects that overlap more than its threshold; one-to-one outputs need no threshold. Raise the number of queries above the maximum count.</td></tr>
+              <tr><td>Masks, keypoints, per-object extra heads; small datasets</td><td>Two-stage (Mask R-CNN family) or a DETR with mask head</td><td>RoI features make extra heads easy (lesson <a href="#m07-l05">7.5</a>); two-stage detectors fine-tune well from little data. Mask2Former-style models are the DETR answer (lesson <a href="#m07-l06">7.6</a>).</td></tr>
+              <tr><td>Open-vocabulary or text-prompted detection</td><td>DETR family (Grounding DINO and successors)</td><td>Queries and cross-attention connect naturally to text tokens (lesson <a href="#m12-l03">12.3</a>).</td></tr>
+              <tr><td>Tracking across video frames</td><td>Query-based trackers or detector + association</td><td>A query can carry an object from frame to frame (lesson <a href="#m14-l04">14.4</a>).</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="prose">
+          <p><b>The honest answer in an interview:</b> the families have converged. Modern YOLOs use dynamic assignment and sometimes one-to-one heads; modern DETRs use convolutional necks, anchor-box queries and one-to-many auxiliary losses. Choose by the deployment target's operator support, the latency budget measured end to end, the data size, the extensions you need, and the license, and then benchmark two candidates on your own validation set.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== MATH ===================== -->
+    <section class="sec" id="math" data-title="Math deep-dive">
+      <div class="slide">
+        <h2>Math deep-dive</h2>
+        <div class="prose"><p>The matching as a linear program, the Hungarian loss and what its no-object weight does to the scores, why one-to-one plus coordination removes duplicates, the cost of global and deformable attention, and the noise model of denoising queries.</p></div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M1</span> The matching as an assignment linear program</h3>
+          <ol class="steps">
+            <li><div><p><b>Integer program.</b> Variables \(x_{ij} \in \{0,1\}\): object \(i\) (of \(M\)) is matched to prediction \(j\) (of \(N \ge M\)). With cost matrix \(C\):</p>
+              \[ \min_x \textstyle\sum_{i,j} C_{ij}\,x_{ij} \]
+              \[ \text{s.t. } \textstyle\sum_j x_{ij} = 1 \;\;\forall i, \qquad \sum_i x_{ij} \le 1 \;\;\forall j. \]</div></li>
+            <li><div><p><b>Relax</b> \(x_{ij} \in \{0,1\}\) to \(0 \le x_{ij} \le 1\). The constraint matrix is the incidence matrix of a bipartite graph (each variable appears in one row constraint and one column constraint), which is <b>totally unimodular</b>: every square submatrix has determinant 0, +1 or −1. With integer right-hand sides, every vertex of the feasible polytope is then integral, and a linear program attains its optimum at a vertex. So the relaxed LP has a 0/1 optimum: the "hard" combinatorial problem is a linear program in disguise. (For \(N = M\) this is the Birkhoff–von Neumann theorem: doubly stochastic matrices are averages of permutation matrices.)</p></div></li>
+            <li><div><p><b>The dual.</b> For \(N = M\) (equality constraints) the dual has one variable per row and per column:</p>
+              \[ \max_{u,v} \textstyle\sum_i u_i + \sum_j v_j \quad\text{s.t. } u_i + v_j \le C_{ij}. \]
+              <p>Complementary slackness: \(x_{ij} = 1\) only where \(u_i + v_j = C_{ij}\), that is, where the reduced cost \(C_{ij} - u_i - v_j\) is 0. The Hungarian algorithm keeps a dual-feasible \((u, v)\) and grows a primal matching on zero reduced costs; when the matching is complete, primal and dual objectives are equal, which proves optimality.</p></div></li>
+            <li><div><p><b>Example.</b> \(C = \begin{pmatrix} 1 &amp; 2 \\ 1.5 &amp; 5 \end{pmatrix}\) (rows A, B; columns q1, q2). Optimum: A–q2, B–q1, total 3.5. A dual certificate: \(u = (1, 1.5)\), \(v = (0, 1)\). Check feasibility: \(1+0 \le 1\), \(1+1 \le 2\), \(1.5+0 \le 1.5\), \(1.5+1 \le 5\). Dual value \(1 + 1.5 + 0 + 1 = 3.5\) = primal value, so no assignment can cost less. The greedy choice A–q1 has zero reduced cost too, but it cannot be completed into a zero-cost matching, because B's only zero is also in column q1.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M2</span> The Hungarian loss and the no-object weight</h3>
+          <ol class="steps">
+            <li><div><p>With the optimal pairing \(\hat\sigma\), and \(w_c = 0.1\) for \(c = \varnothing\), 1 otherwise:</p>
+              \[ \mathcal{L}_H = \sum_{i=1}^{N} -w_{c_i}\log \hat p_{\hat\sigma(i)}(c_i) \]
+              \[ \quad + \sum_{i:\,c_i \ne \varnothing} \big(5\,\lVert b_i - \hat b_{\hat\sigma(i)}\rVert_1 + 2\,(1 - \text{GIoU}_i)\big). \]
+              <p>The matching is treated as constant: no gradient flows through \(\hat\sigma\), which is piecewise constant in the predictions anyway.</p></div></li>
+            <li><div><p><b>Gradient of the class term</b> for a slot with logits \(z\), softmax \(\hat p\) and one-hot target \(y\): \(\partial \mathcal{L}/\partial z = w\,(\hat p - y)\). A ∅ slot is pushed with a tenth of the force of a matched slot.</p></div></li>
+            <li><div><p><b>What the weight does to the scores.</b> Take one slot that, over the training set, is matched to a "person" in a fraction \(1-f\) of images and to ∅ in a fraction \(f\) (and the image gives it no way to tell which). Minimizing the expected loss \(-(1-f)\log\hat p(\text{person}) - 0.1 f \log\hat p(\varnothing)\) with \(\hat p(\text{person}) + \hat p(\varnothing) = 1\) gives</p>
+              \[ \hat p(\varnothing) = \frac{0.1 f}{0.1 f + (1-f)}. \]</div></li>
+            <li><div><p>For \(f = 0.93\) (93 of 100 slots are ∅ on COCO): \(\hat p(\varnothing) = 0.093 / 0.163 = 0.57\), not 0.93. The weight raises object scores, which helps recall at the cost of calibration: DETR's scores are rankings, not probabilities. That is fine for AP, which only uses the ranking, but a product that thresholds the score must calibrate it on validation data (lesson <a href="#m06-l01">6.1</a>).</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M3</span> Why there are no duplicates, and why coordination is needed</h3>
+          <ol class="steps">
+            <li><div><p><b>Duplicates are penalized.</b> Two slots \(j\) and \(j'\) both predict object \(i\) with probability \(p\). The matching gives \(i\) to one of them, say \(j\); \(j'\) becomes a ∅ target. Their class loss is</p>
+              \[ -\log p \;-\; 0.1\log(1-p), \]
+              <p>which for \(p = 0.9\) is \(0.105 + 0.230 = 0.336\), while "one at 1, the other at 0" costs 0. Some slot must give the object up.</p></div></li>
+            <li><div><p><b>But identical slots cannot decide which.</b> Suppose \(j\) and \(j'\) receive exactly the same input (same query, no communication). Their outputs are equal, the tie is broken at random, and each slot is the matched one half of the time. Each slot's expected loss is</p>
+              \[ -\tfrac12\log p - \tfrac12\cdot 0.1\log(1-p), \]
+              <p>minimized where \(\tfrac{0.5}{p} = \tfrac{0.05}{1-p}\), at \(p = 0.5/0.55 = 0.909\). Both slots end up predicting the object with 0.91: a duplicate that the loss can never remove.</p></div></li>
+            <li><div><p><b>Breaking the symmetry.</b> Two things let the slots differ: different object queries (different inputs) and self-attention (slot \(j'\) can condition on what slot \(j\) predicts). With them, the optimum is reachable: the slot more likely to win the match raises \(p\), the other learns ∅. Without coordination, a one-to-one loss alone leaves the symmetric solution, which is why convolutional one-to-one heads need a consistent winner rule (YOLOv10) and why DETR's first decoder layer still benefits from NMS.</p></div></li>
+            <li><div><p><b>The one-to-many contrast.</b> If both slots are positives for object \(i\) (top-\(k\) assignment), the loss is \(-\log p_j - \log p_{j'}\), minimized at \(p_j = p_{j'} = 1\): duplicates are the optimum of the training objective, and NMS is the only thing that removes them. In the lab: 1.84–1.92 confident duplicates per image for one-to-many, 0.24–0.45 for one-to-one.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M4</span> Global against deformable attention cost</h3>
+          <ol class="steps">
+            <li><div><p><b>Global self-attention</b> over \(N\) tokens of dimension \(d\), per layer:</p>
+              \[ \underbrace{4Nd^2}_{Q,K,V,\text{out}} + \underbrace{2N^2 d}_{QK^\top,\ AV}. \]
+              <p>The quadratic term dominates when \(2N^2 d > 4Nd^2\), that is when \(N > 2d = 512\). At stride 32 on 800 × 1333, \(N = 1{,}050\): the products are 0.56 G against 0.28 G of projections, already larger. At stride 8, \(N = 16{,}700\): 143 G against 4.4 G.</p></div></li>
+            <li><div><p><b>Deformable attention</b>, \(M\) heads, \(L\) levels, \(K\) points, following the paper's appendix A.1 with \(LK\) points:</p>
+              \[ \underbrace{2Nd^2}_{\text{value, out}} + \underbrace{3NdMLK}_{\text{offsets, weights}} + \underbrace{5NLKd}_{\text{sample, sum}}. \]
+              <p>The factor 5 counts the 4 bilinear neighbours and the weighted sum. Every term is linear in \(N\).</p></div></li>
+            <li><div><p><b>Numbers</b> (800 × 1333, \(d = 256\), \(M = 8\), \(K = 4\)). Global over strides 8, 16, 32: \(N = 16{,}700 + 4{,}200 + 1{,}050 = 21{,}950\); \(4Nd^2 = 5.75\) G, \(2N^2 d = 246.7\) G, total 252 G MACs. Deformable over strides 8 to 64 (\(L = 4\)): \(N = 22{,}223\); \(2.91 + 2.18 + 0.46 = 5.55\) G. Ratio 45.</p></div></li>
+            <li><div><p><b>Memory.</b> Global attention stores \(MN^2\) weights for the backward pass: \(8 \cdot 21{,}950^2 \cdot 4\) bytes = 15.4 GB per layer. Deformable attention stores \(3NMLK\) offsets and weights: \(3 \cdot 22{,}223 \cdot 128 \cdot 4\) bytes = 34 MB. Memory, more than FLOPs, is what made stride-8 global attention impossible to train in 2020.</p></div></li>
+            <li><div><p><b>Caveat.</b> FLOPs are not time. Bilinear sampling reads memory at scattered addresses that depend on the data, which GPUs handle much less efficiently than dense matrix products; Deformable DETR ran at 19 FPS against DETR's 28 on the paper's GPU despite similar FLOPs at stride 32 levels. Real-time DETRs (RT-DETR) therefore remove most encoder attention rather than make it cheaper.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M5</span> Denoising queries</h3>
+          <ol class="steps">
+            <li><div><p><b>Noise model (DN-DETR).</b> For a ground-truth box \((x, y, w, h)\):</p>
+              \[ |\Delta x| \lt \tfrac{\lambda_1}{2} w, \quad |\Delta y| \lt \tfrac{\lambda_1}{2} h, \]
+              \[ w' \in [(1-\lambda_2)w,\ (1+\lambda_2)w], \quad h' \in [(1-\lambda_2)h,\ (1+\lambda_2)h], \]
+              <p>with \(\lambda_1 = \lambda_2 = 0.4\); a label is flipped with probability 0.2.</p></div></li>
+            <li><div><p><b>How far is that?</b> Same-size box shifted by the maximum \((0.2w, 0.2h)\): intersection \(0.8 \cdot 0.8 = 0.64\), union \(2 - 0.64 = 1.36\), IoU 0.47. Box shrunk to 0.6 of each side, centred: IoU \(0.36/1 = 0.36\), the worst case. Uniform noise over the whole range (our Monte Carlo, 200,000 samples): mean IoU 0.60, 9% below 0.5. The copies are near-misses, like proposals in a two-stage detector.</p></div></li>
+            <li><div><p><b>Loss.</b> For the denoising queries the target is known, so the loss is the ordinary class and box loss against the original object, with no matching:</p>
+              \[ \mathcal{L}_{\text{DN}} = \sum_{g} \sum_{i} \big[\mathcal{L}_{\text{cls}}(\hat y_{g,i}, c_i) + \mathcal{L}_{\text{box}}(\hat b_{g,i}, b_i)\big] \]
+              <p>over denoising groups \(g\) and objects \(i\), added to the Hungarian loss of the matching queries.</p></div></li>
+            <li><div><p><b>The attention mask.</b> Let \(A_{ab} = 1\) mean "query \(a\) may not attend to query \(b\)". Matching queries must not see any denoising query (a denoising query is a noisy copy of the answer); a denoising query in group \(g\) must not see group \(g' \ne g\) (another noisy copy of its own answer). Denoising queries may see the matching queries. Without the mask the reconstruction task becomes trivial and the matching queries learn to cheat, which the paper confirms by a drop in accuracy.</p></div></li>
+            <li><div><p><b>DINO's contrastive version.</b> Two noise scales \(\lambda_1 \lt \lambda_2\): positives with noise below \(\lambda_1\) reconstruct the object; negatives with noise between \(\lambda_1\) and \(\lambda_2\) are trained towards ∅. The negatives add exactly the term M3 needs: a box near an object that must not claim it.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== DOMAINS ===================== -->
+    <section class="sec" id="domains" data-title="Domain lens">
+      <div class="slide">
+        <h2>Domain lens</h2>
+        <div class="domains">
+          <article class="domain"><span class="code">AUTO · Autonomous driving</span><h4>Object queries in 3D</h4><p class="small">Multi-camera 3D detectors carry DETR's object queries into 3D: DETR3D projects each query's 3D reference point into every camera and samples features there, and PETR adds 3D position encodings to the image features so queries attend to them directly. One query gathers evidence for one car from six views, and the output needs no cross-camera NMS. One-to-one matching happens in 3D, with a box cost in metres. H-DETR reported gains on PETR as well as on 2D detectors. Lesson <a href="#m15-l07">15.7</a> covers multi-camera BEV perception.</p></article>
+          <article class="domain"><span class="code">RET · Retail shelves and crowds</span><h4>Where NMS hurts most</h4><p class="small">Products on a shelf and people in a crowd overlap heavily and look alike. NMS at IoU 0.5 deletes real neighbours, and lowering the threshold lets duplicates through. One-to-one outputs avoid the threshold, but the number of queries must exceed the largest count per image (DETR's 100 found only about 30 of 100 visible instances), and denoising or one-to-many auxiliary training helps with the many similar objects.</p></article>
+          <article class="domain"><span class="code">MED · Medical imaging</span><h4>Few, small objects</h4><p class="small">A mammogram or chest CT slice has a handful of lesions, often a few millimetres. The original DETR's stride-32 map is useless here; a multi-scale deformable model, high input resolution and many epochs of fine-tuning from a COCO checkpoint are the usual recipe. With few objects per image, one-to-one supervision is very sparse, which is where one-to-many auxiliary heads and DEIM-style dense matching pay off.</p></article>
+          <article class="domain"><span class="code">DOC · Documents</span><h4>Tables and layout</h4><p class="small">Table and layout detection in documents uses DETR-style models (Microsoft's Table Transformer is a DETR trained on table structure). Rows and columns are long, thin, adjacent boxes, precisely the case where NMS removes real neighbours, so set prediction fits naturally. Lesson <a href="#m12-l05">12.5</a> covers document understanding.</p></article>
+          <article class="domain"><span class="code">EDGE · Mobile and embedded</span><h4>Operator support decides</h4><p class="small">On an NVIDIA Jetson with TensorRT, RT-DETR, D-FINE or RF-DETR are real options with no NMS step. On a phone NPU or a microcontroller, grid-sample and attention may run on the CPU or not at all, so an NMS-free YOLO (YOLOv10-style dual assignment) keeps the benefit of one-to-one output with convolution-only operators. Lesson <a href="#m05-l05">5.5</a> covers deployment.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== SENIOR ===================== -->
+    <section class="sec" id="senior" data-title="Senior discussion">
+      <div class="slide">
+        <h2>Senior discussion</h2>
+        <div class="senior">
+          <div><h4>"No NMS" is a property of training, not of the architecture</h4><p>A transformer decoder trained with one-to-many assignment would produce duplicates; a convolutional head trained one-to-one with a consistent winner (YOLOv10) produces almost none. Say which assignment the model was trained with before claiming it is NMS-free, and check that the deployed head is the one-to-one one.</p></div>
+          <div><h4>Training budget and data size</h4><p>DETR-style models were notorious for long schedules; DINO needs 12–24 epochs and DEIM halves real-time DETR training, but they still lean on strong pretraining (Objects365, DINOv2). On a few thousand images, fine-tune from a detection checkpoint, never from an ImageNet backbone alone, and compare against a YOLO fine-tuned the same way.</p></div>
+          <div><h4>Scores are rankings</h4><p>The no-object weight (or focal loss) shifts the scores (M2). AP does not care, but an alarm threshold does. Calibrate on held-out data, per class, after the final training run, and check calibration again after any change to the loss weights or the number of queries.</p></div>
+          <div><h4>Query count is a capacity limit</h4><p>One query predicts at most one object. Look at the maximum, not the mean, number of objects per image in your data, and keep queries well above it: DETR with 100 queries missed most objects in a 100-instance image. More queries cost little in the decoder and nothing in the encoder.</p></div>
+          <div><h4>Debugging a DETR</h4><p>Check the box format of the matching (normalized cx, cy, w, h against the right image size, before or after padding); log how often each slot's matched object changes between epochs; check that the auxiliary layers' losses fall; evaluate each decoder layer with and without NMS. If NMS still helps the last layer, duplicates are not being trained away.</p></div>
+          <div><h4>Measure claims over seeds</h4><p>Gains of 0.5–1 AP are common in this literature. The lab's hybrid network gained between −0.04 and +0.05 AP over five seeds: a single run could report either sign. Ask for several seeds or confidence intervals before adopting a trick.</p></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== CHEATS ===================== -->
+    <section class="sec" id="cheats" data-title="Cheat sheet">
+      <div class="slide">
+        <h2>Cheat sheet</h2>
+        <p class="muted">Click a card to flip it. Try to answer before flipping.</p>
+        <div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div>
+        <div class="cards" id="cards"></div>
+      </div>
+    </section>
+
+    <!-- ===================== QUIZ ===================== -->
+    <section class="sec" id="quiz" data-title="Check yourself">
+      <div class="slide">
+        <h2>Check yourself</h2>
+        <div class="quiz-summary">
+          <div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div>
+          <div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div>
+          <p class="muted small" style="flex:1 1 240px">Multiple-choice, numeric, code-reading and ordering questions. Every option has an explanation, shown after you check. Results are saved in this browser.</p>
+          <button class="btn sm" type="button" id="qsReset">Reset answers</button>
+        </div>
+      </div>
+      <div class="qlist" id="qlist"></div>
+    </section>
+
+    <!-- ===================== PRACTICE ===================== -->
+    <section class="sec" id="practice" data-title="Interview practice">
+      <div class="slide">
+        <h2>Interview practice</h2>
+        <div class="prose"><p>Answer out loud or in writing first, as you would in an interview. Then reveal the model answer, tick the checklist items your answer covered, and read the follow-up questions an interviewer would ask next.</p></div>
+      </div>
+      <div class="qlist" id="oelist"></div>
+    </section>
+
+    <!-- ===================== NEXT ===================== -->
+    <section class="sec" id="next" data-title="What comes next">
+      <div class="slide">
+        <h2>What comes next</h2>
+        <div class="prose"><p>This lesson closes module 6. Both of its threads end here: assignment became one-to-one matching, and duplicate removal moved from NMS into the training loss. The same machinery, a fixed set of learned queries matched one-to-one to targets, reappears across the course: Mask2Former predicts a set of masks instead of boxes, Grounding DINO lets text tokens talk to DETR's queries, and query-based trackers carry a query from frame to frame. Module 10 then gives attention the full treatment that the primer only sketched.</p></div>
+        <div class="bridge">
+          <a href="#m07-l06"><span class="eyebrow">7.6</span><b>Unified mask classification</b><span class="muted small">MaskFormer and Mask2Former: set prediction of masks</span></a>
+          <a href="#m10-l01"><span class="eyebrow">10.1</span><b>Attention from scratch</b><span class="muted small">The full transformer behind this lesson's primer</span></a>
+          <a href="#m12-l03"><span class="eyebrow">12.3</span><b>Open-vocabulary detection</b><span class="muted small">Grounding DINO and OWL-ViT: DETR queries meet text</span></a>
+        </div>
+      </div>
+    </section>
