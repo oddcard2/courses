@@ -16,7 +16,7 @@ Done when: every widget's text is readable at 390 px, and `tools/screens.py` sho
 
 ## T-016 · Rewrite module 6 (Object detection), 10 lessons
 Status: todo · Lesson: m06-l01 to m06-l10 · Owner: agent · From: T-004
-What: step 2 of the rewrite order (phase 1), see `PLAN.md` → Decisions. Start after T-015. First propose outlines for all 10 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson.
+What: step 2 of the rewrite order (phase 1), see `PLAN.md` → Decisions. Start after T-015. Follow `PARALLEL.md` (lesson agents three at a time). First propose outlines for all 10 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson.
 Done when: all 10 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
 
 ## T-017 · Rewrite module 7 (Segmentation), 7 lessons
@@ -97,6 +97,7 @@ Done when: all 6 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `
 ## T-032 · Review module 4
 Status: todo · Lesson: m04-l01 to m04-l07 · Owner: you · From: T-015
 What: read the seven rewritten lessons of module 4 (PRs #31–#36, #38, merged with the wrap-up PR #39) and approve the module or write feedback in `FEEDBACK.md`. Open questions from the writing agents: 4.1 has 22 Why blocks (trim?); 4.4's drawn scenes follow the theme, so they look like night scenes in dark mode (acceptable?); 4.7's JPEG decode costs were measured with Pillow on one cloud CPU core, no published per-core benchmark found (acceptable as a labelled estimate?); MathJax could not be loaded in the agents' checks, so long equations were split for phones by hand but never seen rendered (please glance at the math on a phone).
+Answers (2026-12-05, in chat): Why-block count is fine; night-looking scenes in dark mode are fine; the labelled measured estimate is fine; the math looks good on a phone. Approval of the module itself is still to come.
 Done when: the module 4 lessons are `done` in `PLAN.md`, or have feedback entries.
 
 ## T-033 · Move shared utility styles out of lesson groups in cv.css
@@ -121,7 +122,7 @@ Done when: every bridge card pointing into module 4 matches the lesson it links 
 
 ## T-037 · Theme colours in lesson 2.4's augmentation widget
 Status: todo · Lesson: m02-l04 · Owner: agent · From: T-015
-What: 2.4's augmentation widget hard-codes its scene colours (4.4's version now uses theme variables). Apply the same fix, following your answer to the T-032 question about dark-mode scenes.
+What: 2.4's augmentation widget hard-codes its scene colours (4.4's version now uses theme variables). Apply the same fix: theme variables, like 4.4 (you accepted scenes that look like night scenes in dark mode, 2026-12-05).
 Done when: no hard-coded colours remain in 2.4's widget.
 
 ## Done

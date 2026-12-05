@@ -6,7 +6,7 @@ Prepare engineers for senior computer vision engineer interviews of any kind: ap
 ## Status
 Statuses: `planned` → `draft` → `review` → `done`; `rework` = published in the old, shorter style and must be rewritten to match lesson 3.2.
 
-**Totals:** 115 lessons in 18 modules, about 141 study hours. 7 done, 7 review, 47 rework, 54 planned.
+**Totals:** 115 lessons in 18 modules, target about 220 study hours (raised 2026-12-05; new-style lessons run about 2 hours each). 7 done, 7 review, 47 rework, 54 planned.
 
 ### Module 0 · From Dense Networks to Images (1960s–1980s · Core · 5 h)
 
@@ -215,7 +215,7 @@ Statuses: `planned` → `draft` → `review` → `done`; `rework` = published in
 
 ## Decisions
 
-- About 140 study hours is the target; classical CV (module 1) stays brief, generative models (13) and 3D vision (15) are kept in full.
+- About 220 study hours is the target (raised from about 140 on 2026-12-05, because new-style lessons run about 2 hours each); classical CV (module 1) stays brief, generative models (13) and 3D vision (15) are kept in full.
 - Audience: senior engineers, mixed applied and research, leaning applied; examples across many domains.
 - Questions: mostly multiple choice for easy checking, plus open-ended interview questions with model answers. Math deep enough for senior interviews.
 - Lessons are interactive pages (widgets, slides, quiz, flashcards) in a clean technical style: a scroll page with a slide-mode toggle, one course site with a home page and all lessons, one shared engine.
@@ -239,3 +239,5 @@ Statuses: `planned` → `draft` → `review` → `done`; `rework` = published in
 - 2026-12-03: widget styles in `assets/cv.css` must not leak between lessons: an id the stylesheet targets belongs to one lesson only (checked with `tools/css_ids.py`), and new lesson-specific classes get a prefix no other lesson uses (T-013; rule in the course `AGENTS.md`).
 - 2026-12-03: module 4 outlines approved (T-015), recorded in `outlines/module-04.md`. 4.6 stays one lesson in two parts; all three live training labs are built (4.1 double descent, 4.2 Adam + L2 against AdamW, 4.5 LP-FT); parameter-efficient fine-tuning gets a short section in 4.5 and full treatment in module 12. The seven lessons are written in parallel by separate agents, one branch and pull request each; to keep their pull requests from conflicting, each lesson pull request changes only its own lesson files, its own group in `cv.css`, its catalog line and its row in this table, and one wrap-up pull request bumps the catalog version and updates `TASKS.md` and `LOG.md`.
 - 2026-12-04: module 4 written by seven parallel agents (PRs #31–#36, #38). Deviations from the approved outlines: 4.2's lab shows that weights with *large* gradients escape coupled L2 in Adam (the AdamW paper's claim); the outline's "rarely updated weights" was wrong, because Adam decays rarely active weights more (outline file corrected). 4.6 splits imbalance into two sections (`imbalance`, `longtail`); 4.4 gives "when augmentation breaks labels" its own section; 4.7's FP16 widget also covers BF16 and FP8; 4.1 moves the old toolbox table into the senior section. Because neighbouring lessons' PLAN rows and catalog lines conflict on merge, those edits were moved from the lesson PRs into the module wrap-up PR; use the same split for future parallel modules.
+- 2026-12-05: your answers to the module 4 review questions: the number of Why blocks is not limited (they are optional, readers skip what they understand, and they take little room collapsed); drawn scenes may follow the theme and look like night scenes in dark mode; a measured estimate (such as 4.7's JPEG decode costs) is acceptable when labelled with its setup; the math renders well on a phone; the study-hour target is raised to about 220 hours, and no lesson is shortened to meet the old target.
+- 2026-12-05: the process for writing a module with parallel agents (coordinator steps, lesson-agent brief, merge order, lessons from module 4) is kept in `PARALLEL.md`; lesson agents run three at a time.
