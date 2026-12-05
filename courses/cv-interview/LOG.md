@@ -2,6 +2,12 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-12-06 · Claude · branch cv-interview/module-06-wrapup · PR #54
+Done: module 6 rewritten in two parts per lesson by ten parallel agents (PRs #42, #43, #46–#53; 6.4 merged as #48); this wrap-up sets catalog lines (version 23), module hours (6 → 20 h, 4 → 14 h), PLAN rows to `review`, the decision with all deviations, T-016 done; adds 6.4's sentence on Detectron2's `>=` (6.3's links to 6.4 were fixed on its own branch).
+Next: you merge the lesson PRs, then this one; then T-038 (review module 6) and T-017 (module 7 outlines).
+Open questions: listed in T-038 (6.7 lab shows no AP gain for focal loss → T-040; 6.8 simulated predictions and SimOTA version; 6.9 at 140 min; 6.10 lab time on a real phone).
+Added: T-038 review, T-039 links into module 6, T-040 harder 6.7 lab; PARALLEL.md notes on the session folder and usage-limit resumes.
+
 ## 2026-12-05 · Claude · branch cv-interview/module-06-outlines · PR #41
 Done: you approved the module 6 outlines (T-016, now `doing`); recorded in `outlines/module-06.md` with a decision in `PLAN.md` (two live labs in 6.7 and 6.10, an attention primer in 6.10, 2024–25 detectors at map level, hours 19 for module 6 and the real length for module 4 in the wrap-up); added empty `cv.css` groups 6.1–6.10 so parallel lesson branches do not conflict.
 Next: ten lesson agents, three at a time (branches `cv-interview/rewrite-6-1` … `-6-10`, one pull request each); then the module 6 wrap-up pull request.

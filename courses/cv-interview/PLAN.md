@@ -6,7 +6,7 @@ Prepare engineers for senior computer vision engineer interviews of any kind: ap
 ## Status
 Statuses: `planned` → `draft` → `review` → `done`; `rework` = published in the old, shorter style and must be rewritten to match lesson 3.2.
 
-**Totals:** 115 lessons in 18 modules, target about 220 study hours (raised 2026-12-05; new-style lessons run about 2 hours each). 7 done, 7 review, 47 rework, 54 planned.
+**Totals:** 115 lessons in 18 modules, target about 220 study hours (raised 2026-12-05; new-style lessons run about 2 hours each). 7 done, 17 review, 37 rework, 54 planned.
 
 ### Module 0 · From Dense Networks to Images (1960s–1980s · Core · 5 h)
 
@@ -49,7 +49,7 @@ Statuses: `planned` → `draft` → `review` → `done`; `rework` = published in
 | m03-l06 | 3.6 ResNet descendants | done | Approved 2026-12-01 (new style) |
 | m03-l07 | 3.7 Channel and spatial attention | done | Approved 2026-12-02 (new style) |
 
-### Module 4 · Training CNNs Well (and at Scale) (2014–2019 · Core · 8 h)
+### Module 4 · Training CNNs Well (and at Scale) (2014–2019 · Core · 14 h)
 
 | Id | Lesson | Status | Notes |
 |---|---|---|---|
@@ -71,20 +71,20 @@ Statuses: `planned` → `draft` → `review` → `done`; `rework` = published in
 | m05-l04 | 5.4 Model compression | rework | Old, shorter style |
 | m05-l05 | 5.5 Inference engineering | rework | Old, shorter style |
 
-### Module 6 · Object Detection (2013–2023 · Core · 13 h)
+### Module 6 · Object Detection (2013–2023 · Core · 20 h)
 
 | Id | Lesson | Status | Notes |
 |---|---|---|---|
-| m06-l01 | 6.1 Detection fundamentals and metrics | rework | Old, shorter style |
-| m06-l02 | 6.2 R-CNN: CNNs meet detection | rework | Old, shorter style |
-| m06-l03 | 6.3 Sharing computation | rework | Old, shorter style |
-| m06-l04 | 6.4 Learning the proposals | rework | Old, shorter style |
-| m06-l05 | 6.5 One-stage detectors | rework | Old, shorter style |
-| m06-l06 | 6.6 Multi-scale features | rework | Old, shorter style |
-| m06-l07 | 6.7 Class imbalance in dense detection | rework | Old, shorter style |
-| m06-l08 | 6.8 Anchor-free detection | rework | Old, shorter style |
-| m06-l09 | 6.9 The YOLO family and box losses | rework | Old, shorter style |
-| m06-l10 | 6.10 Detection as set prediction | rework | Old, shorter style |
+| m06-l01 | 6.1 Detection fundamentals and metrics | review | Rewritten 2026-12-05/06 in the new style (two parts), awaiting module review |
+| m06-l02 | 6.2 R-CNN: CNNs meet detection | review | Rewritten 2026-12-05/06 in the new style (two parts), awaiting module review |
+| m06-l03 | 6.3 Sharing computation | review | Rewritten 2026-12-05/06 in the new style (two parts), awaiting module review |
+| m06-l04 | 6.4 Learning the proposals | review | Rewritten 2026-12-05/06 in the new style (two parts), awaiting module review |
+| m06-l05 | 6.5 One-stage detectors | review | Rewritten 2026-12-05/06 in the new style (two parts), awaiting module review |
+| m06-l06 | 6.6 Multi-scale features | review | Rewritten 2026-12-05/06 in the new style (two parts), awaiting module review |
+| m06-l07 | 6.7 Class imbalance in dense detection | review | Rewritten 2026-12-05/06 in the new style (two parts), awaiting module review |
+| m06-l08 | 6.8 Anchor-free detection | review | Rewritten 2026-12-05/06 in the new style (two parts), awaiting module review |
+| m06-l09 | 6.9 The YOLO family and box losses | review | Rewritten 2026-12-05/06 in the new style (two parts), awaiting module review |
+| m06-l10 | 6.10 Detection as set prediction | review | Rewritten 2026-12-05/06 in the new style (two parts), awaiting module review |
 
 ### Module 7 · Segmentation (2014–2025 · Core · 9 h)
 
@@ -242,3 +242,4 @@ Statuses: `planned` → `draft` → `review` → `done`; `rework` = published in
 - 2026-12-05: your answers to the module 4 review questions: the number of Why blocks is not limited (they are optional, readers skip what they understand, and they take little room collapsed); drawn scenes may follow the theme and look like night scenes in dark mode; a measured estimate (such as 4.7's JPEG decode costs) is acceptable when labelled with its setup; the math renders well on a phone; the study-hour target is raised to about 220 hours, and no lesson is shortened to meet the old target.
 - 2026-12-05: the process for writing a module with parallel agents (coordinator steps, lesson-agent brief, merge order, lessons from module 4) is kept in `PARALLEL.md`; lesson agents run three at a time.
 - 2026-12-05: module 6 outlines approved (T-016), recorded in `outlines/module-06.md`. Two live training labs (6.7 focal loss on a toy dense detector, 6.10 toy set prediction with one-to-one against one-to-many matching); 6.10 opens with an attention primer of about 15 minutes, because module 10 comes later; detectors from 2024–25 (YOLOv10–v12, YOLO26, D-FINE, DEIM, RF-DETR) are covered at map level in 6.9 and 6.10 although outside the module's 2013–2023 era; SimOTA and dynamic assignment move from 6.9 to 6.8. The ten lessons are written by parallel agents following `PARALLEL.md`, three at a time. In the module wrap-up, module 6's hours become 19 and module 4's are updated to its real length (it still says 8 h for about 13 h of lessons).
+- 2026-12-06: module 6 rewritten by ten parallel agents (PRs #42, #43, #46–#53; 6.4 already merged as #48) and wrapped up. Deviations from the outlines, all reported by the agents: 6.2 shows sliding windows as 27 setting dots, not one curve; 6.3 adds a timing chart from the papers; 6.4 and 6.7 add sections ("Two-stage detectors today"; "Earlier fixes", "The long tail"); 6.5 adds "Why one stage" and builds its speed/accuracy frontier from the TensorFlow Object Detection API model zoo, because Huang et al. give no per-model timings in tables (accepted by you); 6.6 has no paper-discussion question; 6.8 moves the output-count arithmetic into M1; 6.9 adds EIoU and a short "Balancing the losses" section; 6.10 adds a third, hybrid network to its lab and uses "each target takes its 2 nearest queries" as the one-to-many rule. 6.4's coverage map counts IoU strictly above the threshold, as Faster R-CNN does, and names Detectron2's `>=` (your answer). Module hours: 6 is 20 h (sum of the lessons, 1,195 min; you approved about 19), 4 is 14 h (820 min).

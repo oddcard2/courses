@@ -4,7 +4,7 @@
  * Lesson ids are m<module, 2 digits>-l<lesson, 2 digits>, e.g. m03-l05 is lesson 3.5.
  */
 window.COURSE = {
-  version: "22",
+  version: "23",
   title: "CV Interview Prep",
   storeKey: "cvprep",
   home: {
@@ -29,13 +29,13 @@ window.COURSE = {
     { n: 3, title: "Going Deeper: The Architecture Race", era: "2014–2018", pri: "core", hours: 9, lessons: [
       "VGG: depth with small kernels", "GoogLeNet / Inception", "Initialization and gradient flow",
       "Batch Normalization", "ResNet", "ResNet descendants", "Channel and spatial attention"] },
-    { n: 4, title: "Training CNNs Well (and at Scale)", era: "2014–2019", pri: "core", hours: 8, lessons: [
+    { n: 4, title: "Training CNNs Well (and at Scale)", era: "2014–2019", pri: "core", hours: 14, lessons: [
       "Regularization", "Optimizers and schedules", "Normalization family", "Data augmentation",
       "Transfer learning and fine-tuning", "Tricks, imbalance and calibration", "Training at scale"] },
     { n: 5, title: "Efficient Networks and Deployment", era: "2015–2019", pri: "important", hours: 7, lessons: [
       "Depthwise separable convolutions", "Inverted residuals and channel shuffle", "NAS and compound scaling",
       "Model compression", "Inference engineering"] },
-    { n: 6, title: "Object Detection", era: "2013–2023", pri: "core", hours: 13, lessons: [
+    { n: 6, title: "Object Detection", era: "2013–2023", pri: "core", hours: 20, lessons: [
       "Detection fundamentals and metrics", "R-CNN: CNNs meet detection", "Sharing computation",
       "Learning the proposals", "One-stage detectors", "Multi-scale features", "Class imbalance in dense detection",
       "Anchor-free detection", "The YOLO family and box losses", "Detection as set prediction"] },
@@ -110,16 +110,16 @@ window.COURSE = {
     "m05-l03": { q: 14, min: 60 },
     "m05-l04": { q: 14, min: 65 },
     "m05-l05": { q: 14, min: 60 },
-    "m06-l01": { q: 14, min: 70 },
-    "m06-l02": { q: 14, min: 55 },
-    "m06-l03": { q: 14, min: 55 },
-    "m06-l04": { q: 14, min: 60 },
-    "m06-l05": { q: 14, min: 60 },
-    "m06-l06": { q: 14, min: 55 },
-    "m06-l07": { q: 14, min: 55 },
-    "m06-l08": { q: 14, min: 60 },
-    "m06-l09": { q: 14, min: 65 },
-    "m06-l10": { q: 14, min: 60 },
+    "m06-l01": { q: 14, min: 115, html: 2 },
+    "m06-l02": { q: 14, min: 120, html: 2 },
+    "m06-l03": { q: 14, min: 115, html: 2 },
+    "m06-l04": { q: 14, min: 115, html: 2 },
+    "m06-l05": { q: 14, min: 120, html: 2 },
+    "m06-l06": { q: 14, min: 120, html: 2 },
+    "m06-l07": { q: 14, min: 115, html: 2 },
+    "m06-l08": { q: 14, min: 120, html: 2 },
+    "m06-l09": { q: 14, min: 140, html: 2 },
+    "m06-l10": { q: 14, min: 115, html: 2 },
     "m07-l01": { q: 14, min: 60 },
     "m07-l02": { q: 14, min: 55 },
     "m07-l03": { q: 14, min: 60 },
