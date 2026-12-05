@@ -88,7 +88,7 @@ const Yg = (function () {
     })(),
     (function () {
       const out = [];
-      for (let r = 0; r < 6; r++) for (let c = 0; c < 7; c++) out.push([40 + c * 58, 50 + r * 70, 44, 26, 0]);
+      for (let r = 0; r < 5; r++) for (let c = 0; c < 11; c++) out.push([40 + c * 36, 100 + r * 48, 26, 38, 0]);
       return out;
     })()
   ];
@@ -309,11 +309,15 @@ const Fr = (function () {
       }
     });
     /* legend */
-    let lx = X0 + 8;
+    let lx = X0;
     FAM.forEach(([n, c], k) => {
       if (!P.some(p => p.fam === k)) return;
-      svgEl("circle", { cx: lx + 4, cy: Y0 + 12, r: 4, fill: css(c) }, svg);
-      txt(svg, { x: lx + 12, y: Y0 + 16 }, n); lx += 14 + n.length * 7 + 14;
+      const ly = Y1 + 52;
+      if (k === 1) svgEl("rect", { x: lx, y: ly - 9, width: 9, height: 9, fill: css(c) }, svg);
+      else if (k === 2) svgEl("path", { d: `M${lx + 4.5},${ly - 10} L${lx + 9.5},${ly - 4.5} L${lx + 4.5},${ly + 1} L${lx - 0.5},${ly - 4.5} Z`, fill: css(c) }, svg);
+      else if (k === 3) svgEl("path", { d: `M${lx + 4.5},${ly - 10} L${lx + 9.5},${ly} L${lx - 0.5},${ly} Z`, fill: css(c) }, svg);
+      else svgEl("circle", { cx: lx + 4.5, cy: ly - 4.5, r: 4.5, fill: css(c) }, svg);
+      txt(svg, { x: lx + 14, y: ly }, n); lx += 14 + n.length * 7 + 18;
     });
     const f1 = v => D === 0 ? v.toFixed(1) : String(v);
     let out = `Frontier (${fr.length} of ${P.length}): ` + fr.map(p => `${p.short} ${f1(p.map)} @ ${p.ms.toFixed(0)} ms`).join(" → ");
@@ -380,7 +384,7 @@ const QS = [
       ["Because empty cells have no class probabilities.", "True but irrelevant: the weight is on the confidence term, not the class term."]
     ], correct: [1],
     explain: "<p>λ<sub>coord</sub> = 5 complements it by raising the weight of localization. Both are constant per-group weights, an early answer to the imbalance that hard negative mining and the focal loss treat per example.</p>" },
-  { id: "sqrt", type: "numeric", diff: 2,
+  { id: "sqrt", type: "numeric", diff: 3,
     stem: "<p>YOLO predicts √w. Two boxes have widths w = 0.1 and w = 0.6 (fractions of the image), and both predictions are 0.05 too wide. How many times larger is the squared error on √w for the small box than for the large one? One decimal.</p>",
     answer: 5.05, tol: 0.06, unit: "×",
     mistakes: { 1: "That would be the case for a loss on w itself: (0.05)² for both. The square root changes this.", 6: "That is the first-order estimate w₂/w₁ = 6. The exact values are 0.00505 and 0.00100.", 25.6: "That is the ratio for a log-space target, which measures relative error." },
@@ -403,7 +407,7 @@ const QS = [
       ["YOLO was trained on more data.", "Both were trained on VOC 2007 + 2012; data is not the explanation."]
     ], correct: [1],
     explain: "<p>Choose ensemble or cascade partners by their error types, not by their mAP alone.</p>" },
-  { id: "limits", type: "multi", diff: 2,
+  { id: "limits", type: "multi", diff: 3,
     stem: "<p>Which are hard limits of YOLOv1's design, true however well the network is trained? Select all that apply.</p>",
     options: [
       ["A cell can output at most B = 2 objects.", "Correct. A third object center in the same 64 × 64 cell cannot be represented."],
@@ -432,7 +436,7 @@ const QS = [
     ], correct: [2],
     explain: "<p>The focal loss (6.7) replaces this hard cut with a smooth per-box weight.</p>" },
   { id: "code", type: "code", diff: 2,
-    stem: "<p>This YOLO target encoder assigns nearly every object to the bottom-right cell. Why?</p><pre><code>S = 7\nfor (cx, cy, w, h, cls) in boxes:   # pixels, image 448 x 448\n    i = int(cx * S)\n    j = int(cy * S)\n    i, j = min(i, S - 1), min(j, S - 1)\n    target[j, i, ...] = encode(cx, cy, w, h, cls)</code></pre>",
+    stem: "<p>This YOLO target encoder assigns nearly every object to the bottom-right cell. Why?</p><pre><code># boxes in pixels, image 448 x 448\nS = 7\nfor cx, cy, w, h, c in boxes:\n    i = int(cx * S)\n    j = int(cy * S)\n    i, j = min(i, S-1), min(j, S-1)\n    target[j, i] = encode(cx, cy, w, h, c)</code></pre>",
     options: [
       ["min() should be max().", "That would not clamp anything and would index outside the grid."],
       ["Coordinates are in pixels, but the formula assumes [0, 1] coordinates: cx * S is far larger than S and gets clamped to S − 1. Use int(cx / 448 * S).", "Correct. Mixing pixel and normalized coordinates is one of the most common detection bugs."],
