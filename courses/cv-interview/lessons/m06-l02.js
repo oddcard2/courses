@@ -204,9 +204,11 @@ const Img = (function () {
     const cv = document.createElement("canvas"); cv.width = W; cv.height = H;
     const g = cv.getContext("2d"), im = g.createImageData(W, H), mean = [0, 0, 0];
     for (let i = 0; i < W * H; i++) {
-      const f0 = d.feat[i * 3], f1 = d.feat[i * 3 + 1], f2 = d.feat[i * 3 + 2], s = f0 + f1 + f2 + 0.001, L = s / 3;
+      const f0 = d.feat[i * 3], f1 = d.feat[i * 3 + 1], f2 = d.feat[i * 3 + 2], L = (f0 + f1 + f2) / 3;
+      const w0 = f0 * f0 * f0, w1 = f1 * f1 * f1, w2 = f2 * f2 * f2, ws = w0 + w1 + w2 + 1e-6;
+      const sat = Math.min(1, 2.2 * (Math.max(f0, f1, f2) - Math.min(f0, f1, f2))), k = 0.3 + 0.6 * sat;
       for (let c = 0; c < 3; c++) {
-        const hue = (f0 * A[c] + f1 * Ho[c] + f2 * G[c]) / s, base = K[c] * (1 - L) + S[c] * L, v = 0.55 * hue + 0.45 * base;
+        const hue = (w0 * A[c] + w1 * Ho[c] + w2 * G[c]) / ws, base = K[c] * (1 - L) + S[c] * L, v = k * hue + (1 - k) * base;
         im.data[i * 4 + c] = v; mean[c] += v;
       }
       im.data[i * 4 + 3] = 255;
@@ -251,7 +253,7 @@ const Bud = (function () {
     g.setLineDash([]);
     /* chart */
     const svg = $("#d62BdCh"); svg.innerHTML = "";
-    const x0 = 64, x1 = 664, y0 = 222, y1 = 16, lo = 1, hi = 6.5;
+    const x0 = 64, x1 = 664, y0 = 244, y1 = 40, lo = 1, hi = 6.5;
     const X = (n) => x0 + (Math.log10(n) - lo) / (hi - lo) * (x1 - x0), Y = (r) => y0 - r * (y0 - y1);
     for (let e = 1; e <= 6; e++) { svgEl("line", { x1: X(10 ** e), y1: y1, x2: X(10 ** e), y2: y0, stroke: css("--line"), "stroke-width": 0.7 }, svg); txt(svg, { x: X(10 ** e), y: y0 + 16, "text-anchor": "middle", style: `font-size:12px;fill:${css("--muted")}` }, ["10", "100", "1k", "10k", "100k", "1M"][e - 1]); }
     for (let r = 0; r <= 1.001; r += 0.25) { svgEl("line", { x1: x0, y1: Y(r), x2: x1, y2: Y(r), stroke: css("--line"), "stroke-width": 0.7 }, svg); txt(svg, { x: x0 - 6, y: Y(r) + 4, "text-anchor": "end", style: `font-size:12px;fill:${css("--muted")}` }, (r * 100) + "%"); }
@@ -272,10 +274,10 @@ const Bud = (function () {
     svgEl("circle", { cx: X(N), cy: Y(pr.r), r: 5, fill: css("--accent") }, svg);
     txt(svg, { x: X(tot) + 6, y: Y(recallAt(d, tot, t).r) + 14, style: `font-size:12px;fill:${css("--accent")}` }, `all ${comma(tot)}`);
     // legend
-    svgEl("line", { x1: x0 + 10, y1: y1 + 10, x2: x0 + 34, y2: y1 + 10, stroke: css("--accent"), "stroke-width": 2.2 }, svg);
-    txt(svg, { x: x0 + 40, y: y1 + 14, style: `font-size:12px;fill:${css("--ink")}` }, "proposals (top N)");
-    svgEl("circle", { cx: x0 + 22, cy: y1 + 30, r: 4, fill: css("--hot") }, svg);
-    txt(svg, { x: x0 + 40, y: y1 + 34, style: `font-size:12px;fill:${css("--ink")}` }, "sliding windows (27 settings; ringed: current)");
+    svgEl("line", { x1: x0, y1: 14, x2: x0 + 24, y2: 14, stroke: css("--accent"), "stroke-width": 2.2 }, svg);
+    txt(svg, { x: x0 + 30, y: 18, style: `font-size:12px;fill:${css("--ink")}` }, "proposals (top N)");
+    svgEl("circle", { cx: x0 + 182, cy: 14, r: 4, fill: css("--hot") }, svg);
+    txt(svg, { x: x0 + 192, y: 18, style: `font-size:12px;fill:${css("--ink")}` }, "sliding-window settings (ringed: current)");
     /* numbers */
     $("#d62BdRes").innerHTML = resHTML([
       [`Top ${comma(N)} proposals`, `${pct(pr5)} / ${pct(pr7)}`, "recall at IoU 0.5 / 0.7"],
@@ -303,6 +305,7 @@ const Bud = (function () {
 
 /* ================= warp against crop ================= */
 const Wp = (function () {
+  const KINDS = ["person", "car", "pole", "bench", "ball"];
   let kind = "pole", p = 16;
   const S = 227;
   function rects(b) {
@@ -348,7 +351,7 @@ const Wp = (function () {
     $("#d62WpTbl").innerHTML = `<thead><tr><th>Method (box ${R.w} × ${R.h} px)</th><th class="num">Source rectangle (px)</th><th class="num">Scale x × y</th><th class="num">Distortion</th><th class="num">Object share</th></tr></thead><tbody>${rows.join("")}</tbody>`;
   }
   function init() {
-    segInit("d62WpObj", kind, v => { kind = v; render(); });
+    segInit("d62WpObj", KINDS.indexOf(kind), v => { kind = KINDS[v]; render(); });
     segInit("d62WpP", p, v => { p = +v; render(); });
     render();
   }
@@ -364,6 +367,7 @@ const Pipe = (function () {
     ["SVMs + NMS", "One linear SVM per class scores every feature vector: a 2,000 × 4,096 by 4,096 × 20 matrix product, about 164 M multiply-adds for VOC. Greedy NMS then runs separately for each class, rejecting boxes that overlap a higher-scoring box of the same class by more than a learned IoU threshold."],
     ["Box regression", "A class-specific ridge regressor on the 9,216-dimensional pool5 features predicts (t_x, t_y, t_w, t_h) and moves each scored box. On VOC 2007 it lifted mAP from 54.2% to 58.5%, mostly by fixing mislocalized detections."]
   ];
+  const SHORT = ["Proposals", "Warp", "CNN features", "SVMs + NMS", "Regression"];
   let s = 0;
   function render() {
     const svg = $("#d62PpSvg"); svg.innerHTML = "";
@@ -371,7 +375,7 @@ const Pipe = (function () {
     ST.forEach(([name], i) => {
       const x = 6 + i * (W + gap), on = i === s;
       svgEl("rect", { x, y, width: W, height: H, rx: 8, fill: css(on ? "--accent-soft" : "--sunk"), stroke: css(on ? "--accent" : "--line"), "stroke-width": on ? 2 : 1 }, svg);
-      txt(svg, { x: x + W / 2, y: y - 12, "text-anchor": "middle", style: `font-size:13px;font-weight:600;fill:${css(on ? "--accent" : "--ink")}` }, `${i + 1}. ${name}`);
+      txt(svg, { x: x + W / 2, y: y - 12, "text-anchor": "middle", style: `font-size:13px;font-weight:600;fill:${css(on ? "--accent" : "--ink")}` }, `${i + 1}. ${SHORT[i]}`);
       if (i < 4) { svgEl("line", { x1: x + W + 3, y1: y + H / 2, x2: x + W + gap - 6, y2: y + H / 2, stroke: css("--ink"), "stroke-width": 1.3 }, svg); svgEl("path", { d: `M${x + W + gap - 2} ${y + H / 2}l-7 -4v8z`, fill: css("--ink") }, svg); }
       const cx = x + W / 2, cy = y + H / 2, lab = (s2) => txt(svg, { x: cx, y: y + H + 20, "text-anchor": "middle", style: `font-size:12px;fill:${css("--muted")}` }, s2);
       if (i === 0) {
