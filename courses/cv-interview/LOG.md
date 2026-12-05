@@ -2,7 +2,7 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
-## 2026-12-05 · Claude · branch cv-interview/module-06-outlines · PR (this one)
+## 2026-12-05 · Claude · branch cv-interview/module-06-outlines · PR #41
 Done: you approved the module 6 outlines (T-016, now `doing`); recorded in `outlines/module-06.md` with a decision in `PLAN.md` (two live labs in 6.7 and 6.10, an attention primer in 6.10, 2024–25 detectors at map level, hours 19 for module 6 and the real length for module 4 in the wrap-up); added empty `cv.css` groups 6.1–6.10 so parallel lesson branches do not conflict.
 Next: ten lesson agents, three at a time (branches `cv-interview/rewrite-6-1` … `-6-10`, one pull request each); then the module 6 wrap-up pull request.
 
