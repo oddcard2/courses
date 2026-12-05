@@ -6,7 +6,7 @@ Read the repo rules in `/AGENTS.md` first. These rules add to them and win where
 
 - **Goal:** prepare engineers for computer vision engineer interviews at senior level. After the course a reader should be ready for any kind of CV interview: applied, research-leaning or specialist.
 - **Audience:** senior engineers. Mixed applied and research, leaning applied. Examples come from many domains (medical, mobile/edge, autonomous driving, retail, documents…).
-- **Shape:** a theory course built around historical milestones and landmark papers, from 1960s receptive fields to 2025 3D foundation models. About 140 study hours in 18 modules (0 to 17); `PLAN.md` has the list.
+- **Shape:** a theory course built around historical milestones and landmark papers, from 1960s receptive fields to 2025 3D foundation models. About 220 study hours in 18 modules (0 to 17; target raised from 140 on 2026-12-05); `PLAN.md` has the list.
 - **Depth by module:** classical CV (module 1) stays brief, at awareness level. Generative models (13) and 3D vision (15) are covered in full.
 - **Language:** English.
 
@@ -51,4 +51,5 @@ Sections in this order, with these `id`s and `data-title`s (topic sections in th
   - A new class for one lesson's widget gets a prefix that no other lesson uses (as `se-` and `sl-` in 3.7); check with `grep -r` over `lessons/` before choosing it.
   - Reusing another lesson's class is fine when you want exactly its style (`.imgstage`, `.ks-t`, `rs-*`, `table.wrap`, `tr.tot` are used this way). Changing such a rule changes every lesson that uses it, so check them with `tools/screens.py`.
 - Approved lesson outlines for a module are kept in `outlines/module-NN.md`; read the one for your lesson before writing it.
+- Whole modules are written by parallel agents following `PARALLEL.md` (coordinator steps and the lesson-agent brief).
 - Lesson ids follow the catalog: module 3 lesson 2 is `m03-l02`. Module 1 and modules 11 to 17 are not written yet.
