@@ -531,7 +531,7 @@ const QS = [
     stem: "<p>RetinaNet on COCO has K = 80 sigmoid outputs per anchor. With 100,000 anchors, 120 of them positive (each positive for one class and negative for the other 79), and every output starting at π = 0.01, what is the initial cross-entropy divided by the number of positives? Round to a whole number.</p>",
     answer: 675, tol: 3, unit: "",
     mistakes: { 13: "That is the single-class case (K = 1). With 80 sigmoids, every anchor contributes 80 terms, 79 or 80 of them negative.", 578: "That is the zero-bias, single-class value (100,000 × ln 2 / 120).", 670: "Close: add the positives' own terms, 120 × ln 100 / 120 ≈ 4.6." },
-    explain: "Negative terms: 100,000 × 80 − 120 ≈ 8.0 M, each −ln 0.99 ≈ 0.01005, about 80,400. Positive terms: 120 × 4.605 ≈ 553. (80,400 + 553) / 120 ≈ 675. Even with the prior, negatives carry 99% of the initial CE; the gradient on each class bias is about (100,000 × 0.01 − 1.5)/120 ≈ 8.3, a moderate push down, not the zero-bias explosion. With the focal loss the initial value is about 51." },
+    explain: "Negative terms: 100,000 × 80 − 120 ≈ 8.0 M, each −ln 0.99 ≈ 0.01005, about 80,400. Positive terms: 120 × 4.605 ≈ 553. (80,400 + 553) / 120 ≈ 675. Even with the prior, negatives carry 99% of the initial CE; the gradient on each class bias is about (100,000 × 0.01 − 1.5)/120 ≈ 8.3, a moderate push down, not the zero-bias explosion (about 417). With the focal loss (γ = 2, α = 0.25) the initial value is only about 1.18, and 96% of it comes from the positives." },
   { id: "vfl", type: "single", diff: 2,
     stem: "<p>Quality focal loss (GFL) and varifocal loss both train the class score towards the IoU of the predicted box. What does varifocal loss do differently?</p>",
     options: [
