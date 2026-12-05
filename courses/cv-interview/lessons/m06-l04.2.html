@@ -1,0 +1,405 @@
+    <!-- ===================== SHARED TRAINING ===================== -->
+    <section class="sec" id="shared" data-title="Training the shared network">
+      <div class="slide">
+        <h2>Training one backbone for two heads</h2>
+        <div class="prose">
+          <p><b>The problem.</b> The RPN and the Fast R-CNN head sit on the same convolutional layers. Trained separately, each would fine-tune those layers its own way, and you would end up with two backbones: the speed-up from sharing would be gone. Worse, the detector's training depends on the RPN's output: its inputs are the proposals, which change whenever the RPN changes. The paper discusses three ways to train them together.</p>
+          <ol>
+            <li><b>Alternating training</b>, used for all the paper's experiments, in four steps:
+              <ol>
+                <li>Train the RPN, starting from an ImageNet-pretrained backbone, fine-tuning all layers.</li>
+                <li>Train a separate Fast R-CNN detector, also from ImageNet weights, on the step-1 proposals. The two networks share nothing yet.</li>
+                <li>Initialize the RPN from the detector's backbone, freeze the shared convolutional layers, and fine-tune only the RPN's own layers. Now the RPN reads the detector's features.</li>
+                <li>Keep the shared layers frozen and fine-tune only the detector's own layers, on the new proposals.</li>
+              </ol>
+              The paper reports that further rounds of alternation gave negligible improvements.</li>
+            <li><b>Approximate joint training.</b> One network, one forward pass: the RPN produces proposals, and the head treats them as fixed, precomputed boxes. In the backward pass, the RPN loss and the detector loss both send gradients into the shared layers, and they add up. What is dropped is the gradient of the detector's loss with respect to the proposal coordinates. The paper reports results close to alternating training with 25 to 50% less training time. This became the standard: Detectron2 computes the proposals inside <code>torch.no_grad()</code>, with a comment that the derivative with respect to the proposal boxes is ignored.</li>
+            <li><b>Non-approximate joint training</b> would keep that gradient. It needs an RoI pooling layer that is differentiable with respect to the box coordinates, such as the "RoI warping" layer of Dai, He and Sun's multi-task network cascades (2016). The paper leaves it out of scope.</li>
+          </ol>
+          <p><b>Sharing was worth about 1.2 to 1.4 points</b> (VOC 2007 test, 300 proposals): with ZF, 59.9% shared against 58.7% unshared (table 2); with VGG-16, 69.9% against 68.5% (table 3). Shared features improve the proposals because the detector's fine-tuned features describe objects better than the RPN's own.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does step 3 freeze the shared layers?</summary><div class="why-body">
+          <p>After step 2 the backbone is tuned for the detector. In step 3 the goal is to make the RPN work on <i>those</i> features, without changing them. If the shared layers were trained by the RPN loss alone in step 3, they would drift toward what the RPN wants, and the detector's head, trained on the old features, would no longer fit them. Freezing makes the shared layers a fixed interface: the RPN's 3×3 and 1×1 layers adapt to it in step 3, and the detector's fully connected layers adapt to the new proposals in step 4.</p>
+          <p>The price is that the shared layers are tuned for the detector only, never for both losses together. Approximate joint training fixes that: both losses shape the shared layers at every step.</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <h3>What approximate joint training ignores, and why that is fine</h3>
+        <div class="prose">
+          <p>Write the RPN's parameters (including the shared layers) as \(\theta\), the proposals as \(B(\theta)\), and the detector's loss as \(L_{\text{det}}(\theta, B(\theta))\): it depends on \(\theta\) directly (through the shared features) and through the proposals. The full gradient is</p>
+          \[ \frac{d L_{\text{det}}}{d\theta} = \frac{\partial L_{\text{det}}}{\partial \theta} + \frac{\partial L_{\text{det}}}{\partial B}\,\frac{\partial B}{\partial \theta}. \]
+          <p>Approximate joint training keeps the first term and drops the second. So the shared layers still learn from the detector's loss; what is lost is a signal telling the RPN "move this proposal so that the detector's loss on it goes down".</p>
+          <p><b>Why dropping it costs little.</b></p>
+          <ul>
+            <li><b>The RPN already has a better signal.</b> Its own regression loss tells it to move each anchor onto the ground-truth box. That is a direct target; the detector's loss would only add an indirect one.</li>
+            <li><b>The indirect signal points in a strange direction.</b> The detector's label and regression target for a proposal are themselves computed from the proposal (IoU ≥ 0.5 makes it foreground, and the target is the offset from it). Moving the proposal changes its own targets. A gradient through RoI pooling ignores that, and the label is a step function of the proposal, with no gradient at all.</li>
+            <li><b>With RoI pooling, \(\partial L_{\text{det}}/\partial B\) is zero almost everywhere anyway</b>: the box coordinates are rounded to cells, so a small move changes nothing until a rounding boundary is crossed. RoIAlign's bilinear sampling has a real gradient with respect to the coordinates (math deep-dive M4), yet Detectron2 still detaches the proposals.</li>
+          </ul>
+        </div>
+        <details class="why"><summary data-k="Why">Why is approximate joint training faster than the 4-step scheme?</summary><div class="why-body">
+          <p>The 4-step scheme trains four networks in sequence, two of them through the whole backbone, and has to generate and store proposals for the whole training set between steps (step 1 output for step 2, step 3 output for step 4). Joint training runs one schedule: each step does one forward pass of the backbone, both heads, and one backward pass. Most of the cost of a training step is the backbone, so doing it once instead of in two full runs plus two partial ones saves most of the time. The paper measured 25 to 50% less training time; the range depends on the network.</p>
+          <p>It is also simpler to maintain: one config, one checkpoint, no intermediate proposal files. That is the practical reason it won.</p>
+          <p class="tip"><b>In an interview:</b> "Approximate joint training treats the RPN's proposals as constants for the second stage: both losses update the shared backbone, but the gradient of the detection loss through the proposal coordinates is dropped. It trains 25 to 50% faster than the 4-step scheme with close accuracy, and it is what Detectron2 does."</p>
+        </div></details>
+        <details class="why"><summary data-k="Detail">The ground-truth boxes are added to the proposals during training</summary><div class="why-body">
+          <p>Early in joint training the RPN is untrained and its proposals are random. The second stage would then see almost no foreground RoIs and learn little. Implementations add each image's ground-truth boxes to the proposal set during training (Detectron2's <code>PROPOSAL_APPEND_GT</code>, on by default), so the head always has some perfect positives. Cascade R-CNN's analysis (later in this part) shows that this also changes what a head trained at a high IoU threshold can learn.</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== R-FCN ===================== -->
+    <section class="sec" id="rfcn" data-title="R-FCN">
+      <div class="slide">
+        <h2>R-FCN: moving the per-RoI work into the shared network</h2>
+        <div class="prose">
+          <p><b>What ResNet changed.</b> VGG-16 has three fully connected layers at the top, and Fast R-CNN reused fc6 and fc7 as its per-RoI head. ResNet (lesson <a href="#m03-l05">3.5</a>) has no hidden fully connected layers: global average pooling, then one classifier. So the ResNet paper's Faster R-CNN placed RoI pooling between conv4 and conv5, and ran all of conv5 for every RoI: in R-FCN's count, a 10-layer subnetwork per RoI. With 300 RoIs, that per-RoI work is a large part of the time: Faster R-CNN with ResNet-101 took 0.42 s per image on a K40.</p>
+          <p><b>Why not pool after conv5, as with VGG?</b> R-FCN's authors tried it ("naive Faster R-CNN"): 61.7% mAP on VOC 2007 with a 1×1 pooled grid, 68.9% with 7×7, against 76.4% for the conv4 placement. They explain it as a <b>dilemma</b>. A classification network is trained to be <i>translation-invariant</i>: deep features say "there is a cat" whatever its exact position. A detector must be <i>translation-variant</i>: a box shifted by a quarter of its width is worse, and its score should drop. The deeper the RoI pooling, the less the features can tell a well-placed box from a shifted one.</p>
+          <p><b>R-FCN's answer: make the last layer position-sensitive.</b></p>
+          <ol>
+            <li>The whole image goes through a fully convolutional ResNet-101 (conv5 made stride 16 with dilated convolutions, then a 1×1 layer to 1,024 channels). The RPN sits on conv4.</li>
+            <li>A final 1×1 convolution outputs \(k^2(C + 1)\) <b>position-sensitive score maps</b>: for each class (and background), \(k \times k\) maps. Map \((i, j)\) of class \(c\) is trained to respond where it sees the \((i, j)\)-th part of an object of class \(c\): the top-left map fires on top-left parts, and so on.</li>
+            <li>For each RoI, split the box into \(k \times k\) bins. Bin \((i, j)\) average-pools <i>only map \((i, j)\)</i>, over its own area. That gives \(k^2\) scores per class.</li>
+            <li>Average the \(k^2\) scores (the "vote") and apply a softmax over classes. A sibling set of \(4k^2\) maps, pooled the same way, gives class-agnostic box offsets.</li>
+          </ol>
+          <p>With \(k = 7\) on VOC (\(C = 20\)) that is \(49 \times 21 = 1{,}029\) score maps; on COCO, \(49 \times 81 = 3{,}969\). Per RoI there are no learned layers left: only pooling and averaging.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does a shifted RoI score lower with position-sensitive maps?</summary><div class="why-body">
+          <p>Take a RoI shifted right by a third of the object's width. Its left column of bins now covers the object's middle column, and its right column covers background. The left bins read the "left part" maps, which respond to left parts, but they now look at middle parts: weak response. The right bins read the "right part" maps over background: no response. Only the middle column partly agrees. The average drops sharply.</p>
+          <p>With a single map per class (\(k = 1\)), the RoI averages "cat-ness" over its area. A shifted box still covers most of the cat and still scores high, so the score cannot tell good boxes from shifted ones. R-FCN with \(k = 1\) failed to converge in the paper. The widget below shows both cases with numbers.</p>
+          <p class="tip"><b>In an interview:</b> "Each bin reads a map trained for its own relative position in the object, so only a well-aligned RoI gets agreement from all k² bins. That restores translation variance at the very last layer, so all the heavy computation stays shared."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="d64Ps">
+          <header><h3>Position-sensitive RoI pooling</h3><span class="eyebrow">Real computation on synthetic score maps</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Pooling</span><div class="seg" id="d64PsK"><button type="button" data-v="3">k = 3: each bin reads its own map</button><button type="button" data-v="1">k = 1: one map for the whole RoI</button></div></div>
+              <label class="ctl"><span>Shift x: <output id="d64PsXo">0</output> cells</span><input type="range" id="d64PsX" min="-6" max="6" step="0.5" value="0"></label>
+              <label class="ctl"><span>Shift y: <output id="d64PsYo">0</output> cells</span><input type="range" id="d64PsY" min="-5" max="5" step="0.5" value="0"></label>
+              <label class="ctl"><span>Scale: <output id="d64PsSo">1.00</output>×</span><input type="range" id="d64PsS" min="0.5" max="2" step="0.05" value="1"></label>
+            </div>
+            <div class="scroll-x"><svg class="diag" id="d64PsSvg" viewBox="0 0 680 420" role="img" aria-label="A feature map with an object and a region of interest split into 3 by 3 bins, the nine part score maps each with the bin that reads it, and a plot of the pooled score against horizontal shift"></svg></div>
+            <div class="results" id="d64PsRes"></div>
+            <p class="figcap">A 24 × 16 feature map with one object of 6 × 10 cells (dashed). Each of the nine score maps is a smooth bump on one part of the object (its \(k \times k\) cell), as a trained map for one class would roughly look. Each bin of the RoI (solid) averages its own map over the bin's area, cell fractions included, and the score is the mean of the nine bin values. The "k = 1" variant reads one map, the strongest part response at each cell, over the whole RoI. The plot below sweeps the horizontal shift with the current vertical shift and scale.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> Aligned (IoU 1.00), the position-sensitive score is 0.79 and the one-map score 0.79: both see the object. Shift by 2 cells (IoU 0.50): the position-sensitive score falls to 0.20, while the one-map score is still 0.60. At 3 cells (IoU 0.33) it is 0.04 against 0.47. The position-sensitive curve is a narrow peak, so the score itself says how well the box is placed; the one-map curve is wide, so a badly shifted box still looks like a good detection. Scale the RoI to 1.5× (IoU 0.44): 0.42 against 0.48, a smaller gap, because each part still falls roughly in its own bin. Watch the nine small maps: each outlined bin moves off its bump as you shift.</div>
+      </div>
+      <div class="slide">
+        <h3>What R-FCN measured</h3>
+        <div class="scroll-x">
+          <table class="wrap">
+            <thead><tr><th>ResNet-101, VOC 2007 test</th><th class="num">Per-RoI layers</th><th class="num">Test s / image</th><th class="num">mAP %</th></tr></thead>
+            <tbody>
+              <tr><td>Naive Faster R-CNN (RoI pooling after conv5), 7×7</td><td class="num">0</td><td class="num">–</td><td class="num">68.9</td></tr>
+              <tr><td>R-FCN, k = 1 (no position sensitivity)</td><td class="num">0</td><td class="num">–</td><td class="num">fails to converge</td></tr>
+              <tr><td>R-FCN, k = 3</td><td class="num">0</td><td class="num">–</td><td class="num">75.5</td></tr>
+              <tr><td>Faster R-CNN (RoI pooling after conv4)</td><td class="num">10</td><td class="num">0.42</td><td class="num">76.4</td></tr>
+              <tr><td>R-FCN, k = 7</td><td class="num">0</td><td class="num">0.17</td><td class="num">76.6</td></tr>
+              <tr><td>Faster R-CNN + OHEM (300 RoIs)</td><td class="num">10</td><td class="num">0.42</td><td class="num">79.3</td></tr>
+              <tr><td>R-FCN + OHEM (300 RoIs)</td><td class="num">0</td><td class="num">0.17</td><td class="num">79.5</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="prose">
+          <p>Same accuracy, 2.5 times faster at test time. Training is cheaper too: with online hard example mining (OHEM, lesson <a href="#m06-l07">6.7</a>), every RoI must be run forward to find the hard ones, which is almost free when the per-RoI work is pooling. Mining over 2,000 RoIs per image, the paper reports 2.9 s per image for Faster R-CNN against 0.46 s for R-FCN. R-FCN reached 83.6% on VOC 2007 (trained on 07 + 12 + COCO, multi-scale) at 170 ms per image, and 29.9 AP on COCO test-dev (31.5 with multi-scale testing).</p>
+          <p><b>What happened next.</b> FPN (2017, lesson <a href="#m06-l06">6.6</a>) went the other way: a light head of two 1,024-unit fully connected layers on 7 × 7 RoI features taken from a feature pyramid. With most of the representation built by the pyramid, the head became cheap again, and Mask R-CNN (lesson <a href="#m07-l05">7.5</a>) standardized on it with RoIAlign. Position-sensitive pooling lived on in FCIS (an early instance segmentation method) and Light-Head R-CNN, which pools thin position-sensitive maps into a small fully connected layer.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does the RPN sit on conv4 while R-FCN's maps come after conv5?</summary><div class="why-body">
+          <p>The RPN is trained jointly with R-FCN and shares conv1 to conv4. R-FCN's own branch continues through conv5 (made stride 16 with dilation, so its map has the same resolution as conv4) and the score maps. Keeping the RPN on conv4 means conv5 is computed once per image for the score maps only, and the RPN is unaffected by the dilation change. The dilation itself matters: the paper reports that keeping stride 16 instead of 32 for the score maps improved mAP by 2.6 points (76.6 against 74.0), plausibly because position-sensitive bins need enough cells inside each RoI to be meaningful. A 7 × 7 grid of bins on a 64-pixel object at stride 32 would put two cells under 49 bins.</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== CASCADE ===================== -->
+    <section class="sec" id="cascade" data-title="Cascade R-CNN">
+      <div class="slide">
+        <h2>Cascade R-CNN: one head per quality level</h2>
+        <div class="prose">
+          <p><b>The question.</b> COCO's main metric averages AP over IoU thresholds from 0.5 to 0.95 (lesson <a href="#m06-l01">6.1</a>). Faster R-CNN's head is trained with IoU ≥ 0.5 as foreground, so it learns to accept boxes that are only roughly right and to give them high scores. Why not simply train it at IoU ≥ 0.7, so that only precise boxes count?</p>
+          <p><b>The experiment</b> (Cai and Vasconcelos, figure 1, COCO): three detectors trained at \(u = 0.5\), 0.6 and 0.7 reached 34.9, 35.4 and 31.9 AP. Raising the threshold to 0.6 helped a little; raising it to 0.7 lost 3 points. The paper names two causes.</p>
+          <ol>
+            <li><b>Too few positives.</b> The proposals are mostly poor. Among the RPN's output used for training, 16.7% have IoU ≥ 0.5 with an object, 8.0% ≥ 0.6, and only 2.9% ≥ 0.7. The positives shrink roughly exponentially with \(u\), and a head trained on a few positives overfits.</li>
+            <li><b>Mismatch at inference.</b> A head trained at 0.7 has learned what a 0.7-quality box looks like and how to correct it. At test time it sees mostly worse proposals, from a distribution it was not trained on.</li>
+          </ol>
+          <p><b>The evidence for the second cause.</b> Add the ground-truth boxes to the proposals, so that every head has high-quality inputs: AP becomes 39.4, 45.7 and 49.5 for \(u = 0.5\), 0.6 and 0.7. Now the 0.7 detector is the best. The lesson: a head is good for the quality of input it was trained on, and quality of input, not the threshold itself, was the problem.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does a regressor trained at one IoU help most for inputs near that IoU?</summary><div class="why-body">
+          <p>The paper's figure 1 plots the IoU of a box after regression against its IoU before. Each regressor improves boxes, but each improves most the boxes whose IoU is close to the threshold it was trained at: the one trained at 0.5 helps rough boxes most, the one trained at 0.7 helps good boxes most. The reason is the training distribution. A regressor trained on boxes with IoU 0.5 to 0.6 has learned large corrections, such as "the object is a quarter of a width to the left", and it applies corrections of that size. A box that is already at 0.9 needs a tiny correction, and the 0.5 regressor has rarely seen one.</p>
+          <p>The paper also shows the target spread: the standard deviation of the \(x\) offset target shrinks from 0.123 for the RPN's boxes to 0.061 after one stage and 0.039 after two (similar for \(y\), \(w\), \(h\)). Later stages see a different, narrower problem, so they need their own regressor and their own normalization.</p>
+          <p class="tip"><b>In an interview:</b> "A detector is optimal for the IoU distribution it was trained on. Training at 0.7 on RPN proposals fails because there are too few positives and because test-time proposals are mostly below 0.7. Cascade R-CNN resamples: each stage's regressed boxes become the next stage's training and test inputs."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <h3>The cascade</h3>
+        <div class="prose">
+          <p>Three heads in sequence, trained at \(u = 0.5\), 0.6 and 0.7. Head 1 takes the RPN's proposals, classifies them and regresses them. Its regressed boxes, not the original proposals, are pooled again (RoIAlign on the same feature map) and go to head 2, whose output goes to head 3. Training and test run the same sequence, so each head sees at test time the distribution it was trained on.</p>
+          <p><b>Why the positives do not vanish.</b> Each stage moves boxes toward their objects, so the input to the next stage is better. In the paper's figure 4, the share of training samples above 0.5 / 0.6 / 0.7 is 16.7% / 8.0% / 2.9% at stage 1, 25.6% / 21.7% / 17.3% at stage 2 and 28.0% / 25.1% / 21.7% at stage 3. Stage 3 trains at 0.7 with 21.7% positives, more than stage 1 has at 0.5. The paper describes this as keeping the positive set roughly constant in size as the threshold rises.</p>
+          <p><b>Per-stage regression weights.</b> Each stage normalizes its targets with its own, shrinking standard deviations. Detectron2 hard-codes the inverse as weights: (10, 10, 5, 5), (20, 20, 10, 10) and (30, 30, 15, 15) for the three stages.</p>
+          <p><b>At test time</b> the final boxes come from stage 3, and the class score is the average of the three heads' scores on those boxes.</p>
+        </div>
+        <div class="bench" id="d64Cas">
+          <header><h3>Proposal quality through refinement stages</h3><span class="eyebrow">Toy model calibrated to the paper's figure 4</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Boxes after</span><div class="seg" id="d64CasS"><button type="button" data-v="0">RPN (input to stage 1)</button><button type="button" data-v="1">stage 1</button><button type="button" data-v="2">stage 2</button><button type="button" data-v="3">stage 3</button></div></div>
+            </div>
+            <div class="scroll-x"><svg class="diag" id="d64CasSvg" viewBox="0 0 680 240" role="img" aria-label="Histogram of the IoU of training boxes with their nearest ground truth, with dashed lines at 0.5, 0.6 and 0.7"></svg></div>
+            <div class="results" id="d64CasRes"></div>
+            <p class="figcap">Not measured data: 2,000 boxes whose IoU is drawn from a mixture (most near zero, some around 0.5), and a stage that moves each box with IoU above about 0.43 part of the way toward its object, with noise; boxes far from any object stay where they are. The parameters were fitted so that the shares above 0.5, 0.6 and 0.7 match the paper's figure 4 within about 2 points at the first three steps. The paper's measured shares are shown next to the toy's.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> At the RPN step the toy has 16.3% / 7.8% / 2.9% of boxes above 0.5 / 0.6 / 0.7, close to the paper's 16.7% / 8.0% / 2.9%. A head trained at 0.7 here would see 57 positives out of 2,000. After one stage the share above 0.7 is 15.3% (paper: 17.3%), after two 22.6% (paper: 21.7%), and after three 25.8%. The mass moves right, and the boxes near zero never move: refinement helps boxes that are already on an object, it does not create new ones. That is why the proposal stage's recall still caps the whole detector.</div>
+      </div>
+      <div class="slide">
+        <h3>What each stage contributes</h3>
+        <div class="prose"><p>The paper's table 2 (COCO, its FPN baseline with ResNet, the ablation setting), with AP at strict thresholds:</p></div>
+        <div class="scroll-x">
+          <table>
+            <thead><tr><th>Output of</th><th class="num">AP</th><th class="num">AP50</th><th class="num">AP70</th><th class="num">AP80</th><th class="num">AP90</th></tr></thead>
+            <tbody>
+              <tr><td>FPN baseline (one head, u = 0.5)</td><td class="num">34.9</td><td class="num">57.0</td><td class="num">43.6</td><td class="num">29.7</td><td class="num">7.1</td></tr>
+              <tr><td>Stage 1</td><td class="num">35.5</td><td class="num">57.2</td><td class="num">44.1</td><td class="num">30.5</td><td class="num">8.1</td></tr>
+              <tr><td>Stage 2</td><td class="num">38.3</td><td class="num">57.9</td><td class="num">46.4</td><td class="num">35.2</td><td class="num">14.2</td></tr>
+              <tr><td>Stage 3</td><td class="num">38.3</td><td class="num">56.6</td><td class="num">46.3</td><td class="num">35.7</td><td class="num">15.9</td></tr>
+              <tr class="tot"><td>Stages 1–3, scores averaged</td><td class="num">38.9</td><td class="num">57.8</td><td class="num">46.9</td><td class="num">35.8</td><td class="num">15.8</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="prose">
+          <p><b>The gain is at high IoU.</b> AP50 barely moves (57.0 to 57.8); AP90 more than doubles (7.1 to 15.8). The cascade does not find more objects; it places the boxes better and ranks precise boxes above rough ones. Stage 3 alone loses a little at AP50 (56.6), because a head trained at 0.7 is strict with rough boxes, which is why the scores are averaged over the stages.</p>
+          <p><b>The controls.</b> Applying one head three times ("iterative bounding box regression") gave 35.4 AP, and training several heads at different thresholds in parallel on the same proposals ("integral loss") also 35.4. Only the cascade, where each head is trained on the previous head's outputs, gave 38.9. Stages: 1 → 34.9, 2 → 38.2, 3 → 38.9, and a fourth stage added nothing (38.9 using stages 1–3 for scoring, 38.6 using all four).</p>
+          <p><b>Across detectors</b> (COCO test-dev, the paper's table 6): Faster R-CNN with VGG-16 23.5 → 26.9 AP, R-FCN with ResNet-101 30.5 → 33.3, FPN with ResNet-101 38.8 → 42.8 (AP75 41.9 → 46.3). The test time of the FPN ResNet-101 model went from 0.115 to 0.14 s per image: three heads are cheap next to the backbone.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does applying the same head three times not work?</summary><div class="why-body">
+          <ol>
+            <li><b>The head is matched to its training distribution.</b> It was trained on RPN-quality inputs. After one pass its outputs are better than most of what it was trained on, and a regressor trained on rough boxes has learned large corrections, not the small ones good boxes need.</li>
+            <li><b>The classifier is matched to its threshold.</b> The same classifier, trained at 0.5, keeps scoring rough boxes high after each pass; there is no stage that learns to prefer precise boxes.</li>
+          </ol>
+          <p>The cascade fixes both: stage 2 is trained on stage 1's outputs, so its regressor learns small corrections, and its classifier, trained at 0.6, learns to score down boxes that are only roughly right. The improvement in the paper's table 1 (35.4 to 38.9) is the value of matching training to inference distributions, not of extra layers.</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== TODAY ===================== -->
+    <section class="sec" id="today" data-title="Two-stage detectors today">
+      <div class="slide">
+        <h2>Two-stage detectors today</h2>
+        <div class="prose">
+          <p><b>The design is still alive.</b> Detectron2's model zoo (COCO val2017, V100 GPU) makes the trade-off concrete. With a ResNet-50 FPN backbone and the 1× schedule, Mask R-CNN reaches 38.6 box AP at 0.043 s per image and Cascade Mask R-CNN 42.1 at 0.052 s: +3.5 AP for about 20% more time. With the 3× schedule: 41.0 against 44.3. The plain Faster R-CNN R50-FPN 3× model reaches 40.2 box AP at 0.038 s.</p>
+          <p><b>On modern backbones too.</b> ViTDet (Li et al., 2022) put a plain Vision Transformer (lesson <a href="#m10-l05">10.5</a>) under the same heads. In Detectron2's release, Mask R-CNN gives 51.6, 55.5 and 56.7 box AP with ViT-B, ViT-L and ViT-H, and Cascade Mask R-CNN 54.0, 57.6 and 58.7: about 2 points from the cascade at every size. The RPN, RoIAlign and per-stage IoU thresholds of this module are inside those numbers.</p>
+          <p><b>When a two-stage detector is still the right call:</b></p>
+          <ul>
+            <li><b>Per-object heads.</b> Masks, keypoints, attributes or a fine-grained classifier run on RoI features of each object. Mask R-CNN (lesson <a href="#m07-l05">7.5</a>) is the standard example; one-stage designs exist but are less flexible.</li>
+            <li><b>High-IoU localization.</b> When AP75 or AP90 matter (measurement, robot grasping, document layout), a cascade's refinement is a direct lever.</li>
+            <li><b>A class-agnostic proposal stage is useful on its own:</b> for example to feed a second model, or an open-vocabulary classifier (lesson <a href="#m12-l03">12.3</a>).</li>
+            <li><b>Offline, accuracy-first pipelines</b> with large images and many classes, where 10 to 50 ms more per image does not matter.</li>
+          </ul>
+          <p><b>When it is not:</b> real-time and edge deployment, where one-stage detectors (YOLO-style, lesson <a href="#m06-l09">6.9</a>) or real-time DETRs (<a href="#m06-l10">6.10</a>) give better speed for the same accuracy and are easier to export, since RoI operations and two NMS passes are awkward for compilers; and very crowded scenes, where a fixed proposal budget and NMS at 0.7 can drop objects.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why did one-stage detectors catch up, if two stages were 4.8 points better in 2015?</summary><div class="why-body">
+          <p>The two-stage advantage had three sources, and each got a one-stage replacement.</p>
+          <ol>
+            <li><b>Imbalance.</b> The RPN's sampling and the second stage's 1:3 ratio handled the flood of easy negatives. Focal loss (RetinaNet, 2017) did it inside one dense stage (lesson <a href="#m06-l07">6.7</a>).</li>
+            <li><b>Scale.</b> RoI pooling adapts features to each box. Feature pyramids gave a dense detector features at the right scale for each object (lesson <a href="#m06-l06">6.6</a>).</li>
+            <li><b>Assignment and refinement.</b> Better assignment (ATSS, dynamic assignment, lesson <a href="#m06-l08">6.8</a>), IoU-aware scores and better box losses (6.9) closed most of the rest. DETR-style detectors (6.10) refine boxes over several decoder layers, a cascade in all but name.</li>
+          </ol>
+          <p>What one stage cannot easily copy is the per-object head: anything that needs features pooled for each detected object still looks like a second stage.</p>
+          <p class="tip"><b>In an interview:</b> "Two-stage won in 2015 because of sampling, per-RoI features and a second regression. Focal loss, FPN and better assignment gave one-stage detectors the first two; cascades and DETR decoders show that iterative refinement is still the best route to high-IoU boxes. I pick two-stage when I need per-object heads or AP at strict IoU and can afford the latency."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== MATH ===================== -->
+    <section class="sec" id="math" data-title="Math deep-dive">
+      <div class="slide">
+        <h2>Math deep-dive</h2>
+        <div class="prose"><p>Anchor arithmetic and coverage, the RPN loss, translation equivariance and parameter counts, the gradient that joint training drops, and position-sensitive pooling.</p></div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M1</span> Anchor arithmetic</h3>
+          <ol class="steps">
+            <li><div><p><b>Count.</b> For an \(H \times W\) image, stride \(s\) and \(k\) anchors per position:</p>
+              \[ N = \lceil H/s \rceil \cdot \lceil W/s \rceil \cdot k. \]
+              <p>1,000 × 600 at stride 16: \(63 \cdot 38 \cdot 9 = 21{,}546\) ("about 20,000"). The paper says that ignoring cross-boundary anchors leaves about 6,000 for training on such an image. Counting with the reference code's anchors, we get 8,151 inside a 1,000 × 600 image and 5,944 inside an 800 × 600 one (\(50 \cdot 38 \cdot 9 = 17{,}100\) in total), so "about 6,000" fits a typical 4:3 VOC image better.</p></div></li>
+            <li><div><p><b>Shape.</b> An anchor of scale \(S\) and ratio \(r = h/w\) keeps the area \(S^2\):</p>
+              \[ w = S/\sqrt{r}, \qquad h = S\sqrt{r}. \]
+              <p>\(S = 256, r = 2\): \(w = 181\), \(h = 362\). Check: \(wh = S^2\) and \(h/w = r\).</p></div></li>
+            <li><div><p><b>Coverage of a centered square.</b> Object side \(a\), anchor side \(S\), same center: \(\text{IoU} = \min(a,S)^2/\max(a,S)^2\). IoU \(> t\) requires</p>
+              \[ S\sqrt{t} \lt a \lt S/\sqrt{t}. \]
+              <p>For \(t = 0.7\), \(S = 128\): \(107 \lt a \lt 153\). On a log axis the band is \(2\log_2(1/\sqrt{0.7}) = 0.51\) octaves; scales are 1 octave apart.</p></div></li>
+            <li><div><p><b>Center offset.</b> An object of the anchor's own size, offset by \(d\) in x and y: intersection \((S - d)^2\), so</p>
+              \[ \text{IoU} = \frac{(S-d)^2}{2S^2 - (S-d)^2}. \]
+              <p>\(S = 128\), \(d = 8\): 0.78. \(S = 32\), \(d = 8\): \(576 / 1{,}472 = 0.39\). A stride of 16 is harmless for large anchors and ruinous for small ones; in the coverage map the 32 × 32 worst case is 0.41 because the 45 × 23 anchor (scale 32, ratio 1:2) fits it slightly better than its own square.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M2</span> The RPN loss</h3>
+          <ol class="steps">
+            <li><div><p>For the 256 sampled anchors of one image:</p>
+              \[ L = \frac{1}{N_{\text{cls}}}\sum_i L_{\text{cls}}(p_i, p_i^*) \]
+              \[ \quad + \frac{\lambda}{N_{\text{reg}}}\sum_i p_i^*\, \textstyle\sum_{c \in \{x,y,w,h\}} \text{smooth}_{L_1}(t_{i,c} - t^*_{i,c}). \]</div></li>
+            <li><div><p><b>Gradient of the classification term.</b> With one logit \(z_i\) and \(p_i = \sigma(z_i)\) (or a 2-way softmax, which is the same), \(\partial L_{\text{cls}}/\partial z_i = p_i - p_i^*\). Each sampled anchor's gradient is scaled by \(1/256\); unsampled anchors get none.</p></div></li>
+            <li><div><p><b>Gradient of the box term</b> for a positive anchor and coordinate \(c\), with \(\delta = t_{i,c} - t^*_{i,c}\) and smooth L1 with transition at 1:</p>
+              \[ \frac{\partial L}{\partial t_{i,c}} = \frac{\lambda}{N_{\text{reg}}}\cdot\begin{cases} \delta & |\delta| \lt 1 \\ \operatorname{sign}(\delta) & \text{otherwise} \end{cases} \]
+              <p>Negatives get zero box gradient through the factor \(p_i^* = 0\).</p></div></li>
+            <li><div><p><b>Balance.</b> \(\lambda / N_{\text{reg}} = 10 / 2{,}400 = 1/240\), against \(1/N_{\text{cls}} = 1/256\). The per-anchor weights of the two terms differ by about 7%: λ = 10 is "equal weight per sampled anchor", written in the paper's normalization. Detectron2 writes the same choice as both terms over \(256 \times\) images, λ = 1.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M3</span> Translation equivariance and parameter count</h3>
+          <ol class="steps">
+            <li><div><p><b>Equivariance.</b> Let \(T_v\) shift an image by \(v\) pixels, with \(v\) a multiple of the stride \(s\), and \(f\) be the RPN (backbone plus head). Convolutions commute with shifts (ignoring borders), so</p>
+              \[ f(T_v\, x) = T_{v/s}\, f(x): \]
+              <p>the score and offsets of anchor \(j\) at cell \(q + v/s\) for the shifted image equal those at cell \(q\) for the original. The anchor itself moved by \(v\) pixels, so the decoded box moves by exactly \(v\). For shifts that are not a multiple of 16, this holds only approximately.</p></div></li>
+            <li><div><p><b>RPN output layer</b> (VGG-16): 512 inputs, \(k = 9\) anchors, \(2 + 4\) outputs each:</p>
+              \[ 512 \cdot (2 + 4) \cdot 9 = 27{,}648 \approx 2.8 \times 10^4. \]
+              <p>With the 3×3 layer: \(3 \cdot 3 \cdot 512 \cdot 512 + 27{,}648 = 2{,}386{,}944 \approx 2.4 \times 10^6\).</p></div></li>
+            <li><div><p><b>MultiBox output layer</b> (Inception): 1,536 inputs, 800 priors, \(4 + 1\) outputs each:</p>
+              \[ 1{,}536 \cdot (4 + 1) \cdot 800 = 6{,}144{,}000 \approx 6.1 \times 10^6, \]
+              <p>about 222 times the RPN's. Including its feature projection, the paper puts MultiBox at \(27 \times 10^6\).</p></div></li>
+            <li><div><p><b>Why the count does not depend on the image.</b> The RPN's weights are per <i>anchor shape</i>, reused at all \(\sim 2{,}400\) positions; MultiBox's are per <i>prior</i>, and its priors are its positions. Doubling the image size doubles the RPN's anchors and leaves its weights unchanged.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M4</span> Training the shared network: the dropped term</h3>
+          <ol class="steps">
+            <li><div><p>Total loss \(L = L_{\text{rpn}}(\theta) + L_{\text{det}}(\theta, B(\theta))\), where \(B\) are the proposals. The full gradient:</p>
+              \[ \frac{dL}{d\theta} = \frac{\partial L_{\text{rpn}}}{\partial \theta} + \frac{\partial L_{\text{det}}}{\partial \theta} + \frac{\partial L_{\text{det}}}{\partial B}\frac{\partial B}{\partial \theta}. \]
+              <p>Approximate joint training keeps the first two terms.</p></div></li>
+            <li><div><p><b>With RoI pooling</b>, a box corner \(x_1\) enters as \(\text{round}(x_1/16)\). The pooled output is a step function of \(x_1\), so \(\partial L_{\text{det}}/\partial x_1 = 0\) almost everywhere and undefined at the steps. The third term carries no information.</p></div></li>
+            <li><div><p><b>With RoIAlign</b>, a sample at position \(u = x_1/16 + \alpha\,(x_2 - x_1)/16\) (lesson <a href="#m06-l03">6.3</a>) reads \(f(u) = (1 - \beta)\,F_{\lfloor u\rfloor} + \beta\, F_{\lfloor u\rfloor + 1}\) with \(\beta = u - \lfloor u\rfloor\), so</p>
+              \[ \frac{\partial f}{\partial u} = F_{\lfloor u\rfloor + 1} - F_{\lfloor u\rfloor}, \]
+              <p>a finite difference of the features, and \(\partial u/\partial x_1 = (1 - \alpha)/16\). The term exists, and the RoI could be moved by gradient descent.</p></div></li>
+            <li><div><p><b>Why it is still dropped.</b> The detector's targets are functions of \(B\) too: the label \([\text{IoU}(B, g) \ge 0.5]\) is a step function, and the regression target \(v(B, g)\) changes as \(B\) moves. Differentiating only through the features while holding targets fixed gives a gradient of an objective nobody wants to minimize, while \(L_{\text{rpn}}\) already pulls \(B\) toward \(g\) directly. So implementations treat \(B\) as a constant.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M5</span> R-FCN's position-sensitive pooling</h3>
+          <ol class="steps">
+            <li><div><p>Score maps \(z_{i,j,c}\) for bins \(i, j \in \{0, \dots, k-1\}\) and classes \(c \in \{0, \dots, C\}\): \(k^2(C+1)\) channels. A RoI of size \(w \times h\) with top-left corner \((x_0, y_0)\) has bins of size \(w/k \times h/k\). Bin \((i, j)\) covers</p>
+              \[ x_0 + j\tfrac{w}{k} \le x \lt x_0 + (j+1)\tfrac{w}{k}, \]
+              \[ y_0 + i\tfrac{h}{k} \le y \lt y_0 + (i+1)\tfrac{h}{k}. \]</div></li>
+            <li><div><p>Each bin pools only its own map:</p>
+              \[ r_c(i, j) = \frac{1}{n_{ij}} \sum_{(x, y) \in \text{bin}(i,j)} z_{i,j,c}(x, y), \]
+              <p>then the vote and the softmax:</p>
+              \[ s_c = \frac{1}{k^2}\sum_{i,j} r_c(i, j), \qquad p_c = \frac{e^{s_c}}{\sum_{c'} e^{s_{c'}}}. \]</div></li>
+            <li><div><p><b>Backward.</b> \(\partial s_c/\partial z_{i,j,c}(x,y) = 1/(k^2 n_{ij})\) for cells in bin \((i, j)\) and 0 elsewhere: map \((i, j)\) is trained only by the bin \((i, j)\) of every RoI. That is what makes it a "part \((i, j)\)" detector: it is rewarded for firing exactly where the \((i, j)\)-th part of foreground RoIs falls.</p></div></li>
+            <li><div><p><b>Cost per RoI.</b> Averaging touches each cell under the RoI once per class: about \((C+1) \cdot (wh / s^2)\) additions. A 200 × 200-pixel RoI at stride 16 on VOC: \(21 \cdot 156 \approx 3{,}300\) additions, against about 0.7 G multiply-adds for ResNet-101's conv5 on one RoI with a 7 × 7 output (our estimate from its layer widths; about 220 G for 300 RoIs). That is why 300 or 2,000 RoIs cost about the same.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== DOMAIN ===================== -->
+    <section class="sec" id="domains" data-title="Domain lens">
+      <div class="slide">
+        <h2>Domain lens</h2>
+        <div class="domains">
+          <article class="domain">
+            <span class="code">AV · Pedestrians</span>
+            <h4>The RPN alone beat the two-stage detector</h4>
+            <p class="small">Zhang et al. (2016) tuned the RPN to Caltech pedestrians: one aspect ratio, 0.41 width to height, and 9 scales from 40 pixels tall in steps of 1.3×. The RPN alone reached a 14.9% log-average miss rate; adding the Fast R-CNN classifier on its proposals made it worse, 20.2%. Their diagnosis: stride-16 features are too coarse for small pedestrians, and the classifier lacked hard negative mining. They replaced the second stage with boosted forests on RPN features. Lesson: match anchors to the data, and check that each stage earns its keep.</p>
+          </article>
+          <article class="domain">
+            <span class="code">RET · Dense shelves</span>
+            <h4>Proposal budget and NMS</h4>
+            <p class="small">SKU-110K has 147.4 products per image on average. Its authors report 0.045 AP for a Faster R-CNN baseline against 0.455 for RetinaNet and call two-stage detectors unsuited to such tightly packed scenes. They do not break the failure down; a fixed budget of a few hundred proposals after NMS at 0.7, on adjacent near-identical boxes, is a likely part of it. If you must use a two-stage detector here, raise the proposal budget, tile the image, and check recall after the RPN before touching the head.</p>
+          </article>
+          <article class="domain">
+            <span class="code">MED · Lesions and cells</span>
+            <h4>Precision first, then a third stage</h4>
+            <p class="small">Medical detection pipelines often add a false-positive reduction stage: a separate classifier on candidate crops, which is the two-stage idea taken one step further. The candidate stage is tuned for recall (high proposal budget, low threshold) because a missed lesion cannot be recovered, and the later stages buy back precision. Anchors must cover very small targets, so check best-anchor IoU per object size before training.</p>
+          </article>
+          <article class="domain">
+            <span class="code">GEO · Aerial images</span>
+            <h4>Orientation as another anchor dimension</h4>
+            <p class="small">Ships and vehicles seen from above are elongated and rotated. Adding rotated anchors multiplies their number by the number of angles, and the coverage problem gets worse in a third dimension. A popular alternative keeps horizontal anchors and proposals and learns a rotated RoI in the second stage (RoI Transformer), so the expensive dense stage stays small.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== SENIOR ===================== -->
+    <section class="sec" id="senior" data-title="Senior discussion">
+      <div class="slide">
+        <h2>Senior discussion points</h2>
+        <div class="senior">
+          <div><h4>Anchors are a prior on your data</h4><p>Scales, ratios, stride and thresholds encode assumptions about object shapes. Before training on a new dataset, compute each ground-truth box's best-anchor IoU; if a large share is below 0.7, those objects are trained only through the best-match rule. Fix it with anchors that match the data, finer strides, or adaptive assignment, not by training longer.</p></div>
+          <div><h4>Proposal recall caps the detector</h4><p>An object that never becomes a proposal cannot be detected. Measure the RPN's recall at the budget and IoU you need, by object size, before tuning the head. Debug a two-stage detector stage by stage.</p></div>
+          <div><h4>Assignment is half the model</h4><p>Which anchors are positive, how many are sampled and how the losses are normalized change AP as much as backbone changes do. They are also where implementations differ silently (ties in best-match, cross-boundary handling, anchor rounding). Know your framework's defaults: Detectron2 uses 0.3/0.7, 256 anchors at 50% positive, 2,000/1,000 proposals, 512 RoIs at 25% foreground.</p></div>
+          <div><h4>Match training to inference</h4><p>Cascade R-CNN's lesson is general: a component is good for the input distribution it was trained on. The same argument explains why joint training beat the 4-step scheme, and why DETR decoders and diffusion models train every refinement step on the inputs it will see.</p></div>
+          <div><h4>Two stages cost latency, not only FLOPs</h4><p>A second stage means a data-dependent number of RoIs, RoIAlign, sorting and two NMS passes: dynamic shapes that compilers and accelerators handle poorly. Measure end-to-end latency on the target, including pre- and post-processing, before choosing.</p></div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="optional">
+          <span class="eyebrow">Optional practice</span>
+          <p>Load COCO's validation annotations. For every ground-truth box, rescale the image so its shorter side is 800, then compute the best IoU with (a) Faster R-CNN's 9 anchors on a stride-16 grid and (b) Detectron2's 15 anchors (sizes 32 to 512) on the same grid. Plot the share of boxes above 0.7 and above 0.5 by COCO size class (small, medium, large). Then run Detectron2's Faster R-CNN R50-FPN and measure RPN recall at IoU 0.5 and 0.7 for 100, 300 and 1,000 proposals, by size class.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== CHEATS ===================== -->
+    <section class="sec" id="cheats" data-title="Cheat sheet">
+      <div class="slide">
+        <h2>Cheat sheet</h2>
+        <p class="muted">Click a card to flip it. Try to answer before flipping.</p>
+        <div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div>
+        <div class="cards" id="cards"></div>
+      </div>
+    </section>
+
+    <!-- ===================== QUIZ ===================== -->
+    <section class="sec" id="quiz" data-title="Check yourself">
+      <div class="slide">
+        <h2>Check yourself</h2>
+        <div class="quiz-summary">
+          <div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div>
+          <div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div>
+          <p class="muted small" style="flex:1 1 240px">Multiple-choice, numeric, code-reading and ordering questions. Every option has an explanation, shown after you check. Results are saved in this browser.</p>
+          <button class="btn sm" type="button" id="qsReset">Reset answers</button>
+        </div>
+      </div>
+      <div class="qlist" id="qlist"></div>
+    </section>
+
+    <!-- ===================== PRACTICE ===================== -->
+    <section class="sec" id="practice" data-title="Interview practice">
+      <div class="slide">
+        <h2>Interview practice</h2>
+        <div class="prose"><p>Answer out loud or in writing first, as you would in an interview. Then reveal the model answer, tick the checklist items your answer covered, and read the follow-up questions an interviewer would ask next.</p></div>
+      </div>
+      <div class="qlist" id="oelist"></div>
+    </section>
+
+    <!-- ===================== NEXT ===================== -->
+    <section class="sec" id="next" data-title="What comes next">
+      <div class="slide">
+        <h2>What comes next</h2>
+        <div class="prose"><p>The RPN already predicts boxes densely from a feature map; the paper's own one-stage test was 4.8 points behind. The next lesson follows the detectors that skipped the second stage anyway, YOLO and SSD, for speed. Lesson 6.6 gives the RPN a feature pyramid with small anchors on fine levels, which fixes much of the coverage map's dark corner, and 6.8 replaces fixed IoU thresholds with assignment that adapts to each object.</p></div>
+        <div class="bridge">
+          <a href="#m06-l05"><span class="eyebrow">6.5 · 2015–2016</span><b>One-stage detectors</b><span class="muted small">YOLO and SSD: no proposals at all</span></a>
+          <a href="#m06-l06"><span class="eyebrow">6.6 · 2017–2020</span><b>Multi-scale features</b><span class="muted small">FPN: anchors per pyramid level</span></a>
+          <a href="#m06-l08"><span class="eyebrow">6.8 · 2019–2021</span><b>Anchor-free detection</b><span class="muted small">ATSS and adaptive assignment</span></a>
+        </div>
+      </div>
+    </section>
