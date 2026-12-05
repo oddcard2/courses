@@ -387,7 +387,7 @@ const Pr = (function () {
     return { neg: nNeg * 0.75 * pi * pi * ceN, pos: npos * 0.25 * (1 - pi) * (1 - pi) * ceP };
   }
   function render() {
-    const N = NS[ni], K = KS[ki], npos = Math.round(+$("#d67PrP").value), lp = +$("#d67PrPi").value, pi = Math.pow(10, lp);
+    const N = NS[ni], K = KS[ki], npos = Math.round(+$("#d67PrP").value), lp = Math.min(Math.log10(0.5), +$("#d67PrPi").value), pi = Math.pow(10, lp);
     $("#d67PrPOut").textContent = npos;
     $("#d67PrPiOut").textContent = pi >= 0.1 ? pi.toFixed(2) : pi.toPrecision(2);
     const svg = $("#d67PrSvg"); svg.innerHTML = "";
