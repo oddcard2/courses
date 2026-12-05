@@ -201,7 +201,7 @@ const As = (function () {
     { n: "dog", b: [460, 296, 512, 340] },
     { n: "bird", b: [200, 40, 216, 52] }
   ];
-  let method = 0, level = 0, focus = 4;
+  let method = 0, level = 0, focus = 0;
   function locs(l) { const s = 1 << l, out = []; for (let i = 0; i < Math.ceil(H / s); i++) for (let j = 0; j < Math.ceil(W / s); j++) out.push([Math.floor(s / 2) + j * s, Math.floor(s / 2) + i * s]); return out; }
   function retina(bestMatch) {
     const A = [];
@@ -281,17 +281,18 @@ const As = (function () {
   function drawAtss(st, g) {
     const svg = $("#d68AsC"); svg.innerHTML = "";
     const x0 = 46, x1 = 628, y0 = 14, y1 = 150, n = st.cand.length, bw = (x1 - x0) / n;
-    const Y = v => y1 - v * (y1 - y0);
+    const top = Math.max(st.t, ...st.cand.map(c => c.v)), ymax = [0.1, 0.25, 0.5, 1].find(v => v >= top * 1.08) || 1;
+    const Y = v => y1 - v / ymax * (y1 - y0);
     const sorted = st.cand.slice().sort((a, b) => a.l - b.l || b.v - a.v);
-    [0, 0.25, 0.5, 0.75, 1].forEach(v => { svgEl("line", { x1: x0, y1: Y(v), x2: x1, y2: Y(v), stroke: css("--line"), "stroke-width": 0.6 }, svg); txt(svg, { x: x0 - 6, y: Y(v) + 4, "text-anchor": "end", class: "rs-n" }, v.toFixed(2)); });
+    [0, 0.25, 0.5, 0.75, 1].map(f => f * ymax).forEach(v => { svgEl("line", { x1: x0, y1: Y(v), x2: x1, y2: Y(v), stroke: css("--line"), "stroke-width": 0.6 }, svg); txt(svg, { x: x0 - 6, y: Y(v) + 4, "text-anchor": "end", class: "rs-n" }, ymax < 0.25 ? v.toFixed(3) : v.toFixed(2)); });
     sorted.forEach((c, i) => {
       const pos = c.v >= st.t && c.inside;
       svgEl("rect", { x: x0 + i * bw + 1, y: Y(c.v), width: Math.max(1, bw - 2), height: Math.max(0.5, y1 - Y(c.v)), fill: pos ? col(g) : css("--muted"), "fill-opacity": pos ? 1 : (c.inside ? 0.55 : 0.25) }, svg);
     });
     LEVELS.forEach((l, i) => txt(svg, { x: x0 + (i * 9 + 4.5) * bw, y: y1 + 16, "text-anchor": "middle", class: "rs-n" }, "P" + l));
-    const line = (v, lab, c, dash) => { svgEl("line", { x1: x0, y1: Y(v), x2: x1, y2: Y(v), stroke: c, "stroke-width": 1.6, "stroke-dasharray": dash }, svg); txt(svg, { x: x1, y: Y(v) - 4, "text-anchor": "end", class: "rs-n", style: `fill:${c}` }, lab); };
-    line(st.m, `mean ${st.m.toFixed(3)}`, css("--ink"), "2 3");
-    line(st.t, `threshold mean + std = ${st.t.toFixed(3)}`, css("--hot"), "6 3");
+    const line = (v, lab, c, dash, right) => { svgEl("line", { x1: x0, y1: Y(v), x2: x1, y2: Y(v), stroke: c, "stroke-width": 1.6, "stroke-dasharray": dash }, svg); txt(svg, { x: right ? x1 : x0 + 4, y: right ? Y(v) - 5 : Y(v) + 13, "text-anchor": right ? "end" : "start", class: "rs-n", style: `fill:${c}` }, lab); };
+    line(st.m, `mean ${st.m.toFixed(3)}`, css("--ink"), "2 3", false);
+    line(st.t, `threshold mean + std = ${st.t.toFixed(3)}`, css("--hot"), "6 3", true);
   }
   function render() {
     const useRange = $("#d68AsR").checked, center = $("#d68AsCs").checked, bm = $("#d68AsB").checked;
@@ -500,7 +501,207 @@ const Dyn = (function () {
   return { init, render: () => { if ($("#d68Dy")) render(); }, _sim: { predict, simota, tal } };
 })();
 
-const CARDS = [], QS = [], OES = []; /*@@DATA@@*/
+/* ================= cheat sheet ================= */
+const CARDS = [
+  ["What anchors cost", "Dataset-specific scales, ratios and IoU thresholds; coverage holes (about 20% of COCO objects have no anchor above 0.5 with 15 anchors at stride 16); about 200,000 outputs per 800 × 1,333 image; labels fixed before training."],
+  ["Two anchor-free families", "Keypoints on heatmaps (CornerNet: two corners; CenterNet: one center) and dense per-location regression (FCOS: distances l, t, r, b from every location inside the box)."],
+  ["CornerNet in one line", "Top-left and bottom-right corner heatmaps per class, 1-D embeddings to pair them (pull/push), offsets, corner pooling; Hourglass-104, stride 4; 40.6 / 42.2 AP test-dev."],
+  ["CenterNet target and loss", "Center cell ⌊p/4⌋, Gaussian with σ = (2r + 1)/6, element-wise max; focal loss with (1 − Y)⁴ penalty reduction, α = 2, β = 4, divided by N objects; L1 size (× 0.1) and offset (× 1) at centers."],
+  ["CenterNet decoding", "Keep cells ≥ all 8 neighbours (3 × 3 max-pool), top 100; read size and offset there. Acts like NMS with a 1-cell radius. Collisions: 614 pairs of 860,001 COCO objects."],
+  ["Gaussian radius quirk", "Radius from a minimum IoU (0.3 CornerNet, 0.7 CenterNet). CenterNet's copy of the formula returns 4t × the correct third root: 8.24 instead of 2.44 for a 40 × 24-cell box."],
+  ["FCOS targets and levels", "(x, y) = (⌊s/2⌋ + js, ⌊s/2⌋ + is); l = x − x₀ … ; level by max(l, t, r, b) in 0–64–128–256–512–∞; overlap → smallest box; predicted as exp(s_k · o)."],
+  ["Centerness", "√(min(l, r)/max(l, r) · min(t, b)/max(t, b)); BCE-trained; multiplies the class score; 33.5 → 37.1 AP. Center sampling: positives within 1.5 strides of the center (38.9 AP at r = 1.5)."],
+  ["ATSS's experiment", "RetinaNet (#A = 1) 32.5 → 37.0 with FCOS's tricks; FCOS 37.8. Box vs point: ±0.1; IoU vs spatial-scale assignment: 0.8. The difference is how positives are chosen."],
+  ["ATSS rule", "9 nearest anchors per level → 45 candidates; t = mean + std of their IoUs; positive if IoU ≥ t and center inside the box; ≈ 0.2·kL positives per object. 39.3 AP; insensitive to k."],
+  ["SimOTA", "Cost = cls BCE + 3·(−log IoU) + 10⁵ outside box-and-center (2.5 strides in v0.1.0); k = max(1, ⌊Σ top-10 IoUs⌋); k cheapest per object; conflicts to the cheaper object. +2.3 AP in YOLOX."],
+  ["Task-aligned assignment", "t = s^α · u^β (TOOD α = 1, β = 6, m = 13; YOLOv8 α = 0.5, β = 6, m = 10) inside the box; conflicts to higher IoU; soft target t̂ = t · max u / max t. Used by YOLOv6, YOLOv8, PP-YOLOE."]
+];
+
+/* ================= questions ================= */
+const QS = [
+  { id: "what", type: "single", diff: 1,
+    stem: "<p>What does an FCOS head predict at each feature location of each pyramid level?</p>",
+    options: [
+      ["Class scores and box offsets for each of 9 anchors", "That is RetinaNet. FCOS has one prediction per location, which is 9 times fewer outputs."],
+      ["C class scores, four distances (l, t, r, b) from the location to the sides of its box, and one centerness score", "Correct. Distances are predicted as exp(s_k · o) with a learned scale per level."],
+      ["A heatmap value per class, a 2-D offset and a 2-D size", "That is CenterNet, on a single stride-4 map."],
+      ["Two corner heatmaps per class and an embedding per corner", "That is CornerNet."]
+    ], correct: [1],
+    explain: "<p>FCOS keeps RetinaNet's backbone, FPN and head towers, and replaces the 9 anchors per location by one point-based prediction.</p>" },
+  { id: "ctr", type: "numeric", diff: 1,
+    stem: "<p>A positive FCOS location has targets l = 20, r = 60, t = 30, b = 30. What is its centerness? Three decimals.</p>",
+    answer: 0.577, tol: 0.003, unit: "",
+    mistakes: { 0.333: "That is the product before the square root: take √(1/3).", 0.667: "Use min/max for each pair: 20/60 = 1/3 horizontally, 30/30 = 1 vertically.", 0.5: "That is 30/60; centerness uses min(l, r)/max(l, r) = 20/60." },
+    explain: "<p>√(20/60 · 30/30) = √(1/3) ≈ 0.577: a location a quarter of the way across, centered vertically.</p>" },
+  { id: "lvl", type: "numeric", diff: 1,
+    stem: "<p>A location inside a box has FCOS targets (l, t, r, b) = (40, 100, 70, 20). On which level P<sub>k</sub> is it a positive? Give k.</p>",
+    answer: 4, tol: 0.1, unit: "",
+    mistakes: { 3: "P3 takes max(l, t, r, b) up to 64; the maximum here is 100.", 5: "P5 takes 128–256.", 6: "Not the box size: the rule uses the largest distance this location must regress, 100." },
+    explain: "<p>max(40, 100, 70, 20) = 100, inside P4's range 64–128.</p>" },
+  { id: "ch", type: "numeric", diff: 1,
+    stem: "<p>How many output channels does CenterNet's head have per location for COCO's 80 classes (heatmap, offset and size)?</p>",
+    answer: 84, tol: 0.1, unit: "",
+    mistakes: { 82: "Offset and size have 2 channels each.", 80: "Add 2 offset and 2 size channels.", 160: "One heatmap per class, not two: two per class is CornerNet's top-left and bottom-right." },
+    explain: "<p>80 heatmap channels + 2 offset + 2 size = 84, on a 128 × 128 map for a 512 × 512 input.</p>" },
+  { id: "order", type: "order", diff: 1,
+    stem: "<p>Put these in chronological order of their first arXiv version, earliest first.</p>",
+    items: ["DenseBox: per-pixel distances to the box sides", "CornerNet: paired corner keypoints", "FCOS: per-location distances on FPN with centerness", "ATSS: adaptive IoU threshold per object", "OTA: assignment as optimal transport"],
+    start: [2, 4, 0, 3, 1],
+    explain: "<p>2015 → 2018 → April 2019 → December 2019 → March 2021. YOLOX's SimOTA (July 2021) and TOOD (August 2021) came after OTA.</p>" },
+  { id: "atss", type: "single", diff: 2,
+    stem: "<p>ATSS crossed two choices in a 2 × 2 table on COCO minival: positives by IoU with the anchor or by FCOS's spatial and scale constraint, and regression from a box or from a point. What did it find?</p>",
+    options: [
+      ["Regressing from a point was 0.8 AP better in both rows.", "Reversed: box against point changed AP by at most 0.1 (37.0 vs 36.9; 37.8 vs 37.8)."],
+      ["The assignment rule moved AP by 0.8 to 0.9 in both columns; box against point changed it by at most 0.1.", "Correct. Hence the conclusion that the essential difference is how positives and negatives are defined."],
+      ["Both mattered about equally, 0.4 AP each.", "No: one factor was flat."],
+      ["Neither mattered; GroupNorm explained the gap.", "GroupNorm was one of the general improvements added first (32.5 → 33.4); after all of them, a 0.8 gap remained, and it was the assignment."]
+    ], correct: [1],
+    explain: "<p>Table 2 of the paper: IoU rule 37.0 (box) / 36.9 (point); spatial and scale rule 37.8 / 37.8.</p>" },
+  { id: "thr", type: "numeric", diff: 2,
+    stem: "<p>ATSS candidates for one object have IoUs 0.6, 0.5, 0.4, 0.3 and 0.2. Using the population standard deviation, what is the threshold? Three decimals.</p>",
+    answer: 0.541, tol: 0.003, unit: "",
+    mistakes: { 0.4: "That is the mean only; add the standard deviation.", 0.558: "That uses the sample (n − 1) standard deviation, as the reference code does; the question asks for the population one.", 0.42: "That adds the variance (0.02); take its square root, 0.141." },
+    explain: "<p>Mean 0.4; variance (0.04 + 0.01 + 0 + 0.01 + 0.04)/5 = 0.02; standard deviation 0.141; threshold 0.541. Only the 0.6 candidate passes.</p>" },
+  { id: "nms", type: "single", diff: 2,
+    stem: "<p>Why can CenterNet decode with a 3 × 3 max-pool instead of NMS?</p>",
+    options: [
+      ["Because it uses soft-NMS inside the max-pool.", "There is no NMS of any kind; CornerNet used soft-NMS, CenterNet does not."],
+      ["Each object has exactly one positive (its center cell) and a smooth Gaussian target, so a trained heatmap has one local maximum per object; keeping cells that are at least as high as their 8 neighbours keeps one cell per object.", "Correct. Adding NMS anyway changed DLA-34 (flip) from 39.2 to 39.7 AP and Hourglass-104 not at all."],
+      ["Because bipartite matching removes duplicates during training.", "That is DETR (lesson 6.10)."],
+      ["Because the max-pool computes IoU between neighbouring boxes.", "It compares heatmap values, never boxes."]
+    ], correct: [1],
+    explain: "<p>The max-pool acts like NMS with a fixed 1-cell radius on the map; it can merge two objects whose peaks are adjacent, which NMS by IoU would keep apart.</p>" },
+  { id: "corner", type: "multi", diff: 2,
+    stem: "<p>Which are part of CornerNet? Select all that apply.</p>",
+    options: [
+      ["Heatmaps for top-left and bottom-right corners, per class", "Correct."],
+      ["A 1-dimensional embedding per corner, with pull and push losses to group corners of one object", "Correct; pairs whose embeddings differ by more than 0.5 are rejected."],
+      ["Corner pooling: maxima over the features to the right and below a location, added", "Correct: a corner usually lies outside the object, so its evidence is along the edges. It raised AP from 36.5 to 38.4."],
+      ["Anchors at three aspect ratios", "CornerNet is anchor-free; its authors criticized the 100,000+ anchors of RetinaNet."],
+      ["A centerness branch multiplied into the score", "That is FCOS."]
+    ], correct: [0, 1, 2],
+    explain: "<p>Offsets recover the rounding error of each corner at stride 4, and a Gaussian with radius set for IoU 0.3 reduces the penalty near true corners.</p>" },
+  { id: "dynk", type: "numeric", diff: 2,
+    stem: "<p>In SimOTA, an object's 10 highest IoUs with candidate predictions are 0.90, 0.85, 0.80, 0.70, 0.60, 0.50, 0.30, 0.20, 0.10 and 0.08. How many positives does it get?</p>",
+    answer: 5, tol: 0.1, unit: "",
+    mistakes: { 10: "k is not the number of IoUs considered; it is the floor of their sum.", 6: "Round down: the sum is 5.03.", 1: "The floor of 1 applies only when the sum is below 1." },
+    explain: "<p>Sum 5.03, floor 5. The object takes its 5 lowest-cost candidates (unless some are taken by another object at lower cost).</p>" },
+  { id: "code", type: "code", diff: 3,
+    stem: "<p>An FCOS reimplementation trains, but its boxes are systematically shifted up and to the left by about half a stride. What is the likely bug?</p><pre><code>def locations(h, w, stride):\n    xs = torch.arange(w) * stride\n    ys = torch.arange(h) * stride\n    y, x = torch.meshgrid(ys, xs, indexing=\"ij\")\n    return torch.stack([x.flatten(), y.flatten()], 1)</code></pre>",
+    options: [
+      ["meshgrid must use indexing='xy'.", "With 'ij' and the arguments (ys, xs), the order is consistent."],
+      ["Locations should be at ⌊s/2⌋ + j·s, near the centers of their receptive fields, not at j·s; targets computed from the cell corner are offset by half a stride from where the features look.", "Correct: add stride // 2."],
+      ["stride must be a float.", "Integer multiplication is exact here; not the cause."],
+      ["Locations should be normalized to [0, 1].", "FCOS works in pixels, with a learned scale per level."]
+    ], correct: [1],
+    explain: "<p>FCOS maps location (i, j) to (⌊s/2⌋ + js, ⌊s/2⌋ + is). YOLOX's code does the same with (x + 0.5) · stride.</p>" },
+  { id: "tal", type: "single", diff: 3,
+    stem: "<p>With TOOD's task-alignment metric t = s · u⁶, two candidates for one object: A has class score 0.8 and IoU 0.6; B has score 0.4 and IoU 0.75. Which ranks higher, and what is A's normalized soft target if B is the best-aligned positive and 0.75 the best IoU?</p>",
+    options: [
+      ["A ranks higher (twice the score); its target is 1.", "t_A = 0.8 · 0.6⁶ = 0.037, t_B = 0.4 · 0.75⁶ = 0.071: B wins. Targets are soft, not 1."],
+      ["B ranks higher; A's target is about 0.39.", "Correct: t̂_A = 0.037 · 0.75 / 0.071 ≈ 0.39, and B's target is 0.75."],
+      ["They tie, because 0.8 · 0.6 = 0.48 and 0.4 · 0.75 = 0.30 are close.", "β = 6 raises the IoU to the sixth power; the products are 0.037 and 0.071."],
+      ["B ranks higher; A's target is 0.6, its own IoU.", "The target is t rescaled so the best positive's target equals the best IoU, not each candidate's IoU."]
+    ], correct: [1],
+    explain: "<p>With β = 6 the metric ranks mainly by IoU: a 1% higher IoU is worth a 6% higher score. The soft targets teach the classifier to score by localization quality.</p>" },
+  { id: "rad", type: "single", diff: 3,
+    stem: "<p>CenterNet's code computes the Gaussian radius with a function labelled min_overlap = 0.7. For a 40 × 24-cell box it returns 8.24 (radius 8). What is true?</p>",
+    options: [
+      ["A center displaced by 8 cells still gives a box with IoU ≥ 0.7.", "Displaced by 8 cells in x and y, the box has IoU (32 · 16)/(2 · 960 − 512) = 0.36."],
+      ["The formula's three quadratics are solved with the wrong root or divisor; the result is 4t times the correct third root (2.94), and the smallest correct root is 2.44. The model was trained, and published, with the wider Gaussian.", "Correct. CornerNet's current code has the correct roots; CenterNet's copy does not."],
+      ["The radius is in pixels, so 8 pixels is 2 cells.", "The function is called with the box size in output cells."],
+      ["The bug makes CenterNet's published numbers invalid.", "The radius is a softness hyperparameter; the reported results were obtained with it. Changing it changes training, not validity."]
+    ], correct: [1],
+    explain: "<p>Treat \"min IoU 0.7\" in that code as a label. When porting or reimplementing, keep the original function to reproduce results, and know that a corrected one gives narrower Gaussians.</p>" },
+  { id: "dyn", type: "multi", diff: 3,
+    stem: "<p>Which statements about dynamic assignment (OTA, SimOTA, TAL) are true? Select all that apply.</p>",
+    options: [
+      ["Labels depend on the network's current predictions, so they change during training.", "Correct: that is what \"dynamic\" means."],
+      ["SimOTA gives each object k = max(1, ⌊sum of its top-10 IoUs⌋) positives, so k is small early in training and grows as boxes improve.", "Correct."],
+      ["TAL picks a fixed number of positives per object (13 in TOOD), but implementations only consider locations inside the box, so a tiny object may get just one.", "Correct; the current Ultralytics code enlarges tiny boxes for this test."],
+      ["Dynamic assigners need no geometric prior, because predictions alone decide.", "All of them keep one: OTA's center prior, SimOTA's box-and-center region, TAL's inside-box test; reference configs also warm up with ATSS."],
+      ["Dynamic assignment adds inference cost.", "It runs only in training. YOLOX's assignment steps added 4.4 AP at the same latency."]
+    ], correct: [0, 1, 2],
+    explain: "<p>OTA solves the joint transport problem with Sinkhorn iterations (under 20% extra training time); SimOTA replaces it with a greedy top-k; TAL ranks by s^α u^β.</p>" }
+];
+
+/* ================= open-ended ================= */
+const OES = [
+  { id: "cnet", code: "W", label: "Why / mechanism", diff: 2,
+    prompt: "Explain how CenterNet detects objects, from the training target to the final boxes. Why does it not need NMS, and where does that break?",
+    model: `<ul>
+<li><b>Output:</b> a stride-4 map (128 × 128 for 512 × 512 input) with one heatmap channel per class, 2 offset and 2 size channels (84 for COCO).</li>
+<li><b>Target:</b> center cell ⌊p/4⌋ of each object; a Gaussian around it on its class channel, σ = (2r + 1)/6 with r from a minimum-IoU rule; overlapping Gaussians combined by max.</li>
+<li><b>Loss:</b> penalty-reduced focal loss, (1 − Ŷ)² log Ŷ at centers, (1 − Y)⁴ Ŷ² log(1 − Ŷ) elsewhere, divided by the number of objects; L1 on size (× 0.1) and offset (× 1) at centers only.</li>
+<li><b>Decoding:</b> keep cells at least as high as their 8 neighbours (3 × 3 max-pool), top 100, read size and offset there.</li>
+<li><b>Why no NMS:</b> one positive per object and a smooth target give one local maximum per object; the max-pool keeps it. Adding NMS changed little (DLA-34 flip 39.2 → 39.7, Hourglass-104 unchanged).</li>
+<li><b>Where it breaks:</b> same-class centers in one cell collide (614 pairs in 860,001 COCO objects); adjacent peaks are suppressed or swallowed by a wide Gaussian; crowds of small objects suffer; only one location regresses each box.</li>
+</ul>`,
+    must: ["Heatmap target with Gaussian and center cell", "Size and offset heads", "Max-pool decoding and why it replaces NMS"],
+    nice: ["Penalty-reduced focal loss with α = 2, β = 4", "Collision statistics"],
+    senior: ["The max-pool as a 1-cell-radius NMS in map space", "The radius-formula quirk and its effect"],
+    flags: ["Says CenterNet uses anchors at the center", "Says it needs NMS to remove duplicates"],
+    follow: ["How would you adapt it to tightly packed cells?", "Why is the size loss weighted 0.1?", "How does CenterPoint extend this to LiDAR?"] },
+  { id: "atssm", code: "M", label: "Derivation", diff: 3,
+    prompt: "Walk through ATSS's assignment rule and argue why mean plus standard deviation of the candidate IoUs is a sensible threshold. Give a numeric example where a fixed 0.5 threshold fails.",
+    model: `<p><b>Rule:</b> for each object, on each of L levels take the k = 9 anchors nearest its center (45 candidates for P3–P7); compute their IoUs; t = mean + std; positives: IoU ≥ t and anchor center inside the box; an anchor claimed twice goes to the higher IoU.</p>
+<ul>
+<li><b>Mean:</b> how well anchors can fit this object at all. Small or thin objects have low IoUs everywhere → low threshold → they still get positives. Large square objects → high threshold → only good anchors.</li>
+<li><b>Std:</b> how much one level stands out. If one level fits much better (e.g. 9 candidates at 0.6, 36 at 0.1: mean 0.2, std 0.2, t 0.4), only that level passes: automatic level selection.</li>
+<li><b>Count:</b> under a normal approximation the top ~16% pass; the paper reports about 0.2·kL ≈ 9 positives per object regardless of size.</li>
+</ul>
+<p><b>Example:</b> a small object with IoUs 0.30, 0.25, 0.20, 0.10, 0.05: mean 0.18, population std 0.093, t = 0.273 → the 0.30 candidate is positive. A fixed 0.5 gives none (like the 16 × 12 bird, best anchor IoU 0.19).</p>
+<p><b>Evidence:</b> 39.3 AP with RetinaNet (#A = 1) vs 37.0; insensitive to k (38.0 at 3, 39.3 at 9, 38.9 at 19); 1 or 9 anchors per location give the same AP.</p>`,
+    must: ["The four steps", "Interpretation of mean and std", "A worked numeric example"],
+    nice: ["Level selection through the std", "Insensitivity to k"],
+    senior: ["Why the center-inside constraint is needed for low thresholds", "What ATSS still cannot see (prediction quality) and how dynamic assignment addresses it"],
+    flags: ["Says ATSS learns the threshold", "Forgets the per-level candidate selection"],
+    follow: ["Sample or population std, and does it matter?", "What happens for a 1:10 text line?", "Why does the number of anchors per location stop mattering?"] },
+  { id: "cmp", code: "X", label: "Compare & contrast", diff: 2,
+    prompt: "Compare four ways to choose positives: RetinaNet's IoU thresholds, FCOS's spatial and scale rule, ATSS, and dynamic assignment (SimOTA or TAL). For each: what decides, how many positives an object gets, and when it fails.",
+    model: `<ul>
+<li><b>RetinaNet:</b> IoU with 9 anchors per location, ≥ 0.5 positive, &lt; 0.4 negative, fixed before training. Positives grow with object area and fit to anchor shapes; tiny or thin objects get none unless a best-match rule forces low-quality ones.</li>
+<li><b>FCOS:</b> location inside the box, level by max(l, t, r, b) range, smallest box on overlap; center sampling (1.5 strides) in the journal version. Positives grow with area; ambiguity in overlaps of similar-sized objects (crowds).</li>
+<li><b>ATSS:</b> per-object threshold mean + std of 45 nearest candidates' IoUs, center inside. About 9 positives per object regardless of size; still IoU with a fixed anchor, still fixed before training.</li>
+<li><b>SimOTA:</b> cost = cls + 3·(−log IoU) from current predictions, inside a center region; k = ⌊Σ top-10 IoUs⌋ ≥ 1; grows with training and object quality; small objects may take penalized locations.</li>
+<li><b>TAL:</b> t = s^α u^β inside the box, top 13 (TOOD) or 10 (YOLOv8); soft targets t̂; needs warm-up because early t is noise.</li>
+</ul>
+<p><b>Evidence:</b> ATSS: assignment explains the 0.8 AP RetinaNet–FCOS gap. TOOD: IoU 36.5, ATSS 39.2, TAL 40.3. PP-YOLOE: ATSS 43.1, SimOTA 44.3, TAL 45.2. YOLOv6-N: 32.5, 34.5, 35.0.</p>`,
+    must: ["What decides positives in each", "Fixed vs dynamic", "A failure mode for each"],
+    nice: ["Positives per object as a function of size", "Reported comparisons"],
+    senior: ["Geometric priors remain in all dynamic assigners", "Choice depends on data (crowds, tiny, aspect ratio)"],
+    flags: ["Treats anchor-free as the cause of the gains", "Thinks dynamic assignment changes inference"],
+    follow: ["Which would you pick for a crowded retail dataset, and why?", "How do you know your assigner is starving small objects?", "Where does one-to-one matching fit?"] },
+  { id: "dbg", code: "D", label: "Debug scenario", diff: 3,
+    prompt: "You fine-tune a YOLOv8-style detector (task-aligned assignment) on aerial images where vehicles are 8 to 20 pixels long. Large vehicles are detected well, but recall on small ones is poor and training curves look normal. Diagnose and propose fixes.",
+    model: `<ul>
+<li><b>Count positives per object</b> by size. With TAL, candidates are locations inside the box; at stride 8 a 10 × 6-pixel car contains at most one location, often none. Objects with zero positives are pure background in the loss. (The current Ultralytics code enlarges tiny boxes to the middle stride for this test; check the version you use.)</li>
+<li><b>Check the IoUs:</b> u is CIoU with β = 6; for tiny boxes small pixel errors give low IoU, so t is tiny and their soft targets low: the classifier learns low scores for them, and they fall below the confidence threshold.</li>
+<li><b>Resolution first:</b> raise input size or tile the images (lesson 6.6), or add a P2 (stride 4) level, so small objects contain several locations.</li>
+<li><b>Assignment:</b> enlarge tiny boxes for the inside test, use a center region of fixed radius instead, raise m or try ATSS-style adaptive thresholds for small objects.</li>
+<li><b>Evaluate properly:</b> recall by size bin, the confidence threshold per size, and NMS thresholds for dense parking lots.</li>
+</ul>`,
+    must: ["Positives per object by size", "Inside-box candidate limit at stride 8", "Resolution or finer level as the main fix"],
+    nice: ["Low IoU → low soft targets → low scores", "Tiny-box enlargement in the inside test"],
+    senior: ["Measure before changing architecture", "Size-dependent thresholds and evaluation"],
+    flags: ["Only proposes a bigger backbone", "Lowers the confidence threshold without diagnosis"],
+    follow: ["How would SimOTA behave on the same data?", "What does tiling cost at inference?", "How would you verify the fix helped small objects only?"] },
+  { id: "paper", code: "P", label: "Paper discussion", diff: 2,
+    prompt: "Discuss the ATSS paper: what question it asked, how it controlled the comparison, what it found, what it proposed, and how later work built on it.",
+    model: `<ul>
+<li><b>Question:</b> FCOS (anchor-free) beat RetinaNet; is it because of anchors or something else?</li>
+<li><b>Control:</b> RetinaNet with one square anchor per location (same number of predictions); add FCOS's general improvements one by one (GN, GIoU, center-inside positives, centerness, per-level scalar): 32.5 → 37.0 vs FCOS 37.8.</li>
+<li><b>Finding:</b> 2 × 2 table, assignment (IoU vs spatial-scale) × regression origin (box vs point): assignment moves AP 0.8–0.9, origin ≤ 0.1. The essential difference is the definition of positives and negatives.</li>
+<li><b>Proposal:</b> adaptive threshold mean + std over 9 nearest anchors per level, center inside; 39.3 AP, insensitive to k, number of anchors irrelevant; 43.6 test-dev with R101.</li>
+<li><b>Limits:</b> still IoU with a fixed anchor, labels fixed before training; centerness kept as a quality branch.</li>
+<li><b>Afterwards:</b> OTA, SimOTA and TAL use predictions to assign; PP-YOLOE and TOOD use ATSS as warm-up; YOLOv6 compared ATSS, SimOTA and TAL directly.</li>
+</ul>`,
+    must: ["The controlled comparison", "The 2 × 2 finding", "The ATSS rule"],
+    nice: ["The cumulative table numbers", "Insensitivity to k and #anchors"],
+    senior: ["Lesson for comparing detectors in general", "How dynamic assignment answers ATSS's remaining limitations"],
+    flags: ["Says ATSS proved anchors are harmful", "Cannot say what was held fixed"],
+    follow: ["Which improvement gave RetinaNet the most AP?", "Would the conclusion hold with 9 anchors per location?", "How would you run the same kind of ablation for a new head?"] }
+];
 
 /* ================= boot ================= */
 Course.lesson({
