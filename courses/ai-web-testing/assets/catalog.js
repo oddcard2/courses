@@ -3,7 +3,7 @@
  * The shared engine derives lesson IDs from the module number and lesson order.
  */
 window.COURSE = {
-  version: "2",
+  version: "3",
   title: "AI-Assisted Web Testing for QA Engineers",
   storeKey: "ai-web-testing",
   home: {
@@ -45,6 +45,7 @@ window.COURSE = {
   ],
   ready: {
     "m01-l01": { q: 1, min: 10 },
-    "m01-l02": { q: 1, min: 10 }
+    "m01-l02": { q: 1, min: 10 },
+    "m05-l01": { q: 2, min: 60 }
   }
 };

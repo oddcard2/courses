@@ -43,7 +43,7 @@ Statuses are `planned`, `draft`, `review`, `done`, and `rework`. A person approv
 
 | ID | Lesson | Status | Notes |
 | --- | --- | --- | --- |
-| m05-l01 | Verify checkout through the API and browser | planned | First complete lesson for local milestone review. |
+| m05-l01 | Verify checkout through the API and browser | review | First complete lesson for local milestone review. |
 | m05-l02 | Review API assertions against the contract | planned | Check status, response fields, and resulting shop state. |
 
 ### Module 6 · Intermittent failures
@@ -65,3 +65,4 @@ Statuses are `planned`, `draft`, `review`, `done`, and `rework`. A person approv
 - 2026-12-05 · The shell uses two short orientation lessons so learners can try the self-check and move between available lessons. Keep future lessons in the map as planned.
 - 2026-12-05 · Place the first complete checkout lesson at the start of API testing. It brings together a manual request, an API check, and a browser regression after the learner has met the harness.
 - 2026-12-05 · Use shared quiz explanations and ordinary lesson navigation. Learners decide whether they are ready to continue.
+- 2026-12-05 · Use the existing shop panel for saved-order evidence and a small, downloadable browser test for the shipping assertion exercise. Keep the walkthrough behind its own reveal.
