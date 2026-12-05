@@ -367,7 +367,7 @@ const CARDS = [
   ["RoI level rule", "k = ⌊4 + log₂(√(wh)/224)⌋, clamped to 2–5. 112 → P3, 224 → P4, 448 → P5; every unclamped RoI spans 14–28 cells of its level."],
   ["What FPN bought (ResNet-50, COCO minival)", "RPN AR@1k 48.3 → 56.3, AR<sub>S</sub> 32.0 → 44.9. Faster R-CNN AP 31.6 → 33.9, AP<sub>S</sub> 13.2 → 17.8. 0.148 s per image against 0.32 s. Test-dev (R-101): 36.2 AP."],
   ["P2's share", "About 75% of positions, anchors and per-position cost. At 800 × 1333: neck 60.6 G with P2, 16.8 G without; 267,069 anchors against 66,669."],
-  ["PANet", "Bottom-up path N2–N5 after FPN (fewer than 10 layers from P2 to the top) + adaptive feature pooling: each RoI pooled from all levels, fused by max. About +0.9 box AP each."],
+  ["PANet", "Bottom-up path N2–N5 after FPN (fewer than 10 layers from P2 to the top) + adaptive feature pooling: each RoI pooled from all levels, fused by max. Each part adds just under a point of box AP."],
   ["BiFPN's fast normalized fusion", "O = Σ wᵢ Iᵢ / (ε + Σ wⱼ), wᵢ = ReLU(ŵᵢ), ε = 10⁻⁴. Same AP as softmax (within 0.11), 1.26–1.31× faster on GPU. Weights start at 1."],
   ["SNIP and SNIPER", "SNIP: image pyramid, but each object back-propagates only at scales where its size is in a valid range; out-of-range anchors are ignored, not negatives. SNIPER: same on 512 × 512 chips, about 5 per image, about 30% more pixels than single-scale."],
   ["ViTDet's simple pyramid", "From the ViT's stride-16 map: max-pool → 1/32, map → 1/16, one or two 2× deconvolutions → 1/8, 1/4. No top-down path; matches or beats FPN (51.2 against 50.3/50.9 box AP, ViT-B)."],
@@ -419,7 +419,7 @@ const QS = [
     stem: "<p>This top-down step works for 800 × 1333 inputs but crashes with a shape mismatch for 801 × 1333. Why, and what is the fix?</p><pre><code>m5 = self.lat5(c5)\nm4 = self.lat4(c4) + F.interpolate(m5, scale_factor=2, mode=\"nearest\")\nm3 = self.lat3(c3) + F.interpolate(m4, scale_factor=2, mode=\"nearest\")</code></pre>",
     options: [
       ["Nearest-neighbour upsampling must be replaced by bilinear.", "The interpolation mode does not change the output shape."],
-      ["Strided convolutions round up (801 → … → 51 rows at C4, 26 at C5), so doubling C5 gives 52 rows against C4's 51. Upsample to the lateral's exact size, F.interpolate(m5, size=lat4.shape[-2:]), or pad inputs to a multiple of 32.", "Correct. Detectron2's FPN declares a size divisibility equal to its largest stride, and its data loader pads batches to it."],
+      ["Strided convolutions round up (801 → … → 51 rows at C4, 26 at C5), so doubling C5 gives 52 rows against C4's 51. Upsample to the lateral's exact size, F.interpolate(m5, size=lat4.shape[-2:]), or pad inputs to a multiple of 32.", "Correct. Detectron2's FPN declares a size divisibility equal to its largest stride, and the model pads each batch to a multiple of it."],
       ["The lateral convolutions must be 3×3 to keep the size.", "1×1 convolutions never change the spatial size; the mismatch comes from the rounding of the stride-2 stages."],
       ["scale_factor must be 0.5.", "That would downsample; the top-down path goes from coarse to fine."]
     ], correct: [1],
