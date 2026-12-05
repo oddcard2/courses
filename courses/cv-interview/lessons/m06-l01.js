@@ -140,7 +140,7 @@ const Nms = (function () {
     spec.forEach(([k, n, top]) => {
       const b = GT[k].b;
       for (let i = 0; i < n; i++) {
-        const j = i === 0 ? 2 : 6;
+        const j = i === 0 ? 2 : 9;
         C.push({ c: GT[k].c, b: [b[0] + g() * j, b[1] + g() * j, b[2] + g() * j, b[3] + g() * j], s: Math.max(0.12, top - i * 0.09 - R() * 0.05) });
       }
     });
@@ -206,6 +206,7 @@ const Nms = (function () {
       let x = Math.max(6, Math.min(470, o.b[0] + 2)), y = Math.max(16, o.b[1] - 4);
       while (placed.some(p => Math.abs(p[0] - x) < 44 && Math.abs(p[1] - y) < 13)) y += 14;
       placed.push([x, y]);
+      svgEl("rect", { x: x - 2, y: y - 11, width: 46, height: 14, rx: 2, fill: css("--surface"), "fill-opacity": 0.85 }, svg);
       txt(svg, { x, y, class: "d61-lab d61-strong", style: `fill:${css(o.ok ? "--accent" : "--bad")}` }, `${o.c} ${o.s.toFixed(2)}`);
     });
     const nP = R.tp + R.fp, prec = nP ? R.tp / nP : 0;
@@ -348,20 +349,20 @@ const Thr = (function () {
     const sl = $("#d61ThJ"), sig = +sl.value;
     $("#d61ThJo").textContent = mode === 0 ? `${(100 * sig).toFixed(0)}% of box size` : `${sig.toFixed(1)} px`;
     const E = evaluate(sig), svg = $("#d61ThSvg"); svg.innerHTML = "";
-    const x0 = 48, x1 = 360, y0 = 14, y1 = 240, X = t => x0 + (t - 0.5) / 0.45 * (x1 - x0), Y = p => y1 - p * (y1 - y0);
+    const x0 = 62, x1 = 366, y0 = 28, y1 = 240, X = t => x0 + (t - 0.5) / 0.45 * (x1 - x0), Y = p => y1 - p * (y1 - y0);
     [0, 0.25, 0.5, 0.75, 1].forEach(v => { svgEl("line", { x1: x0, y1: Y(v), x2: x1, y2: Y(v), stroke: css("--line"), "stroke-width": 0.5 }, svg); txt(svg, { x: x0 - 6, y: Y(v) + 4, "text-anchor": "end", class: "d61-lab" }, v.toFixed(2)); });
     [0.5, 0.65, 0.8, 0.95].forEach(t => txt(svg, { x: X(t), y: y1 + 17, "text-anchor": "middle", class: "d61-lab" }, t.toFixed(2)));
     txt(svg, { x: x1, y: y1 + 34, "text-anchor": "end", class: "d61-lab" }, "IoU threshold →");
-    txt(svg, { x: 13, y: (y0 + y1) / 2, "text-anchor": "middle", transform: `rotate(-90 13 ${(y0 + y1) / 2})`, class: "d61-lab" }, "AP (101-point)");
+    txt(svg, { x: 14, y: (y0 + y1) / 2, "text-anchor": "middle", transform: `rotate(-90 14 ${(y0 + y1) / 2})`, class: "d61-lab" }, "AP (101-point)");
     const ST = [["--ink", 3, ""], ["--bad", 2, "5 3"], ["--hot", 2, "2 3"], ["--good", 2, "8 3 2 3"]];
     E.ap.forEach((row, r) => {
       const d = row.map((p, i) => (i ? "L" : "M") + X(THS[i]).toFixed(1) + " " + Y(p).toFixed(1)).join(" ");
       svgEl("path", { d, fill: "none", stroke: css(ST[r][0]), "stroke-width": ST[r][1], "stroke-dasharray": ST[r][2] }, svg);
       if (r === 0) row.forEach((p, i) => svgEl("circle", { cx: X(THS[i]), cy: Y(p), r: 3, fill: css("--ink") }, svg));
     });
-    [[0.5, "AP50"], [0.75, "AP75"]].forEach(([t, l]) => { svgEl("line", { x1: X(t), y1: y0, x2: X(t), y2: y1, stroke: css("--muted"), "stroke-dasharray": "2 3" }, svg); txt(svg, { x: X(t) + 4, y: y0 + 10, class: "d61-lab" }, l); });
+    [[0.5, "AP50"], [0.75, "AP75"]].forEach(([t, l]) => { svgEl("line", { x1: X(t), y1: y0, x2: X(t), y2: y1, stroke: css("--muted"), "stroke-dasharray": "2 3" }, svg); txt(svg, { x: X(t), y: y0 - 8, "text-anchor": "middle", class: "d61-lab" }, l); });
     RL.forEach((l, r) => {
-      const lx = 58 + (r % 2) * 150, ly = 284 + Math.floor(r / 2) * 18;
+      const lx = 14 + (r % 2) * 190, ly = 290 + Math.floor(r / 2) * 20;
       svgEl("line", { x1: lx, y1: ly - 4, x2: lx + 26, y2: ly - 4, stroke: css(ST[r][0]), "stroke-width": ST[r][1], "stroke-dasharray": ST[r][2] }, svg);
       txt(svg, { x: lx + 32, y: ly, class: "d61-lab" }, r === 0 ? "all objects" : `${l} (${l === "small" ? "< 32²" : l === "medium" ? "32²–96²" : "> 96²"})`);
     });
@@ -377,7 +378,7 @@ const Thr = (function () {
   function init() {
     segInit("d61ThM", 0, v => {
       mode = v; const sl = $("#d61ThJ");
-      if (v === 0) { sl.min = 0; sl.max = 0.2; sl.step = 0.01; sl.value = 0.05; } else { sl.min = 0; sl.max = 8; sl.step = 0.5; sl.value = 2; }
+      if (v === 0) { sl.min = 0; sl.max = 0.2; sl.step = 0.01; sl.value = 0.08; } else { sl.min = 0; sl.max = 8; sl.step = 0.5; sl.value = 2; }
       render();
     });
     $("#d61ThJ").addEventListener("input", render);
@@ -390,12 +391,12 @@ const Thr = (function () {
 const Tide = (function () {
   const TF = 0.5, TB = 0.1, K = 3, TYPES = ["Cls", "Loc", "Both", "Dupe", "Bkg", "Miss"];
   const TNAME = { Cls: "classification", Loc: "localization", Both: "both cls and loc", Dupe: "duplicate", Bkg: "background", Miss: "missed" };
-  /* outcome probabilities for each object: good, loc, cls, both, miss; then duplicate rate and background boxes per image */
+  /* outcome probabilities for each object: good, loc, cls, both, miss; then duplicate rate, background boxes per image and their top score */
   const PROF = [
-    { p: [0.70, 0.10, 0.05, 0.03, 0.12], dup: 0.08, bkg: 0.8 },
-    { p: [0.45, 0.35, 0.04, 0.04, 0.12], dup: 0.05, bkg: 0.5 },
-    { p: [0.55, 0.06, 0.22, 0.05, 0.12], dup: 0.05, bkg: 0.5 },
-    { p: [0.72, 0.06, 0.04, 0.02, 0.16], dup: 0.10, bkg: 3.0 }
+    { p: [0.70, 0.10, 0.05, 0.03, 0.12], dup: 0.08, bkg: 0.8, bs: 0.65 },
+    { p: [0.45, 0.35, 0.04, 0.04, 0.12], dup: 0.05, bkg: 0.5, bs: 0.6 },
+    { p: [0.55, 0.06, 0.22, 0.05, 0.12], dup: 0.05, bkg: 0.5, bs: 0.6 },
+    { p: [0.74, 0.06, 0.04, 0.02, 0.14], dup: 0.10, bkg: 3.0, bs: 0.9 }
   ];
   let prof = 0, attr = 0, run = null;
   function generate(P) {
@@ -418,7 +419,7 @@ const Tide = (function () {
       while (nb-- > 0) {
         for (let tries = 0; tries < 30; tries++) {
           const w = 30 + R() * 120, h = 30 + R() * 120, x = R() * (640 - w), y = R() * (480 - h), b = [x, y, x + w, y + h];
-          if (gts.every(gt => iou(b, gt.b) < TB)) { preds.push({ b, c: Math.floor(R() * K), s: 0.05 + 0.55 * R() }); break; }
+          if (gts.every(gt => iou(b, gt.b) < TB)) { preds.push({ b, c: Math.floor(R() * K), s: 0.05 + P.bs * R() }); break; }
         }
       }
       IM.push({ gts, preds });
@@ -482,9 +483,9 @@ const Tide = (function () {
     const sel = new Set(TYPES.filter(t => $("#d61Tf" + t).checked));
     const fixed = mapWith(sel), sumSel = TYPES.filter(t => sel.has(t)).reduce((a, t) => a + dAP[t], 0);
     const svg = $("#d61TideSvg"); svg.innerHTML = "";
-    const x0 = 132, x1 = 330, mx = Math.max(10, ...TYPES.map(t => dAP[t])) * 1.08;
+    const x0 = 132, x1 = 318, mx = Math.max(10, ...TYPES.map(t => dAP[t])) * 1.08;
     [0, 0.25, 0.5, 0.75, 1].forEach(f => { const x = x0 + f * (x1 - x0); svgEl("line", { x1: x, y1: 8, x2: x, y2: 218, stroke: css("--line"), "stroke-width": 0.5 }, svg); txt(svg, { x, y: 234, "text-anchor": "middle", class: "d61-lab" }, (f * mx).toFixed(1)); });
-    txt(svg, { x: x1, y: 252, "text-anchor": "end", class: "d61-lab" }, "ΔAP if fixed (AP points) →");
+    txt(svg, { x: x1, y: 254, "text-anchor": "end", class: "d61-lab" }, "ΔAP if fixed (AP points) →");
     TYPES.forEach((t, i) => {
       const y = 14 + i * 34, on = sel.has(t);
       txt(svg, { x: 4, y: y + 15, class: "d61-lab d61-strong" }, t);
