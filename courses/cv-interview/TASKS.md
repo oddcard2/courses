@@ -15,8 +15,8 @@ What: many older widgets draw a wide SVG (viewBox about 680 px) inside `.scroll-
 Done when: every widget's text is readable at 390 px, and `tools/screens.py` shows no unintended change at 1280 px.
 
 ## T-016 · Rewrite module 6 (Object detection), 10 lessons
-Status: todo · Lesson: m06-l01 to m06-l10 · Owner: agent · From: T-004
-What: step 2 of the rewrite order (phase 1), see `PLAN.md` → Decisions. Start after T-015. Follow `PARALLEL.md` (lesson agents three at a time). First propose outlines for all 10 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson.
+Status: doing · Lesson: m06-l01 to m06-l10 · Owner: agent · From: T-004
+What: step 2 of the rewrite order (phase 1), see `PLAN.md` → Decisions. Start after T-015. Follow `PARALLEL.md` (lesson agents three at a time). First propose outlines for all 10 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. Outlines approved 2026-12-05 (`outlines/module-06.md`).
 Done when: all 10 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
 
 ## T-017 · Rewrite module 7 (Segmentation), 7 lessons
