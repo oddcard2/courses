@@ -1,0 +1,436 @@
+    <!-- ===================== PRECISION ===================== -->
+    <section class="sec" id="precision" data-title="Mixed precision">
+      <div class="slide">
+        <h2>Mixed precision</h2>
+        <div class="prose">
+          <p><b>Why 16 bits.</b> A 16-bit number takes half the memory and half the memory bandwidth of a 32-bit one, and GPU tensor cores multiply 16-bit matrices several times faster than 32-bit ones. Activations dominate training memory (next section), so storing them in 16 bits roughly halves it. Micikevicius et al. (2017) showed how to train in 16 bits without losing accuracy: ResNet-50 reached 76.04% top-1 against 75.92% in FP32.</p>
+          <p><b>A floating-point number</b> stores a sign, an exponent and a mantissa: \(x = \pm 2^{e}\,(1 + m/2^{p})\) with p mantissa bits. The exponent bits set the <i>range</i> (largest and smallest numbers); the mantissa bits set the <i>precision</i> (the relative gap between neighbouring numbers, \(2^{-p}\)).</p>
+        </div>
+        <div class="scroll-x">
+          <table class="wrap">
+            <thead><tr><th>Format</th><th class="num">Exp. / mant. bits</th><th class="num">Largest</th><th class="num">Smallest normal</th><th class="num">Smallest subnormal</th><th class="num">Gap at 1</th></tr></thead>
+            <tbody>
+              <tr><td>FP32</td><td class="num">8 / 23</td><td class="num">≈ 3.4 × 10³⁸</td><td class="num">2⁻¹²⁶ ≈ 1.2 × 10⁻³⁸</td><td class="num">2⁻¹⁴⁹</td><td class="num">2⁻²³ ≈ 1.2 × 10⁻⁷</td></tr>
+              <tr><td>FP16</td><td class="num">5 / 10</td><td class="num">65,504</td><td class="num">2⁻¹⁴ ≈ 6.1 × 10⁻⁵</td><td class="num">2⁻²⁴ ≈ 6.0 × 10⁻⁸</td><td class="num">2⁻¹⁰ ≈ 9.8 × 10⁻⁴</td></tr>
+              <tr><td>BF16</td><td class="num">8 / 7</td><td class="num">≈ 3.4 × 10³⁸</td><td class="num">2⁻¹²⁶</td><td class="num">2⁻¹³³</td><td class="num">2⁻⁷ ≈ 7.8 × 10⁻³</td></tr>
+              <tr><td>FP8 E5M2</td><td class="num">5 / 2</td><td class="num">57,344</td><td class="num">2⁻¹⁴</td><td class="num">2⁻¹⁶</td><td class="num">2⁻² = 0.25</td></tr>
+              <tr><td>FP8 E4M3</td><td class="num">4 / 3</td><td class="num">448</td><td class="num">2⁻⁶</td><td class="num">2⁻⁹</td><td class="num">2⁻³ = 0.125</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="prose">
+          <p><b>The recipe has three parts.</b></p>
+          <ol>
+            <li><b>FP32 master weights.</b> Compute in 16 bits, but keep an FP32 copy of the weights and apply updates to it. In FP16 the gap between neighbouring numbers near a weight w is about \(2^{-10}|w|\), so an update smaller than half of that, \(2^{-11}|w|\), rounds away. Updates are often that small. Micikevicius et al. report that updating FP16 weights directly cost 80% relative accuracy on a speech model.</li>
+            <li><b>Loss scaling.</b> Many activation gradients are smaller than FP16's smallest number, 2⁻²⁴, and become zero. Multiply the loss by a factor S before backpropagation; by the chain rule every gradient is multiplied by S too, which lifts small values into range. Divide the weight gradients by S (in FP32) before the update. For their SSD detector a factor of 8 was enough to match FP32 accuracy.</li>
+            <li><b>FP32 where precision matters.</b> Matrix multiplies accumulate their products in FP32 and round the result to 16 bits. Reductions over many values (softmax, normalization statistics, the loss) run in FP32. PyTorch's autocast chooses the precision per operation.</li>
+          </ol>
+        </div>
+        <details class="why"><summary data-k="Example">Swamping: watch an update disappear</summary><div class="why-body">
+          <p>Take a weight \(w = 1.0\) and an update of \(-10^{-4}\) (learning rate \(10^{-3}\) times a gradient of 0.1).</p>
+          <ul>
+            <li>In FP16 the numbers next to 1.0 are 1.0 ± 0.000977. The exact result 0.9999 is closer to 1.0 than to 0.999, so it rounds back to 1.0. Apply the same update 1,000 times: the FP16 weight is still exactly 1.0.</li>
+            <li>In FP32 the gap at 1.0 is about \(1.2 \times 10^{-7}\), so every update counts: after 1,000 updates the weight is 0.90.</li>
+          </ul>
+          <p>That is why the update goes to an FP32 copy. The forward and backward passes can still use a 16-bit copy, because there a relative error of \(10^{-3}\) in one weight changes the output only slightly; the danger is in <i>accumulating</i> many tiny changes. BF16, with only 7 mantissa bits, swamps even more (the gap at 1.0 is 0.0078), so it needs FP32 master weights just as much.</p>
+          <p class="tip"><b>In an interview:</b> "16 bits are fine for computing with the weights, not for accumulating updates into them. With a 10-bit mantissa any update below about \(2^{-11}\) of the weight is lost, so the optimizer keeps FP32 master weights."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Dynamic loss scaling.</b> A fixed S is hard to choose: too small and gradients underflow, too large and some overflow to infinity. Frameworks adjust S automatically. PyTorch's GradScaler starts at \(2^{16} = 65{,}536\). If any gradient is inf or NaN, it skips that optimizer step and halves S. After 2,000 steps in a row without overflow, it doubles S. So S settles just below the overflow point, and an occasional skipped step is normal.</p>
+          <p><b>BF16 removes the range problem.</b> BF16 keeps FP32's 8 exponent bits and cuts the mantissa to 7. Its range equals FP32's, so gradients practically never underflow or overflow and loss scaling is unnecessary. The price is precision: 7 mantissa bits instead of 10. BF16 is standard on TPUs and supported by NVIDIA GPUs since the A100. FP32 master weights and FP32 reductions are still used.</p>
+          <p><b>FP8 in brief.</b> On recent GPUs (H100 and later), 8-bit float matrix multiplies run about twice as fast as 16-bit ones. Two formats are used together (Micikevicius et al., 2022): <b>E4M3</b> (more precision, largest value 448) for weights and activations, and <b>E5M2</b> (more range) for gradients. With so few exponent bits, one exponent bias cannot cover every tensor, so each tensor gets its own scaling factor, chosen from the largest values seen recently. That is loss scaling generalized to every tensor. In that paper FP8 matched 16-bit training within run-to-run variation, for example ResNet-50 at 76.76% against 76.71%.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does loss scaling not change the result, and why does it start so high?</summary><div class="why-body">
+          <p><b>It is exact when S is a power of two.</b> Multiplying a floating-point number by \(2^k\) only adds k to its exponent; the mantissa is unchanged. So scaling the loss by \(2^{16}\) and dividing the FP32 gradients by \(2^{16}\) returns exactly the same gradient wherever no value underflowed or overflowed. The only effect is that values which would have been flushed to zero now survive.</p>
+          <p><b>Why gradients are small.</b> Loss gradients are averaged over the batch (dividing by B), multiplied by small weights layer after layer, and for well-trained examples the loss gradient itself is tiny. In the SSD histogram of the paper, a large part of FP16's range above the typical gradient was left unused, so shifting everything up by a few powers of two was free.</p>
+          <p><b>Why start at 65,536 and back off.</b> Starting high costs only a few skipped steps at the start of training (each overflow halves S), while starting too low silently loses gradients with no error to notice. Doubling every 2,000 clean steps lets S follow the gradients as they shrink late in training.</p>
+          <div class="eg"><p><b>Example.</b> A gradient of \(10^{-8}\) is below FP16's smallest subnormal (\(6 \times 10^{-8}\)) and becomes 0. Scaled by 1,024 it becomes \(1.02 \times 10^{-5}\): representable, though still subnormal with reduced precision. Scaled by 65,536 it becomes \(6.6\times10^{-4}\), a normal FP16 number with full precision.</p></div>
+          <p class="tip"><b>In an interview:</b> "Loss scaling multiplies every gradient by the same power of two, which is lossless, to move small gradients out of FP16's underflow zone. Dynamic scaling backs off on overflow and skips that step. BF16 has FP32's range, so it needs no scaling."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="fp">
+          <header><h3>Gradient magnitudes against the format's range</h3><span class="eyebrow">Toy distribution · exact format limits</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><label for="fpMu">Typical gradient magnitude: <output id="fpMuOut">2^-26</output></label><input type="range" id="fpMu" min="-36" max="-8" step="1" value="-26"></div>
+              <div class="ctl"><label for="fpS">Loss scale S: <output id="fpSOut">2^0 = 1</output></label><input type="range" id="fpS" min="0" max="36" step="1" value="0"></div>
+              <div class="ctl"><span>Format</span><div class="seg" id="fpF"><button type="button" data-v="0">FP16</button><button type="button" data-v="1">BF16</button><button type="button" data-v="2">FP8 E5M2</button><button type="button" data-v="3">FP8 E4M3</button></div></div>
+            </div>
+            <div class="scroll-x"><svg class="diag" id="svgFp" viewBox="0 0 680 250" role="img" aria-label="Distribution of gradient magnitudes on a log scale against the representable range of the chosen format"></svg></div>
+            <div class="results" id="fpRes"></div>
+            <p class="figcap">The curve is a toy model: log₂ of the gradient magnitudes follows a normal distribution with standard deviation 4 around the chosen centre, before scaling. Shares are computed exactly from that distribution. The format limits are exact: values below the smallest subnormal become zero; between the smallest subnormal and the smallest normal number they are stored with fewer significant bits; above the largest value they overflow (inf in FP16, BF16 and E5M2; E4M3 has no infinity, and overflow gives NaN or is clamped, depending on the implementation).</p>
+          </div>
+        </div>
+        <div class="note"><b>What to notice.</b> At the default (typical gradient 2⁻²⁶, no scaling), 69.1% of the FP16 gradients are flushed to zero and only 0.1% are normal numbers. Raise S to 2¹⁰ = 1,024: the loss falls to 2.3%. At 2¹⁶, GradScaler's starting value, 84.1% are normal and overflow is still negligible. At 2²⁰, there is a 39% chance that one of ResNet-50's 25.6 M gradients overflows and the step is skipped: that is where dynamic scaling backs off. Switch to BF16 with S = 1: nothing is lost, because BF16 has FP32's range. Then try FP8: with E5M2 at 2¹², half the values are normal but 30.9% still vanish; E4M3 needs 2²⁰ to make half of them normal, and by then 0.011% overflow. One scale cannot fit FP8's narrow range, which is why FP8 training scales each tensor separately.</div>
+      </div>
+    </section>
+
+    <!-- ===================== MEMORY AND PARALLELISM ===================== -->
+    <section class="sec" id="parallel" data-title="Memory and parallelism">
+      <div class="slide">
+        <h2>Where the memory goes</h2>
+        <div class="prose">
+          <p><b>Model states.</b> With mixed precision and Adam, each parameter costs 16 bytes: the 16-bit weight (2) and gradient (2), plus the FP32 master weight (4) and Adam's two moments (4 + 4). A 1-billion-parameter model needs 16 GB before a single activation. SGD with momentum needs one moment instead of two: 12 bytes per parameter in mixed precision, 12 in plain FP32 (weight, gradient, momentum).</p>
+          <p><b>Activations.</b> Every intermediate tensor the backward pass needs is kept from the forward pass. This memory grows with batch size and with the number of pixels or tokens, and for vision models it usually dominates. ResNet-50 at 224×224 stores roughly 28 million values per image (convolution outputs, BatchNorm outputs and residual sums), about 56 MB in 16 bits; 128 images take about 7 GB. For transformers, Korthikanti et al. (2022) give \(s\,h\,(34 + 5 a s/h)\) bytes per layer per sample in 16 bits, with s tokens, hidden size h and a heads: about 90 MB per image for ViT-B/16 at 224×224.</p>
+          <p><b>Activation checkpointing</b> (also called gradient checkpointing or rematerialization) stores only some tensors, for example the input of each block, and recomputes the rest block by block during the backward pass. Chen et al. (2016) showed memory falling from proportional to the depth L to proportional to \(\sqrt{L}\), for the cost of one extra forward pass: a 1,000-layer ResNet went from 48 GB to 7 GB with about 30% more running time.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does checkpointing cost about one extra forward pass, and why √L?</summary><div class="why-body">
+          <p><b>Cost.</b> The backward pass of a layer costs about twice its forward pass (it computes gradients for both the input and the weights). One training step is therefore about 1 + 2 = 3 forward-pass units. Recomputing every activation once adds 1 unit: about 33% more compute, which matches the 30% Chen et al. measured and the 33% ZeRO quotes.</p>
+          <p><b>Memory.</b> Split an L-layer chain into segments of k layers. Keep only the L/k segment inputs. During the backward pass, recompute one segment at a time, which needs the k activations of that segment. Peak memory is about \(L/k + k\), smallest when \(k = \sqrt{L}\): \(2\sqrt{L}\) instead of L.</p>
+          <div class="eg"><p><b>Example.</b> A 100-block network keeping 100 block activations would keep 10 segment inputs plus the 10 activations of the segment being recomputed: 20 instead of 100, a 5× saving for one extra forward pass.</p></div>
+          <p class="tip"><b>In an interview:</b> "Checkpointing trades about 33% more compute for activation memory that grows with the square root of depth instead of the depth. It is exact: the recomputed values are the same, up to non-deterministic kernels."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <h3>Splitting the work across GPUs</h3>
+        <div class="prose">
+          <ul>
+            <li><b>Data parallelism (DDP).</b> Each GPU holds the full model and a slice of the batch. After the backward pass, the gradients are averaged with an <b>all-reduce</b>: an operation after which every GPU holds the sum of everyone's gradients. To hide its cost, PyTorch groups gradients into buckets of about 25 MB and starts reducing a bucket as soon as the backward pass has produced it, while the backward pass continues on earlier layers.</li>
+            <li><b>Ring all-reduce.</b> The GPUs form a ring and the gradient is cut into N chunks. In N − 1 steps each GPU passes one chunk to its neighbour, which adds its own copy (reduce-scatter); then N − 1 more steps circulate the finished chunks (all-gather). Each GPU sends \(2(N-1)/N\) times the gradient size, almost independent of N (M4). That is why data parallelism scales to hundreds of GPUs.</li>
+            <li><b>Sharded data parallelism (ZeRO, FSDP).</b> DDP keeps an identical copy of the optimizer states, gradients and weights on every GPU. ZeRO stage 1 splits the optimizer states across the N GPUs, stage 2 also the gradients, stage 3 also the weights, which are gathered layer by layer just before they are needed. The math is the same as DDP. Stages 1 and 2 add no communication; stage 3 adds about 50% (M5).</li>
+            <li><b>Gradient accumulation.</b> Run k micro-batches, add up their gradients, then take one optimizer step: an effective batch k times larger with the memory of one micro-batch. It is exact only for losses that are averages over independent samples. BatchNorm statistics and in-batch negatives (contrastive losses) still see only the micro-batch.</li>
+            <li><b>Tensor and pipeline parallelism.</b> Tensor parallelism splits each layer's weight matrices across GPUs (Megatron-LM, 2019) and needs communication inside every layer, so it stays within a server's fast links. Pipeline parallelism gives consecutive layers to different GPUs and streams micro-batches through them (GPipe, 2019). GPUs idle while the pipeline fills and drains: with K stages and M micro-batches the idle fraction is \((K-1)/(M+K-1)\), negligible when \(M \ge 4K\) by GPipe's measurements. Both matter for the largest models, rarely for CNNs.</li>
+          </ul>
+        </div>
+        <details class="why"><summary data-k="Why">Why do ZeRO stages 1 and 2 cost no extra communication?</summary><div class="why-body">
+          <p>An all-reduce is itself two halves: a <b>reduce-scatter</b> (afterwards each GPU holds the summed gradient for its 1/N of the parameters) followed by an <b>all-gather</b> (afterwards everyone holds all of it). DDP needs the all-gather because every GPU updates all the weights.</p>
+          <p>With ZeRO-2, GPU i only stores the optimizer state for its 1/N of the parameters, so it only needs the summed gradient for that slice: the reduce-scatter alone. It updates its slice of the weights and then all-gathers the new <i>weights</i> so every GPU has the full model for the next forward pass. Reduce-scatter of gradients plus all-gather of weights moves the same bytes as one all-reduce: \(2\Psi\) elements per step, as in DDP.</p>
+          <p>ZeRO-3 does not keep the full weights at all, so they must be gathered before each layer's forward pass and again before its backward pass: \(\Psi + \Psi\) for the two gathers plus \(\Psi\) for the reduce-scatter, \(3\Psi\) in total, 1.5 times DDP.</p>
+          <div class="eg"><p><b>Example (ZeRO paper).</b> A 7.5 B-parameter model on 64 GPUs: 120 GB of model states per GPU with DDP, 31.4 GB with stage 1, 16.6 GB with stage 2, 1.9 GB with stage 3.</p></div>
+          <p class="tip"><b>In an interview:</b> "ZeRO-1 and 2 split the all-reduce into its two halves and exchange the reduced gradient shards for updated weight shards: same traffic, an N-fold saving on optimizer state. ZeRO-3 pays 50% more traffic to shard the weights too."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>BatchNorm across GPUs.</b> With 32 images per GPU, per-GPU statistics are fine, and Goyal et al. kept them on purpose. Detection, segmentation and 3D models often fit only 1 or 2 images per GPU, and statistics from 2 images are far too noisy. <b>Synchronized BatchNorm</b> computes the mean and variance across several GPUs: each GPU sums its own values, an all-reduce combines the sums, and every GPU normalizes with the shared result. MegDet (Peng et al., 2018) introduced it for detection on COCO. With batch 16 on 8 GPUs, BN over each GPU's 2 images gave 31.0 mmAP, while BN over all 16 gave 37.0. Synchronizing costs two small all-reduces per BN layer per step; the alternatives are GroupNorm and frozen BN (<a href="#m04-l03">lesson 4.3</a>, <a href="#m03-l04">lesson 3.4</a>).</p>
+          <p><b>The simplest plan that fits.</b> Start with DDP and mixed precision. If activations do not fit, add checkpointing or lower the per-GPU batch and accumulate. If the model states do not fit, use FSDP or ZeRO. Tensor and pipeline parallelism only when one layer, or the sharded model, still does not fit.</p>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="bench" id="mem">
+          <header><h3>Training memory and communication planner</h3><span class="eyebrow">Exact model-state bytes · estimated activations</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Model</span><div class="seg" id="mmM"><button type="button" data-v="0">ResNet-50</button><button type="button" data-v="1">ViT-B/16</button><button type="button" data-v="2">ViT-L/16</button><button type="button" data-v="3">ViT-g/14</button></div></div>
+              <div class="ctl"><span>Precision</span><div class="seg" id="mmP"><button type="button" data-v="0">FP32</button><button type="button" data-v="1">Mixed 16-bit</button></div></div>
+              <div class="ctl"><span>Optimizer</span><div class="seg" id="mmO"><button type="button" data-v="0">SGD + momentum</button><button type="button" data-v="1">AdamW</button></div></div>
+              <div class="ctl"><span>Sharding</span><div class="seg" id="mmZ"><button type="button" data-v="0">DDP</button><button type="button" data-v="1">ZeRO-1</button><button type="button" data-v="2">ZeRO-2</button><button type="button" data-v="3">ZeRO-3 / FSDP</button></div></div>
+              <div class="ctl"><label for="mmN">GPUs: <output id="mmNOut">8</output></label><input type="range" id="mmN" min="0" max="9" step="1" value="3"></div>
+              <div class="ctl"><label for="mmB">Images per GPU per micro-batch: <output id="mmBOut">32</output></label><input type="range" id="mmB" min="0" max="8" step="1" value="5"></div>
+              <div class="ctl"><label for="mmA">Accumulation steps: <output id="mmAOut">1</output></label><input type="range" id="mmA" min="1" max="16" step="1" value="1"></div>
+              <div class="ctl"><span>GPU memory</span><div class="seg" id="mmG"><button type="button" data-v="0">24 GB</button><button type="button" data-v="1">40 GB</button><button type="button" data-v="2">80 GB</button></div></div>
+              <div class="ctl"><span>Link per GPU</span><div class="seg" id="mmI"><button type="button" data-v="0">12.5 GB/s</button><button type="button" data-v="1">50 GB/s</button><button type="button" data-v="2">300 GB/s</button></div></div>
+              <label class="check"><input type="checkbox" id="mmC"> Activation checkpointing</label>
+            </div>
+            <div class="scroll-x"><svg class="diag" id="svgMem" viewBox="0 0 680 150" role="img" aria-label="Memory per GPU by component against the GPU's capacity"></svg></div>
+            <div class="results" id="mmRes"></div>
+            <p class="figcap">Model states use exact bytes per parameter (FP32: 4 for weights, 4 for gradients, 4 per optimizer moment; mixed: 2 + 2, a 4-byte master copy, and the moments). Activations at 224×224 are estimates: about 28 million stored values per image for ResNet-50, and the formula of Korthikanti et al. for ViTs (which assumes dropout masks are stored). Checkpointing is modelled as keeping block inputs plus one block being recomputed. A fixed 1.5 GB covers the CUDA context, workspaces and fragmentation. Real numbers depend on the framework and kernels; measure with the profiler. Link speeds are illustrative (a 100 Gb/s network, a 400 Gb/s network, NVLink-class links inside a server); communication time ignores latency and overlap with the backward pass.</p>
+          </div>
+        </div>
+        <div class="note"><b>What to notice.</b> At the default (ResNet-50, mixed precision, SGD, 8 GPUs, 32 images each) a GPU needs 3.60 GB: the model states are only 307 MB, while activations take 1.79 GB (56 MB per image). The all-reduce moves 90 MB per GPU per step, about 1.8 ms at 50 GB/s. Switch to ViT-g/14: 36.1 GB per GPU. Choose AdamW: model states grow to 16.2 GB (16 bytes per parameter), but activations, 22.5 GB, are still the largest part. ZeRO-3 cuts the model states to 2.02 GB per GPU, and the communication per step grows from 3.54 GB to 5.30 GB. Then tick checkpointing: activations fall from 22.5 GB to 1.49 GB. For vision models, activations are usually the first thing to attack.</div>
+      </div>
+    </section>
+
+    <!-- ===================== INPUT PIPELINE ===================== -->
+    <section class="sec" id="pipeline" data-title="The input pipeline">
+      <div class="slide">
+        <h2>The input pipeline: feeding the GPU</h2>
+        <div class="prose">
+          <p><b>The CPU has a job per image.</b> Before an image reaches the GPU, a CPU core reads the file, decodes the JPEG, crops and resizes it, flips it, converts it to floats and normalizes it. On one core of the 2.1 GHz Xeon used to write this lesson, Pillow decoded a 500×375 JPEG (about ImageNet size) in about 1.1 ms, and the whole decode, RandomResizedCrop, flip and normalize took about 2.5 ms. Decoding grows with the number of pixels: about 6 ms per megapixel, so a 12-megapixel phone photo took about 80 ms to decode and 100 ms in total.</p>
+          <p><b>The GPU is fast.</b> NVIDIA's reference ResNet-50 trains at about 2,470 images per second on one A100 in mixed precision. At 2.5 ms per image, keeping that one GPU busy needs about 6 CPU cores; eight such GPUs need about 49 cores, before any Python overhead, copying between data-loader processes, or heavier augmentation. A DGX A100, for example, has 128 CPU cores for its 8 GPUs, and they also run everything else.</p>
+          <p><b>What it looks like when the CPU loses.</b> In an NVIDIA case study, ResNet-50 on a 16-GPU DGX-2 processed 12,586 images per second with CPU preprocessing and 22,656 with synthetic data already on the GPU. The GPUs were idle almost half the time. Moving decoding and augmentation to the GPU (DALI with nvJPEG) raised throughput to 21,034.</p>
+        </div>
+        <details class="why"><summary data-k="How">How to tell whether the input pipeline is the bottleneck</summary><div class="why-body">
+          <ol>
+            <li><b>Time the wait.</b> Measure, per step, the time between asking the data loader for a batch and getting it. If it is more than a few percent of the step time, the GPU is waiting for data.</li>
+            <li><b>Synthetic-data test.</b> Train for a few hundred steps on one fixed batch already on the GPU. If throughput rises a lot, the input pipeline is the limit; if not, the GPU, the model or communication is.</li>
+            <li><b>Do not trust "GPU-Util".</b> The utilization shown by nvidia-smi is the percentage of time during which at least one kernel was running on the GPU. One small kernel running on a few of the GPU's many multiprocessors counts as 100%. It tells you the GPU is not idle, not that it is busy. Use the profiler (PyTorch profiler, Nsight Systems) to see gaps between kernels and how full each kernel keeps the GPU.</li>
+            <li><b>Watch the CPU.</b> If all data-loader processes sit at 100% CPU while the GPU waits, you are CPU-bound. If they are idle too, the bottleneck is storage or the network file system.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "First I compare throughput on real data with throughput on a synthetic batch, and I log data-wait time per step. GPU-Util only says a kernel was running, so 100% does not mean the GPU is saturated."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="l47ip">
+          <header><h3>Input pipeline throughput</h3><span class="eyebrow">Measured decode costs · simple rate model</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Stored image size</span><div class="seg" id="ipImg"><button type="button" data-v="0">500×375</button><button type="button" data-v="1">1000×750</button><button type="button" data-v="2">2000×1500</button><button type="button" data-v="3">4000×3000</button></div></div>
+              <div class="ctl"><span>GPU</span><div class="seg" id="ipGpu"><button type="button" data-v="0">V100 mixed</button><button type="button" data-v="1">A100 TF32</button><button type="button" data-v="2">A100 mixed</button></div></div>
+              <div class="ctl"><label for="ipN">GPUs in the server: <output id="ipNOut">8</output></label><input type="range" id="ipN" min="1" max="8" step="1" value="8"></div>
+              <div class="ctl"><label for="ipC">CPU cores for data loading: <output id="ipCOut">32</output></label><input type="range" id="ipC" min="1" max="128" step="1" value="32"></div>
+              <div class="ctl"><label for="ipX">Extra CPU cost per image (Python, copies, heavier augmentation): <output id="ipXOut">0 ms</output></label><input type="range" id="ipX" min="0" max="10" step="0.5" value="0"></div>
+            </div>
+            <div class="scroll-x"><svg class="diag" id="svgIp" viewBox="0 0 680 270" role="img" aria-label="Images per second supplied by the CPU cores against images per second the GPUs can consume, as the number of cores grows"></svg></div>
+            <div class="rs-legend" id="ipLeg"></div>
+            <div class="results" id="ipRes"></div>
+            <p class="figcap">CPU cost per image measured with Pillow 13 and NumPy on one core of a 2.1 GHz Xeon, on synthetic photo-like JPEGs (quality 90): decode, RandomResizedCrop to 224, flip, normalize. About 2.5, 6.4, 26 and 100 ms for the four sizes; repeated runs varied by about ±15%. GPU rates are NVIDIA's published ResNet-50 v1.5 training throughputs per GPU (V100 16 GB mixed precision 1,200 img/s; A100 80 GB TF32 938 and mixed precision 2,470). The model assumes perfect scaling over cores and GPUs, so real pipelines do somewhat worse.</p>
+          </div>
+        </div>
+        <div class="note"><b>What to notice.</b> At the default (500×375 images at 2.5 ms each, eight A100s in mixed precision, 32 cores), the CPUs deliver 12,800 images per second against the 19,760 the GPUs could train, so the GPUs are busy only 65% of the time. Keeping up needs 49.4 cores, 6.2 per GPU; move the cores to 50 and the GPUs reach 100%. Now add 2 ms of extra cost per image (Python, copies between processes): at 50 cores the GPUs fall to 56% busy, and 89 cores are needed. Switch to 4000×3000 phone photos: 100 ms per image, so 1,976 cores would be needed, and even 128 cores keep the GPUs only 6% busy. For large source images the fix is to store resized copies, not to buy cores.</div>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Fixes, cheapest first.</b></p>
+          <ol>
+            <li><b>Use the cores you have.</b> Set the data loader's worker count to the cores available per GPU, keep workers alive between epochs, use pinned memory and asynchronous copies to the GPU.</li>
+            <li><b>Store smaller images.</b> If training crops 224×224 regions, storing the dataset with the shorter side at a few hundred pixels cuts decode cost in proportion to the pixels. Re-encoding a 12-megapixel dataset once saves the same work every epoch.</li>
+            <li><b>Decode less.</b> JPEG decoders can decode at 1/2, 1/4 or 1/8 scale directly from the compressed coefficients, and some can decode only the crop region.</li>
+            <li><b>Move the work to the GPU.</b> NVIDIA DALI decodes with nvJPEG (and the A100's hardware JPEG decoder) and augments on the GPU. It costs some GPU time, but far less than the idle time it removes.</li>
+            <li><b>Change the file format.</b> Pack images into large shard files (tar or record formats) to avoid millions of small file reads on network storage; or store pre-decoded, pre-resized pixels if storage is cheaper than CPU.</li>
+            <li><b>Cache and reuse.</b> Cache decoded images in memory when the dataset fits; for heavy augmentation, some pipelines reuse each loaded image for several augmented copies.</li>
+          </ol>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== REPRODUCIBILITY ===================== -->
+    <section class="sec" id="repro" data-title="Reproducibility">
+      <div class="slide">
+        <h2>Reproducibility and determinism</h2>
+        <div class="prose">
+          <p><b>Two runs of the same code differ</b> even with all seeds fixed, because several things are random or order-dependent:</p>
+          <ul>
+            <li><b>Random number streams:</b> weight initialization, data order, augmentation, dropout. Seeds fix these, including one seed per data-loader worker.</li>
+            <li><b>Algorithm choice:</b> with <code>cudnn.benchmark = True</code>, cuDNN times several convolution algorithms at the start and keeps the fastest. Timing noise can pick a different algorithm in another run, and different algorithms round differently.</li>
+            <li><b>Order of floating-point additions:</b> some GPU kernels add contributions from many threads with atomic operations, in whatever order the threads finish. Floating-point addition is not associative, so the sum can differ in the last bits from run to run.</li>
+            <li><b>The setup:</b> a different number of GPUs changes the BN groups and the order of the all-reduce sums; different hardware, drivers or library versions change the kernels.</li>
+          </ul>
+          <div class="eg">
+            <p><b>Example.</b> In FP32, \((10^8 + 1) - 10^8 = 0\) but \((10^8 - 10^8) + 1 = 1\): near \(10^8\) the gap between FP32 numbers is 8, so the 1 is lost if it is added first. Summing a million random FP32 numbers in five different orders gave five results that differed in the fourth decimal place.</p>
+          </div>
+          <p><b>Tiny differences grow.</b> Training is chaotic: a difference in the last bit of one weight changes which way a few ReLUs switch, which changes the next gradients, and the runs drift apart. Summers and Dinneen (2021) trained ResNet-14 on CIFAR-10 many times, varying one source of randomness at a time. Each source alone, whether initialization, data order, augmentation or cuDNN's non-determinism, produced about the same spread in test accuracy, a standard deviation of 0.21 to 0.26 points. Even flipping one bit of one initial weight gave 0.21.</p>
+        </div>
+        <details class="why"><summary data-k="How">How to make a PyTorch run bit-for-bit reproducible, and what it costs</summary><div class="why-body">
+          <ol>
+            <li>Seed everything: <code>torch.manual_seed</code> (CPU and CUDA), <code>random.seed</code>, <code>numpy.random.seed</code>. Give the data loader a seeded <code>torch.Generator</code> and a <code>worker_init_fn</code> that seeds NumPy and <code>random</code> in each worker from <code>torch.initial_seed()</code>.</li>
+            <li>Set <code>torch.backends.cudnn.benchmark = False</code> so cuDNN chooses its algorithm deterministically.</li>
+            <li>Call <code>torch.use_deterministic_algorithms(True)</code>. Operations with a deterministic alternative switch to it; operations without one raise an error, so you find them instead of silently drifting. On CUDA 10.2 and later, also set the environment variable <code>CUBLAS_WORKSPACE_CONFIG=:4096:8</code>, as the error message asks.</li>
+            <li>Keep the hardware, the number of GPUs and the library versions fixed. PyTorch does not promise identical results across versions, platforms, or CPU and GPU.</li>
+          </ol>
+          <p><b>Cost.</b> Deterministic kernels are often slower; Summers and Dinneen measured about 15% slower training with deterministic cuDNN. Some operations, such as the backward pass of some interpolation and pooling layers on CUDA, have no deterministic kernel in many PyTorch versions.</p>
+          <p class="tip"><b>In an interview:</b> "Determinism is for debugging and regression tests: when a change moves accuracy by 0.2 points, you need to know whether it is the change or the noise. For reporting results, I run several seeds and report the mean and spread, because the run-to-run spread from any single source is already about the size of many claimed improvements."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>What a senior engineer does with this.</b></p>
+          <ul>
+            <li><b>Compare against the noise.</b> If two seeds of the baseline differ by 0.3 points, a single run showing a 0.2-point gain proves nothing. Run 3 to 5 seeds of both and compare means against the spread.</li>
+            <li><b>Make the scale change testable.</b> When moving from 8 to 64 GPUs, first reproduce the 8-GPU learning curve with gradient accumulation on 8 GPUs at the new global batch, then compare with the 64-GPU run. Differences beyond the seed spread point to a bug (loss normalization, shuffling, BN groups).</li>
+            <li><b>Version everything.</b> Code commit, data snapshot, library versions and the full configuration, so a result can be rerun months later.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== MATH ===================== -->
+    <section class="sec" id="math" data-title="Math deep-dive">
+      <div class="slide">
+        <h2>Math deep-dive</h2>
+        <div class="prose"><p>The linear scaling rule and its limits, the noise scale and the steps–data trade-off, the LARS trust ratio, the cost of a ring all-reduce, and the memory of a training run.</p></div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M1</span> The linear scaling rule, and where it fails</h3>
+          <ol class="steps">
+            <li><div><p>Take k consecutive SGD steps with mini-batches \(B_j\) of size n and learning rate \(\eta\):</p>
+              \[ w_{t+k} = w_t \]
+              \[ \;-\; \eta\,\frac1n \sum_{j=0}^{k-1} \sum_{x \in B_j} \nabla \ell(x, w_{t+j}). \]</div></li>
+            <li><div><p>One step on the union of the same batches (size kn) with rate \(\hat\eta\):</p>
+              \[ \hat w_{t+1} = w_t \]
+              \[ \;-\; \hat\eta\,\frac{1}{kn} \sum_{j=0}^{k-1} \sum_{x \in B_j} \nabla \ell(x, w_t). \]</div></li>
+            <li><div><p>If the gradients barely change during the k small steps, \(\nabla \ell(x, w_{t+j}) \approx \nabla \ell(x, w_t)\), the two updates are equal when</p>
+              \[ \hat\eta = k\,\eta. \]</div></li>
+            <li><div><p><b>Where the assumption fails.</b> The small steps move the weights by about \(k\eta\lvert g\rvert\) in total. The gradient changes along that path by about \(H\) times the distance, where H is the curvature. The error is small only while \(k\eta\,\lambda_{\max} \ll 1\). Early in training \(\lambda_{\max}\) is large (hence warmup); for very large k the product grows with k (hence the breakdown above about 8K for ResNet-50).</p></div></li>
+            <li><div><p><b>A hard ceiling.</b> On a quadratic with curvature \(\lambda\), gradient descent is stable only for \(\hat\eta \lt 2/\lambda\), whatever the batch. So \(k\eta\) cannot grow past \(2/\lambda_{\max}\): the rule has a ceiling, and M2 shows the noise-based version of the same ceiling.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M2</span> The noise scale and the steps–data trade-off</h3>
+          <ol class="steps">
+            <li><div><p>Near the current weights, approximate the loss by a quadratic with gradient G and Hessian H. A step of size \(\varepsilon\) along a batch gradient \(G_{\text{est}}\), with mean G and covariance \(\Sigma/B\), gives an expected loss of</p>
+              \[ \mathbb{E}[L] = L - \varepsilon\lvert G\rvert^2 \]
+              \[ +\, \tfrac12\varepsilon^2\Big(G^\top H G + \frac{\operatorname{tr}(H\Sigma)}{B}\Big). \]</div></li>
+            <li><div><p>Minimizing over \(\varepsilon\):</p>
+              \[ \varepsilon_{\text{opt}}(B) = \frac{\varepsilon_{\max}}{1 + B_{\text{noise}}/B}, \]
+              \[ \varepsilon_{\max} = \frac{\lvert G\rvert^2}{G^\top H G}, \quad B_{\text{noise}} = \frac{\operatorname{tr}(H\Sigma)}{G^\top H G}. \]
+              <p>For \(B \ll B_{\text{noise}}\), \(\varepsilon_{\text{opt}} \approx \varepsilon_{\max} B/B_{\text{noise}}\): linear in B, the linear scaling rule. For \(B \gg B_{\text{noise}}\) it saturates at \(\varepsilon_{\max}\).</p></div></li>
+            <li><div><p>If H is a multiple of the identity, \(B_{\text{noise}}\) simplifies to the measurable</p>
+              \[ B_{\text{simple}} = \frac{\operatorname{tr}(\Sigma)}{\lvert G\rvert^2}. \]</div></li>
+            <li><div><p>The loss improvement per step at the optimal rate is \(\Delta L_{\max}/(1 + B_{\text{noise}}/B)\). So a step with batch B makes the fraction \(1/(1 + B_{\text{noise}}/B)\) of the progress of a noise-free step. The number of steps and of examples to reach a target are</p>
+              \[ S = S_{\min}\Big(1 + \frac{B_{\text{noise}}}{B}\Big), \]
+              \[ E = B\,S = E_{\min}\Big(1 + \frac{B}{B_{\text{noise}}}\Big), \]
+              <p>with \(E_{\min} = B_{\text{noise}}\,S_{\min}\).</p></div></li>
+            <li><div><p>Eliminating B: \(S/S_{\min} - 1 = B_{\text{noise}}/B\) and \(E/E_{\min} - 1 = B/B_{\text{noise}}\), so</p>
+              \[ \Big(\frac{S}{S_{\min}} - 1\Big)\Big(\frac{E}{E_{\min}} - 1\Big) = 1. \]
+              <p>The knee is at \(B_{\text{crit}} = E_{\min}/S_{\min}\), where both are doubled. McCandlish et al. fit this hyperbola to real runs and found \(B_{\text{crit}} \approx B_{\text{noise}}\) averaged over training.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M3</span> The LARS trust ratio</h3>
+          <ol class="steps">
+            <li><div><p>A layer followed by BatchNorm is scale-invariant: \(L(c\,w) = L(w)\) for any \(c \gt 0\). Differentiating both sides with respect to w:</p>
+              \[ c\,\nabla L(c\,w) = \nabla L(w) \]
+              \[ \Rightarrow\; \nabla L(c\,w) = \nabla L(w)/c. \]</div></li>
+            <li><div><p>So the relative change of an SGD step on that layer is</p>
+              \[ \frac{\lVert \Delta w\rVert}{\lVert w\rVert} = \eta\,\frac{\lVert \nabla L(w)\rVert}{\lVert w\rVert}, \]
+              <p>which shrinks as \(1/c^2\) when the weights are scaled by c. The same global \(\eta\) gives each layer a different effective speed, set by an arbitrary scale.</p></div></li>
+            <li><div><p>LARS replaces \(\eta\) for layer l by \(\eta\,\lambda^l\) with</p>
+              \[ \lambda^l = \eta_{\text{trust}}\,\frac{\lVert w^l\rVert}{\lVert \nabla L(w^l)\rVert + \beta\lVert w^l\rVert}. \]
+              <p>Without weight decay (\(\beta = 0\)) the step becomes \(\Delta w^l = -\eta\,\eta_{\text{trust}}\,\lVert w^l\rVert\, \nabla L / \lVert \nabla L\rVert\), so</p>
+              \[ \frac{\lVert \Delta w^l\rVert}{\lVert w^l\rVert} = \eta\,\eta_{\text{trust}} \quad\text{for every layer.} \]</div></li>
+            <li><div><p>With \(\beta \gt 0\), the denominator is the norm bound of the gradient plus the decay term, \(\lVert\nabla L + \beta w\rVert \le \lVert\nabla L\rVert + \beta\lVert w\rVert\), so the relative step is at most \(\eta\,\eta_{\text{trust}}\). LAMB uses the same ratio with the Adam direction \(r + \lambda x\) in place of the gradient.</p></div></li>
+            <li><div><p><b>Numbers.</b> AlexNet, first iteration: first convolution \(\lVert w\rVert = 0.098\), \(\lVert g\rVert = 0.017\); first fully connected layer \(6.4\) and \(0.005\). With \(\eta_{\text{trust}} = 0.001\): local rates 0.0058 and 1.28. A single global rate would have to be about 220 times too large for one or too small for the other.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M4</span> The cost of a ring all-reduce</h3>
+          <ol class="steps">
+            <li><div><p>N GPUs each hold a gradient of S bytes; all must end with the sum. Arrange them in a ring and cut the gradient into N chunks of \(S/N\).</p></div></li>
+            <li><div><p><b>Reduce-scatter:</b> in each of N − 1 steps, every GPU sends one chunk to its right neighbour, which adds it to its own copy of that chunk. After N − 1 steps each GPU holds one chunk summed over all N GPUs. Sent per GPU: \((N-1)\,S/N\).</p></div></li>
+            <li><div><p><b>All-gather:</b> N − 1 more steps pass the finished chunks around the ring until everyone has all of them. Again \((N-1)\,S/N\). In total, per GPU:</p>
+              \[ 2\,\frac{N-1}{N}\, S \;\text{bytes}. \]</div></li>
+            <li><div><p>With link bandwidth \(\beta\) and latency \(\alpha\) per message:</p>
+              \[ T \approx 2\,\frac{N-1}{N}\,\frac{S}{\beta} + 2(N-1)\,\alpha. \]
+              <p>The bandwidth term approaches \(2S/\beta\) and barely grows with N; the latency term grows, which is why frameworks bucket small gradients into larger messages. A naive scheme where every GPU sends its full gradient to every other sends \((N-1)S\): 700 MB instead of 175 MB for a 100 MB gradient on 8 GPUs.</p></div></li>
+            <li><div><p><b>Numbers.</b> ResNet-50 has 25.6 M parameters: 51 MB of FP16 gradients. On 8 GPUs each sends \(1.75 \times 51 = 89\) MB per step: about 14 ms at 6.25 GB/s (50 Gb/s Ethernet), small next to the step's compute and mostly hidden behind the backward pass. Goyal et al. all-reduced about 100 MB of FP32 gradients per step over 50 Gb/s Ethernet.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M5</span> Memory of a training run</h3>
+          <ol class="steps">
+            <li><div><p>With \(\Psi\) parameters, mixed precision and Adam (ZeRO's accounting):</p>
+              \[ \underbrace{2\Psi}_{\text{16-bit } w} + \underbrace{2\Psi}_{\text{16-bit } g} + \underbrace{4\Psi + 4\Psi + 4\Psi}_{\text{FP32 } w,\; m,\; v} \]
+              \[ = 16\,\Psi \;\text{bytes}. \]</div></li>
+            <li><div><p>Sharding over \(N_d\) data-parallel GPUs divides the sharded parts:</p>
+              \[ \text{ZeRO-1: } 4\Psi + 12\Psi/N_d, \]
+              \[ \text{ZeRO-2: } 2\Psi + 14\Psi/N_d, \]
+              \[ \text{ZeRO-3: } 16\Psi/N_d. \]
+              <p>ViT-g/14 (1.01 B parameters) on 8 GPUs: 16.2 GB with DDP, 5.6 GB with ZeRO-1, 3.8 GB with ZeRO-2, 2.0 GB with ZeRO-3.</p></div></li>
+            <li><div><p><b>Activations, CNN.</b> Count every tensor kept for the backward pass. ResNet-50 at 224×224: its convolutions output 11.1 M values per image; BatchNorm outputs as many again; the residual sums add 5.5 M; with the stem's pooling output about 28 M values, 56 MB in 16 bits. Batch 128: about 7.2 GB.</p></div></li>
+            <li><div><p><b>Activations, transformer layer</b> (Korthikanti et al.), 16-bit, s tokens, hidden h, a heads, per sample:</p>
+              \[ s\,h\,\Big(34 + 5\,\frac{a\,s}{h}\Big) \;\text{bytes}. \]
+              <p>ViT-B/16 at 224: \(s = 197\), \(h = 768\), \(a = 12\): \(5as/h = 15.4\), so 7.5 MB per layer and 90 MB per image for 12 layers. The \(s^2\) term (attention scores) grows fastest with resolution: at 448×448, s = 785 and the term is four times larger relative to the rest.</p></div></li>
+            <li><div><p><b>Putting it together.</b> ViT-B/16, AdamW, mixed precision, 64 images per GPU: \(16 \times 86.6\text{ M} = 1.4\) GB of model states, \(64 \times 90\) MB \(= 5.7\) GB of activations, plus workspace. Activations dominate, which is why checkpointing and smaller micro-batches are the first tools for vision models, and sharding the model states only matters at the billion-parameter scale.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== DOMAIN ===================== -->
+    <section class="sec" id="domains" data-title="Domain lens">
+      <div class="slide">
+        <h2>Domain lens</h2>
+        <div class="domains">
+          <article class="domain">
+            <span class="code">GEO · Remote sensing</span>
+            <h4>Huge tiles, tiny batches</h4>
+            <p class="small">Satellite scenes are thousands of pixels on a side with many spectral bands, so one or two tiles fill a GPU. Activations dominate: tile the scene, use checkpointing and mixed precision, and replace per-GPU BatchNorm with synchronized BN or GroupNorm. Decoding multi-band rasters from compressed formats is CPU-heavy, so pre-tile the data once rather than cropping full scenes every epoch.</p>
+          </article>
+          <article class="domain">
+            <span class="code">MED · 3D imaging</span>
+            <h4>Volumes do not fit</h4>
+            <p class="small">A CT volume of 512×512×300 voxels has 79 M values before the first layer, and 3D feature maps multiply that. Train on random 3D patches, use checkpointing and mixed precision, and run sliding-window inference over the full volume. Intensity-based losses and Dice denominators can overflow or divide by tiny numbers in FP16; BF16 or FP32 for those operations avoids it.</p>
+          </article>
+          <article class="domain">
+            <span class="code">AV · Perception</span>
+            <h4>The input pipeline is the bottleneck</h4>
+            <p class="small">Multi-camera video at fleet scale means millions of high-resolution frames. Decoding video and JPEGs at full resolution starves the GPUs before compute does. Teams decode on the GPU, store pre-cropped or downscaled frames, pack data into large shards, and track data-wait time per step as a first-class metric.</p>
+          </article>
+          <article class="domain">
+            <span class="code">RET · Contrastive pretraining</span>
+            <h4>Negatives need a real batch</h4>
+            <p class="small">CLIP-style and SimCLR-style losses compare each image with every other image in the batch, so more images mean more negatives. Embeddings are all-gathered across GPUs to form one global similarity matrix. Gradient accumulation does not add negatives, because each micro-batch's loss only sees its own images; gradient caching or memory banks do. These runs use LARS or LAMB because batches reach many thousands.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== SENIOR ===================== -->
+    <section class="sec" id="senior" data-title="Senior discussion">
+      <div class="slide">
+        <h2>Senior discussion points</h2>
+        <div class="senior">
+          <div><h4>Scale is a budget question</h4><p>More GPUs shorten wall-clock time; below the critical batch they cost almost nothing extra, above it they cost data and money. Decide what you are optimizing (iteration speed, cost, or the final number) and estimate the noise scale before sizing the cluster.</p></div>
+          <div><h4>Profile before scaling</h4><p>Measure data-wait time, communication share and kernel gaps before adding GPUs. Many "scaling problems" are input pipelines, tiny per-GPU batches or an unbucketed all-reduce. GPU-Util at 100% only means a kernel was running.</p></div>
+          <div><h4>Change one thing at a time across scales</h4><p>When the batch changes, rescale the learning rate and warmup, keep the epochs, check the BN group per GPU, and compare whole learning curves with a small-scale reference reproduced by gradient accumulation.</p></div>
+          <div><h4>Choose the simplest parallelism that fits</h4><p>DDP and mixed precision first; then checkpointing or accumulation for activations; then FSDP/ZeRO for model states; tensor and pipeline parallelism only when a layer or the sharded model still does not fit. Each step adds complexity, failure modes and communication.</p></div>
+          <div><h4>Numerics need monitoring</h4><p>Log the loss scale, skipped steps, gradient norms and the ratio of update to weight norm per layer. A loss scale that keeps falling or frequent overflows point to a numerical bug, not bad luck. Prefer BF16 where the hardware has it.</p></div>
+          <div><h4>Results need error bars</h4><p>Run-to-run spread from any single source of randomness is a few tenths of a point on small benchmarks, the size of many claimed gains. Report several seeds; use determinism for debugging, not as a substitute for repeats.</p></div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="optional">
+          <span class="eyebrow">Optional practice</span>
+          <p>Train a ResNet-18 on CIFAR-10 with batch 128 and learning rate 0.1. Then use batch 1,024 with (a) the same rate, (b) 0.8 with no warmup, (c) 0.8 with 5 epochs of warmup, keeping the epochs fixed. Log the per-GPU and global gradient norms and estimate the noise scale with the two-batch formula; check whether 1,024 is above or below it. Repeat (c) with FP16 autocast and log GradScaler's scale. Finally, time the data loader alone with 1, 2, 4 and 8 workers and compare with the training step time.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== CHEATS ===================== -->
+    <section class="sec" id="cheats" data-title="Cheat sheet">
+      <div class="slide">
+        <h2>Cheat sheet</h2>
+        <p class="muted">Click a card to flip it. Try to answer before flipping.</p>
+        <div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div>
+        <div class="cards" id="cards"></div>
+      </div>
+    </section>
+
+    <!-- ===================== QUIZ ===================== -->
+    <section class="sec" id="quiz" data-title="Check yourself">
+      <div class="slide">
+        <h2>Check yourself</h2>
+        <div class="quiz-summary">
+          <div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div>
+          <div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div>
+          <p class="muted small" style="flex:1 1 240px">Multiple-choice, numeric, code-reading and ordering questions. Every option has an explanation, shown after you check. Results are saved in this browser.</p>
+          <button class="btn sm" type="button" id="qsReset">Reset answers</button>
+        </div>
+      </div>
+      <div class="qlist" id="qlist"></div>
+    </section>
+
+    <!-- ===================== PRACTICE ===================== -->
+    <section class="sec" id="practice" data-title="Interview practice">
+      <div class="slide">
+        <h2>Interview practice</h2>
+        <div class="prose"><p>Answer out loud or in writing first, as you would in an interview. Then reveal the model answer, tick the checklist items your answer covered, and read the follow-up questions an interviewer would ask next.</p></div>
+      </div>
+      <div class="qlist" id="oelist"></div>
+    </section>
+
+    <!-- ===================== NEXT ===================== -->
+    <section class="sec" id="next" data-title="What comes next">
+      <div class="slide">
+        <h2>What comes next</h2>
+        <div class="prose"><p>This completes Module 4. Module 5 turns from training to deployment: networks designed for phones and edge devices, how to search for and scale architectures, and how to compress and serve models. The same habits carry over: count bytes and operations, then measure on the real hardware, because memory traffic and data movement decide speed as often as arithmetic does.</p></div>
+        <div class="bridge">
+          <a href="#m05-l01"><span class="eyebrow">5.1 · 2016–2017</span><b>Depthwise separable convolutions</b><span class="muted small">MobileNet and the FLOP arithmetic</span></a>
+          <a href="#m05-l05"><span class="eyebrow">5.5</span><b>Inference engineering</b><span class="muted small">Quantization, batching and serving</span></a>
+          <a href="#m11-l05"><span class="eyebrow">11.5</span><b>General-purpose features at scale</b><span class="muted small">Training foundation backbones</span></a>
+        </div>
+      </div>
+    </section>
