@@ -11,13 +11,6 @@ What: Pilot the authored lessons from the runnable shop to a harness and tests t
 
 Done when: A clean learner repository can follow Module 4 and run the lesson 5.1 exercises using its own fixtures and pytest configuration.
 
-### T-003 · Build the tutor onboarding exercise
-Status: doing · Lesson: m01-l04 · Owner: — · From: [QA-012](https://github.com/oddcard2/qa_course/blob/main/tasks/QA-012-tutor-onboarding.md)
-
-What: Verify both tutor paths for grounding a question in a lesson source and check the answer.
-
-Done when: The source-link workflow is tried in ChatGPT and Claude, with a fallback when a link is inaccessible and a short handoff to a fresh chat.
-
 ### T-007 · Pilot pricing review and keyboard exploration
 Status: todo · Lesson: m02-l01, m02-l02, m03-l01, m03-l02 · Owner: — · From: [QA-018](https://github.com/oddcard2/qa_course/blob/main/tasks/QA-018-product-review.md)
 
@@ -47,6 +40,13 @@ What: Pilot the release rubric.
 Done when: Compare the submitted learner evidence with the rubric on a new feature and check the instructions for requesting the private solution after submission.
 
 ## Done
+
+### T-003 · Build the tutor onboarding exercise
+Status: done (2026-12-06, PR #64) · Lesson: m01-l04 · Owner: agent · From: [QA-012](https://github.com/oddcard2/qa_course/blob/main/tasks/QA-012-tutor-onboarding.md)
+
+What: Verify both tutor paths for grounding a question in a lesson source and check the answer.
+
+Done when: The source-link workflow is tried in ChatGPT and Claude, with a fallback when a link is inaccessible and a short handoff to a fresh chat.
 
 ### T-001 · Build the GitHub onboarding lab
 Status: done (2026-12-06, PR #65) · Lesson: m01-l03 · Owner: agent · From: [QA-009](https://github.com/oddcard2/qa_course/blob/main/tasks/QA-009-github-onboarding-lab.md)
