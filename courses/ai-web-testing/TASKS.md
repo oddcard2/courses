@@ -4,13 +4,6 @@ See the [repository tracking rules](../../AGENTS.md#tracking-file-formats) for t
 
 ## Open
 
-### T-004 · Address checkout preview feedback
-Status: doing · Lesson: m05-l01 · Owner: agent · From: F-001, [QA-007](https://github.com/oddcard2/qa_course/blob/main/tasks/QA-007-course-review.md)
-
-What: Address feedback from the course owner's local checkout lesson walkthrough.
-
-Done when: Review feedback and resulting changes are recorded and the course PR includes preview and verification evidence.
-
 ### T-005 · Teach learners to build the test harness
 Status: todo · Lesson: m04-l01, m04-l02, m04-l03 · Owner: — · From: [QA-016](https://github.com/oddcard2/qa_course/blob/main/tasks/QA-016-learner-authored-harness.md)
 
@@ -33,6 +26,13 @@ What: Teach learners to ground an AI tutor question in a lesson source and check
 Done when: The source-link workflow is tried in ChatGPT and Claude, with a fallback when a link is inaccessible and a short handoff to a fresh chat.
 
 ## Done
+
+### T-004 · Address checkout preview feedback
+Status: done (2026-12-06, PR #59) · Lesson: m05-l01 · Owner: agent · From: F-001–F-009, [QA-007](https://github.com/oddcard2/qa_course/blob/main/tasks/QA-007-course-review.md)
+
+What: Address feedback from the course owner's local checkout lesson walkthrough.
+
+Done when: Review feedback and resulting changes are recorded and the course PR includes preview and verification evidence.
 
 ### T-002 · Build the first complete checkout lesson
 Status: done (2026-12-05, PR #45) · Lesson: m05-l01 · Owner: agent · From: [QA-006](https://github.com/oddcard2/qa_course/blob/main/tasks/QA-006-first-lesson.md)

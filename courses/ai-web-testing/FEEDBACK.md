@@ -16,7 +16,7 @@ Resolution:
 
 > Why there is no link in the QA tutor prompt: "Be my QA tutor. Open [paste the lesson source link] "?
 
-Status: accepted (T-004)
+Status: done (PR #59)
 
 Resolution: Put the public lesson URL inside the prompt and update the instructions to paste the whole prompt.
 
@@ -24,7 +24,7 @@ Resolution: Put the public lesson URL inside the prompt and update the instructi
 
 > I think this lesson depends on several previous lessons and it's difficult to review it not having previous lessons.
 
-Status: accepted (T-004)
+Status: done (PR #59)
 
 Resolution: Name the learner repository and harness lessons where checkout setup begins. Record the limits of reviewing lesson 5.1 before those earlier lessons are available.
 
@@ -32,7 +32,7 @@ Resolution: Name the learner repository and harness lessons where checkout setup
 
 > "Checkout lab" is not working, nothing changes after clicking
 
-Status: accepted (T-004)
+Status: done (PR #59)
 
 Resolution: Highlight the self-check panel when the navigation link targets it and name the panel in the lesson.
 
@@ -40,7 +40,7 @@ Resolution: Highlight the self-check panel when the navigation link targets it a
 
 > "Give your coding assistant the starter file, the pricing requirement, and this prompt" - I think it may be not enough for some students to understand what to do, for example how to give starter file and the pricing requirement (should they be paths to files or attachments), will we have explanation for such actions in previous lessons?
 
-Status: accepted (T-004)
+Status: done (PR #59)
 
 Resolution: Put both paths and the requirement section in the prompt. Explain how to share the text in a chat without repository access. Plan a first example in lesson 1.3 and practice with a test and spec in lesson 4.3.
 
@@ -48,7 +48,7 @@ Resolution: Put both paths and the requirement section in the prompt. Explain ho
 
 > "The API is already returning 500 cents for shipping. The planted browser defect appears in **Checkout review**, before an order is placed. Test that visible review with one mug and no promo." - I think some students won't understand what the defect is here. And it's not clear why we should download some ready test file and don't create it ourself.
 
-Status: accepted (T-004)
+Status: done (PR #59)
 
 Resolution: State the expected and observed browser fees. Explain the starter’s visibility check and the assertion the learner adds.
 
@@ -56,7 +56,7 @@ Resolution: State the expected and observed browser fees. Explain the starter’
 
 > "Give the diff and requirement back to AI for review." - why we should copy diff, I think agent can create diff
 
-Status: accepted (T-004)
+Status: done (PR #59)
 
 Resolution: Ask the coding assistant to run the file-specific diff and read the pricing requirement. Keep the learner’s own diff inspection and explain the fallback for a chat without repository access.
 
@@ -64,7 +64,7 @@ Resolution: Ask the coding assistant to run the file-specific diff and read the 
 
 > Is it created in previous lessons? If it's then it should be already in the repo. If it isn't created then I don't understand why? It looks strange that we use some ready file and don't create everything from scratch.
 
-Status: accepted (T-004)
+Status: done (PR #59)
 
 Resolution: Have learners create the test in lesson 5.1 using their Module 4 harness. Run their first draft with a visibility check, then strengthen it with a shipping assertion.
 
@@ -81,6 +81,6 @@ Resolution: Specify a learner-authored harness in Module 4. Lesson 5.1 now has l
 > "paste the diff output and the **Pricing and checkout** section into the chat." - I think it's better to mention to use fresh chat for review
 > Also there is no information about what to do if review agent has found any issues. The lesson just ends.
 
-Status: accepted (T-004)
+Status: done (PR #59)
 
 Resolution: Ask for review in a fresh chat and guide learners through checking each finding, fixing or explaining it, and rerunning both versions of the test.

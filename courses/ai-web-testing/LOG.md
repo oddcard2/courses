@@ -2,7 +2,7 @@
 
 Newest entry first.
 
-## 2026-12-06 · Codex · branch ai-web-testing/qa-007-course-review
+## 2026-12-06 · Codex · branch ai-web-testing/qa-007-course-review · PR #59
 Done: Added the public tutor link, named prerequisites, and clarified how to find the self-check panel (F-001 to F-003). The practice shop now outlines that panel after navigation.
 Done: Added the file paths and spec section to the browser-test prompt. Planned earlier practice in lessons 1.3 and 4.3 (F-004).
 Done: Specified the shipping mismatch and the purpose of the starter. Updated the review prompt to ask the coding assistant to read the diff and spec in the repository (F-005 and F-006).
