@@ -79,12 +79,13 @@ const Hm = (function () {
   function cost(t, w) { return -w.lc * t.cls + w.lf * (term ? t.bce : t.foc) + w.ld * t.dice; }
   function build() {
     const box = $("#s76HmGrid");
-    let h = `<div class="scroll-x"><table class="s76-hmt"><thead><tr><th scope="col" class="muted small">segment \\ query</th>`;
-    Q.forEach((q, j) => { const top = q.p.indexOf(Math.max(...q.p)); h += `<th scope="col"><canvas class="s76-mc" id="s76HmQ${j}" role="img" aria-label="Mask of query ${j}"></canvas><span>q${j}</span><span class="muted">${top === 2 ? "∅" : CLS[top]} ${f2(q.p[top]).replace(/^0/, "")}</span></th>`; });
+    let h = `<div class="scroll-x"><table class="s76-hmt"><thead><tr><th scope="col" class="muted small">q \\ GT</th>`;
+    GT.forEach((g, i) => { h += `<th scope="col"><canvas class="s76-mc" id="s76HmG${i}" role="img" aria-label="Ground-truth mask ${g.n}"></canvas><span>${g.n} · ${CLS[g.c]}</span></th>`; });
     h += `</tr></thead><tbody>`;
-    GT.forEach((g, i) => {
-      h += `<tr><th scope="row"><canvas class="s76-mc" id="s76HmG${i}" role="img" aria-label="Ground-truth mask ${g.n}"></canvas><span>${g.n} · ${CLS[g.c]}</span></th>`;
-      Q.forEach((q, j) => { h += `<td><button type="button" class="s76-cell" data-i="${i}" data-j="${j}" aria-label="Cost of segment ${g.n} and query ${j}"></button></td>`; });
+    Q.forEach((q, j) => {
+      const top = q.p.indexOf(Math.max(...q.p));
+      h += `<tr><th scope="row"><canvas class="s76-mc" id="s76HmQ${j}" role="img" aria-label="Mask of query ${j}"></canvas><span>q${j}</span><span class="muted">${top === 2 ? "∅" : CLS[top]} ${f2(q.p[top]).replace(/^0/, "")}</span></th>`;
+      GT.forEach((g, i) => { h += `<td><button type="button" class="s76-cell" data-i="${i}" data-j="${j}" aria-label="Cost of segment ${g.n} and query ${j}"></button></td>`; });
       h += `</tr>`;
     });
     box.innerHTML = h + `</tbody></table></div>`;
@@ -152,11 +153,11 @@ const Qi = (function () {
     Q = [
       { p: [0.92, 0.02, 0.01, 0.01, 0.04], m: sm(seg(0)) },
       { p: [0.02, 0.90, 0.03, 0.01, 0.04], m: sm(seg(1)) },
-      { p: [0.01, 0.04, 0.85, 0.02, 0.08], m: sm(carA) },
+      { p: [0.01, 0.04, 0.85, 0.02, 0.08], m: sm(rect(7, 17, 17, 25)) },   // car A, mask misses its left end
       { p: [0.01, 0.05, 0.75, 0.02, 0.17], m: sm(carB) },
       { p: [0.05, 0.02, 0.03, 0.60, 0.30], m: sm(pers) },
       { p: [0.02, 0.05, 0.03, 0.35, 0.55], m: sm(far) },
-      { p: [0.01, 0.04, 0.48, 0.02, 0.45], m: sm(rect(6, 16, 19, 24)), dup: true },
+      { p: [0.01, 0.04, 0.48, 0.02, 0.45], m: sm(rect(3, 16, 11, 25)), dup: true },   // weak second query on car A's left end
       { p: [0.03, 0.03, 0.03, 0.01, 0.90], m: sm((x, y) => (x - 34) ** 2 + (y - 6) ** 2 < 14) }
     ];
   }
@@ -255,18 +256,18 @@ const Ma = (function () {
     $("#s76MaGOut").textContent = D.toFixed(1); $("#s76MaROut").textContent = Math.round(100 * r) + "%"; $("#s76MaPOut").textContent = Math.round(100 * pr) + "%";
     const e = Math.exp(D), sFull = a * e / (a * e + 1 - a), sMask = pr * e / (pr * e + 1 - pr), need = Math.log(9 * (1 - a) / a);
     const svg = $("#s76MaSvg"); svg.innerHTML = "";
-    const X0 = 20, BW = 330;
-    [["Standard cross-attention", sFull, "--muted", `normalized over all ${L.toLocaleString("en-US")} positions; object: ${Math.max(1, Math.round(a * L))} of them`],
-     ["Masked attention", sMask, "--accent", `normalized over the previous mask only; it covers ${Math.round(100 * r)}% of the object`]].forEach(([l, v, c, sub], i) => {
-      const y = 28 + i * 74;
+    const X0 = 10, BW = 320;
+    [["Standard cross-attention", sFull, "--muted", `over all ${L.toLocaleString("en-US")} positions; ${Math.max(1, Math.round(a * L))} are object`],
+     ["Masked attention", sMask, "--accent", `over the mask only; it holds ${Math.round(100 * r)}% of the object`]].forEach(([l, v, c, sub], i) => {
+      const y = 34 + i * 70;
       txt(svg, { x: X0, y: y - 8 }, l, "font-size:14px;font-weight:600");
       svgEl("rect", { x: X0, y, width: BW, height: 24, fill: "none", stroke: css("--line") }, svg);
       svgEl("rect", { x: X0, y, width: Math.max(1, BW * v), height: 24, fill: css(c), "fill-opacity": 0.85 }, svg);
-      txt(svg, { x: X0 + BW + 8, y: y + 17 }, (100 * v).toFixed(0) + "%", "font-size:14px");
+      txt(svg, { x: X0 + BW + 6, y: y + 17 }, (100 * v).toFixed(1) + "%", "font-size:13px");
+      svgEl("line", { x1: X0 + 0.9 * BW, y1: y - 4, x2: X0 + 0.9 * BW, y2: y + 28, stroke: css("--ink"), "stroke-dasharray": "3 3" }, svg);
       txt(svg, { x: X0, y: y + 40 }, sub, "font-size:11.5px;fill:" + css("--muted"));
     });
-    svgEl("line", { x1: X0 + 0.9 * BW, y1: 14, x2: X0 + 0.9 * BW, y2: 160, stroke: css("--ink"), "stroke-dasharray": "3 3" }, svg);
-    txt(svg, { x: X0 + 0.9 * BW, y: 176, "text-anchor": "middle" }, "90%", "font-size:12px");
+    txt(svg, { x: X0 + 0.9 * BW, y: 12, "text-anchor": "middle" }, "90%", "font-size:12px");
     $("#s76MaRes").innerHTML = resHTML([
       ["On the object, standard", (100 * sFull).toFixed(1) + "%", `Δ = ${D.toFixed(1)}, object ${(100 * a).toFixed(2)}% of the map`],
       ["On the object, masked", (100 * sMask).toFixed(1) + "%", `${Math.round(100 * pr)}% of the mask is object`],
@@ -370,7 +371,7 @@ const Pt = (function () {
     $("#s76PtRes").innerHTML = resHTML([
       ["Full-resolution loss", `BCE ${f3(full.bce)} · Dice ${f3(full.dice)}`, `all ${N.toLocaleString("en-US")} pixels`],
       ["This draw", `BCE ${f3(e.bce)} · Dice ${f3(e.dice)}`, `${K.toLocaleString("en-US")} points, ${mode ? s.nImp + " chosen by uncertainty" : "all uniform"}`],
-      [`Over ${st.R} draws`, `BCE ${f3(st.bm)} ± ${f3(st.bs)}`, `Dice ${f3(st.dm)} ± ${f3(st.dsd)} (mean ± standard deviation)`],
+      [`Over ${st.R} draws`, `BCE ${f3(st.bm)} ± ${st.bs.toFixed(4)}`, `Dice ${f3(st.dm)} ± ${st.dsd.toFixed(4)} (mean ± standard deviation)`],
       ["Points near the boundary", `${Math.round(100 * st.band)}%`, `the band holds ${Math.round(100 * full.bandFrac)}% of pixels and ${Math.round(100 * full.bandShare)}% of the full BCE`],
       ["Values kept per mask", `${K.toLocaleString("en-US")} of ${N.toLocaleString("en-US")}`, `${(N / K).toFixed(1)}× fewer than full resolution`],
       ["Mask2Former scale", "12,544 of 1,048,576", "per mask and supervised layer: 49 KiB instead of 4 MiB in float32 (84×)"]
@@ -386,7 +387,209 @@ const Pt = (function () {
   return { init, render };
 })();
 
-/*@@DATA@@*/
+/* ================= cheat sheet ================= */
+const CARDS = [
+  ["Mask classification", "Output N pairs (class distribution over K + ∅, binary mask). Semantic, instance and panoptic differ only in targets and post-processing. Per-pixel = special case N = K, fixed classes, softmax masks."],
+  ["MaskFormer architecture", "Backbone → pixel decoder (FPN-style, 256-d per-pixel embeddings at stride 4) + 6-layer transformer decoder, N = 100 queries on stride-32 features → class (K + 1) and 256-d mask embedding; mᵢ = σ(eᵢᵀ E_pixel)."],
+  ["Matching cost", "−p̂ᵢ(cⱼ) + mask cost, no boxes. MaskFormer: focal × 20 + Dice × 1. Mask2Former: class 2, BCE 5, Dice 5. ∅ weight 0.1 in the loss. Deep supervision on every layer."],
+  ["Why focal/BCE and Dice", "Per-pixel term: averages over pixels, calibrates each one, barely sees small objects. Dice: relative overlap per mask, size-invariant. Drop Dice and small objects get matched by class alone."],
+  ["Semantic inference", "argmax over c of Σᵢ p̂ᵢ(c) mᵢ[h, w] (marginalize). Beat hard assignment by 0.9–2.1 mIoU; hard assignment slightly better on PQ."],
+  ["Panoptic inference", "Keep non-∅ queries above a confidence threshold (0.8 COCO); pixel → argmaxᵢ p̂ᵢ mᵢ, kept where mᵢ ≥ 0.5; drop segments whose won area is < 80% of their own mask; merge stuff of one class; rest void."],
+  ["Many classes", "MaskFormer vs same-module per-pixel model: Cityscapes (19) +0.0 mIoU, ADE20K (150) +2.6, COCO-Stuff (171) +2.9, ADE20K-Full (847) +3.5. 100 queries best; 1000 collapse."],
+  ["Masked attention", "Cross-attention only inside the previous layer's mask (σ > 0.5, resized, detached); −∞ elsewhere; empty rows unblocked. Removing it: −5.9 AP, −4.8 PQ, −1.7 mIoU (R50)."],
+  ["Mask2Former decoder", "Round robin over stride 32, 16, 8 features, 3 rounds = 9 layers (+ M₀ from learnable query features); cross-attn → self-attn → FFN; no dropout; MSDeformAttn pixel decoder."],
+  ["Point-sampled loss", "K = 112² = 12,544 points. Matching: shared uniform points. Loss: importance sampling (3K candidates, 75% most uncertain by −|logit|, 25% uniform). Memory 18 → 6 GB per image."],
+  ["Mask2Former results", "R50, 50 epochs: 51.9 PQ, 43.7 AP, 47.2 mIoU. Swin-L: 57.8 PQ, 50.1 AP (200 queries, 100 epochs), 56.1 / 57.3 mIoU. 226 GFLOPs, 8.6 fps (R50 panoptic)."],
+  ["After Mask2Former", "OneFormer: one model, task token, trained once. Mask DINO: DINO + mask branch (41.4 AP at 12 epochs, R50). Video: 3D masks, shared queries, 60.4 AP YTVIS-19. Open vocabulary: classifier → text similarity."],
+  ["Attention share", "s = a e^Δ / (a e^Δ + 1 − a); 90% needs Δ ≥ ln(9(1 − a)/a): 4.4, 6.8, 9.1 for a = 10%, 1%, 0.1%. Masked: a → mask precision π."]
+];
+
+/* ================= questions ================= */
+const QS = [
+  { id: "idea", type: "single", diff: 1,
+    stem: "<p>What is the core idea of MaskFormer?</p>",
+    options: [
+      ["Classify every pixel with a transformer instead of a CNN", "That is still per-pixel classification; MaskFormer changes the output, not only the network."],
+      ["Predict a fixed-size set of (class, binary mask) pairs, trained with one-to-one matching, so semantic, instance and panoptic segmentation share one model and loss", "Correct. Only the targets and a few lines of post-processing differ between tasks."],
+      ["Detect boxes first, then predict a mask inside each box", "That is Mask R-CNN (lesson 7.5); MaskFormer uses no boxes."],
+      ["Refine per-pixel predictions with a CRF on transformer features", "CRFs belong to early DeepLab (lesson 7.4)."]
+    ], correct: [1],
+    explain: "<p>Per-pixel classification is the special case N = K with fixed classes and softmax masks.</p>" },
+  { id: "manycls", type: "single", diff: 1,
+    stem: "<p>MaskFormer was compared with a per-pixel model built from the same modules. Where was its mIoU gain largest?</p>",
+    options: [
+      ["Cityscapes, 19 classes", "No mIoU gain there (78.5 against 78.5), although PQ on stuff rose by 2.9."],
+      ["ADE20K-Full, 847 classes", "Correct: +3.5 mIoU (13.9 → 17.4). The gain grows with the number of classes: +2.6 on ADE20K (150), +2.9 on COCO-Stuff (171)."],
+      ["PASCAL VOC, 21 classes", "Not in the comparison; with few classes, the paper's trend predicts a small gain."],
+      ["The gain was the same everywhere", "It grew with the class count, from 0 to 3.5 mIoU."]
+    ], correct: [1],
+    explain: "<p>A class decided once per segment, from a query that has seen the whole region, handles fine-grained classes better than independent per-pixel decisions; the paper states this as a hypothesis.</p>" },
+  { id: "tasks", type: "multi", diff: 1,
+    stem: "<p>With MaskFormer or Mask2Former, what changes between semantic, instance and panoptic segmentation? Select all that apply.</p>",
+    options: [
+      ["The training targets (one mask per class, per thing instance, or per thing instance and stuff class)", "Correct."],
+      ["The post-processing (marginalization, top-k pairs with mask scores, or hard assignment with overlap filtering)", "Correct."],
+      ["The loss function", "Same loss for all three: class cross-entropy plus mask terms on matched queries."],
+      ["The architecture of the decoder", "Same architecture; that is the point of a unified model."],
+      ["In Mask2Former, the trained weights", "Correct: Mask2Former is trained once per task; only OneFormer trains one model for all three."]
+    ], correct: [0, 1, 4],
+    explain: "<p>\"Universal\" in Mask2Former means one architecture and recipe; the weights are still task-specific (the paper's limitations section).</p>" },
+  { id: "maskcomp", type: "single", diff: 2,
+    stem: "<p>How does MaskFormer compute the mask of query i?</p>",
+    options: [
+      ["A separate small decoder per query upsamples its own features", "That would cost N times more; masks share one dense map."],
+      ["σ of the dot product between the query's 256-d mask embedding and the 256-d per-pixel embedding at each stride-4 position", "Correct. All N masks come from one matrix product."],
+      ["RoIAlign on the query's predicted box, then a 28 × 28 mask head", "There are no boxes in MaskFormer."],
+      ["Thresholding the query's cross-attention map", "That is closer to DETR's panoptic head, which upsampled attention maps; MaskFormer uses mask embeddings."]
+    ], correct: [1],
+    explain: "<p>The same \"shared map times per-instance vector\" structure as YOLACT and SOLOv2 (lesson 7.5), but the vector comes from a query that attended to the whole image.</p>" },
+  { id: "marg", type: "numeric", diff: 2,
+    stem: "<p>Three queries cover a pixel. q1: car 0.5, truck 0.3, ∅ 0.2, mask 0.9. q2: car 0.1, truck 0.6, ∅ 0.3, mask 0.7. q3: car 0.4, truck 0.1, ∅ 0.5, mask 0.5. What is the marginalized score of \"car\" at this pixel, Σᵢ p̂ᵢ(car) mᵢ? Two decimals.</p>",
+    answer: 0.72, tol: 0.005, unit: "",
+    mistakes: { 0.52: "That leaves out q3. Marginalization uses every query, even one whose top class is ∅.", 0.45: "That is only q1's contribution; the sum runs over all queries.", 1.0: "That adds the class probabilities without the masks." },
+    explain: "<p>0.5 × 0.9 + 0.1 × 0.7 + 0.4 × 0.5 = 0.45 + 0.07 + 0.20 = 0.72. Truck gets 0.27 + 0.42 + 0.05 = 0.74, so marginalization labels the pixel truck. Hard assignment drops q3 (top class ∅) and compares 0.5 × 0.9 = 0.45 (q1, car) with 0.6 × 0.7 = 0.42 (q2, truck): car. The two rules disagree.</p>" },
+  { id: "nq", type: "single", diff: 2,
+    stem: "<p>In MaskFormer's ablation on ADE20K-Full (847 classes), which number of queries gave the best mIoU?</p>",
+    options: [
+      ["847, one per class", "Queries are not class slots; 1000 queries collapsed to 8.0 mIoU."],
+      ["100", "Correct (16.0 mIoU); 100 was also best on ADE20K and COCO-Stuff."],
+      ["20", "20 reached 14.1, lower but not far behind."],
+      ["1000", "The worst: 8.0 mIoU."]
+    ], correct: [1],
+    explain: "<p>N should exceed the number of segments per image, not the number of classes. With one-to-one matching, many more queries means far fewer positives per query.</p>" },
+  { id: "share", type: "numeric", diff: 3,
+    stem: "<p>Under standard softmax cross-attention, an object covers 1% of the positions and its attention logits exceed the background's by Δ. What Δ is needed for 90% of the attention to land on the object? One decimal.</p>",
+    answer: 6.8, tol: 0.06, unit: "",
+    mistakes: { 4.6: "That is ln 99, the Δ for a 50% share. The 90% target adds a factor 9: ln(9 × 99).", 2.2: "That is ln 9, which ignores the object's small area.", 4.4: "That is the answer for an object covering 10% of the positions." },
+    explain: "<p>s = a e^Δ / (a e^Δ + 1 − a) ≥ 0.9 → e^Δ ≥ 9(1 − a)/a = 891 → Δ ≥ 6.79. Masked attention replaces a by the mask's precision, so the object dominates even at Δ = 0.</p>" },
+  { id: "nan", type: "code", diff: 3,
+    stem: "<p>A masked-attention re-implementation produces NaNs for some queries early in training. Why, and what is the fix?</p><pre><code>attn_mask = (mask_logits.sigmoid() &lt; 0.5)   # True = blocked\nscores = q @ k.transpose(-1, -2)\nscores = scores.masked_fill(attn_mask, float(\"-inf\"))\nattn = scores.softmax(-1)</code></pre>",
+    options: [
+      ["The threshold should be 0.9", "A higher threshold blocks more positions and makes empty rows more frequent."],
+      ["A query whose mask has no value above 0.5 at this resolution has every score at −inf, and softmax of an all −inf row is 0/0. Unblock such rows: attn_mask[attn_mask.all(-1)] = False, as the official code does.", "Correct. The query then falls back to standard cross-attention for this layer."],
+      ["Use log_softmax instead of softmax", "log_softmax of an all −inf row is also undefined."],
+      ["Resize the mask with nearest-neighbour interpolation instead of bilinear", "The resizing method does not prevent masks that are empty at stride 32, for example for small objects."]
+    ], correct: [1],
+    explain: "<p>Official code: <code>attn_mask[torch.where(attn_mask.sum(-1) == attn_mask.shape[-1])] = False</code>. The mask is also detached.</p>" },
+  { id: "pool", type: "single", diff: 2,
+    stem: "<p>In Mask2Former's table 4c (ResNet-50), standard cross-attention gives 37.8 AP, mask pooling (averaging features inside the predicted mask, no attention) 43.1, and masked attention 43.7. What does this suggest?</p>",
+    options: [
+      ["Attention weights are the main source of the gain", "Pooling with no attention weights already recovers 5.3 of the 5.9 AP."],
+      ["Restricting where a query reads, to its own mask, is most of the gain; attention weights within the mask add the rest", "Correct."],
+      ["Masked attention mainly saves computation", "As implemented it computes the same scores; the benefit is where the weight goes."],
+      ["Global context is essential for instance segmentation", "The global variant is the worst row."]
+    ], correct: [1],
+    explain: "<p>A soft spatial prior (SMCA, 37.9 AP) did almost nothing on COCO; a hard restriction to the mask did almost everything.</p>" },
+  { id: "points", type: "multi", diff: 2,
+    stem: "<p>Which statements about Mask2Former's point-sampled mask loss are true? Select all that apply.</p>",
+    options: [
+      ["It uses K = 112 × 112 = 12,544 points per mask", "Correct."],
+      ["The matching cost uses one set of uniformly sampled points shared by all prediction–target pairs", "Correct: shared points make the costs comparable."],
+      ["The loss uses importance sampling: 3K candidates, the 0.75K most uncertain plus 0.25K uniform", "Correct, PointRend's k = 3 and β = 0.75."],
+      ["Predictions are first upsampled to full resolution, then sampled", "No: stride-4 predictions are read at the points by bilinear interpolation; avoiding the upsampling is the point."],
+      ["It cut training memory per image from 18 GB to 6 GB without hurting accuracy", "Correct (table 5)."]
+    ], correct: [0, 1, 2, 4],
+    explain: "<p>Sampling points in the matching also improved accuracy in table 5 (43.1 against 41.0 AP with a full-mask loss).</p>" },
+  { id: "mem", type: "numeric", diff: 3,
+    stem: "<p>For one matched mask and one supervised decoder output, how many times fewer float32 values does a loss on 12,544 points store than a loss on the full 1024 × 1024 crop? Round to the nearest integer.</p>",
+    answer: 84, tol: 1, unit: "×",
+    mistakes: { 5.2: "That compares the points with the stride-4 map (65,536 values), the matching's resolution in MaskFormer. The loss was computed at full resolution.", 16: "That compares the full crop with the stride-4 map, not with the points.", 3: "That is the paper's whole-model memory saving (18 GB → 6 GB), which includes the backbone and decoder." },
+    explain: "<p>1,048,576 / 12,544 = 83.6: 4 MiB against 49 KiB per tensor. The whole-model saving is 3× because the rest of the network's memory is unchanged.</p>" },
+  { id: "bias", type: "single", diff: 3,
+    stem: "<p>A colleague checks a Mask2Former re-implementation and finds that the importance-sampled BCE is about twice the BCE computed on the full-resolution mask, on every image. What do you tell them?</p>",
+    options: [
+      ["There is a bug: a sampled loss must match the full loss on average", "That holds for uniform sampling only."],
+      ["Expected: without re-weighting, importance sampling estimates Σ q(x) ℓ(x), a boundary-weighted loss that is larger than the uniform mean, because uncertain pixels have larger losses", "Correct. Mask2Former optimizes this biased loss on purpose; the matching uses uniform points."],
+      ["Increase K until the two agree", "More points reduce the spread, not the bias."],
+      ["Switch the loss to uniform sampling to fix it", "Uniform points would remove the bias but also the focus on boundaries the method wants."]
+    ], correct: [1],
+    explain: "<p>In this lesson's widget the importance estimate is about 0.09 against 0.039 for the full-resolution BCE. PointRend's ablation shows that mild bias helps (+0.4 AP over uniform) and heavy bias hurts (−1.5).</p>" },
+  { id: "order", type: "order", diff: 1,
+    stem: "<p>Put these in chronological order, earliest first.</p>",
+    items: ["FCN: per-pixel classification", "Mask R-CNN", "DETR", "MaskFormer", "Mask2Former", "OneFormer"],
+    start: [3, 0, 5, 2, 4, 1],
+    explain: "<p>2015 → 2017 → 2020 → 2021 → 2022 (CVPR; arXiv December 2021) → 2023.</p>" },
+  { id: "nodice", type: "single", diff: 3,
+    stem: "<p>You remove the Dice term from Mask2Former's matching cost (keeping class 2 and BCE 5). Which failure do you expect first?</p>",
+    options: [
+      ["Large stuff regions get split between queries", "Large regions dominate a per-pixel average, so BCE still matches them well."],
+      ["Small objects get matched to confident queries with badly placed masks, because their mask errors are a tiny part of a per-pixel average and the class term decides", "Correct. In the lesson's matching widget the thin person flips from the accurate mask (q1) to the confident misplaced one (q0)."],
+      ["Training produces NaNs", "Nothing in the cost becomes undefined."],
+      ["Duplicate predictions appear at inference", "One-to-one matching still assigns one query per segment."]
+    ], correct: [1],
+    explain: "<p>BCE averages over all pixels, so a few dozen wrong pixels barely move it (0.035 against 0.186 in the widget, ×5); the class term differs by 0.5 × 2 = 1.0. Dice measures relative overlap per mask and sees the error as 0.39 against 0.92.</p>" }
+];
+
+/* ================= open-ended ================= */
+const OES = [
+  { id: "mf", code: "W", label: "Why / mechanism", diff: 2,
+    prompt: "Explain mask classification and the MaskFormer / Mask2Former architecture. Why can one model handle semantic, instance and panoptic segmentation, and what still differs between the tasks?",
+    model: `<ul>
+<li><b>Formulation:</b> the network outputs N (class distribution over K + ∅, binary mask) pairs. Semantic targets: one mask per class; instance: one per thing; panoptic: one per thing and per stuff class. Per-pixel classification is the special case N = K with fixed classes.</li>
+<li><b>Architecture:</b> backbone → pixel decoder (FPN in MaskFormer, MSDeformAttn in Mask2Former) giving 256-d per-pixel embeddings at stride 4; transformer decoder with N = 100 queries; per query a linear class head and an MLP mask embedding; mask = σ(eᵀ E_pixel).</li>
+<li><b>Training:</b> Hungarian matching with cost −p̂(c) + mask terms (focal 20 + Dice 1 in MaskFormer; class 2, BCE 5, Dice 5 on sampled points in Mask2Former); class cross-entropy with ∅ weight 0.1; deep supervision on every layer.</li>
+<li><b>Inference:</b> semantic by marginalization argmax_c Σ p̂ᵢ(c) mᵢ; panoptic by confidence filter, per-pixel argmax of p̂·m, overlap filter and stuff merging; instance by top-k (query, class) pairs scored by class probability × mask score.</li>
+<li><b>Mask2Former:</b> masked attention, round-robin stride 32/16/8 features, cross-attention first, learnable supervised queries, no dropout, point-sampled loss; 50 epochs instead of 300; best on all three tasks with Swin-L (57.8 PQ, 50.1 AP, 56.1 mIoU).</li>
+<li><b>What still differs:</b> targets, post-processing and, in Mask2Former, the trained weights (OneFormer trains once with a task token).</li>
+</ul>`,
+    must: ["Set of (class, mask) pairs with ∅", "Pixel decoder, queries and dot-product masks", "Task-specific targets and inference"],
+    nice: ["Matching cost and loss terms with weights", "Mask2Former's changes with ablation numbers"],
+    senior: ["Per-pixel as a special case; when mask classification helps (many classes)", "Universal architecture is not one model; thresholds and query budget remain"],
+    flags: ["Says MaskFormer predicts boxes", "Claims there is no post-processing at all", "Says one query per class"],
+    follow: ["How does semantic inference treat two queries of the same class?", "Why does the class head have K + 1 outputs?", "How would you make the model open-vocabulary?"] },
+  { id: "attn", code: "M", label: "Derivation", diff: 3,
+    prompt: "Derive the share of cross-attention a query puts on an object that covers a fraction a of the positions, with a logit advantage Δ. Use it to argue why masked attention speeds up training and helps small objects, and state its caveats.",
+    model: `<p>With n positions, a·n object positions with score ℓ + Δ and (1 − a)n background with score ℓ, the object's share is s = a e^Δ / (a e^Δ + 1 − a). For s ≥ 0.9: Δ ≥ ln(9(1 − a)/a) = 4.4 (a = 10%), 6.8 (1%), 9.1 (0.1%). A 32 × 32 object at stride 8 of a 512 image is 16 of 4,096 positions (0.39%): Δ ≥ 7.7.</p>
+<p>At initialization Δ ≈ 0, so s ≈ a: the query reads almost only background, and the gradient that would raise Δ flows through the object's tiny weight, so learning is slow, worst for small objects.</p>
+<p>Masked attention normalizes over the previous mask. With precision π, the object fraction inside the mask is π whatever a is: s = π e^Δ / (π e^Δ + 1 − π), 0.70 at Δ = 0 for π = 0.7. Queries read their object from the first layer (M₀ comes from the learnable query features).</p>
+<p>Caveats: the mask's recall limits what can be read, so masks are re-predicted after every layer; empty masks fall back to global attention; compute is unchanged. Evidence: removing masked attention costs 5.9 AP, 4.8 PQ and 1.7 mIoU; Mask2Former trains in 50 epochs instead of 300 and gains 7.0 AP_S over MaskFormer.</p>`,
+    must: ["Correct share formula", "Required Δ and its dependence on a", "Masked version depends on precision, not area"],
+    nice: ["Numeric examples", "Recall caveat and re-prediction per layer"],
+    senior: ["Link to convergence (300 → 50 epochs) and AP_S", "Empty-mask fallback; no compute saving"],
+    flags: ["Claims masked attention mainly reduces FLOPs", "Wrong formula, for example forgetting the (1 − a) term"],
+    follow: ["What happens if the first mask is badly wrong?", "How does this compare with deformable attention's local start?", "Why might mask pooling do almost as well?"] },
+  { id: "dbg", code: "D", label: "Debug scenario", diff: 2,
+    prompt: "A Mask2Former panoptic model fine-tuned on your factory images misses small parts (screws, about 10 pixels across) and sometimes outputs two segments for one long conveyor belt. Training loss looks normal. What do you check, in what order?",
+    model: `<ul>
+<li><b>Labels first:</b> are screws labelled as things, consistently, and is the belt a stuff class (or a thing with one instance)? A class that is stuff in some images and things in others produces exactly the split-belt symptom.</li>
+<li><b>Resolution:</b> a 10-pixel screw is 2.5 cells at stride 4 and about 1 cell at stride 8: masks are coarse and at stride 32 the attention mask is empty, so those queries attend globally. Raise the input resolution or tile, and check the training crop and the jitter range.</li>
+<li><b>Inference thresholds:</b> the confidence threshold (0.8 by default) may drop low-scored small segments, and the overlap rule may drop a belt piece or keep two. Tune both on validation data, per class if needed; check the stuff-merging step for the belt.</li>
+<li><b>Query budget:</b> if an image holds 150 screws, 100 queries cannot represent them; raise N (with longer training) or tile.</li>
+<li><b>Matching and loss:</b> keep Dice in the cost (small masks); check that point sampling is on and that K is not reduced so far that tiny masks get almost no points.</li>
+<li><b>Measure:</b> PQ per class and by object size, PQ^Th against PQ^St.</li>
+</ul>`,
+    must: ["Label consistency (stuff against thing)", "Resolution and feature stride for small parts", "Inference thresholds and stuff merging"],
+    nice: ["Query budget for crowded images", "Per-class and per-size evaluation"],
+    senior: ["Empty attention masks at coarse strides for tiny objects", "Matching cost terms and point counts for small masks"],
+    flags: ["Adds box NMS", "Only trains longer", "Changes the backbone first without looking at the data"],
+    follow: ["How many queries for 300 screws, and what else changes?", "Would tiling break panoptic consistency? How do you merge?", "How do you decide whether the belt is stuff or a thing?"] },
+  { id: "cmp", code: "X", label: "Compare & contrast", diff: 2,
+    prompt: "Compare a per-pixel model (DeepLabv3+), a top-down instance model (Mask R-CNN) and a query-based mask classifier (Mask2Former) on tasks covered, accuracy, cost, and deployment. When would you pick each?",
+    model: `<ul>
+<li><b>DeepLabv3+:</b> semantic only; no instances. Simple convolutions, exports everywhere; dilated backbones are not cheap (177 GFLOPs at 512 × 512 with R50 in MaskFormer's table). Equal to MaskFormer on Cityscapes mIoU; weaker with many classes.</li>
+<li><b>Mask R-CNN:</b> instances with boxes, easy to extend (keypoints); 28 × 28 masks per box limit boundaries; NMS; panoptic needs an extra semantic branch and merging. R50: 37.2 AP at 36 epochs, 42.5 at 400; mature tooling, small data friendly.</li>
+<li><b>Mask2Former:</b> all three tasks with one architecture; best accuracy (R50: 51.9 PQ, 43.7 AP, 47.2 mIoU); stride-4 masks for the whole image; no NMS but thresholds; 226 GFLOPs and 8.6 fps for R50 panoptic on a V100; custom deformable-attention ops complicate export; weaker on small objects; query budget.</li>
+</ul>
+<p><b>Choice:</b> real-time semantic segmentation on edge devices or few classes → per-pixel; instances with boxes, keypoints, small data or limited runtime support → Mask R-CNN or a YOLO segmentation head; many classes, panoptic output or best accuracy across tasks → Mask2Former; changing classes → an open-vocabulary mask classifier.</p>`,
+    must: ["Task coverage of each", "Accuracy and cost trade-offs with numbers", "Deployment considerations"],
+    nice: ["Many-class advantage", "Panoptic without merging heuristics"],
+    senior: ["Operator support and export", "Small objects and query budget as Mask2Former's weak spots"],
+    flags: ["Says Mask2Former needs NMS", "Says DeepLab separates instances", "Says Mask2Former is always cheaper or always more expensive"],
+    follow: ["What would you ship on a phone?", "How would you add a new class later?", "How would you compare these models fairly on your data?"] },
+  { id: "paper", code: "P", label: "Paper discussion", diff: 3,
+    prompt: "Mask2Former claims to be a universal segmentation architecture. Critically discuss the evidence: which ablations support which claims, what is not shown, and what you would ask the authors.",
+    model: `<ul>
+<li><b>Supported:</b> one architecture and recipe is best on panoptic, instance and semantic benchmarks (tables 1–3). Masked attention is the largest single factor (−5.9 AP, −4.8 PQ, −1.7 mIoU without it), and mask pooling recovers most of it, so restricting where queries read is the key. Round robin keeps stride-8 accuracy for fewer FLOPs. Point-sampled loss saves 3× memory at equal accuracy; point matching adds accuracy.</li>
+<li><b>Caveats in the paper itself:</b> "universal" is one architecture, not one model: each task is trained separately, and a panoptic-trained model is slightly worse on the other tasks; small objects remain weak (AP_S 23.4 for R50).</li>
+<li><b>Not shown or worth asking:</b> why point matching improves accuracy (not analysed); how much of the 300 → 50 epoch reduction comes from each change, given different augmentation (the paper notes about 25 epochs with standard augmentation); latency and memory on deployment hardware rather than V100 FLOPs; sensitivity to inference thresholds; behaviour with many more segments than queries; whether the gains hold on small datasets.</li>
+<li><b>Follow-ups that answered some of this:</b> OneFormer (one model, task token); Mask DINO (boxes and denoising help convergence and accuracy).</li>
+</ul>`,
+    must: ["Maps each claim to an ablation with numbers", "States the per-task training caveat", "Names at least two unanswered questions"],
+    nice: ["Mask pooling interpretation", "Augmentation confound in the epoch comparison"],
+    senior: ["Proposes concrete experiments (threshold sensitivity, crowded scenes, deployment latency)", "Connects to OneFormer and Mask DINO as answers"],
+    flags: ["Accepts \"universal\" as one model for all tasks", "Quotes results without the backbone or schedule"],
+    follow: ["Design an ablation that separates masked attention from the round-robin features.", "How would you test whether the method holds with 1,000 training images?", "What would convince you to replace a per-pixel model in production?"] }
+];
 
 /* ================= boot ================= */
 Course.lesson({
