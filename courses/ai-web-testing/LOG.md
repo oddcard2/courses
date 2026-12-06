@@ -2,7 +2,7 @@
 
 Newest entry first.
 
-## 2026-12-06 · Codex · branch ai-web-testing/qa-017-curriculum-audit
+## 2026-12-06 · Codex · branch ai-web-testing/qa-017-curriculum-audit · PR #60
 Done: Added the learner path from setup to capstone, expanded the checkout and skill labs, and added an optional evaluation lab. Adjusted core time to 66–88 hours.
 Verified: Local Playwright exercised the 19 catalog lessons and quiz feedback at 390 and 1280 px in both themes; the SQL example returned the expected order and stock delta.
 Next: Pilot the lessons under T-001, T-003, T-005 and T-007 through T-010. The private capstone comparison is tracked in QA-015.
