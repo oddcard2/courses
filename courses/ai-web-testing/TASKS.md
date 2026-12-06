@@ -19,7 +19,7 @@ What: Pilot the lesson for creating a QA repository and a README pull request wi
 Done when: The learner verifies the remote and project instructions, then submits the reviewed PR link.
 
 ### T-003 · Build the tutor onboarding exercise
-Status: todo · Lesson: m01-l04 · Owner: — · From: [QA-012](https://github.com/oddcard2/qa_course/blob/main/tasks/QA-012-tutor-onboarding.md)
+Status: doing · Lesson: m01-l04 · Owner: — · From: [QA-012](https://github.com/oddcard2/qa_course/blob/main/tasks/QA-012-tutor-onboarding.md)
 
 What: Verify both tutor paths for grounding a question in a lesson source and check the answer.
 

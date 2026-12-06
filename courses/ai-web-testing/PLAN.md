@@ -15,7 +15,7 @@ Statuses are `planned`, `draft`, `review`, `done`, and `rework`. A person approv
 | m01-l01 | Start here | review | Tour the course and try a scenario self-check. |
 | m01-l02 | Use self-checks to decide when to continue | review | Use answer explanations, lab evidence, and worked solutions. |
 | m01-l03 | Set up your QA repository and open your first pull request | review | Open the repository in Codex or Claude Code, name the README by its repository-relative path, and verify the assistant read it before requesting an edit. |
-| m01-l04 | Ask your AI tutor about a lesson | review | Source links, a focused question, and a fresh chat. |
+| m01-l04 | Ask your AI tutor about a lesson | review | Check two shipping fees against the cited rule and carry a verified answer into a fresh chat. |
 
 ### Module 2 · AI-assisted test design
 
@@ -44,7 +44,7 @@ Statuses are `planned`, `draft`, `review`, `done`, and `rework`. A person approv
 
 | ID | Lesson | Status | Notes |
 | --- | --- | --- | --- |
-| m05-l01 | Verify checkout through the API and browser | review | Compare order and stock effects and keep the planted failure trace. |
+| m05-l01 | Verify checkout through the API and browser | review | Links to tutor orientation. Compare order and stock effects and keep the planted failure trace. |
 | m05-l02 | Review API assertions against the contract | review | Check status, response fields, and resulting shop state. |
 
 ### Module 6 · Intermittent failures
