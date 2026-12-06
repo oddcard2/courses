@@ -14,7 +14,7 @@ Statuses are `planned`, `draft`, `review`, `done`, and `rework`. A person approv
 | --- | --- | --- | --- |
 | m01-l01 | Start here | review | Tour the course and try a scenario self-check. |
 | m01-l02 | Use self-checks to decide when to continue | review | Use answer explanations, lab evidence, and worked solutions. |
-| m01-l03 | Set up your QA repository and open your first pull request | review | Open the repository in Codex or Claude Code, name the README by its repository-relative path, and verify the assistant read it before requesting an edit. |
+| m01-l03 | Set up your QA repository and open your first pull request | review | Codex pilot verified the starter files, README edit and staged diff. Verified the reviewed README on local main after the learner PR merged. |
 | m01-l04 | Ask your AI tutor about a lesson | review | Source links, a focused question, and a fresh chat. |
 
 ### Module 2 · AI-assisted test design
