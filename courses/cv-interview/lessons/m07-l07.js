@@ -114,9 +114,9 @@ const Ab = (function () {
     const N = Math.round(100 * Math.pow(10, +$("#s77AbI").value / 25)), m = +$("#s77AbM").value, cost = +$("#s77AbC").value, vr = +$("#s77AbV").value, fx = +$("#s77AbF").value / 100;
     $("#s77AbIo").textContent = comma(N); $("#s77AbMo").textContent = m; $("#s77AbCo").textContent = cost; $("#s77AbVo").textContent = vr; $("#s77AbFo").textContent = Math.round(fx * 100);
     const masks = N * m, auto = vr + fx * 14;
-    const rows = [["Polygons (COCO rate, 79 s)", 79, "--bad"], ["SAM-assisted, start of stage 1 (34 s)", 34, "--muted"], ["SAM-assisted, end of stage 1 (14 s)", 14, "--accent"], [`Auto + verify + fix (${auto.toFixed(1)} s)`, auto, "--good"]];
+    const rows = [["Polygons (COCO rate, 79 s)", 79, "--bad"], ["SAM-assisted, stage 1 start (34 s)", 34, "--muted"], ["SAM-assisted, stage 1 end (14 s)", 14, "--accent"], [`Auto + verify + fix (${auto.toFixed(1)} s)`, auto, "--good"]];
     const svg = $("#s77AbSvg"); svg.innerHTML = "";
-    const ink = css("--ink"), x0 = 10, x1 = 330, lo = 0, hi = 7, sx = h => x0 + (Math.log10(Math.max(h, 1)) - lo) / (hi - lo) * (x1 - x0);
+    const ink = css("--ink"), x0 = 6, x1 = 280, lo = 0, hi = 7, sx = h => x0 + (Math.log10(Math.max(h, 1)) - lo) / (hi - lo) * (x1 - x0);
     for (let e = lo; e <= hi; e++) {
       svgEl("line", { x1: sx(10 ** e), y1: 6, x2: sx(10 ** e), y2: 222, stroke: css("--line"), "stroke-width": 0.7 }, svg);
       txt(svg, { x: sx(10 ** e), y: 236, "text-anchor": "middle", style: `fill:${css("--muted")}` }, e === 0 ? "1" : "10" + "⁰¹²³⁴⁵⁶⁷⁸⁹"[e]);
@@ -125,9 +125,9 @@ const Ab = (function () {
       const h = masks * r / 3600, y = 6 + i * 54;
       txt(svg, { x: x0, y: y + 13, style: `fill:${ink}` }, l);
       svgEl("rect", { x: x0, y: y + 19, width: Math.max(2, sx(h) - x0), height: 22, rx: 3, fill: css(c), "fill-opacity": 0.85 }, svg);
-      txt(svg, { x: Math.min(sx(h) + 6, 340), y: y + 35, style: `fill:${ink}` }, fmt(h) + " h");
+      txt(svg, { x: Math.min(sx(h) + 5, 290), y: y + 35, style: `fill:${ink}` }, fmt(h) + " h");
     });
-    txt(svg, { x: 410, y: 248, "text-anchor": "end", style: `fill:${css("--muted")}` }, "annotator-hours, log scale");
+    txt(svg, { x: 354, y: 250, "text-anchor": "end", style: `fill:${css("--muted")}` }, "annotator-hours, log scale");
     const hp = masks * 79 / 3600, hs = masks * 14 / 3600, ha = masks * auto / 3600;
     $("#s77AbRes").innerHTML = resHTML([
       ["Masks", fmt(masks), `${comma(N)} images × ${m}`],
@@ -144,22 +144,13 @@ const Ab = (function () {
 /* ================= stability score explorer ================= */
 const St = (function () {
   const G = 128, CX = 64, CY = 64;
-  let shape = 0, noise = null;
-  function makeNoise() {
-    let a = 7; const rnd = () => { a = (a * 1103515245 + 12345) & 0x7fffffff; return a / 0x7fffffff; };
-    const comps = []; for (let k = 0; k < 8; k++) { const th = rnd() * 2 * Math.PI, f = 0.25 + 0.3 * rnd(); comps.push([f * Math.cos(th), f * Math.sin(th), rnd() * 2 * Math.PI]); }
-    const n = new Float32Array(G * G); let mx = 0;
-    for (let y = 0; y < G; y++) for (let x = 0; x < G; x++) { let s = 0; comps.forEach(c => { s += Math.sin(c[0] * x + c[1] * y + c[2]); }); n[y * G + x] = s; mx = Math.max(mx, Math.abs(s)); }
-    for (let i = 0; i < n.length; i++) n[i] *= 1.5 / mx;
-    return n;
-  }
+  let shape = 0;
   const rect = (x, y, x0, x1, hh, yc) => Math.min(hh - Math.abs(y - yc), x - x0, x1 - x);
   function logits(s, R) {
-    if (!noise) noise = makeNoise();
     const z = new Float32Array(G * G);
     for (let y = 0; y < G; y++) for (let x = 0; x < G; x++) {
       const px = x + 0.5, py = y + 0.5; let v;
-      if (shape === 0 || shape === 3) v = s * (R - Math.hypot(px - CX, py - CY)) + (shape === 3 ? noise[y * G + x] : 0);
+      if (shape === 0) v = s * (R - Math.hypot(px - CX, py - CY));
       else if (shape === 1) { const cx = Math.max(R + 4, 40); v = s * Math.max(R - Math.hypot(px - cx, py - CY), rect(px, py, cx, 124, 1.5, CY)); }
       else { const r2 = R * 0.6, d = r2 + 5; v = Math.max(s * (r2 - Math.hypot(px - CX + d, py - CY)), s * (r2 - Math.hypot(px - CX - d, py - CY)), Math.min(0.4, s * rect(px, py, CX - d, CX + d, 3, CY))); }
       z[y * G + x] = v;
@@ -179,11 +170,11 @@ const St = (function () {
     for (let i = 0; i < z.length; i++) { if (z[i] > dl) inner++; if (z[i] > -dl) outer++; if (z[i] > 0) zero++; }
     const stab = outer ? inner / outer : 0;
     const acc = rgbOf("--accent"), hot = rgbOf("--hot"), surf = rgbOf("--surface"), sunk = rgbOf("--sunk");
-    paint($("#s77StZ"), i => { const t = Math.tanh(Math.abs(z[i]) / 3); return z[i] > 0 ? mix(surf, acc, t) : mix(surf, hot, t); });
+    paint($("#s77StZ"), i => { const t = Math.tanh(Math.abs(z[i]) / 3); return z[i] > 0 ? mix(surf, acc, 0.9 * t) : mix(surf, hot, 0.6 * t); });
     paint($("#s77StM"), i => z[i] > dl ? acc : z[i] > -dl ? hot : sunk);
     // profile along the centre row
     const svg = $("#s77StP"); svg.innerHTML = "";
-    const ink = css("--ink"), mut = css("--muted"), X0 = 40, X1 = 392, Y0 = 12, Y1 = 128, ZM = 6;
+    const ink = css("--ink"), mut = css("--muted"), X0 = 40, X1 = 392, Y0 = 10, Y1 = 150, ZM = 4;
     const sx = x => X0 + x / (G - 1) * (X1 - X0), sy = v => Y0 + (ZM - Math.max(-ZM, Math.min(ZM, v))) / (2 * ZM) * (Y1 - Y0);
     svgEl("rect", { x: X0, y: sy(dl), width: X1 - X0, height: sy(-dl) - sy(dl), fill: css("--hot-soft") }, svg);
     [[0, "0"], [dl, "+δ"], [-dl, "−δ"]].forEach(([v, l], k) => {
@@ -193,7 +184,7 @@ const St = (function () {
     let d = ""; const row = Math.floor(CY);
     for (let x = 0; x < G; x++) d += (x ? "L" : "M") + sx(x).toFixed(1) + " " + sy(z[row * G + x]).toFixed(1);
     svgEl("path", { d, fill: "none", stroke: css("--accent"), "stroke-width": 2 }, svg);
-    txt(svg, { x: X0, y: 146, style: `fill:${mut}` }, "logit along the centre row (clipped at ±6)");
+    txt(svg, { x: X0, y: 172, style: `fill:${mut}` }, "logit along the centre row (clipped at ±4)");
     const keep = stab >= 0.95;
     $("#s77StRes").innerHTML = resHTML([
       ["|z > +δ|", comma(inner), "pixels in the strict mask"],
