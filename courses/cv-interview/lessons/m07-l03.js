@@ -418,12 +418,12 @@ const LabCore = (function () {
 /* ================= live lab: four losses on a 1% foreground ================= */
 const Lab = (function () {
   const COLS = ["--muted", "--hot", "--good", "--accent"], DASH = [true, false, false, false], SHORT = ["CE", "Weighted CE", "Soft Dice", "Dice + CE"];
-  let seed = 1, mapI = 2, diceMode = 0, S = null, raf = 0, running = false;
+  let seed = 1, mapI = 2, diceMode = 0, S = null, raf = 0, running = false, lastDraw = 0;
   function reset() { stop(); S = LabCore.session(seed); render(); }
   function frame() {
     const t0 = performance.now();
-    do { if (!S.advance()) break; } while (performance.now() - t0 < 12);
-    render();
+    do { if (!S.advance()) break; } while (performance.now() - t0 < 30); /* train in chunks of about 30 ms, so the page stays responsive */
+    if (t0 - lastDraw > 150 || S.steps() >= LabCore.STEPS) { render(); lastDraw = performance.now(); } /* redraw a few times per second */
     if (S.steps() < LabCore.STEPS) raf = requestAnimationFrame(frame); else { running = false; raf = 0; $("#s73LabRun").textContent = "Train again"; }
   }
   function run() { if (S.steps() >= LabCore.STEPS) reset(); running = true; $("#s73LabRun").textContent = "Training…"; raf = requestAnimationFrame(frame); }
@@ -464,20 +464,20 @@ const Lab = (function () {
   }
   function drawRel(r) {
     const svg = $("#s73LabRel"); svg.innerHTML = "";
-    const x0 = 40, x1 = 230, y0 = 24, y1 = 196, X = v => x0 + v * (x1 - x0), Y = v => y1 - v * (y1 - y0), line = css("--line");
-    txt(svg, { x: 4, y: 13, class: "rs-t" }, `reliability, ${SHORT[mapI]}, pixels with p ≥ 0.1`);
+    const x0 = 60, x1 = 250, y0 = 24, y1 = 196, X = v => x0 + v * (x1 - x0), Y = v => y1 - v * (y1 - y0), line = css("--line");
+    txt(svg, { x: 4, y: 13, class: "rs-t" }, `reliability: ${SHORT[mapI]}, pixels with p ≥ 0.1`);
     [0, 0.25, 0.5, 0.75, 1].forEach(v => { svgEl("line", { x1: x0, y1: Y(v), x2: x1, y2: Y(v), stroke: line, "stroke-width": 0.5 }, svg); txt(svg, { x: x0 - 5, y: Y(v) + 4, "text-anchor": "end", class: "rs-n" }, v); txt(svg, { x: X(v), y: y1 + 14, "text-anchor": "middle", class: "rs-n" }, v); });
     svgEl("line", { x1: X(0), y1: Y(0), x2: X(1), y2: Y(1), stroke: css("--muted"), "stroke-dasharray": "4 3" }, svg);
     txt(svg, { x: x1, y: y1 + 27, "text-anchor": "end", class: "rs-n" }, "mean predicted p in the bin");
+    [["share of", 90], ["the bin's", 104], ["pixels that", 118], ["are target", 132]].forEach(([t, y]) => txt(svg, { x: x1 + 12, y, class: "rs-n" }, t));
     const e = r.hist[r.hist.length - 1][1].rel; let any = false;
     for (let b = 1; b < 10; b++) {
       const n = e.bc[b]; if (!n) continue; any = true;
       const mp = e.bp[b] / n, fr = e.by[b] / n;
       svgEl("line", { x1: X(mp), y1: Y(mp), x2: X(mp), y2: Y(fr), stroke: css("--hot"), "stroke-width": 1.2 }, svg);
-      svgEl("circle", { cx: X(mp), cy: Y(fr), r: Math.min(9, 2.5 + Math.sqrt(n) / 3), fill: css(COLS[mapI]), "fill-opacity": 0.8, stroke: css("--ink"), "stroke-width": 0.6 }, svg);
+      svgEl("circle", { cx: X(mp), cy: Y(fr), r: Math.min(8, 2.5 + Math.sqrt(n) / 3), fill: css(COLS[mapI]), "fill-opacity": 0.8, stroke: css("--ink"), "stroke-width": 0.6 }, svg);
     }
-    const t = txt(svg, { x: x0 + 6, y: y0 + 14, class: "rs-n" }, any ? "dot height: share of them that is target" : "no pixel has p ≥ 0.1 yet");
-    t.style.fill = css("--muted");
+    if (!any) txt(svg, { x: x0 + 8, y: y0 + 16, class: "rs-n" }, "no pixel has p ≥ 0.1 yet");
   }
   function render() {
     const valid = h => h.nF >= 20 ? h.eceF : null;
@@ -493,7 +493,7 @@ const Lab = (function () {
     const done = S.steps() >= LabCore.STEPS;
     $("#s73LabRes").innerHTML = resCells(S.runs.map((q, i) => {
       const e = q.hist[q.hist.length - 1][1];
-      return [SHORT[i], `Dice ${e.dice.toFixed(2)} at 0.5`,
+      return [`${SHORT[i]} · Dice at 0.5`, e.dice.toFixed(2),
         `recall ${e.rec.toFixed(2)} · precision ${e.prec.toFixed(2)} · best Dice ${e.bestDice.toFixed(2)} at t = ${e.bestT.toFixed(2)} · Σp/Σg ${e.mass.toFixed(2)} · NLL ${e.nll.toFixed(3)} · unsure pixels ${(100 * e.mid).toFixed(1)}%`];
     }));
     $("#s73LabStep").textContent = done ? `done: ${LabCore.STEPS} steps` : `step ${S.steps()} of ${LabCore.STEPS}`;
