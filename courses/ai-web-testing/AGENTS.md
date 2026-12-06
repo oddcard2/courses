@@ -6,7 +6,7 @@ Read the [repository rules](../../AGENTS.md) first, then this course's [plan](PL
 
 - **Goal** Use AI to help design, write, and review tests for a local practice shop. Verify the results and make an evidence-based release recommendation.
 - **Audience** Manual QA engineers who can test from requirements, write cases, report bugs, and use a command line. Assume no programming experience.
-- **Shape** Seven modules in order, 60–80 hours including labs and the capstone. Support Windows PowerShell and macOS Terminal. Write in plain English and introduce code concepts as learners need them.
+- **Shape** Seven modules in order, 66–88 hours including labs and the capstone. Support Windows PowerShell and macOS Terminal. Write in plain English and introduce code concepts as learners need them.
 
 ## Lesson structure
 

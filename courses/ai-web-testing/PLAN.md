@@ -2,7 +2,7 @@
 
 ## Goal
 
-Help manual QA engineers use AI to understand and review test code, verify shop behavior with Python and Playwright, and recommend whether to release. Allow 60–80 hours including labs and the capstone. The [project plan](https://github.com/oddcard2/qa_course/blob/main/PLAN.md) describes the practice shop and course milestones.
+Help manual QA engineers use AI to understand and review test code, verify shop behavior with Python and Playwright, and recommend whether to release. Allow 66–88 hours including labs and the capstone. The [project plan](https://github.com/oddcard2/qa_course/blob/main/PLAN.md) describes the practice shop and course milestones.
 
 ## Status
 
@@ -14,54 +14,57 @@ Statuses are `planned`, `draft`, `review`, `done`, and `rework`. A person approv
 | --- | --- | --- | --- |
 | m01-l01 | Start here | review | Tour the course and try a scenario self-check. |
 | m01-l02 | Use self-checks to decide when to continue | review | Use answer explanations, lab evidence, and worked solutions. |
-| m01-l03 | Set up your QA repository and open your first pull request | planned | Open the repository in Codex or Claude Code, name the README by its repository-relative path, and verify the assistant read it before requesting an edit. |
-| m01-l04 | Ask your AI tutor about a lesson | planned | Source links, a focused question, and a fresh chat. |
+| m01-l03 | Set up your QA repository and open your first pull request | review | Open the repository in Codex or Claude Code, name the README by its repository-relative path, and verify the assistant read it before requesting an edit. |
+| m01-l04 | Ask your AI tutor about a lesson | review | Source links, a focused question, and a fresh chat. |
 
 ### Module 2 · AI-assisted test design
 
 | ID | Lesson | Status | Notes |
 | --- | --- | --- | --- |
-| m02-l01 | Read the checkout requirements | planned | Derive expected results from the spec. |
-| m02-l02 | Review and prioritize AI-drafted test cases | planned | Check assumptions and prioritize boundary and negative cases. |
+| m02-l01 | Read the checkout requirements | review | Derive expected results from the spec. |
+| m02-l02 | Review and prioritize AI-drafted test cases | review | Check assumptions and prioritize boundary and negative cases. |
 
 ### Module 3 · Exploratory testing and documentation
 
 | ID | Lesson | Status | Notes |
 | --- | --- | --- | --- |
-| m03-l01 | Write a charter and explore the shop | planned | Gather observations in a focused session. |
-| m03-l02 | Turn observations into bug reports | planned | Connect steps, behavior, and evidence. |
+| m03-l01 | Write a charter and explore the shop | review | Gather observations in a focused session. |
+| m03-l02 | Turn observations into bug reports | review | Connect steps, behavior, and evidence. |
 
 ### Module 4 · QA harness and browser automation
 
 | ID | Lesson | Status | Notes |
 | --- | --- | --- | --- |
-| m04-l01 | Set up pytest, reset, and traces | planned | Create test dependencies, pytest configuration, and fixtures for shop startup, reset, and Playwright. Diagnose a setup error. |
-| m04-l02 | Read and run a Python Playwright test | planned | Introduce Python syntax, fixtures, locators, and assertions in context. |
-| m04-l03 | Draft and review a browser regression with AI | planned | Give the coding assistant a test file path and the relevant section of the spec. Run the same assertion with the defect present and corrected. |
-| m04-l04 | Use an agent skill to review a Playwright test | review | Turn the review prompt into a repository skill, invoke it in a fresh chat, and verify a finding on a second test. |
+| m04-l01 | Set up pytest, reset, and traces | review | Create test dependencies, pytest configuration, and fixtures for shop startup, reset, and Playwright. Diagnose a setup error. |
+| m04-l02 | Read and run a Python Playwright test | review | Introduce Python syntax, fixtures, locators, and assertions in context. |
+| m04-l03 | Draft and review a browser regression with AI | review | Give the coding assistant a test file path and the relevant section of the spec. Run the same assertion with the defect present and corrected. |
+| m04-l04 | Use an agent skill to review a Playwright test | review | Turn the review prompt into a repository skill, invoke it in a fresh chat, and score a weak test, a sound test and a case with missing requirements. |
 
 ### Module 5 · API testing
 
 | ID | Lesson | Status | Notes |
 | --- | --- | --- | --- |
-| m05-l01 | Verify checkout through the API and browser | review | Owner walkthrough complete. QA-007 revisions are ready for PR review. |
-| m05-l02 | Review API assertions against the contract | planned | Check status, response fields, and resulting shop state. |
+| m05-l01 | Verify checkout through the API and browser | review | Compare order and stock effects and keep the planted failure trace. |
+| m05-l02 | Review API assertions against the contract | review | Check status, response fields, and resulting shop state. |
 
 ### Module 6 · Intermittent failures
 
 | ID | Lesson | Status | Notes |
 | --- | --- | --- | --- |
-| m06-l01 | Use traces and network evidence to investigate | planned | Distinguish a product race from an unreliable test. |
-| m06-l02 | Control response order and add a regression check | planned | Reproduce and verify an out-of-order cart update. |
+| m06-l01 | Use traces and network evidence to investigate | review | Distinguish a product race from an unreliable test. |
+| m06-l02 | Control response order and add a regression check | review | Reproduce and verify an out-of-order cart update. |
 
 ### Module 7 · Capstone
 
 | ID | Lesson | Status | Notes |
 | --- | --- | --- | --- |
-| m07-l01 | Plan coverage from a feature brief | planned | Choose which checks belong at the browser and API levels. |
-| m07-l02 | Submit and review a release recommendation | planned | Submit tests, evidence, an AI review, and a recommendation in a PR. |
+| m07-l01 | Plan coverage from a feature brief | review | Choose which checks belong at the browser and API levels. |
+| m07-l02 | Submit and review a release recommendation | review | Submit tests, evidence, an AI review, and a recommendation in a PR. |
+| m07-l03 | Optional: evaluate a shop support assistant | review | Add 2–3 elective hours. Grade repeated answers against reference facts and review grader disagreements. |
 
 ## Decisions
+
+- 2026-12-06 · Allow 66–88 core hours for product-change review, accessibility, three-case skill evaluation, SQL and CI diagnosis. The elective is additional. Verify the learner setup and live tool paths separately from content rendering.
 
 - 2026-12-06 · Teach agent skills after the first Playwright review. Include two short review examples so the owner can preview the lesson before the earlier Module 4 labs are available.
 
