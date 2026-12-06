@@ -27,6 +27,13 @@ Done when: The source-link workflow is tried in ChatGPT and Claude, with a fallb
 
 ## Done
 
+### T-006 · Add a lesson on agent skills for test review
+Status: done (2026-12-06, PR #59) · Lesson: m04-l04 · Owner: agent · From: F-010
+
+What: Show learners how to save a Playwright review procedure as a repository skill, invoke it in a fresh session, and act on evidence from the review.
+
+Done when: The lesson is available in the course preview with tool-specific paths, two review examples, and a quiz.
+
 ### T-004 · Address checkout preview feedback
 Status: done (2026-12-06, PR #59) · Lesson: m05-l01 · Owner: agent · From: F-001–F-009, [QA-007](https://github.com/oddcard2/qa_course/blob/main/tasks/QA-007-course-review.md)
 

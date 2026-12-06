@@ -84,3 +84,11 @@ Resolution: Specify a learner-authored harness in Module 4. Lesson 5.1 now has l
 Status: done (PR #59)
 
 Resolution: Ask for review in a fresh chat and guide learners through checking each finding, fixing or explaining it, and rerunning both versions of the test.
+
+## F-010 · 2026-12-06 · course owner · course
+
+> Btw is the course going to teach students how to use skills for AI agent? If it isn't, I think we should try to add the lesson about it because it's important, what do you think?
+
+Status: done (PR #59)
+
+Resolution: Add lesson 4.4 on creating and invoking a Playwright review skill in Codex or Claude Code.

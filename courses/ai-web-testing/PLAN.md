@@ -38,6 +38,7 @@ Statuses are `planned`, `draft`, `review`, `done`, and `rework`. A person approv
 | m04-l01 | Set up pytest, reset, and traces | planned | Create test dependencies, pytest configuration, and fixtures for shop startup, reset, and Playwright. Diagnose a setup error. |
 | m04-l02 | Read and run a Python Playwright test | planned | Introduce Python syntax, fixtures, locators, and assertions in context. |
 | m04-l03 | Draft and review a browser regression with AI | planned | Give the coding assistant a test file path and the relevant section of the spec. Run the same assertion with the defect present and corrected. |
+| m04-l04 | Use an agent skill to review a Playwright test | review | Turn the review prompt into a repository skill, invoke it in a fresh chat, and verify a finding on a second test. |
 
 ### Module 5 · API testing
 
@@ -61,6 +62,8 @@ Statuses are `planned`, `draft`, `review`, `done`, and `rework`. A person approv
 | m07-l02 | Submit and review a release recommendation | planned | Submit tests, evidence, an AI review, and a recommendation in a PR. |
 
 ## Decisions
+
+- 2026-12-06 · Teach agent skills after the first Playwright review. Include two short review examples so the owner can preview the lesson before the earlier Module 4 labs are available.
 
 - 2026-12-06 · Learners start with the shop and its requirements. They create their harness files in Module 4 and write their API and browser tests in lesson 5.1. The project harness is a maintainer reference.
 
