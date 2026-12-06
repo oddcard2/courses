@@ -6,7 +6,7 @@ Prepare engineers for senior computer vision engineer interviews of any kind: ap
 ## Status
 Statuses: `planned` → `draft` → `review` → `done`; `rework` = published in the old, shorter style and must be rewritten to match lesson 3.2.
 
-**Totals:** 115 lessons in 18 modules, target about 220 study hours (raised 2026-12-05; new-style lessons run about 2 hours each). 7 done, 17 review, 37 rework, 54 planned.
+**Totals:** 115 lessons in 18 modules, target about 220 study hours (raised 2026-12-05; new-style lessons run about 2 hours each). 7 done, 24 review, 30 rework, 54 planned.
 
 ### Module 0 · From Dense Networks to Images (1960s–1980s · Core · 5 h)
 
@@ -86,17 +86,17 @@ Statuses: `planned` → `draft` → `review` → `done`; `rework` = published in
 | m06-l09 | 6.9 The YOLO family and box losses | review | Rewritten 2026-12-05/06 in the new style (two parts), awaiting module review |
 | m06-l10 | 6.10 Detection as set prediction | review | Rewritten 2026-12-05/06 in the new style (two parts), awaiting module review |
 
-### Module 7 · Segmentation (2014–2025 · Core · 9 h)
+### Module 7 · Segmentation (2014–2025 · Core · 14 h)
 
 | Id | Lesson | Status | Notes |
 |---|---|---|---|
-| m07-l01 | 7.1 Task zoo and metrics | rework | Old, shorter style |
-| m07-l02 | 7.2 Fully convolutional networks | rework | Old, shorter style |
-| m07-l03 | 7.3 Encoder–decoder architectures | rework | Old, shorter style |
-| m07-l04 | 7.4 Context and receptive field | rework | Old, shorter style |
-| m07-l05 | 7.5 Instance segmentation | rework | Old, shorter style |
-| m07-l06 | 7.6 Unified mask classification | rework | Old, shorter style |
-| m07-l07 | 7.7 Promptable segmentation foundation models | rework | Old, shorter style |
+| m07-l01 | 7.1 Task zoo and metrics | review | Rewritten 2026-12-06 in the new style (two parts), awaiting module review |
+| m07-l02 | 7.2 Fully convolutional networks | review | Rewritten 2026-12-06 in the new style (two parts), awaiting module review |
+| m07-l03 | 7.3 Encoder–decoder architectures | review | Rewritten 2026-12-06 in the new style (two parts), awaiting module review |
+| m07-l04 | 7.4 Context and receptive field | review | Rewritten 2026-12-06 in the new style (two parts), awaiting module review |
+| m07-l05 | 7.5 Instance segmentation | review | Rewritten 2026-12-06 in the new style (two parts), awaiting module review |
+| m07-l06 | 7.6 Unified mask classification | review | Rewritten 2026-12-06 in the new style (two parts), awaiting module review |
+| m07-l07 | 7.7 Promptable segmentation foundation models | review | Rewritten 2026-12-06 in the new style (two parts), awaiting module review |
 
 ### Module 8 · Metric Learning, Faces and Retrieval (2006–2019 · Important · 5 h)
 
@@ -244,3 +244,4 @@ Statuses: `planned` → `draft` → `review` → `done`; `rework` = published in
 - 2026-12-05: module 6 outlines approved (T-016), recorded in `outlines/module-06.md`. Two live training labs (6.7 focal loss on a toy dense detector, 6.10 toy set prediction with one-to-one against one-to-many matching); 6.10 opens with an attention primer of about 15 minutes, because module 10 comes later; detectors from 2024–25 (YOLOv10–v12, YOLO26, D-FINE, DEIM, RF-DETR) are covered at map level in 6.9 and 6.10 although outside the module's 2013–2023 era; SimOTA and dynamic assignment move from 6.9 to 6.8. The ten lessons are written by parallel agents following `PARALLEL.md`, three at a time. In the module wrap-up, module 6's hours become 19 and module 4's are updated to its real length (it still says 8 h for about 13 h of lessons).
 - 2026-12-06: module 6 rewritten by ten parallel agents (PRs #42, #43, #46–#53; 6.4 already merged as #48) and wrapped up. Deviations from the outlines, all reported by the agents: 6.2 shows sliding windows as 27 setting dots, not one curve; 6.3 adds a timing chart from the papers; 6.4 and 6.7 add sections ("Two-stage detectors today"; "Earlier fixes", "The long tail"); 6.5 adds "Why one stage" and builds its speed/accuracy frontier from the TensorFlow Object Detection API model zoo, because Huang et al. give no per-model timings in tables (accepted by you); 6.6 has no paper-discussion question; 6.8 moves the output-count arithmetic into M1; 6.9 adds EIoU and a short "Balancing the losses" section; 6.10 adds a third, hybrid network to its lab and uses "each target takes its 2 nearest queries" as the one-to-many rule. 6.4's coverage map counts IoU strictly above the threshold, as Faster R-CNN does, and names Detectron2's `>=` (your answer). Module hours: 6 is 20 h (sum of the lessons, 1,195 min; you approved about 19), 4 is 14 h (820 min).
 - 2026-12-06: module 7 outlines approved (T-017), recorded in `outlines/module-07.md`. Two live training labs (7.3 segmentation losses on a foreground of about 1% of pixels; 7.4 a label that depends on context far away, plain against dilated against global-pooling nets); SAM 3's mechanism is taught in full in 7.7, and 12.6 will link back to it; post-2018 semantic segmentation (HRNet, OCRNet, BiSeNet, SegFormer's decoder) is covered at map level in 7.4 although its backbones come in 10.5. Module 7 links back to modules 0, 3, 4 and 6 instead of re-teaching (RoIAlign 6.3, FPN 6.6, focal loss 6.7, DETR and Hungarian matching 6.10). The seven lessons are written by parallel agents following `PARALLEL.md`, three at a time; in the wrap-up, module 7's hours become the sum of its lessons.
+- 2026-12-06: module 7 rewritten by seven parallel agents (PRs #56–#58, #61–#63, #67) and wrapped up; module hours 9 → 14 h (catalog `min` is the whole lesson, both parts, as in modules 4 and 6). Deviations from the outlines, all reported by the agents: 7.1 also shows the empty-mask problem per image in the aggregation widget; 7.3's lab adds a best-threshold Dice view and a reliability diagram, and the lesson notes that focal Tversky's exponent, as the paper sets it, de-emphasizes hard examples rather than focusing on them; 7.4's lab uses 1-D strips (not images) to stay fast on phones, skews training gaps toward short ones, and adds a two-cue setting because one cue flatters global pooling; 7.5 works Fast NMS and Matrix NMS by hand instead of in a widget; 7.6's point-loss toy samples at pixel centres so the uniform estimate is exactly unbiased, and 7.6 teaches DETR's panoptic head (6.10 does not). 7.7 follows its outline.

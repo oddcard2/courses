@@ -4,7 +4,7 @@ Approved by you in chat on 2026-12-06 (T-017). Each lesson is rewritten in the s
 
 ## Common to all seven lessons
 
-- Two parts (`html: 2`), about 110 to 120 minutes each, in the 3.2 structure: overview, history with timeline and papers, topic sections with Why blocks, 4 or 5 derivations, 3 to 5 domain cards, senior discussion, about 12 flashcards, 14 quiz questions, 5 open-ended questions, what comes next.
+- Two parts (`html: 2`), about 110 to 120 minutes per lesson (both parts together, as the catalog's `min` counts it), in the 3.2 structure: overview, history with timeline and papers, topic sections with Why blocks, 4 or 5 derivations, 3 to 5 domain cards, senior discussion, about 12 flashcards, 14 quiz questions, 5 open-ended questions, what comes next.
 - Every old widget stays, reviewed and extended where useful; one or two new widgets per lesson.
 - Linked, not re-taught: convolution arithmetic, dilation and the matrix view of transposed convolution (0.5); convolutionalized dense layers and dense evaluation (3.1, 0.2); receptive-field arithmetic and the effective receptive field (3.1); concatenation against addition (3.6); scSE gates (3.7); GroupNorm, InstanceNorm and small-batch training (3.4, 4.3); label-equivariant augmentation, elastic and Copy-Paste (4.4); generic class imbalance (4.6); the AP machinery and COCO conventions (6.1); RoIAlign's bilinear sampling and quantization error (6.3); Faster R-CNN, R-FCN and Cascade R-CNN (6.4); FPN, PANet and ViTDet's simple pyramid (6.6); focal loss (6.7); FCOS and CenterNet heatmaps (6.8); YOLO heads (6.9); the attention primer, DETR, Hungarian matching, deformable attention and DINO (6.10).
 - Left to later modules: attention and non-local blocks in depth (10.1, 10.2); ViT, Swin and SegFormer's backbone (10.3, 10.5); MAE and DINOv2 features (11.4, 11.5); CLIP and open-vocabulary segmentation (12.1–12.3); concept-level vision–language models beyond SAM 3 (12.6); diffusion-based segmentation (13); tracking and video instance segmentation in depth (14.4); pose and Mask R-CNN's keypoint head (14.5); 3D and point-cloud segmentation (15.5); evaluation beyond the metric (16.4).
@@ -67,3 +67,15 @@ Approved by you in chat on 2026-12-06 (T-017). Each lesson is rewritten in the s
 - **Widgets:** Prompts and ambiguity; Annotation budget (kept). New: stability score explorer (a logit map and a threshold band; the IoU between the two binarizations; why stable masks survive filtering). New: SAM 2 memory bank timeline (frames, prompts and occlusions; which frames are in memory with N recent plus prompted frames; what is lost when the object reappears late).
 - **Math:** M1 the multi-mask minimum loss. M2 the stability score. M3 amortizing the encoder: latency per image against per prompt. M4 memory attention and its cost. M5 the presence head: p(object at location) = p(concept present) × p(location | present).
 - **Boundaries:** ViT and MAE are 10.3 and 11.4; CLIP and grounding are 12.1–12.3; concept-level vision–language models are 12.6; tracking is 14.4.
+
+## Changes during writing (2026-12-06)
+
+The lessons follow the outlines above, with these deviations reported by the writing agents (see also `PLAN.md` → Decisions, 2026-12-06):
+
+- 7.1: the aggregation widget also shows the empty-mask problem per image.
+- 7.2: none.
+- 7.3: the live lab adds a best-threshold Dice view and a reliability diagram; the text notes that focal Tversky's exponent, as the paper sets it, de-emphasizes hard examples rather than focusing on them. Catalogued at 130 min.
+- 7.4: the live lab uses 1-D strips (not images) to stay fast on phones, skews training gaps toward short ones so the plain stack has cases it can solve, and adds a two-cue setting because one cue flatters global pooling.
+- 7.5: Fast NMS and Matrix NMS are worked by hand instead of in a widget; 13 cards. Catalogued at 125 min.
+- 7.6: the point-loss toy samples at pixel centres, so its uniform estimate is exactly unbiased; DETR's panoptic head is taught here (6.10 does not cover it); 13 cards.
+- 7.7: none.

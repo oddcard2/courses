@@ -4,7 +4,7 @@
  * Lesson ids are m<module, 2 digits>-l<lesson, 2 digits>, e.g. m03-l05 is lesson 3.5.
  */
 window.COURSE = {
-  version: "23",
+  version: "24",
   title: "CV Interview Prep",
   storeKey: "cvprep",
   home: {
@@ -39,7 +39,7 @@ window.COURSE = {
       "Detection fundamentals and metrics", "R-CNN: CNNs meet detection", "Sharing computation",
       "Learning the proposals", "One-stage detectors", "Multi-scale features", "Class imbalance in dense detection",
       "Anchor-free detection", "The YOLO family and box losses", "Detection as set prediction"] },
-    { n: 7, title: "Segmentation", era: "2014–2025", pri: "core", hours: 9, lessons: [
+    { n: 7, title: "Segmentation", era: "2014–2025", pri: "core", hours: 14, lessons: [
       "Task zoo and metrics", "Fully convolutional networks", "Encoder–decoder architectures",
       "Context and receptive field", "Instance segmentation", "Unified mask classification",
       "Promptable segmentation foundation models"] },
@@ -120,13 +120,13 @@ window.COURSE = {
     "m06-l08": { q: 14, min: 120, html: 2 },
     "m06-l09": { q: 14, min: 140, html: 2 },
     "m06-l10": { q: 14, min: 115, html: 2 },
-    "m07-l01": { q: 14, min: 60 },
-    "m07-l02": { q: 14, min: 55 },
-    "m07-l03": { q: 14, min: 60 },
-    "m07-l04": { q: 14, min: 60 },
-    "m07-l05": { q: 14, min: 60 },
-    "m07-l06": { q: 14, min: 60 },
-    "m07-l07": { q: 14, min: 60 },
+    "m07-l01": { q: 14, min: 120, html: 2 },
+    "m07-l02": { q: 14, min: 115, html: 2 },
+    "m07-l03": { q: 14, min: 130, html: 2 },
+    "m07-l04": { q: 14, min: 120, html: 2 },
+    "m07-l05": { q: 14, min: 125, html: 2 },
+    "m07-l06": { q: 14, min: 120, html: 2 },
+    "m07-l07": { q: 14, min: 120, html: 2 },
     "m08-l01": { q: 14, min: 60 },
     "m08-l02": { q: 14, min: 60 },
     "m08-l03": { q: 14, min: 60 },
