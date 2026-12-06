@@ -4,12 +4,32 @@
 const { $, css, svgEl, segInit } = Course.util;
 const txt = (svg, attrs, s) => { const t = svgEl("text", attrs, svg); t.textContent = s; return t; };
 const resCells = (cells) => cells.map(c => `<div class="res"><span class="k">${c[0]}</span><span class="v">${c[1]}</span><span class="s">${c[2]}</span></div>`).join("");
-function mulberry32(a) { return function () { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
-function gaussFrom(R) { return () => { let u = 0; while (!u) u = R(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * R()); }; }
-const area = b => Math.max(0, b[2] - b[0]) * Math.max(0, b[3] - b[1]);
-function inter(a, b) { return Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0])) * Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1])); }
-function iou(a, b) { const i = inter(a, b), u = area(a) + area(b) - i; return u > 0 ? i / u : 0; }
+const pct = (v) => (100 * v).toFixed(1);
+
+/* seeded random numbers: uniform and Gaussian */
+function rngU(seed) { let a = seed >>> 0; return () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+function gauss(u) { let s = null; return () => { if (s !== null) { const v = s; s = null; return v; } let x = 0; while (x === 0) x = u(); const y = u(), r = Math.sqrt(-2 * Math.log(x)); s = r * Math.sin(2 * Math.PI * y); return r * Math.cos(2 * Math.PI * y); }; }
+
+/* boxes are [x1, y1, x2, y2] in continuous coordinates (width = x2 − x1) */
+const area = (b, p = 0) => Math.max(0, b[2] - b[0] + p) * Math.max(0, b[3] - b[1] + p);
+function inter(a, b, p = 0) { return Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0]) + p) * Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]) + p); }
+function iou(a, b, p = 0) { const i = inter(a, b, p), u = area(a, p) + area(b, p) - i; return u > 0 ? i / u : 0; }
 function svgPt(svg, e) { const p = svg.createSVGPoint(); p.x = e.clientX; p.y = e.clientY; return p.matrixTransform(svg.getScreenCTM().inverse()); }
+
+/* average precision of one ranked list: items {s: score, tp: bool}, G ground-truth objects.
+   Returns raw precision/recall, the interpolated envelope, and the three summary schemes. */
+function apOf(items, G) {
+  const D = items.slice().sort((a, b) => b.s - a.s);
+  let tp = 0, fp = 0; const P = [], R = [];
+  D.forEach(d => { if (d.tp) tp++; else fp++; P.push(tp / (tp + fp)); R.push(G > 0 ? tp / G : 0); });
+  const env = P.slice(); for (let i = env.length - 2; i >= 0; i--) env[i] = Math.max(env[i], env[i + 1]);
+  const pAt = (r) => { for (let i = 0; i < R.length; i++) if (R[i] >= r - 1e-12) return env[i]; return 0; };
+  let all = 0, prev = 0; for (let i = 0; i < R.length; i++) if (R[i] > prev) { all += (R[i] - prev) * env[i]; prev = R[i]; }
+  let a11 = 0; for (let k = 0; k <= 10; k++) a11 += pAt(k / 10) / 11;
+  let a101 = 0; for (let k = 0; k <= 100; k++) a101 += pAt(k / 100) / 101;
+  return { P, R, env, pAt, all, a11, a101, maxR: R.length ? R[R.length - 1] : 0 };
+}
+const THS = [0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95];
 
 /* ================= IoU playground ================= */
 const Iou = (function () {
@@ -19,45 +39,36 @@ const Iou = (function () {
     [[60, 100, 140, 180], [220, 140, 300, 220]],
     [[180, 140, 190, 150], [182, 140, 192, 150]]
   ];
-  let boxes = PRE[0].map(b => b.slice()), drag = null;
-  const OX = 10, OY = 10;
-  function render() {
-    const svg = $("#svgIou"); svg.innerHTML = "";
-    const [A, B] = boxes;
-    svgEl("rect", { x: OX, y: OY, width: 400, height: 300, fill: css("--sunk"), stroke: css("--line") }, svg);
-    const C = [Math.min(A[0], B[0]), Math.min(A[1], B[1]), Math.max(A[2], B[2]), Math.max(A[3], B[3])];
-    svgEl("rect", { x: OX + C[0], y: OY + C[1], width: C[2] - C[0], height: C[3] - C[1], fill: "none", stroke: css("--muted"), "stroke-dasharray": "5 4" }, svg);
-    const I = [Math.max(A[0], B[0]), Math.max(A[1], B[1]), Math.min(A[2], B[2]), Math.min(A[3], B[3])];
-    [[A, "--accent"], [B, "--hot"]].forEach(([b, c], k) => {
-      const r = svgEl("rect", { x: OX + b[0], y: OY + b[1], width: b[2] - b[0], height: b[3] - b[1], fill: css(c), "fill-opacity": 0.15, stroke: css(c), "stroke-width": 2, style: "cursor:move" }, svg);
-      r.addEventListener("pointerdown", e => { const p = svgPt(svg, e); drag = { k, mode: "move", x: p.x, y: p.y, b0: b.slice() }; svg.setPointerCapture(e.pointerId); e.preventDefault(); });
-      const h = svgEl("rect", { x: OX + b[2] - 6, y: OY + b[3] - 6, width: 12, height: 12, rx: 2, fill: css(c), style: "cursor:nwse-resize" }, svg);
-      h.addEventListener("pointerdown", e => { const p = svgPt(svg, e); drag = { k, mode: "size", x: p.x, y: p.y, b0: b.slice() }; svg.setPointerCapture(e.pointerId); e.preventDefault(); e.stopPropagation(); });
+  const OX = 10, OY = 10, NAMES = ["ground truth A", "prediction B"];
+  let boxes = PRE[0].map(b => b.slice()), drag = null, el = null;
+  function build() {
+    const svg = $("#d61IouSvg"); svg.innerHTML = "";
+    el = {};
+    el.bg = svgEl("rect", { x: OX, y: OY, width: 400, height: 300 }, svg);
+    el.cap = txt(svg, { x: OX + 6, y: OY + 17, class: "d61-lab" }, "400 × 300 image");
+    el.C = svgEl("rect", { fill: "none", "stroke-dasharray": "5 4", "pointer-events": "none" }, svg);
+    el.box = [0, 1].map(k => svgEl("rect", { "stroke-width": 2, tabindex: 0, role: "button", style: "cursor:move", "aria-label": `${NAMES[k]}: drag, or use arrow keys to move and Shift with arrow keys to resize` }, svg));
+    el.I = svgEl("rect", { "pointer-events": "none" }, svg);
+    el.h = [0, 1].map(() => svgEl("rect", { width: 14, height: 14, rx: 2, style: "cursor:nwse-resize" }, svg));
+    el.box.forEach((r, k) => {
+      r.addEventListener("pointerdown", e => start(e, k, "move"));
+      r.addEventListener("keydown", e => key(e, k));
+      el.h[k].addEventListener("pointerdown", e => { start(e, k, "size"); e.stopPropagation(); });
     });
-    if (I[2] > I[0] && I[3] > I[1]) svgEl("rect", { x: OX + I[0], y: OY + I[1], width: I[2] - I[0], height: I[3] - I[1], fill: css("--ink"), "fill-opacity": 0.25, "pointer-events": "none" }, svg);
-    txt(svg, { x: OX + 4, y: OY + 14 }, "400 × 300 image");
-    /* area bars */
-    const aA = area(A), aB = area(B), aI = inter(A, B), aU = aA + aB - aI, aC = area(C), v = aU > 0 ? aI / aU : 0, g = v - (aC - aU) / aC;
-    const X0 = 440, X1 = 664, mx = aC;
-    [["|A| ground truth", aA, "--accent"], ["|B| prediction", aB, "--hot"], ["|A ∩ B|", aI, "--ink"], ["|A ∪ B|", aU, "--good"], ["|C| enclosing", aC, "--muted"]].forEach(([l, val, c], i) => {
-      const y = 30 + i * 48;
-      txt(svg, { x: X0, y }, `${l}: ${Math.round(val).toLocaleString("en-US")}`);
-      svgEl("rect", { x: X0, y: y + 6, width: Math.max(1, val / mx * (X1 - X0)), height: 14, rx: 2, fill: css(c), "fill-opacity": c === "--ink" ? 0.35 : 0.6 }, svg);
-    });
-    txt(svg, { x: X0, y: 290, class: "ks-t" }, `IoU ${v.toFixed(3)} · GIoU ${g.toFixed(3)}`);
-    const W = W2 => `${W2}`;
-    const fmtB = b => `(${b.map(z => Math.round(z)).join(", ")})`;
-    $("#iouRes").innerHTML = resCells([
-      ["IoU", v.toFixed(3), `${Math.round(aI)} / ${Math.round(aU)}`],
-      ["GIoU", g.toFixed(3), `IoU − (|C| − |A ∪ B|)/|C| = ${v.toFixed(3)} − ${((aC - aU) / aC).toFixed(3)}`],
-      ["Prediction, corners", fmtB(B), "x₁, y₁, x₂, y₂"],
-      ["Prediction, COCO", fmtB([B[0], B[1], B[2] - B[0], B[3] - B[1]]), "x, y, w, h"],
-      ["Prediction, YOLO", `(${((B[0] + B[2]) / 800).toFixed(3)}, ${((B[1] + B[3]) / 600).toFixed(3)}, ${((B[2] - B[0]) / 400).toFixed(3)}, ${((B[3] - B[1]) / 300).toFixed(3)})`, W("cx, cy, w, h normalized by 400 × 300")]
-    ]);
+  }
+  function start(e, k, mode) { const svg = $("#d61IouSvg"), p = svgPt(svg, e); drag = { k, mode, x: p.x, y: p.y, b0: boxes[k].slice() }; svg.setPointerCapture(e.pointerId); e.preventDefault(); }
+  function key(e, k) {
+    const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+    if (!d) return;
+    e.preventDefault();
+    const b = boxes[k], st = e.altKey ? 10 : 1;
+    if (e.shiftKey) { b[2] = Math.max(b[0] + 4, Math.min(400, b[2] + d[0] * st)); b[3] = Math.max(b[1] + 4, Math.min(300, b[3] + d[1] * st)); }
+    else { const w = b[2] - b[0], h = b[3] - b[1]; b[0] = Math.max(0, Math.min(400 - w, b[0] + d[0] * st)); b[1] = Math.max(0, Math.min(300 - h, b[1] + d[1] * st)); b[2] = b[0] + w; b[3] = b[1] + h; }
+    render();
   }
   function move(e) {
     if (!drag) return;
-    const svg = $("#svgIou"), p = svgPt(svg, e), dx = p.x - drag.x, dy = p.y - drag.y, b = boxes[drag.k], b0 = drag.b0;
+    const p = svgPt($("#d61IouSvg"), e), dx = Math.round(p.x - drag.x), dy = Math.round(p.y - drag.y), b = boxes[drag.k], b0 = drag.b0;
     if (drag.mode === "move") {
       const w = b0[2] - b0[0], h = b0[3] - b0[1];
       const nx = Math.max(0, Math.min(400 - w, b0[0] + dx)), ny = Math.max(0, Math.min(300 - h, b0[1] + dy));
@@ -65,81 +76,153 @@ const Iou = (function () {
     } else { b[2] = Math.max(b0[0] + 4, Math.min(400, b0[2] + dx)); b[3] = Math.max(b0[1] + 4, Math.min(300, b0[3] + dy)); }
     render();
   }
+  function setR(r, b) { r.setAttribute("x", OX + b[0]); r.setAttribute("y", OY + b[1]); r.setAttribute("width", Math.max(0, b[2] - b[0])); r.setAttribute("height", Math.max(0, b[3] - b[1])); }
+  function render() {
+    const [A, B] = boxes, voc = $("#d61IouV").checked;
+    el.bg.setAttribute("fill", css("--sunk")); el.bg.setAttribute("stroke", css("--line"));
+    const C = [Math.min(A[0], B[0]), Math.min(A[1], B[1]), Math.max(A[2], B[2]), Math.max(A[3], B[3])];
+    const I = [Math.max(A[0], B[0]), Math.max(A[1], B[1]), Math.min(A[2], B[2]), Math.min(A[3], B[3])];
+    setR(el.C, C); el.C.setAttribute("stroke", css("--muted"));
+    [["--accent", A], ["--hot", B]].forEach(([c, b], k) => {
+      setR(el.box[k], b); el.box[k].setAttribute("fill", css(c)); el.box[k].setAttribute("fill-opacity", 0.15); el.box[k].setAttribute("stroke", css(c));
+      el.h[k].setAttribute("x", OX + b[2] - 7); el.h[k].setAttribute("y", OY + b[3] - 7); el.h[k].setAttribute("fill", css(c));
+    });
+    if (I[2] > I[0] && I[3] > I[1]) { setR(el.I, I); el.I.setAttribute("fill", css("--ink")); el.I.setAttribute("fill-opacity", 0.25); } else setR(el.I, [0, 0, 0, 0]);
+    const aA = area(A), aB = area(B), aI = inter(A, B), aU = aA + aB - aI, aC = area(C), v = aU > 0 ? aI / aU : 0, g = v - (aC - aU) / aC;
+    const vVoc = iou(A, B, 1);
+    /* area bars */
+    const sb = $("#d61IouBars"); sb.innerHTML = "";
+    const X0 = 8, X1 = 292;
+    [["|A| ground truth", aA, "--accent"], ["|B| prediction", aB, "--hot"], ["|A ∩ B|", aI, "--ink"], ["|A ∪ B|", aU, "--good"], ["|C| enclosing", aC, "--muted"]].forEach(([l, val, c], i) => {
+      const y = 22 + i * 46;
+      txt(sb, { x: X0, y, class: "d61-lab" }, `${l}: ${Math.round(val).toLocaleString("en-US")}`);
+      svgEl("rect", { x: X0, y: y + 7, width: Math.max(1, val / aC * (X1 - X0)), height: 14, rx: 2, fill: css(c), "fill-opacity": c === "--ink" ? 0.35 : 0.6 }, sb);
+    });
+    txt(sb, { x: X0, y: 250, class: "d61-lab d61-strong" }, `IoU ${v.toFixed(3)} · GIoU ${g.toFixed(3)}`);
+    const fmtB = b => `(${b.map(z => Math.round(z)).join(", ")})`;
+    $("#d61IouRes").innerHTML = resCells([
+      ["IoU", v.toFixed(3), `${Math.round(aI).toLocaleString("en-US")} / ${Math.round(aU).toLocaleString("en-US")}`],
+      ["GIoU", g.toFixed(3), `IoU − (|C| − |A ∪ B|)/|C| = ${v.toFixed(3)} − ${((aC - aU) / aC).toFixed(3)}`],
+      ["IoU, VOC +1 convention", vVoc.toFixed(3), voc ? "widths x₂ − x₁ + 1: each box one pixel wider and taller" : "tick the box above to compare"],
+      ["Prediction, corners", fmtB(B), "x₁, y₁, x₂, y₂ (VOC XML, torchvision)"],
+      ["Prediction, COCO", fmtB([B[0], B[1], B[2] - B[0], B[3] - B[1]]), "x, y, w, h (top-left corner and size)"],
+      ["Prediction, YOLO", `(${((B[0] + B[2]) / 800).toFixed(3)}, ${((B[1] + B[3]) / 600).toFixed(3)}, ${((B[2] - B[0]) / 400).toFixed(3)}, ${((B[3] - B[1]) / 300).toFixed(3)})`, "cx, cy, w, h divided by 400 and 300"]
+    ]);
+  }
   function init() {
-    const svg = $("#svgIou");
+    build();
+    const svg = $("#d61IouSvg");
     svg.addEventListener("pointermove", move);
     svg.addEventListener("pointerup", () => { drag = null; });
     svg.addEventListener("pointercancel", () => { drag = null; });
-    segInit("iouP", 0, v => { boxes = PRE[v].map(b => b.slice()); render(); });
+    segInit("d61IouP", 0, v => { boxes = PRE[v].map(b => b.slice()); render(); });
+    $("#d61IouV").addEventListener("change", render);
     render();
   }
   return { init, render };
 })();
 
-/* ================= NMS ================= */
+/* ================= NMS on a crowded street ================= */
 const Nms = (function () {
-  const GT = [[40, 80, 100, 240], [150, 70, 212, 235], [165, 80, 226, 242], [330, 75, 392, 240], [480, 90, 540, 250]];
+  const CN = { P: "person", B: "bicycle", C: "car", T: "truck" };
+  const GT = [
+    { c: "P", b: [20, 80, 72, 240] },
+    { c: "P", b: [110, 70, 162, 235] },
+    { c: "P", b: [128, 78, 180, 242] },
+    { c: "P", b: [250, 60, 300, 210] },
+    { c: "B", b: [236, 120, 316, 250] },
+    { c: "C", b: [360, 110, 505, 245] }
+  ];
+  /* candidates: a cluster around each object, a cross-class cluster on the van, two background boxes */
   const CAND = (function () {
-    const R = mulberry32(5), g = gaussFrom(R), C = [];
-    GT.forEach((b, k) => {
-      const n = k === 2 ? 5 : 6, top = k === 2 ? 0.72 : 0.92 - 0.04 * k;
+    const R = rngU(5), g = gauss(R), C = [];
+    const spec = [[0, 6, 0.93], [1, 6, 0.88], [2, 5, 0.70], [3, 6, 0.86], [4, 5, 0.80], [5, 6, 0.91]];
+    spec.forEach(([k, n, top]) => {
+      const b = GT[k].b;
       for (let i = 0; i < n; i++) {
-        const j = i === 0 ? 2 : 7;
-        C.push({ b: [b[0] + g() * j, b[1] + g() * j, b[2] + g() * j, b[3] + g() * j], s: Math.max(0.12, top - i * 0.09 - R() * 0.05) });
+        const j = i === 0 ? 2 : 9;
+        C.push({ c: GT[k].c, b: [b[0] + g() * j, b[1] + g() * j, b[2] + g() * j, b[3] + g() * j], s: Math.max(0.12, top - i * 0.09 - R() * 0.05) });
       }
     });
-    C.push({ b: [590, 40, 650, 160], s: 0.34 }, { b: [260, 200, 300, 260], s: 0.22 });
+    const v = GT[5].b;
+    [0.64, 0.51].forEach(s => C.push({ c: "T", b: [v[0] + g() * 5, v[1] + g() * 5, v[2] + g() * 5, v[3] + g() * 5], s }));
+    C.push({ c: "P", b: [420, 20, 462, 92], s: 0.36 }, { c: "B", b: [180, 255, 224, 292], s: 0.21 });
     return C;
   })();
   let mode = 0;
-  function run(T, sigma, final) {
-    let L = CAND.map((c, i) => ({ i, b: c.b, s: c.s, keep: false }));
-    const kept = [];
+  /* one suppression pass over a list of candidates; returns [{...cand, s: final score}] in selection order */
+  function suppress(L, T, sigma) {
+    const out = [];
     if (mode === 0) {
-      L.sort((a, b) => b.s - a.s);
-      const alive = L.map(() => true);
-      for (let a = 0; a < L.length; a++) {
-        if (!alive[a]) continue; kept.push(L[a]);
-        for (let b = a + 1; b < L.length; b++) if (alive[b] && iou(L[a].b, L[b].b) > T) alive[b] = false;
+      const S = L.slice().sort((a, b) => b.s - a.s), alive = S.map(() => true);
+      for (let a = 0; a < S.length; a++) {
+        if (!alive[a]) continue; out.push(S[a]);
+        for (let b = a + 1; b < S.length; b++) if (alive[b] && iou(S[a].b, S[b].b) > T) alive[b] = false;
       }
     } else {
-      let pool = L.slice();
+      const pool = L.map(o => Object.assign({}, o));
       while (pool.length) {
         pool.sort((a, b) => b.s - a.s);
-        const m = pool.shift(); kept.push(m);
-        pool.forEach(o => { const v = iou(m.b, o.b); o.s *= Math.exp(-v * v / sigma); });
+        const m = pool.shift(); out.push(m);
+        pool.forEach(o => {
+          const v = iou(m.b, o.b);
+          if (mode === 1) { if (v >= T) o.s *= 1 - v; } else o.s *= Math.exp(-v * v / sigma);
+        });
       }
     }
-    const final2 = kept.filter(k => k.s >= final);
-    final2.forEach(k => { k.keep = true; });
-    return { all: L, kept: final2 };
+    return out;
+  }
+  function run(T, sigma, final, agn) {
+    const L = CAND.map((c, i) => ({ i, c: c.c, b: c.b, s: c.s }));
+    let sel = [];
+    if (agn) sel = suppress(L, T, sigma);
+    else Object.keys(CN).forEach(k => { sel = sel.concat(suppress(L.filter(o => o.c === k), T, sigma)); });
+    const kept = sel.filter(o => o.s >= final);
+    const keptIdx = new Set(kept.map(o => o.i));
+    /* evaluation: per class, by score, IoU ≥ 0.5 with an unmatched object of the same class */
+    const used = new Set(); let tp = 0, fp = 0, fpCls = 0;
+    kept.slice().sort((a, b) => b.s - a.s).forEach(o => {
+      let best = -1, bv = 0.5;
+      GT.forEach((gt, k) => { if (gt.c !== o.c || used.has(k)) return; const v = iou(o.b, gt.b); if (v >= bv) { bv = v; best = k; } });
+      o.ok = best >= 0; if (o.ok) { used.add(best); tp++; } else { fp++; if (o.c === "T") fpCls++; }
+    });
+    const missed = GT.map((g, k) => used.has(k) ? null : CN[g.c]).filter(Boolean);
+    return { kept, keptIdx, tp, fp, fpCls, missed };
   }
   function render() {
-    const T = +$("#nmT").value, sg = +$("#nmS").value, fc = +$("#nmC").value;
-    $("#nmTOut").textContent = T.toFixed(2); $("#nmSOut").textContent = sg.toFixed(2); $("#nmCOut").textContent = fc.toFixed(2);
-    const R = run(T, sg, fc), svg = $("#svgNms"); svg.innerHTML = "";
-    svgEl("rect", { x: 10, y: 10, width: 660, height: 280, fill: css("--sunk"), stroke: css("--line") }, svg);
-    GT.forEach(b => svgEl("rect", { x: b[0], y: b[1], width: b[2] - b[0], height: b[3] - b[1], fill: "none", stroke: css("--muted"), "stroke-width": 2, "stroke-dasharray": "6 4" }, svg));
-    R.all.filter(c => !c.keep).forEach(c => svgEl("rect", { x: c.b[0], y: c.b[1], width: c.b[2] - c.b[0], height: c.b[3] - c.b[1], fill: "none", stroke: css("--hot"), "stroke-opacity": 0.22 }, svg));
-    const sorted = R.kept.slice().sort((a, b) => b.s - a.s), used = new Set();
-    let tp = 0, fp = 0;
-    sorted.forEach(c => {
-      let best = -1, bv = 0.5; GT.forEach((g, k) => { const v = iou(c.b, g); if (!used.has(k) && v >= bv) { bv = v; best = k; } });
-      const ok = best >= 0; if (ok) { used.add(best); tp++; } else fp++;
-      svgEl("rect", { x: c.b[0], y: c.b[1], width: c.b[2] - c.b[0], height: c.b[3] - c.b[1], fill: "none", stroke: css(ok ? "--accent" : "--bad"), "stroke-width": 2.2 }, svg);
-      txt(svg, { x: c.b[0] + 3, y: c.b[1] - 4, class: "ks-t" }, c.s.toFixed(2)).setAttribute("fill", css(ok ? "--accent" : "--bad"));
+    const T = +$("#d61NmT").value, sg = +$("#d61NmS").value, fc = +$("#d61NmC").value, agn = $("#d61NmA").checked;
+    $("#d61NmTo").textContent = T.toFixed(2); $("#d61NmSo").textContent = sg.toFixed(2); $("#d61NmCo").textContent = fc.toFixed(2);
+    const R = run(T, sg, fc, agn), svg = $("#d61NmsSvg"); svg.innerHTML = "";
+    svgEl("rect", { x: 4, y: 4, width: 512, height: 292, fill: css("--sunk"), stroke: css("--line") }, svg);
+    GT.forEach(o => svgEl("rect", { x: o.b[0], y: o.b[1], width: o.b[2] - o.b[0], height: o.b[3] - o.b[1], fill: "none", stroke: css("--muted"), "stroke-width": 2, "stroke-dasharray": "6 4" }, svg));
+    CAND.forEach((c, i) => { if (!R.keptIdx.has(i)) svgEl("rect", { x: c.b[0], y: c.b[1], width: c.b[2] - c.b[0], height: c.b[3] - c.b[1], fill: "none", stroke: css("--hot"), "stroke-opacity": 0.25 }, svg); });
+    R.kept.forEach(o => {
+      const col = css(o.ok ? "--accent" : "--bad");
+      svgEl("rect", { x: o.b[0], y: o.b[1], width: o.b[2] - o.b[0], height: o.b[3] - o.b[1], fill: "none", stroke: col, "stroke-width": 2.2 }, svg);
     });
-    const iou23 = iou(GT[1], GT[2]);
-    $("#nmsRes").innerHTML = resCells([
-      ["Kept", String(R.kept.length), `of ${CAND.length} candidates`],
-      ["True positives", `${tp} of ${GT.length}`, `${GT.length - tp} person${GT.length - tp === 1 ? "" : "s"} missed`],
-      ["False positives", String(fp), "duplicates or background (red)"],
-      ["Overlap of the two close people", iou23.toFixed(2), mode === 0 ? (T < iou23 ? "above the threshold: one of them can be suppressed" : "below the threshold: both can survive") : "soft-NMS only lowers the second one's score"]
+    /* labels last, so boxes never hide them; stagger labels that would collide */
+    const placed = [];
+    R.kept.slice().sort((a, b) => b.s - a.s).forEach(o => {
+      let x = Math.max(6, Math.min(470, o.b[0] + 2)), y = Math.max(16, o.b[1] - 4);
+      while (placed.some(p => Math.abs(p[0] - x) < 44 && Math.abs(p[1] - y) < 13)) y += 14;
+      placed.push([x, y]);
+      svgEl("rect", { x: x - 2, y: y - 11, width: 46, height: 14, rx: 2, fill: css("--surface"), "fill-opacity": 0.85 }, svg);
+      txt(svg, { x, y, class: "d61-lab d61-strong", style: `fill:${css(o.ok ? "--accent" : "--bad")}` }, `${o.c} ${o.s.toFixed(2)}`);
+    });
+    const nP = R.tp + R.fp, prec = nP ? R.tp / nP : 0;
+    const pair = iou(GT[1].b, GT[2].b), ride = iou(GT[3].b, GT[4].b);
+    $("#d61NmsRes").innerHTML = resCells([
+      ["Kept", String(nP), `of ${CAND.length} candidates`],
+      ["True positives", `${R.tp} of ${GT.length}`, R.missed.length ? `missed: ${R.missed.join(", ")}` : "every object found"],
+      ["False positives", String(R.fp), R.fpCls ? `${R.fpCls} of them "truck" on the van` : "duplicates or background (red)"],
+      ["Precision · recall", `${prec.toFixed(2)} · ${(R.tp / GT.length).toFixed(2)}`, "at this final score threshold"],
+      ["Overlaps that matter", `${pair.toFixed(2)} · ${ride.toFixed(2)}`, "the two close people · rider and bicycle"]
     ]);
   }
   function init() {
-    segInit("nmM", mode, v => { mode = v; render(); });
-    ["nmT", "nmS", "nmC"].forEach(id => $("#" + id).addEventListener("input", render));
+    segInit("d61NmM", mode, v => { mode = v; render(); });
+    ["d61NmT", "d61NmS", "d61NmC"].forEach(id => $("#" + id).addEventListener("input", render));
+    $("#d61NmA").addEventListener("change", render);
     render();
   }
   return { init, render };
@@ -149,8 +232,9 @@ const Nms = (function () {
 const Ap = (function () {
   const G = 60;
   const sig = z => 1 / (1 + Math.exp(-z));
+  let scheme = 0;
   function make(noise, q, dup) {
-    const R = mulberry32(11), g = gaussFrom(R), D = [];
+    const R = rngU(11), g = gauss(R), D = [];
     for (let k = 0; k < G; k++) {
       const w = 20 + R() * 100, h = 20 + R() * 100, gt = [0, 0, w, h];
       const pick = R(), e1 = [g(), g(), g(), g()], e2 = [g(), g(), g(), g()], n1 = g(), n2 = g(), rd = R();
@@ -164,248 +248,475 @@ const Ap = (function () {
     return D.sort((a, b) => b.s - a.s);
   }
   function evalAt(D, t) {
-    const used = new Set(); let tp = 0, fp = 0; const P = [], Rr = [];
-    D.forEach(d => { if (d.gt >= 0 && d.v >= t && !used.has(d.gt)) { used.add(d.gt); tp++; } else fp++; P.push(tp / (tp + fp)); Rr.push(tp / G); });
-    const interp = P.slice(); for (let i = interp.length - 2; i >= 0; i--) interp[i] = Math.max(interp[i], interp[i + 1]);
-    const pAt = r => { for (let i = 0; i < Rr.length; i++) if (Rr[i] >= r - 1e-12) return interp[i]; return 0; };
-    let all = 0, prev = 0; for (let i = 0; i < Rr.length; i++) { if (Rr[i] > prev) { all += (Rr[i] - prev) * interp[i]; prev = Rr[i]; } }
-    let a11 = 0; for (let k = 0; k <= 10; k++) a11 += pAt(k / 10) / 11;
-    let a101 = 0; for (let k = 0; k <= 100; k++) a101 += pAt(k / 100) / 101;
-    return { P, R: Rr, interp, all, a11, a101, maxR: tp / G };
+    const used = new Set();
+    const items = D.map(d => { const ok = d.gt >= 0 && d.v >= t && !used.has(d.gt); if (ok) used.add(d.gt); return { s: d.s, tp: ok }; });
+    return apOf(items, G);
   }
   function render() {
-    const t = +$("#apT").value, noise = +$("#apL").value, q = +$("#apQ").value, dup = $("#apD").checked;
-    $("#apTOut").textContent = t.toFixed(2); $("#apLOut").textContent = noise.toFixed(2); $("#apQOut").textContent = q.toFixed(1);
+    const t = +$("#d61ApT").value, noise = +$("#d61ApL").value, q = +$("#d61ApQ").value, dup = $("#d61ApD").checked;
+    $("#d61ApTo").textContent = t.toFixed(2); $("#d61ApLo").textContent = noise.toFixed(2); $("#d61ApQo").textContent = q.toFixed(1);
     const D = make(noise, q, dup), E = evalAt(D, t);
-    const svg = $("#svgApA"); svg.innerHTML = "";
-    const x0 = 44, x1 = 320, y0 = 12, y1 = 240, X = r => x0 + r * (x1 - x0), Y = p => y1 - p * (y1 - y0);
-    [0, 0.25, 0.5, 0.75, 1].forEach(v => { svgEl("line", { x1: x0, y1: Y(v), x2: x1, y2: Y(v), stroke: css("--line"), "stroke-width": 0.5 }, svg); txt(svg, { x: x0 - 5, y: Y(v) + 4, "text-anchor": "end" }, v.toFixed(2)); if (v) txt(svg, { x: X(v), y: y1 + 15, "text-anchor": v === 1 ? "end" : "middle" }, v.toFixed(2)); });
-    txt(svg, { x: x1, y: y1 + 31, "text-anchor": "end" }, "recall →");
-    txt(svg, { x: 10, y: (y0 + y1) / 2, "text-anchor": "middle", transform: `rotate(-90 10 ${(y0 + y1) / 2})` }, "precision");
+    const svg = $("#d61ApA"); svg.innerHTML = "";
+    const x0 = 56, x1 = 320, y0 = 12, y1 = 236, X = r => x0 + r * (x1 - x0), Y = p => y1 - p * (y1 - y0);
+    [0, 0.25, 0.5, 0.75, 1].forEach(v => { svgEl("line", { x1: x0, y1: Y(v), x2: x1, y2: Y(v), stroke: css("--line"), "stroke-width": 0.5 }, svg); txt(svg, { x: x0 - 5, y: Y(v) + 4, "text-anchor": "end", class: "d61-lab" }, v.toFixed(2)); if (v) txt(svg, { x: X(v), y: y1 + 16, "text-anchor": v === 1 ? "end" : "middle", class: "d61-lab" }, v.toFixed(2)); });
+    txt(svg, { x: x1, y: y1 + 33, "text-anchor": "end", class: "d61-lab" }, "recall →");
+    txt(svg, { x: 12, y: (y0 + y1) / 2, "text-anchor": "middle", transform: `rotate(-90 12 ${(y0 + y1) / 2})`, class: "d61-lab" }, "precision");
     let d = `M${X(0)} ${Y(0)}`, pr = 0;
-    E.R.forEach((r, i) => { if (r > pr) { d += ` L${X(pr)} ${Y(E.interp[i])} L${X(r)} ${Y(E.interp[i])}`; pr = r; } });
+    E.R.forEach((r, i) => { if (r > pr) { d += ` L${X(pr)} ${Y(E.env[i])} L${X(r)} ${Y(E.env[i])}`; pr = r; } });
     d += ` L${X(pr)} ${Y(0)} Z`;
-    svgEl("path", { d, fill: css("--accent"), "fill-opacity": 0.18, stroke: css("--accent"), "stroke-width": 1.6 }, svg);
+    svgEl("path", { d, fill: css("--accent"), "fill-opacity": scheme === 0 ? 0.2 : 0.07, stroke: css("--accent"), "stroke-width": 1.6 }, svg);
     let raw = ""; E.R.forEach((r, i) => { raw += (i ? "L" : "M") + X(r).toFixed(1) + " " + Y(E.P[i]).toFixed(1); });
     svgEl("path", { d: raw, fill: "none", stroke: css("--hot"), "stroke-width": 1 }, svg);
-    svgEl("line", { x1: x0, y1: 282, x2: x0 + 18, y2: 282, stroke: css("--hot") }, svg); txt(svg, { x: x0 + 24, y: 286 }, "raw");
-    svgEl("rect", { x: x0 + 70, y: 276, width: 14, height: 10, fill: css("--accent"), "fill-opacity": 0.3, stroke: css("--accent") }, svg); txt(svg, { x: x0 + 90, y: 286 }, "interpolated (area = AP)");
-    /* AP vs threshold */
-    const s2 = $("#svgApB"); s2.innerHTML = "";
-    const ths = [0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95], aps = ths.map(th => evalAt(D, th).a101), mean = aps.reduce((a, b) => a + b, 0) / 10;
-    const bw = (x1 - x0) / ths.length;
-    [0, 0.25, 0.5, 0.75, 1].forEach(v => { svgEl("line", { x1: x0, y1: Y(v), x2: x1, y2: Y(v), stroke: css("--line"), "stroke-width": 0.5 }, s2); txt(s2, { x: x0 - 5, y: Y(v) + 4, "text-anchor": "end" }, v.toFixed(2)); });
-    ths.forEach((th, i) => {
+    if (scheme > 0) {
+      const n = scheme === 1 ? 10 : 100;
+      for (let k = 0; k <= n; k++) { const r = k / n, p = E.pAt(r); svgEl("circle", { cx: X(r), cy: Y(p), r: scheme === 1 ? 3.6 : 1.7, fill: css("--ink") }, svg); }
+    }
+    svgEl("line", { x1: x0, y1: 284, x2: x0 + 18, y2: 284, stroke: css("--hot") }, svg); txt(svg, { x: x0 + 23, y: 288, class: "d61-lab" }, "raw");
+    if (scheme === 0) { svgEl("rect", { x: x0 + 66, y: 278, width: 14, height: 10, fill: css("--accent"), "fill-opacity": 0.3, stroke: css("--accent") }, svg); txt(svg, { x: x0 + 85, y: 288, class: "d61-lab" }, "area = all-point AP"); }
+    else { svgEl("circle", { cx: x0 + 73, cy: 284, r: 3.5, fill: css("--ink") }, svg); txt(svg, { x: x0 + 85, y: 288, class: "d61-lab" }, `${scheme === 1 ? 11 : 101} samples, mean = AP`); }
+    /* AP at every COCO threshold */
+    const s2 = $("#d61ApB"); s2.innerHTML = "";
+    const aps = THS.map(th => evalAt(D, th).a101), mean = aps.reduce((a, b) => a + b, 0) / 10;
+    const bw = (x1 - x0) / THS.length;
+    [0, 0.25, 0.5, 0.75, 1].forEach(v => { svgEl("line", { x1: x0, y1: Y(v), x2: x1, y2: Y(v), stroke: css("--line"), "stroke-width": 0.5 }, s2); txt(s2, { x: x0 - 5, y: Y(v) + 4, "text-anchor": "end", class: "d61-lab" }, v.toFixed(2)); });
+    THS.forEach((th, i) => {
       svgEl("rect", { x: x0 + i * bw + 3, y: Y(aps[i]), width: bw - 6, height: y1 - Y(aps[i]), rx: 2, fill: css(Math.abs(th - t) < 1e-9 ? "--hot" : "--accent"), "fill-opacity": 0.8 }, s2);
-      if (i % 2 === 0) txt(s2, { x: x0 + i * bw + bw / 2, y: y1 + 15, "text-anchor": "middle" }, th.toFixed(2));
+      if (i % 3 === 0) txt(s2, { x: x0 + i * bw + bw / 2, y: y1 + 16, "text-anchor": "middle", class: "d61-lab" }, th.toFixed(2));
     });
     svgEl("line", { x1: x0, y1: Y(mean), x2: x1, y2: Y(mean), stroke: css("--ink"), "stroke-width": 1.5, "stroke-dasharray": "5 3" }, s2);
-    txt(s2, { x: x1, y: Y(mean) - 5, "text-anchor": "end" }, `COCO AP = ${mean.toFixed(3)}`);
-    txt(s2, { x: x1, y: y1 + 31, "text-anchor": "end" }, "IoU threshold →");
-    txt(s2, { x: 10, y: (y0 + y1) / 2, "text-anchor": "middle", transform: `rotate(-90 10 ${(y0 + y1) / 2})` }, "AP (101-point)");
+    txt(s2, { x: x1, y: Y(mean) - 6, "text-anchor": "end", class: "d61-lab d61-strong" }, `COCO AP = ${mean.toFixed(3)}`);
+    txt(s2, { x: x1, y: y1 + 33, "text-anchor": "end", class: "d61-lab" }, "IoU threshold →");
+    txt(s2, { x: 12, y: (y0 + y1) / 2, "text-anchor": "middle", transform: `rotate(-90 12 ${(y0 + y1) / 2})`, class: "d61-lab" }, "AP (101-point)");
+    txt(s2, { x: x0, y: 288, class: "d61-lab" }, "dashed: mean of the 10 bars");
     const tp = Math.round(E.maxR * G);
-    $("#apRes").innerHTML = resCells([
-      [`AP @ IoU ${t.toFixed(2)}`, E.all.toFixed(3), "area under the interpolated curve (VOC2010+)"],
-      ["11-point (VOC2007)", E.a11.toFixed(3), `101-point (COCO): ${E.a101.toFixed(3)}`],
-      ["AP50 / AP75", `${aps[0].toFixed(3)} / ${aps[5].toFixed(3)}`, "101-point"],
+    $("#d61ApRes").innerHTML = resCells([
+      [`All-point AP @ ${t.toFixed(2)}`, E.all.toFixed(3), "exact area under the envelope (VOC 2010+)"],
+      ["11-point (VOC 2007)", E.a11.toFixed(3), "mean of the envelope at recall 0, 0.1, …, 1"],
+      ["101-point (COCO)", E.a101.toFixed(3), "mean at recall 0, 0.01, …, 1"],
+      ["AP50 · AP75", `${aps[0].toFixed(3)} · ${aps[5].toFixed(3)}`, "101-point, at IoU 0.50 and 0.75"],
       ["COCO AP", mean.toFixed(3), "mean over IoU 0.50:0.05:0.95"],
       ["Max recall", E.maxR.toFixed(2), `${tp} of ${G} objects matched · ${D.length} detections`]
     ]);
   }
-  function init() { ["apT", "apL", "apQ"].forEach(id => $("#" + id).addEventListener("input", render)); $("#apD").addEventListener("change", render); render(); }
+  function init() {
+    ["d61ApT", "d61ApL", "d61ApQ"].forEach(id => $("#" + id).addEventListener("input", render));
+    $("#d61ApD").addEventListener("change", render);
+    segInit("d61ApS", 0, v => { scheme = v; render(); });
+    render();
+  }
   return { init, render };
+})();
+
+/* ================= AP across IoU thresholds (localization jitter) ================= */
+const Thr = (function () {
+  const N = 400, NB = 40, RNG = [[0, 1e10], [0, 1024], [1024, 9216], [9216, 1e10]], RL = ["all", "small", "medium", "large"];
+  const OBJ = [], BKG = [];
+  (function gen() {
+    const R = rngU(21), g = gauss(R);
+    for (let k = 0; k < N; k++) {
+      const side = 8 * Math.exp(R() * Math.log(32)), ar = Math.exp((2 * R() - 1) * Math.log(2));
+      const w = side * Math.sqrt(ar), h = side / Math.sqrt(ar);
+      OBJ.push({ w, h, a: w * h, e: [g(), g(), g(), g()], found: R() < 0.95, s: 0.25 + 0.75 * R() });
+    }
+    for (let i = 0; i < NB; i++) { const side = 8 * Math.exp(R() * Math.log(32)); BKG.push({ a: side * side, s: 0.6 * R() }); }
+  })();
+  let mode = 0;
+  function evaluate(sig) {
+    /* detection box per object; jitter in units of box size (mode 0) or pixels (mode 1) */
+    const det = OBJ.map(o => {
+      const sx = mode === 0 ? sig * o.w : sig, sy = mode === 0 ? sig * o.h : sig;
+      let b = [o.e[0] * sx, o.e[1] * sy, o.w + o.e[2] * sx, o.h + o.e[3] * sy];
+      if (b[2] < b[0] + 0.5) b[2] = b[0] + 0.5; if (b[3] < b[1] + 0.5) b[3] = b[1] + 0.5;
+      return { v: iou(b, [0, 0, o.w, o.h]), a: area(b) };
+    });
+    const out = RNG.map(([lo, hi]) => THS.map(t => {
+      let G = 0; const items = [];
+      OBJ.forEach((o, k) => {
+        const ign = o.a < lo || o.a > hi;
+        if (!ign) G++;
+        if (!o.found) return;
+        const d = det[k];
+        if (d.v >= t) { if (!ign) items.push({ s: o.s, tp: true }); }
+        else if (!(d.a < lo || d.a > hi)) items.push({ s: o.s, tp: false });
+      });
+      BKG.forEach(b => { if (!(b.a < lo || b.a > hi)) items.push({ s: b.s, tp: false }); });
+      return apOf(items, G).a101;
+    }));
+    const ious = det.filter((d, k) => OBJ[k].found).map(d => d.v).sort((a, b) => a - b);
+    return { ap: out, med: ious[Math.floor(ious.length / 2)] };
+  }
+  function render() {
+    const sl = $("#d61ThJ"), sig = +sl.value;
+    $("#d61ThJo").textContent = mode === 0 ? `${(100 * sig).toFixed(0)}% of box size` : `${sig.toFixed(1)} px`;
+    const E = evaluate(sig), svg = $("#d61ThSvg"); svg.innerHTML = "";
+    const x0 = 62, x1 = 366, y0 = 28, y1 = 240, X = t => x0 + (t - 0.5) / 0.45 * (x1 - x0), Y = p => y1 - p * (y1 - y0);
+    [0, 0.25, 0.5, 0.75, 1].forEach(v => { svgEl("line", { x1: x0, y1: Y(v), x2: x1, y2: Y(v), stroke: css("--line"), "stroke-width": 0.5 }, svg); txt(svg, { x: x0 - 6, y: Y(v) + 4, "text-anchor": "end", class: "d61-lab" }, v.toFixed(2)); });
+    [0.5, 0.65, 0.8, 0.95].forEach(t => txt(svg, { x: X(t), y: y1 + 17, "text-anchor": "middle", class: "d61-lab" }, t.toFixed(2)));
+    txt(svg, { x: x1, y: y1 + 34, "text-anchor": "end", class: "d61-lab" }, "IoU threshold →");
+    txt(svg, { x: 14, y: (y0 + y1) / 2, "text-anchor": "middle", transform: `rotate(-90 14 ${(y0 + y1) / 2})`, class: "d61-lab" }, "AP (101-point)");
+    const ST = [["--ink", 3, ""], ["--bad", 2, "5 3"], ["--hot", 2, "2 3"], ["--good", 2, "8 3 2 3"]];
+    E.ap.forEach((row, r) => {
+      const d = row.map((p, i) => (i ? "L" : "M") + X(THS[i]).toFixed(1) + " " + Y(p).toFixed(1)).join(" ");
+      svgEl("path", { d, fill: "none", stroke: css(ST[r][0]), "stroke-width": ST[r][1], "stroke-dasharray": ST[r][2] }, svg);
+      if (r === 0) row.forEach((p, i) => svgEl("circle", { cx: X(THS[i]), cy: Y(p), r: 3, fill: css("--ink") }, svg));
+    });
+    [[0.5, "AP50"], [0.75, "AP75"]].forEach(([t, l]) => { svgEl("line", { x1: X(t), y1: y0, x2: X(t), y2: y1, stroke: css("--muted"), "stroke-dasharray": "2 3" }, svg); txt(svg, { x: X(t), y: y0 - 8, "text-anchor": "middle", class: "d61-lab" }, l); });
+    RL.forEach((l, r) => {
+      const lx = 14 + (r % 2) * 190, ly = 290 + Math.floor(r / 2) * 20;
+      svgEl("line", { x1: lx, y1: ly - 4, x2: lx + 26, y2: ly - 4, stroke: css(ST[r][0]), "stroke-width": ST[r][1], "stroke-dasharray": ST[r][2] }, svg);
+      txt(svg, { x: lx + 32, y: ly, class: "d61-lab" }, r === 0 ? "all objects" : `${l} (${l === "small" ? "< 32²" : l === "medium" ? "32²–96²" : "> 96²"})`);
+    });
+    const A = E.ap.map(row => row.reduce((a, b) => a + b, 0) / 10);
+    $("#d61ThRes").innerHTML = resCells([
+      ["AP50", E.ap[0][0].toFixed(3), "IoU ≥ 0.5, VOC-style threshold"],
+      ["AP75", E.ap[0][5].toFixed(3), "strict threshold"],
+      ["AP@[.5:.95]", A[0].toFixed(3), "the COCO headline number"],
+      ["AP S · M · L", `${A[1].toFixed(3)} · ${A[2].toFixed(3)} · ${A[3].toFixed(3)}`, "each averaged over the 10 thresholds"],
+      ["Median IoU", E.med.toFixed(3), "of the found objects' boxes with their ground truth"]
+    ]);
+  }
+  function init() {
+    segInit("d61ThM", 0, v => {
+      mode = v; const sl = $("#d61ThJ");
+      if (v === 0) { sl.min = 0; sl.max = 0.2; sl.step = 0.01; sl.value = 0.08; } else { sl.min = 0; sl.max = 8; sl.step = 0.5; sl.value = 2; }
+      render();
+    });
+    $("#d61ThJ").addEventListener("input", render);
+    render();
+  }
+  return { init, render };
+})();
+
+/* ================= TIDE-style error breakdown ================= */
+const Tide = (function () {
+  const TF = 0.5, TB = 0.1, K = 3, TYPES = ["Cls", "Loc", "Both", "Dupe", "Bkg", "Miss"];
+  const TNAME = { Cls: "classification", Loc: "localization", Both: "both cls and loc", Dupe: "duplicate", Bkg: "background", Miss: "missed" };
+  /* outcome probabilities for each object: good, loc, cls, both, miss; then duplicate rate, background boxes per image and their top score */
+  const PROF = [
+    { p: [0.70, 0.10, 0.05, 0.03, 0.12], dup: 0.08, bkg: 0.8, bs: 0.65 },
+    { p: [0.45, 0.35, 0.04, 0.04, 0.12], dup: 0.05, bkg: 0.5, bs: 0.6 },
+    { p: [0.55, 0.06, 0.22, 0.05, 0.12], dup: 0.05, bkg: 0.5, bs: 0.6 },
+    { p: [0.74, 0.06, 0.04, 0.02, 0.14], dup: 0.10, bkg: 3.0, bs: 0.9 }
+  ];
+  let prof = 0, attr = 0, run = null;
+  function generate(P) {
+    const R = rngU(7), g = gauss(R), IM = [];
+    const jit = (b, f) => { const w = b[2] - b[0], h = b[3] - b[1]; return [b[0] + g() * f * w, b[1] + g() * f * h, b[2] + g() * f * w, b[3] + g() * f * h]; };
+    const shifted = (b) => { const w = b[2] - b[0], r = 0.15 + 0.3 * R(), d = w * (1 - r) / (1 + r) * (R() < 0.5 ? -1 : 1); return [b[0] + d, b[1], b[2] + d, b[3]]; };
+    const other = (c) => (c + 1 + Math.floor(R() * (K - 1))) % K;
+    for (let im = 0; im < 60; im++) {
+      const gts = [], preds = [], n = 1 + Math.floor(R() * 4);
+      for (let i = 0; i < n; i++) { const w = 40 + R() * 140, h = 40 + R() * 140, x = R() * (640 - w), y = R() * (480 - h); gts.push({ b: [x, y, x + w, y + h], c: Math.floor(R() * K) }); }
+      gts.forEach(gt => {
+        const u = R(); let acc = 0, o = 0; while (o < 4 && u > (acc += P.p[o])) o++;
+        const sc = R(), dupU = R();
+        if (o === 0) { const s = 0.55 + 0.45 * sc; preds.push({ b: jit(gt.b, 0.04), c: gt.c, s }); if (dupU < P.dup) preds.push({ b: jit(gt.b, 0.06), c: gt.c, s: s * (0.5 + 0.4 * R()) }); }
+        else if (o === 1) preds.push({ b: shifted(gt.b), c: gt.c, s: 0.25 + 0.5 * sc });
+        else if (o === 2) preds.push({ b: jit(gt.b, 0.04), c: other(gt.c), s: 0.25 + 0.5 * sc });
+        else if (o === 3) preds.push({ b: shifted(gt.b), c: other(gt.c), s: 0.2 + 0.5 * sc });
+      });
+      let nb = Math.floor(P.bkg) + (R() < P.bkg % 1 ? 1 : 0);
+      while (nb-- > 0) {
+        for (let tries = 0; tries < 30; tries++) {
+          const w = 30 + R() * 120, h = 30 + R() * 120, x = R() * (640 - w), y = R() * (480 - h), b = [x, y, x + w, y + h];
+          if (gts.every(gt => iou(b, gt.b) < TB)) { preds.push({ b, c: Math.floor(R() * K), s: 0.05 + P.bs * R() }); break; }
+        }
+      }
+      IM.push({ gts, preds });
+    }
+    return IM;
+  }
+  /* match like TIDE: per image, predictions by score, best same-class IoU among unused objects, IoU ≥ TF */
+  function analyse(IM) {
+    const errors = [], gtList = [], tps = [];
+    IM.forEach(({ gts, preds }) => {
+      const G = gts.map(gt => ({ c: gt.c, b: gt.b, used: false, usable: false, best: -1, bestId: null }));
+      G.forEach(x => gtList.push(x));
+      const S = preds.map(p => Object.assign({}, p)).sort((a, b) => b.s - a.s);
+      S.forEach(p => {
+        let bi = -1, bv = -1;
+        G.forEach((gt, k) => { if (gt.used || gt.c !== p.c) return; const v = iou(p.b, gt.b); if (v > bv) { bv = v; bi = k; } });
+        if (bi >= 0 && bv >= TF) { G[bi].used = true; p.used = true; tps.push({ c: p.c, s: p.s }); } else p.used = false;
+      });
+      const best = (p, fn) => { let bi = -1, bv = 0; G.forEach((gt, k) => { if (!fn(gt)) return; const v = iou(p.b, gt.b); if (v > bv) { bv = v; bi = k; } }); return [bi, bv]; };
+      const bestMatch = (e, gt) => { if (gt.used) { e.sup = true; return; } gt.usable = true; if (gt.best < e.s) { gt.best = e.s; gt.bestId = e; } };
+      S.filter(p => !p.used).forEach(p => {
+        const e = { c: p.c, s: p.s };
+        let [i1, v1] = best(p, gt => gt.c === p.c);
+        if (i1 >= 0 && v1 >= TB && v1 <= TF) { e.t = "Loc"; e.gt = G[i1]; bestMatch(e, G[i1]); errors.push(e); return; }
+        const [i2, v2] = best(p, gt => gt.c !== p.c);
+        if (i2 >= 0 && v2 >= TF) { e.t = "Cls"; e.gt = G[i2]; bestMatch(e, G[i2]); errors.push(e); return; }
+        const [, v3] = best(p, gt => gt.c === p.c && gt.used);
+        if (v3 >= TF) { e.t = "Dupe"; errors.push(e); return; }
+        const [, v4] = best(p, () => true);
+        if (v4 <= TB) { e.t = "Bkg"; errors.push(e); return; }
+        e.t = "Both"; errors.push(e);
+      });
+    });
+    gtList.forEach(gt => { if (!gt.used && !gt.usable) errors.push({ t: "Miss", c: gt.c }); });
+    const nGt = [0, 0, 0]; gtList.forEach(gt => nGt[gt.c]++);
+    return { errors, tps, nGt, nGtTotal: gtList.length };
+  }
+  /* mAP (×100) with the errors of the given types fixed by TIDE's oracles */
+  function mapWith(fix) {
+    const L = [[], [], []], n = run.nGt.slice();
+    run.tps.forEach(t => L[t.c].push({ s: t.s, tp: true }));
+    run.errors.forEach(e => {
+      if (!fix.has(e.t)) { if (e.t !== "Miss") L[e.c].push({ s: e.s, tp: false }); return; }
+      if (e.t === "Miss") { n[e.c]--; return; }
+      if (e.t === "Cls" || e.t === "Loc") { if (!e.sup && e.gt.bestId === e) L[e.t === "Cls" ? e.gt.c : e.c].push({ s: e.s, tp: true }); }
+      /* Both, Dupe, Bkg (and Cls/Loc that cannot be fixed) are suppressed */
+    });
+    let sum = 0, k = 0;
+    for (let c = 0; c < K; c++) if (n[c] > 0) { sum += apOf(L[c], n[c]).a101; k++; }
+    return 100 * sum / k;
+  }
+  function render() {
+    const base = mapWith(new Set());
+    const counts = {}; TYPES.forEach(t => counts[t] = 0); run.errors.forEach(e => counts[e.t]++);
+    let dAP = {};
+    if (attr === 0) TYPES.forEach(t => dAP[t] = Math.max(0, mapWith(new Set([t])) - base));
+    else {
+      const order = attr === 1 ? TYPES : TYPES.slice().reverse(), S = new Set(); let last = base;
+      order.forEach(t => { S.add(t); const v = mapWith(S); dAP[t] = Math.max(0, v - last); last = v; });
+    }
+    const sel = new Set(TYPES.filter(t => $("#d61Tf" + t).checked));
+    const fixed = mapWith(sel), sumSel = TYPES.filter(t => sel.has(t)).reduce((a, t) => a + dAP[t], 0);
+    const svg = $("#d61TideSvg"); svg.innerHTML = "";
+    const x0 = 132, x1 = 318, mx = Math.max(10, ...TYPES.map(t => dAP[t])) * 1.08;
+    [0, 0.25, 0.5, 0.75, 1].forEach(f => { const x = x0 + f * (x1 - x0); svgEl("line", { x1: x, y1: 8, x2: x, y2: 218, stroke: css("--line"), "stroke-width": 0.5 }, svg); txt(svg, { x, y: 234, "text-anchor": "middle", class: "d61-lab" }, (f * mx).toFixed(1)); });
+    txt(svg, { x: x1, y: 254, "text-anchor": "end", class: "d61-lab" }, "ΔAP if fixed (AP points) →");
+    TYPES.forEach((t, i) => {
+      const y = 14 + i * 34, on = sel.has(t);
+      txt(svg, { x: 4, y: y + 15, class: "d61-lab d61-strong" }, t);
+      txt(svg, { x: 46, y: y + 15, class: "d61-lab" }, `n = ${counts[t]}`);
+      svgEl("rect", { x: x0, y, width: Math.max(1, dAP[t] / mx * (x1 - x0)), height: 22, rx: 3, fill: css(on ? "--hot" : "--accent"), "fill-opacity": 0.85 }, svg);
+      txt(svg, { x: x0 + dAP[t] / mx * (x1 - x0) + 5, y: y + 15, class: "d61-lab" }, dAP[t].toFixed(1));
+    });
+    const tot = run.tps.length + run.errors.filter(e => e.t !== "Miss").length;
+    $("#d61TideRes").innerHTML = resCells([
+      ["mAP @ 0.5", base.toFixed(1), `${run.nGtTotal} objects, ${tot} detections, 3 classes`],
+      ["With the ticked errors fixed", fixed.toFixed(1), sel.size ? `+${(fixed - base).toFixed(1)} together; the bars add up to +${sumSel.toFixed(1)}` : "tick error types to fix them together"],
+      ["Largest error", TYPES.slice().sort((a, b) => dAP[b] - dAP[a])[0], attr === 0 ? "each type fixed alone, as TIDE does" : attr === 1 ? "fixed one after another: Cls first … Miss last" : "fixed one after another: Miss first … Cls last"]
+    ]);
+  }
+  function init() {
+    segInit("d61TiP", 0, v => { prof = v; run = analyse(generate(PROF[v])); render(); });
+    segInit("d61TiA", 0, v => { attr = v; render(); });
+    TYPES.forEach(t => $("#d61Tf" + t).addEventListener("change", render));
+    run = analyse(generate(PROF[prof]));
+    render();
+  }
+  return { init, render, TNAME };
 })();
 
 /* ================= cheat sheet ================= */
 const CARDS = [
-  ["Box formats", "Corners (x₁,y₁,x₂,y₂) · COCO (x,y,w,h) · center (cx,cy,w,h) · YOLO = center normalized by image size."],
-  ["IoU", "|A ∩ B| / |A ∪ B|, with intersection side max(0, min(x₂) − max(x₁)). Scale-invariant, 0–1."],
-  ["GIoU", "IoU − |C \\ (A ∪ B)|/|C|, C = smallest enclosing box. Range −1…1; informative for disjoint boxes."],
-  ["Greedy NMS", "Sort by score; keep best; drop boxes with IoU > threshold; repeat. Per class. O(n²) worst case."],
-  ["Soft-NMS", "Decay scores: s·exp(−IoU²/σ) instead of deleting. Helps crowds; ~+1 AP on COCO for two-stage detectors."],
-  ["Matching for AP", "Sort detections by score; TP if IoU ≥ t with an unmatched GT; duplicates are FP; misses are FN."],
-  ["Average precision", "Area under the interpolated PR curve, p_interp(r) = max precision at recall ≥ r."],
-  ["PASCAL VOC", "20 classes, IoU ≥ 0.5; 11-point AP (2007) → full area (2010+); 'difficult' objects ignored."],
-  ["COCO AP", "Mean over IoU 0.50:0.05:0.95, 101 recall points, ≤ 100 dets/image, 80 classes. Also AP50, AP75."],
-  ["COCO sizes", "Small < 32² px area, medium 32²–96², large > 96². Report AP_S, AP_M, AP_L."],
-  ["Small objects and IoU", "1-D shift d on a w-wide box: IoU = (w − d)/(w + d). 2 px on 10 px → 0.67."],
-  ["AP ≠ operating point", "Deployments use one threshold; choose it on validation for the product's precision/recall need."]
+  ["Box formats", "xyxy corners (VOC, torchvision) · xywh top-left + size (COCO) · cxcywh centre + size (networks, DETR) · YOLO = cxcywh divided by image width and height."],
+  ["IoU", "|A ∩ B| / (|A| + |B| − |A ∩ B|). Clamp each intersection side at 0. Invariant to scaling either axis, so normalized and pixel IoU are equal."],
+  ["GIoU", "IoU − (|C| − |A ∪ B|)/|C|, C = smallest enclosing box. In (−1, 1]; equals IoU when the union is a rectangle or one box contains the other."],
+  ["Small boxes", "1-D shift: IoU = (w − d)/(w + d). Stay above t only if d ≤ w(1 − t)/(1 + t): w/3 at 0.5, w/7 at 0.75, w/39 at 0.95."],
+  ["Greedy NMS", "Sort by score, keep the top box, drop boxes with IoU > Nt, repeat. Per class by default. O(n²) worst case; top-k filter first."],
+  ["Soft-NMS", "s ← s·exp(−IoU²/σ) (σ = 0.5) or s·(1 − IoU) above Nt. COCO: R-FCN 31.1 → 32.4, Faster R-CNN 24.4 → 25.5. No retraining."],
+  ["Class-agnostic NMS", "One NMS over all classes: removes cross-class duplicates (car + truck on one van) but lets rider and bicycle suppress each other."],
+  ["Matching for AP", "Per class, by score: TP if IoU ≥ t with an unmatched object; duplicates are FP; misses are FN. VOC tests only the best-overlap object."],
+  ["AP schemes", "Envelope p_interp(r) = max precision at recall ≥ r. VOC07: 11 points; VOC 2010+: exact area; COCO: 101 points. Unreached recall = 0."],
+  ["COCO row", "AP = mean over IoU .50:.05:.95 and 80 classes; AP50, AP75; S < 32², M 32²–96², L > 96² (mask area); AR@1/10/100; cap 100 per image (per class in the code)."],
+  ["LVIS and Open Images", "LVIS: federated (positive and negative sets per class), 300 dets per image, AP r/c/f (1–10, 11–100, > 100 images). Open Images: verified image labels, hierarchy, group-of boxes, AP at 0.5."],
+  ["TIDE", "t_f = 0.5, t_b = 0.1. Cls, Loc, Both, Dupe, Bkg, Miss. Each oracle applied alone; ΔAP values do not sum to the gap. Mask R-CNN at 0.9: Loc ΔAP 55.1."]
 ];
 
 /* ================= questions ================= */
 const QS = [
   { id: "iou", type: "numeric", diff: 1,
-    stem: "<p>Box A = (0, 0, 4, 4) and box B = (2, 2, 6, 6) in corner format. What is their IoU? Three decimals.</p>",
+    stem: "<p>Box A = (0, 0, 4, 4) and box B = (2, 2, 6, 6), corners in continuous coordinates. What is their IoU? Three decimals.</p>",
     answer: 0.143, tol: 0.002, unit: "",
-    mistakes: { 0.25: "That is |A ∩ B| / |A|. Divide by the union: 16 + 16 − 4 = 28.", 0.125: "You divided by |A| + |B| = 32 without subtracting the intersection." },
-    explain: "Intersection 2 × 2 = 4; union 16 + 16 − 4 = 28; IoU = 4/28 = 1/7 ≈ 0.143." },
-  { id: "giou", type: "numeric", diff: 2,
-    stem: "<p>A = (0, 0, 2, 2) and B = (3, 0, 5, 2). What is their GIoU? One decimal.</p>",
-    answer: -0.2, tol: 0.01, unit: "",
-    mistakes: { 0: "That is the IoU. GIoU subtracts the empty fraction of the enclosing box C = (0, 0, 5, 2).", "-0.4": "C has area 10, union 8: the empty part is 2/10 = 0.2." },
-    explain: "IoU = 0; union 8; C = 5 × 2 = 10; GIoU = 0 − (10 − 8)/10 = −0.2." },
+    mistakes: { 0.25: "That is |A ∩ B| / |A|. Divide by the union: 16 + 16 − 4 = 28.", 0.125: "You divided by |A| + |B| = 32 without subtracting the intersection, which counts the overlap twice.", 0.111: "That is |A ∩ B| / |C| for the enclosing box C = 6 × 6. IoU uses the union, 28." },
+    explain: "Intersection 2 × 2 = 4; union 16 + 16 − 4 = 28; IoU = 4/28 = 1/7 ≈ 0.143. Each box overlaps the other by a quarter, yet IoU is only 0.14, because the union counts both non-overlapping parts." },
   { id: "fmt", type: "numeric", diff: 1,
-    stem: "<p>A box in corner format (100, 50, 300, 250) is in a 640 × 480 image. What is its normalized center x in YOLO format? Four decimals.</p>",
+    stem: "<p>A COCO annotation has <code>bbox = [100, 50, 200, 200]</code> in a 640 × 480 image. What is the box's normalized centre x in YOLO format? Four decimals.</p>",
     answer: 0.3125, tol: 0.0005, unit: "",
-    mistakes: { 0.1563: "That is x₁/640. The center is (100 + 300)/2 = 200.", 0.4167: "Normalize x by the image width (640), not the height." },
-    explain: "c_x = 200, divided by 640 = 0.3125. Width 200/640 = 0.3125 too; c_y = 150/480 = 0.3125; h = 200/480 ≈ 0.4167." },
-  { id: "crowd", type: "single", diff: 1,
-    stem: "<p>Why does greedy NMS hurt detection in crowds?</p>",
-    options: [
-      ["It is too slow for many boxes.", "Speed is not the accuracy problem."],
-      ["Distinct objects that overlap more than the IoU threshold are treated as duplicates, so the lower-scoring true detection is deleted.", "Correct."],
-      ["It only works for one class.", "It runs per class (or class-agnostic); that is not the issue."],
-      ["It changes the box coordinates.", "Greedy NMS only removes boxes."]
-    ], correct: [1],
-    explain: "Raising the threshold keeps them but leaves more duplicates elsewhere; soft-NMS and density-aware NMS address the trade-off." },
-  { id: "soft", type: "multi", diff: 2,
-    stem: "<p>Which statements about soft-NMS are true? Select all that apply.</p>",
-    options: [
-      ["It lowers the scores of boxes that overlap the selected box, more for larger overlap.", "Correct."],
-      ["It requires retraining the detector.", "It is a drop-in post-processing change."],
-      ["A neighboring object with moderate overlap can survive with a reduced score.", "Correct."],
-      ["It removes the need for any final score threshold.", "Low-scored boxes still need a threshold or a top-k limit."]
-    ], correct: [0, 2],
-    explain: "Gaussian decay: s ← s·exp(−IoU²/σ)." },
-  { id: "dup", type: "single", diff: 1,
-    stem: "<p>Two detections overlap the same ground-truth object, both with IoU 0.8 and scores 0.9 and 0.7. How are they counted when computing AP at IoU 0.5?</p>",
-    options: [
-      ["Two true positives", "Each object can be matched once."],
-      ["One true positive (the 0.9 detection) and one false positive", "Correct: the duplicate is a false positive."],
-      ["One true positive; the duplicate is ignored", "Duplicates are penalized."],
-      ["Two false positives, because they overlap each other", "Overlap between detections is irrelevant to matching."]
-    ], correct: [1],
-    explain: "That is why NMS matters for AP: unsuppressed duplicates lower precision." },
-  { id: "rec", type: "numeric", diff: 1,
-    stem: "<p>A dataset has 50 ground-truth objects. The 40 highest-scoring detections contain 30 true positives. What is the recall at that point? Two decimals.</p>",
-    answer: 0.6, tol: 0.005, unit: "",
-    mistakes: { 0.75: "That is precision (30/40). Recall divides by the number of objects (50).", 0.8: "That is 40/50, the number of detections over objects." },
-    explain: "Recall = 30/50 = 0.60; precision = 30/40 = 0.75." },
-  { id: "voccoco", type: "multi", diff: 2,
-    stem: "<p>Which statements correctly describe how VOC and COCO evaluation differ? Select all that apply.</p>",
-    options: [
-      ["VOC uses a single IoU threshold of 0.5; COCO AP averages over thresholds from 0.5 to 0.95.", "Correct."],
-      ["COCO interpolates precision at 101 recall points; VOC2007 used 11.", "Correct."],
-      ["COCO reports AP separately for small, medium and large objects.", "Correct."],
-      ["COCO AP numbers are usually higher than VOC mAP for the same detector.", "Usually much lower, because of the stricter thresholds."]
-    ], correct: [0, 1, 2],
-    explain: "COCO's AP50 is the closest to VOC's metric." },
+    mistakes: { 0.1563: "That is x/640, the left edge. COCO's first two numbers are the top-left corner; the centre is 100 + 200/2 = 200.", 0.2344: "You read the box as corners (100, 50) to (200, 200), centre 150. COCO stores x, y, width, height.", 0.4167: "Centre x is normalized by the image width, 640, not the height." },
+    explain: "COCO is [x, y, w, h], so the centre is (100 + 100, 50 + 100) = (200, 150). Normalized: 200/640 = 0.3125, 150/480 = 0.3125, w = 200/640 = 0.3125, h = 200/480 = 0.4167." },
   { id: "small", type: "numeric", diff: 1,
-    stem: "<p>In COCO evaluation, objects with area below what number of pixels count as 'small'?</p>",
+    stem: "<p>In COCO evaluation, objects below what area, in pixels, count as small?</p>",
     answer: 1024, tol: 0.5, unit: "px²",
-    mistakes: { 32: "32 is the side length; the threshold is on area: 32² = 1,024.", 9216: "That is 96², the boundary between medium and large." },
-    explain: "Small < 32² = 1,024; medium 32²–96²; large > 96² = 9,216 pixels of area." },
+    mistakes: { 32: "32 is the side of the square; the threshold is on area: 32² = 1,024.", 9216: "That is 96², the boundary between medium and large." },
+    explain: "Small: area < 32² = 1,024; medium: 32² to 96² = 9,216; large: above. The area of a ground-truth object is its segmentation mask's pixel count, even when boxes are evaluated. About 41% of COCO's objects are small." },
+  { id: "dup", type: "single", diff: 1,
+    stem: "<p>Two detections of class \"dog\" overlap the same dog with IoU 0.80 and 0.78; their scores are 0.9 and 0.7. No other dog is nearby. How does AP at IoU 0.5 count them?</p>",
+    options: [
+      ["Two true positives", "Each object can be matched once; otherwise printing many boxes per object would be rewarded."],
+      ["One true positive (the 0.9 detection) and one false positive", "Correct. Matching goes in score order, so the 0.9 box takes the dog and the 0.7 box finds it already matched."],
+      ["One true positive; the duplicate is ignored", "Duplicates are not ignored; they are false positives and lower precision. Only matches to ignore regions (crowd, difficult) are ignored."],
+      ["Two false positives, because they overlap each other", "Overlap between detections plays no role in matching; only overlap with ground truth does."]
+    ], correct: [1],
+    explain: "This is why NMS matters for AP: unsuppressed duplicates are false positives that sit high in the ranking." },
   { id: "shift", type: "numeric", diff: 2,
-    stem: "<p>A 10 × 10 pixel prediction is shifted 2 pixels horizontally from an identical ground-truth box. What is the IoU? Three decimals.</p>",
-    answer: 0.667, tol: 0.002, unit: "",
-    mistakes: { 0.8: "That is the overlap over one box (8/10). Divide by the union, 12 × 10.", 0.96: "That would be a 100-pixel box." },
-    explain: "Overlap 8 × 10 = 80; union 12 × 10 = 120; IoU = (w − d)/(w + d) = 8/12 ≈ 0.667: already failing AP75." },
+    stem: "<p>A 20 × 20 pixel object. By how many pixels can an otherwise perfect box be shifted horizontally and still reach IoU ≥ 0.75? Two decimals.</p>",
+    answer: 2.86, tol: 0.02, unit: "px",
+    mistakes: { 5: "That is 25% of the width, as if IoU fell linearly with the shift. IoU = (w − d)/(w + d) falls faster, because the union grows as the overlap shrinks.", 6.67: "That is the limit for IoU 0.5 (w/3). For 0.75 it is w(1 − 0.75)/(1 + 0.75) = w/7.", 1.43: "That is the limit for a 10-pixel box." },
+    explain: "(w − d)/(w + d) ≥ 0.75 ⇔ d ≤ w · 0.25/1.75 = 20/7 ≈ 2.86 px. For IoU 0.95 the limit would be 20/39 ≈ 0.51 px." },
   { id: "code", type: "code", diff: 2,
-    stem: "<p>This IoU function sometimes returns a positive IoU for boxes that do not overlap at all. Why?</p><pre>def iou(a, b):\n    iw = min(a[2], b[2]) - max(a[0], b[0])\n    ih = min(a[3], b[3]) - max(a[1], b[1])\n    inter = iw * ih\n    union = area(a) + area(b) - inter\n    return inter / union</pre>",
+    stem: "<p>This IoU function sometimes returns a positive IoU for boxes that do not overlap at all. Why?</p><pre><code>def iou(a, b):\n    iw = min(a[2], b[2]) - max(a[0], b[0])\n    ih = min(a[3], b[3]) - max(a[1], b[1])\n    inter = iw * ih\n    union = area(a) + area(b) - inter\n    return inter / union</code></pre>",
     options: [
-      ["The union is computed incorrectly.", "The formula is right once the intersection is right."],
-      ["iw and ih are not clamped at zero: when boxes are separated in both x and y, both are negative and their product is positive. Use max(0, ·) for each side.", "Correct."],
-      ["It should use max for the right edge and min for the left edge.", "That would compute the enclosing box."],
-      ["Integer division truncates the result.", "Python 3 '/' is float division."]
+      ["The union is computed incorrectly.", "The union formula is right once the intersection is right."],
+      ["iw and ih are not clamped at zero: for boxes separated in both x and y, both are negative and their product is positive. Use max(0, ·) on each side.", "Correct. Separated in only one axis, the product is negative instead, which is also wrong."],
+      ["It should use max for the right edges and min for the left edges.", "That computes the enclosing box C, used by GIoU, not the intersection."],
+      ["Integer division truncates the result.", "In Python 3, / is float division."]
     ], correct: [1],
-    explain: "When separated in only one axis, the product is negative instead: also wrong. Clamp both sides." },
+    explain: "Clamp each side, not the product: max(0, iw) · max(0, ih). Clamping the product, max(0, iw · ih), still gives a positive area when both sides are negative." },
+  { id: "agn", type: "multi", diff: 2,
+    stem: "<p>A street-scene detector runs class-agnostic NMS at IoU 0.5 instead of per-class NMS. Which effects should you expect? Select all that apply.</p>",
+    options: [
+      ["A van detected as both \"car\" (0.9) and \"truck\" (0.6) keeps only the car box.", "Correct. Across classes, the higher-scoring box suppresses the overlapping lower one."],
+      ["A rider and the bicycle under them can suppress each other when their boxes overlap above 0.5.", "Correct. Per-class NMS never compares them; class-agnostic NMS does."],
+      ["Two overlapping people are now less likely to suppress each other.", "No. Same-class boxes are compared in both modes; class-agnostic only adds comparisons."],
+      ["NMS gets cheaper in the worst case.", "No. One list of n boxes costs up to n(n−1)/2 IoUs, more than several smaller per-class lists."]
+    ], correct: [0, 1],
+    explain: "Class-agnostic NMS removes cross-class duplicates and adds cross-class conflicts. Use it when the product wants one label per object and objects of different classes rarely overlap." },
+  { id: "soft", type: "multi", diff: 3,
+    stem: "<p>Which statements about Soft-NMS are true? Select all that apply.</p>",
+    options: [
+      ["It lowers the scores of boxes overlapping the selected box, more for larger overlap.", "Correct: s·exp(−IoU²/σ), or s·(1 − IoU) above Nt."],
+      ["It requires retraining the detector.", "No. It replaces the post-processing step only; the paper's gains came with no retraining."],
+      ["A neighbouring object with moderate overlap can survive with a reduced score.", "Correct. With σ = 0.5, an IoU-0.4 neighbour keeps 73% of its score."],
+      ["It removes the need for a final score threshold or detection cap.", "No. Boxes are never deleted, so a final threshold or top-k still decides what is output."],
+      ["Its worst-case cost is O(n²), like greedy NMS.", "Correct. n selection steps, each updating up to n scores."]
+    ], correct: [0, 2, 4],
+    explain: "On COCO test-dev the Gaussian version raised R-FCN from 31.1 to 32.4 AP and Faster R-CNN from 24.4 to 25.5 AP. AP rewards it because a lowered true positive still adds recall at the end of the ranking." },
   { id: "ap75", type: "single", diff: 2,
-    stem: "<p>A detector has AP50 = 0.72 but AP75 = 0.31. What does this most likely indicate?</p>",
+    stem: "<p>On COCO test-dev, Faster R-CNN with FPN and RetinaNet (both ResNet-101) both score AP50 = 59.1, but AP75 = 39.0 and 42.3. What does this tell you?</p>",
     options: [
-      ["It misses many objects.", "Missed objects would lower AP50 as well."],
-      ["It finds objects but localizes them imprecisely: boxes overlap enough for IoU 0.5 but not 0.75.", "Correct."],
-      ["It produces too many duplicates.", "Duplicates affect both thresholds."],
-      ["The evaluation is broken.", "This gap is common for detectors with weak box regression."]
+      ["RetinaNet finds more objects.", "If it found more objects, AP50 would differ too. At IoU 0.5 they find the same share."],
+      ["RetinaNet's boxes are tighter: more of its detections pass IoU 0.75, which also explains its higher AP@[.5:.95] (39.1 against 36.2).", "Correct. Equal AP50 with different AP75 isolates localization quality."],
+      ["Faster R-CNN produces more duplicates.", "Duplicates hurt both thresholds; they do not explain a gap that exists only at 0.75."],
+      ["The two numbers cannot be compared.", "They come from the same benchmark and evaluator; the comparison is exactly what AP75 is for."]
     ], correct: [1],
-    explain: "Look at box regression, label quality, feature resolution, or IoU-based losses (lesson 6.9)." },
-  { id: "op", type: "single", diff: 2,
-    stem: "<p>Two detectors have the same COCO AP. Can one still be clearly better for your product?</p>",
+    explain: "Read AP50 for finding objects and AP75 for localization. A VOC-style metric would rank these two detectors as equal." },
+  { id: "apcalc", type: "numeric", diff: 3,
+    stem: "<p>One class, G = 5 objects. Detections sorted by score are TP, TP, FP, TP, FP, FP, TP. What is the all-point (VOC 2010+) AP? Three decimals.</p>",
+    answer: 0.664, tol: 0.002, unit: "",
+    mistakes: { 0.695: "That is the 11-point AP. The all-point version takes the exact area of the envelope.", 0.668: "That is the 101-point (COCO) value.", 0.571: "That is the precision at the last true positive, not the area." },
+    explain: "Recall steps of 0.2 at ranks 1, 2, 4 and 7, with precision 1, 1, 0.75 and 0.571. The envelope at each step is the maximum precision at that recall or later: 1, 1, 0.75, 0.571. AP = 0.2 · (1 + 1 + 0.75 + 0.571) = 0.664. Recall 0.8 to 1.0 is never reached and adds nothing." },
+  { id: "lowscore", type: "single", diff: 3,
+    stem: "<p>You append 50 extra detections per image, all with scores below every existing detection. What happens to interpolated AP?</p>",
     options: [
-      ["No; equal AP means equal behavior.", "AP averages over all thresholds."],
-      ["Yes: AP summarizes all operating points; at the single threshold you deploy, their precision and recall can differ, as can per-class and per-size behavior and latency.", "Correct."],
-      ["Only if they use different backbones.", "Irrelevant."],
-      ["Only on VOC, not COCO.", "Holds for any AP."]
+      ["It can only stay the same or rise.", "Correct. Earlier points are unchanged, every envelope value is a maximum over a larger set, and any new true positive adds recall."],
+      ["It falls, because precision drops with each false positive.", "Raw precision at the end drops, but the envelope at earlier recalls is a maximum and cannot fall, and recall that stays the same adds no area."],
+      ["It stays exactly the same, because low-score detections never matter.", "A low-score detection that matches a missed object adds recall and area."],
+      ["It depends on whether the IoU threshold is 0.5 or 0.75.", "The argument holds at every threshold."]
+    ], correct: [0],
+    explain: "That is why evaluation uses tiny score thresholds (0.05 in torchvision, 0.001 in Ultralytics validation) and why benchmarks cap detections per image. It is also why AP says little about behaviour at a deployed threshold." },
+  { id: "lvis", type: "multi", diff: 3,
+    stem: "<p>Which statements describe LVIS evaluation correctly? Select all that apply.</p>",
+    options: [
+      ["A detection of category c on an image that is in neither c's positive set nor its negative set is not evaluated.", "Correct. Nobody checked whether c is in that image, so the box can be neither right nor wrong."],
+      ["False positives of c are counted on images verified to contain no c.", "Correct. The negative set is where hallucinated boxes are charged."],
+      ["Unmatched detections of c are ignored on images flagged as not exhaustively annotated for c.", "Correct. Some instances there were missed by annotators, so an unmatched box may be right."],
+      ["Each image may have at most 100 detections, as in COCO.", "No. LVIS allows 300 per image across all categories, because it has over 1,000 categories."],
+      ["Rare categories are those with at most 100 training images.", "No. Rare is 1 to 10 images; 11 to 100 is common; more than 100 is frequent."]
+    ], correct: [0, 1, 2],
+    explain: "Moving Mask R-CNN from COCO's settings to 300 detections and score threshold 0 raised its LVIS v0.5 mask AP from 14.8 to 20.9: evaluation settings are part of the metric." },
+  { id: "tide", type: "single", diff: 3,
+    stem: "<p>Why does TIDE compute each error type's ΔAP by applying its oracle alone, instead of fixing the types one after another as COCO's analysis tool does?</p>",
+    options: [
+      ["Fixing them one after another is too slow.", "Speed is not the reason; both need only a few AP computations."],
+      ["In a sequence, the gain of each fix depends on what was fixed before it (removing false positives changes precision for every later step), so the attribution depends on an arbitrary order.", "Correct. Individual oracles answer \"what would this fix alone gain?\""],
+      ["Individual ΔAPs add up exactly to 100 − AP, unlike progressive ones.", "The reverse: progressive gains sum to the total by construction; individual ones generally do not."],
+      ["COCO's tool cannot handle duplicates.", "Duplicates are not the point of the difference."]
     ], correct: [1],
-    explain: "Compare precision–recall at the operating point that matters, per class and object size." },
-  { id: "order", type: "order", diff: 1,
-    stem: "<p>Put these detection benchmarks in chronological order of their first release, earliest first.</p>",
-    items: ["PASCAL VOC challenge", "ImageNet detection challenge", "MS COCO", "Open Images (detection)", "LVIS"],
-    start: [2, 4, 0, 3, 1],
-    explain: "2005 → 2013 → 2014 → 2018 → 2019." }
+    explain: "TIDE notes that progressive attribution favours the error types fixed last. The individual version matches how an engineer chooses what to work on, at the price of parts that do not sum to the whole." },
+  { id: "order", type: "order", diff: 2,
+    stem: "<p>Put the steps of computing COCO AP for a detector in order.</p>",
+    items: ["Keep the top 100 detections per image and category, sorted by score", "Match detections to unmatched objects of their class with IoU ≥ t, in score order", "Accumulate precision and recall down the ranked list over all images", "Replace precision by its envelope, the maximum at that recall or higher", "Average the envelope at 101 recall levels", "Average over the 10 IoU thresholds and the categories with ground truth"],
+    start: [3, 0, 5, 1, 4, 2],
+    explain: "Match per image, accumulate per class over the dataset, interpolate, sample 101 points, then average over thresholds and classes." }
 ];
 
 /* ================= open-ended ================= */
 const OES = [
-  { id: "ap", code: "M", label: "Derivation", diff: 2,
-    prompt: "Walk through exactly how average precision is computed for one class, from raw detections to the final number, and how COCO AP extends it.",
+  { id: "apder", code: "M", label: "Derivation", diff: 2,
+    prompt: "Walk through exactly how average precision is computed for one class, from raw detections to the final number, and how COCO AP and VOC mAP differ.",
     model: `<ol>
-<li><b>Collect</b> all detections of the class across the dataset with scores and boxes, and all ground-truth boxes (with 'difficult'/'crowd' flags).</li>
-<li><b>Sort</b> detections by descending score.</li>
-<li><b>Match</b> greedily: for each detection, find the unmatched ground truth in the same image with the highest IoU; if IoU ≥ t it is a TP and the GT becomes matched; otherwise FP (including duplicates). Detections matched to ignored GTs are neither.</li>
-<li><b>Cumulate:</b> after k detections, precision p_k = TP_k/k, recall r_k = TP_k/G.</li>
-<li><b>Interpolate:</b> p_interp(r) = max_{r_k ≥ r} p_k (monotone envelope).</li>
-<li><b>Integrate:</b> VOC2010+: exact area of the step function; VOC2007: mean of p_interp at 11 recall levels; COCO: 101 levels. Unreached recall contributes 0.</li>
+<li><b>Collect</b> all detections of the class across the test set (image, score, box) and all ground-truth boxes, with their ignore flags (VOC "difficult", COCO crowd).</li>
+<li><b>Sort</b> detections by score, highest first; COCO first keeps the top 100 per image and category.</li>
+<li><b>Match</b> in that order: TP if an unmatched object of the class in the same image has IoU ≥ t (COCO takes the best unmatched one; VOC tests only the best-overlapping object and calls the detection a duplicate if that object is taken); otherwise FP. Matches to ignored objects are neither.</li>
+<li><b>Accumulate:</b> p_k = TP_k / k, r_k = TP_k / G, with G the number of non-ignored objects.</li>
+<li><b>Interpolate:</b> p_interp(r) = max of p_k over r_k ≥ r, the upper envelope.</li>
+<li><b>Integrate:</b> VOC 2007: mean at 11 recall levels; VOC 2010+: exact area of the step envelope; COCO: mean at 101 levels. Unreached recall contributes 0.</li>
 </ol>
-<p><b>COCO AP:</b> repeat for IoU thresholds 0.50, 0.55, …, 0.95 and average; then average over 80 classes; keep at most 100 detections per image (by score); 'iscrowd' regions are ignore regions. Additional summaries: AP50, AP75, AP_S/M/L by area, AR@1/10/100.</p>
-<p><b>Why interpolation:</b> removes the zigzag so AP reflects the best achievable precision at each recall; makes the measure less sensitive to small rank swaps.</p>`,
-    must: ["Score sorting and greedy one-to-one matching with IoU threshold", "Precision/recall cumulative definitions", "Interpolated envelope and area/sampling"],
-    nice: ["11 vs 101 points vs full area", "COCO averaging over thresholds and classes"],
-    senior: ["Crowd/difficult ignore handling, max detections", "Why interpolation is used"],
-    flags: ["Computes precision per image and averages", "Counts duplicates as TP"],
-    follow: ["Why does adding low-score detections never decrease AP?", "How would you compute AP for a class with no ground truth in the test set?", "What does AR measure?"] },
-  { id: "loc", code: "D", label: "Debug scenario", diff: 2,
-    prompt: "Your detector's COCO AP50 matches a published baseline, but AP@[.5:.95] is 6 points lower, and AP_S is especially poor. What do you investigate?",
-    model: `<p><b>Interpretation:</b> objects are found but boxes are imprecise, especially small ones.</p>
+<p><b>COCO AP:</b> repeat for IoU 0.50, 0.55, …, 0.95 and average; average over categories with ground truth (others get −1 and are skipped). Also AP50, AP75, AP<sub>S/M/L</sub> (mask area, unmatched boxes outside the range ignored), AR@1/10/100. <b>VOC mAP:</b> IoU above 0.5 only, +1 pixel widths, 11-point for 2007.</p>
+<p><b>Why interpolation:</b> it removes ranking noise and makes each point the best achievable precision at that recall or higher.</p>`,
+    must: ["Score sorting and greedy one-to-one matching at an IoU threshold", "Cumulative precision and recall definitions", "Envelope and area or sampling"],
+    nice: ["11-point versus all-point versus 101-point", "COCO averaging over thresholds and classes"],
+    senior: ["Evaluator differences: VOC's best-overlap rule, crowd and difficult handling, detection caps"],
+    flags: ["Computes precision per image and averages", "Counts duplicates as true positives", "Thinks COCO AP and VOC mAP are on the same scale"],
+    follow: ["Why can adding low-score detections never lower AP?", "What does AR@100 measure?", "What happens to a category with no ground truth in the test images?"] },
+  { id: "locdbg", code: "D", label: "Debug scenario", diff: 2,
+    prompt: "Your reimplementation of a published detector matches its COCO AP50 but is 6 points lower in AP@[.5:.95], and AP_S is especially poor. What do you investigate, in what order?",
+    model: `<p><b>Reading:</b> objects are found (AP50 matches) but boxes are less precise, worst for small objects, whose IoU tolerance is a few pixels.</p>
 <ul>
-<li><b>Coordinate conventions:</b> off-by-one pixel definitions, wrong resizing/rescaling back to the original image (letterbox padding not removed, rounding), xywh vs xyxy mixups in some path: tiny systematic offsets kill high-IoU thresholds and small objects (IoU = (w−d)/(w+d)).</li>
-<li><b>Resolution:</b> lower input size or a backbone/neck with coarse stride hurts small-object localization; check feature pyramid levels and test resolution.</li>
-<li><b>Box regression:</b> loss choice (L1 vs IoU-based), loss weight, normalization of targets, regression from poorly matched anchors; compare the error histogram of box offsets.</li>
-<li><b>NMS and post-processing:</b> too aggressive merging (weighted box fusion) or score thresholding before NMS; max detections per image below 100.</li>
-<li><b>Labels:</b> loose or inconsistent boxes in training data cap AP75+.</li>
-<li><b>Evaluation:</b> use official pycocotools, original image sizes, correct category ids.</li>
+<li><b>Coordinates first (cheap, common):</b> undoing resize and letterbox padding, rounding, the +1 pixel convention, xywh versus xyxy in one code path, flips in test-time augmentation. A one-pixel systematic offset leaves AP50 intact and costs AP75 and AP<sub>S</sub>; plot predictions on a few images and the mean signed offset of matched boxes.</li>
+<li><b>Evaluation settings:</b> official pycocotools, original image sizes, correct category ids, same detection cap and score threshold as the paper, NMS threshold and per-class versus class-agnostic as published.</li>
+<li><b>Resolution and features:</b> test image size, feature-pyramid levels, stride: small objects lose localization first.</li>
+<li><b>Box regression:</b> loss (L1 versus IoU-based, lesson 6.9), its weight, target normalization, which candidates are trained to regress (assignment).</li>
+<li><b>Post-processing:</b> box fusion or NMS settings that merge neighbours; Soft-NMS parameters.</li>
 </ul>
-<p><b>Tools:</b> TIDE/COCO analysis to separate localization from other errors; visualize predictions vs GT for small objects; plot AP vs IoU threshold.</p>`,
-    must: ["Localization precision interpretation", "Coordinate/rescaling bugs", "Resolution/stride for small objects"],
-    nice: ["Box regression loss and weighting", "Error analysis tooling"],
-    senior: ["Label tightness as ceiling", "Evaluation pipeline verification"],
-    flags: ["Suggests more data without diagnosis", "Blames NMS threshold only"],
-    follow: ["How would you check for an off-by-one bug quickly?", "What changes at higher input resolution?", "How does an IoU-based loss help AP75?"] },
-  { id: "metric", code: "S", label: "System design", diff: 2,
-    prompt: "You are building a detector that flags missing products on supermarket shelves. Design the evaluation: datasets, metrics, matching rules and how you will choose the deployed threshold.",
+<p><b>Tools:</b> TIDE: a large Loc ΔAP confirms localization; AP across IoU thresholds and by size; compare with the authors' released checkpoint run through your evaluation code, which separates model problems from pipeline problems.</p>`,
+    must: ["Interprets the gap as localization", "Checks coordinate conversions and resizing", "Uses official evaluation with matching settings"],
+    nice: ["Resolution and feature-stride effects on small objects", "Box-regression loss and assignment"],
+    senior: ["Runs the released checkpoint through own pipeline to isolate the bug"],
+    flags: ["Suggests more data or a bigger backbone without diagnosis", "Ignores the evaluation pipeline"],
+    follow: ["How would you detect a one-pixel offset quickly?", "Why does AP_S suffer most from it?", "How does an IoU loss help AP75?"] },
+  { id: "shelf", code: "S", label: "System design", diff: 2,
+    prompt: "You build a detector that flags empty gaps on supermarket shelves for restocking. Design the evaluation: data splits, matching rules, metrics and how the deployed threshold is chosen.",
     model: `<ul>
-<li><b>Data:</b> held-out stores and camera setups (not random image splits), seasons and lighting, densely labeled shelves; label 'gap' regions and products; include ambiguous cases with an ignore flag.</li>
-<li><b>Offline metrics:</b> AP50 and COCO AP per class for development; AP_S (distant shelves); but also <b>counting error</b> per shelf and <b>gap detection precision/recall</b> at the deployed threshold, since the business action is "send a worker to restock".</li>
-<li><b>Matching:</b> IoU 0.5 may be too strict for thin gaps; consider IoU ≥ 0.3 or center-in-box matching for gaps, decided with the business; dense neighbors → evaluate with and without NMS variants.</li>
-<li><b>Threshold:</b> estimate costs (wasted worker trip vs lost sales); choose per-class thresholds on validation to meet precision ≥ X% (alert fatigue) while maximizing recall; report confidence intervals per store.</li>
-<li><b>Online:</b> audit a sample of alerts and non-alerts weekly; track precision/recall drift by store; re-pick thresholds after camera or layout changes.</li>
+<li><b>Splits:</b> by store and camera, not by image (frames from one camera are near-duplicates); cover lighting, seasons and shelf layouts; label gaps and products densely; mark ambiguous regions as ignore.</li>
+<li><b>Matching:</b> gaps are thin and their exact width is subjective, so IoU 0.5 may punish correct alerts; consider IoU 0.3 or centre-in-box matching, agreed with the business, and keep AP50 for model comparison.</li>
+<li><b>NMS:</b> products stand edge to edge, so check same-class ground-truth overlaps and tune the threshold; consider class-agnostic NMS between "gap" and "product" if they overlap.</li>
+<li><b>Metrics:</b> AP and AP by size during development; for the product, precision and recall of gap alerts at the deployed threshold, alerts per store per day, and counting error per shelf.</li>
+<li><b>Threshold:</b> cost of a wasted worker trip versus lost sales; choose per-class thresholds on store-split validation to meet a precision target (alert fatigue) while maximizing recall; report intervals per store.</li>
+<li><b>Production:</b> audit a sample of alerts and of non-alerted shelves weekly; track drift by store; re-pick thresholds after camera or layout changes and for every new model version.</li>
 </ul>`,
-    must: ["Split by store/camera, not image", "Business-level metric beyond AP", "Threshold chosen from costs on validation"],
-    nice: ["Matching rule adapted to task", "Per-class thresholds"],
-    senior: ["Online auditing and drift", "Confidence intervals / variance across stores"],
-    flags: ["Uses only mAP@0.5", "Random image split with near-duplicate frames"],
-    follow: ["How do you handle partially visible products?", "What if store layouts change monthly?", "How many audited images do you need for a reliable precision estimate?"] },
-  { id: "nmsx", code: "X", label: "Compare & contrast", diff: 2,
-    prompt: "Compare greedy NMS, soft-NMS, weighted box fusion and NMS-free detection. When would you use each?",
+    must: ["Split by store or camera", "Product metric at an operating point beyond AP", "Threshold chosen on validation from costs"],
+    nice: ["Matching rule adapted to thin, subjective gaps", "NMS tuned for dense shelves"],
+    senior: ["Auditing, drift monitoring and thresholds tied to model versions"],
+    flags: ["Uses only mAP@0.5 to sign off", "Random image split with near-duplicate frames"],
+    follow: ["How many audited alerts do you need for a reliable precision estimate?", "What changes if store layouts change monthly?", "How do you handle partly visible products?"] },
+  { id: "nmsx", code: "X", label: "Compare and contrast", diff: 2,
+    prompt: "Compare greedy NMS, Soft-NMS, weighted boxes fusion and NMS-free detection. When would you use each?",
     model: `<ul>
-<li><b>Greedy NMS:</b> keep top-scoring, delete overlaps above threshold. Simple, fast (GPU kernels), standard. Fails in crowds (deletes true neighbors) or leaves duplicates if the threshold is loose; one global threshold.</li>
-<li><b>Soft-NMS:</b> decays overlapping scores (linear or Gaussian). Same cost, no retraining; better recall in occlusion; ~1 AP gain on COCO for two-stage detectors; needs a final score threshold; still heuristic.</li>
-<li><b>Weighted box fusion (WBF):</b> clusters overlapping boxes and averages their coordinates weighted by score. Improves localization, especially for ensembles and test-time augmentation; slower; can merge neighboring objects.</li>
-<li><b>NMS-free (DETR, one-to-one assignment in YOLOv10-style heads):</b> the model learns to output one box per object; no post-processing threshold, deterministic latency; requires one-to-one training (Hungarian matching), historically slower convergence.</li>
+<li><b>Greedy NMS:</b> keep the top box, delete overlaps above Nt, repeat; per class by default. Simple, fast on GPU, standard. One hard threshold: deletes real neighbours in crowds or keeps duplicates if loose. Class-agnostic variant removes cross-class duplicates but lets overlapping objects of different classes compete.</li>
+<li><b>Soft-NMS:</b> decays overlapping scores (linear above Nt, or Gaussian with σ). Same O(n²) cost, no retraining; about +1 AP on COCO for two-stage detectors of 2017; gains come from re-ranking, so they shrink at a fixed deployment threshold.</li>
+<li><b>Weighted boxes fusion:</b> clusters boxes (IoU above 0.55) and averages coordinates weighted by score, rescaling the score by how many models agreed. Best for ensembles and test-time augmentation, whose errors are independent; slower; can merge true neighbours.</li>
+<li><b>NMS-free:</b> one-to-one training (DETR, YOLOv10's one-to-one head) so the model outputs one box per object; no threshold, end-to-end export, predictable latency; needs the matching-based training of lesson 6.10.</li>
 </ul>
-<p><b>Choice:</b> greedy for standard deployments; soft-NMS or density-adaptive thresholds for crowds; WBF for competition ensembles; NMS-free when latency predictability or end-to-end export matters.</p>`,
-    must: ["Mechanism of each", "Crowd failure of greedy NMS", "Use cases"],
-    nice: ["WBF for ensembles/TTA", "NMS-free via one-to-one assignment"],
-    senior: ["Latency predictability / deployment export", "Class-agnostic vs per-class"],
-    flags: ["Says NMS is part of training loss", "Thinks soft-NMS needs retraining"],
-    follow: ["How would you choose the NMS threshold?", "What is DIoU-NMS?", "Why can NMS be a bottleneck on edge devices?"] }
+<p><b>Choice:</b> greedy NMS for standard deployments; Soft-NMS or density-aware NMS for crowds when AP matters; WBF for competition ensembles; NMS-free when latency predictability, export or crowded scenes matter.</p>`,
+    must: ["Mechanism of each", "Crowd failure of greedy NMS", "When each is appropriate"],
+    nice: ["WBF for ensembles and TTA, and its score rescaling", "Per-class versus class-agnostic"],
+    senior: ["Soft-NMS's AP gain versus fixed-threshold behaviour; latency variance of NMS"],
+    flags: ["Says NMS is part of the training loss", "Thinks Soft-NMS needs retraining"],
+    follow: ["How would you choose the NMS threshold?", "How does batched NMS run per-class NMS in one call?", "Why can NMS be a bottleneck on edge devices?"] },
+  { id: "lvisp", code: "P", label: "Paper discussion", diff: 3,
+    prompt: "Discuss LVIS's evaluation design. What problem does federated evaluation solve, what does it cost, and what does it imply for how you train and evaluate a long-tailed detector?",
+    model: `<p><b>Problem:</b> exhaustive labels for over 1,000 categories in every image are unaffordable. Under COCO-style rules, every correct box on an unlabelled category would be a false positive, punishing models that know more classes.</p>
+<p><b>Design:</b> for each category, a positive set (all instances labelled) and a negative set (verified absent); detections are evaluated only on those images; unmatched detections are ignored on images flagged not exhaustive. Categories are grouped by training-image count: rare 1–10, common 11–100, frequent above 100, reported as AP<sub>r</sub>, AP<sub>c</sub>, AP<sub>f</sub>. Up to 300 detections per image across categories.</p>
+<p><b>Costs:</b> each category is scored on a different, sometimes small, image subset, so AP<sub>r</sub> is noisy; recall on positive images still needs exhaustive per-category labelling; and the per-image cap couples categories, so rare classes with low scores can be cut by the budget.</p>
+<p><b>Implications:</b> evaluation settings are part of the result (Mask R-CNN on LVIS v0.5: mask AP 14.8 with COCO settings, 20.9 with 300 detections and no score threshold); training needs long-tail methods such as repeat-factor sampling (AP<sub>r</sub> 3.4 → 13.4) or adjusted losses; report AP<sub>r/c/f</sub>, not only AP. Later work (Dave et al., 2021) proposed a fixed AP implementation that keeps each category's AP independent of the others, and a pooled AP that rewards calibrated scores.</p>`,
+    must: ["Explains why exhaustive labels are infeasible and what goes wrong without federation", "Positive and negative sets, not-exhaustive flag", "Rare, common, frequent groups"],
+    nice: ["Effect of the 300-detection cap and score threshold on AP", "Repeat-factor sampling result"],
+    senior: ["Cross-category coupling through the per-image budget and the variance of AP_r"],
+    flags: ["Thinks LVIS is evaluated exactly like COCO", "Confuses federated evaluation with federated learning"],
+    follow: ["How would Open Images handle the same problem?", "Why does a low score threshold matter more on LVIS than on COCO?", "How would you estimate the variance of AP_r?"] }
 ];
 
 /* ================= boot ================= */
 Course.lesson({
   id: "m06-l01",
   setup() {
-    Iou.init(); Nms.init(); Ap.init();
-    Course.onTheme(() => { Iou.render(); Nms.render(); Ap.render(); });
+    Iou.init(); Nms.init(); Ap.init(); Thr.init(); Tide.init();
+    Course.onTheme(() => { Iou.render(); Nms.render(); Ap.render(); Thr.render(); Tide.render(); });
   },
   cards: CARDS, questions: QS, openEnded: OES
 });
