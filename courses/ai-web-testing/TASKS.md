@@ -11,13 +11,6 @@ What: Pilot the authored lessons from the runnable shop to a harness and tests t
 
 Done when: A clean learner repository can follow Module 4 and run the lesson 5.1 exercises using its own fixtures and pytest configuration.
 
-### T-001 · Build the GitHub onboarding lab
-Status: todo · Lesson: m01-l03 · Owner: — · From: [QA-009](https://github.com/oddcard2/qa_course/blob/main/tasks/QA-009-github-onboarding-lab.md)
-
-What: Pilot the lesson for creating a QA repository and a README pull request with Codex or Claude Code.
-
-Done when: The learner verifies the remote and project instructions, then submits the reviewed PR link.
-
 ### T-003 · Build the tutor onboarding exercise
 Status: doing · Lesson: m01-l04 · Owner: — · From: [QA-012](https://github.com/oddcard2/qa_course/blob/main/tasks/QA-012-tutor-onboarding.md)
 
@@ -54,6 +47,13 @@ What: Pilot the release rubric.
 Done when: Compare the submitted learner evidence with the rubric on a new feature and check the instructions for requesting the private solution after submission.
 
 ## Done
+
+### T-001 · Build the GitHub onboarding lab
+Status: done (2026-12-06, PR #65) · Lesson: m01-l03 · Owner: agent · From: [QA-009](https://github.com/oddcard2/qa_course/blob/main/tasks/QA-009-github-onboarding-lab.md)
+
+What: Pilot the lesson for creating a QA repository and a README pull request with Codex or Claude Code.
+
+Done when: The learner verifies the remote and project instructions, then submits the reviewed PR link.
 
 ### T-006 · Add a lesson on agent skills for test review
 Status: done (2026-12-06, PR #59) · Lesson: m04-l04 · Owner: agent · From: F-010

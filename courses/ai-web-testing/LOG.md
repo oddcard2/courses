@@ -7,6 +7,11 @@ Done: Linked checkout to lesson 1.4. Added a source-retrieval prompt, a public f
 Verified: Chromium followed the checkout link into orientation at 390 and 1280 px in light and dark themes without horizontal overflow or console errors. The published checkout body matched main byte for byte.
 Next: Record the heading, source route and verified fees in a learner session for each tutor under T-003.
 
+## 2026-12-06 · Codex · branch ai-web-testing/qa-009-github-onboarding
+Done: Piloted lesson 1.3 on macOS through review of the [private learner PR](https://github.com/oddcard2/qa-009-onboarding-pilot/pull/1). Restricted staging to the starter files after the shop run produced bytecode.
+Verified: Chromium showed the mug at $49.99. The revised lesson rendered at 390 and 1280 px in both themes without horizontal overflow or console errors.
+Verified: The learner clone fast-forwarded to the PR merge commit (3d40d65). Its README matched the reviewed commit. T-001 is complete in PR #65.
+
 ## 2026-12-06 · Codex · branch ai-web-testing/qa-017-curriculum-audit · PR #60
 Done: Added the learner path from setup to capstone, expanded the checkout and skill labs, and added an optional evaluation lab. Adjusted core time to 66–88 hours.
 Verified: Local Playwright exercised the 19 catalog lessons and quiz feedback at 390 and 1280 px in both themes; the SQL example returned the expected order and stock delta.
