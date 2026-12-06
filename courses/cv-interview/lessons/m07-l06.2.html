@@ -1,0 +1,509 @@
+    <!-- ===================== MASKED ATTENTION ===================== -->
+    <section class="sec" id="masked" data-title="Masked attention">
+      <div class="slide">
+        <h2>Mask2Former: masked attention</h2>
+        <div class="prose">
+          <p><b>The diagnosis.</b> Mask2Former's authors followed the analysis of Deformable DETR (lesson <a href="#m06-l10">6.10</a>): transformer decoders converge slowly because cross-attention starts global. A query must learn, from a weak signal, to concentrate its weight on a few hundred positions among thousands. Their hypothesis: local features are enough to update a query, because a query that already knows roughly where its segment is should read features from there, and context can come from self-attention among the queries.</p>
+          <p><b>The change.</b> Every decoder layer predicts a mask for every query (the heads of part 1 are applied after each layer anyway, for deep supervision). Layer \(l\) uses the mask predicted after layer \(l-1\) as an <b>attention mask</b>: query \(i\) may attend only to positions where its previous mask probability exceeds 0.5. In code, the previous mask logits are resized bilinearly to the resolution of the features being attended, passed through a sigmoid and thresholded at 0.5; blocked positions get \(-\infty\) added to their attention logits, so the softmax gives them weight 0:</p>
+          \[ X_l = \operatorname{softmax}\big(\mathcal{M}_{l-1} + Q_l K_l^\top\big)\, V_l + X_{l-1}, \]
+          \[ \mathcal{M}_{l-1}(x, y) = \begin{cases} 0 & \text{if } M_{l-1}(x, y) \gt 0.5,\\ -\infty & \text{otherwise.}\end{cases} \]
+          <p>Three details from the official code: the attention mask is detached (no gradient flows through the threshold); if a query's mask is empty at that resolution, its row is unblocked entirely, so it attends everywhere rather than producing an undefined softmax; and the very first mask, \(M_0\), is predicted from the learnable query features before any decoder layer, so even layer 1 is masked.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does an empty mask need a special case, and why detach the mask?</summary><div class="why-body">
+          <p><b>The empty row.</b> If every position of a query's row is \(-\infty\), the softmax computes \(e^{-\infty}/\sum e^{-\infty} = 0/0\): NaN. It happens in practice: early in training, or for a small object whose mask has no pixel above 0.5 after being resized to the stride-32 map. The code tests whether the whole row is blocked and, if so, unblocks it, so the query falls back to standard cross-attention for that layer.</p>
+          <div class="eg"><p><b>Example.</b> A 20 × 20-pixel object covers 25 positions at stride 4, about 1.6 at stride 16 and 0.4 at stride 32. Its mask, resized bilinearly to the stride-32 map, may have no value above 0.5 at all, so on the stride-32 layers that query attends globally.</p></div>
+          <p><b>Detaching.</b> The threshold has zero gradient almost everywhere, so there is nothing useful to back-propagate through it. Detaching makes this explicit and saves memory. The previous layer's mask is still trained, by its own deep-supervision loss.</p>
+          <p class="tip"><b>In an interview:</b> "Masked attention adds −∞ to the cross-attention logits outside the previous layer's mask, thresholded at 0.5. Rows that would be fully blocked are unblocked to avoid NaNs, and the mask is detached."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>What it is worth.</b> Mask2Former's ablations (ResNet-50, 50 epochs; COCO instance AP, COCO panoptic PQ, ADE20K mIoU) compare masked attention with other ways of making cross-attention local:</p>
+        </div>
+        <div class="scroll-x">
+          <table class="wrap">
+            <thead><tr><th>Cross-attention variant</th><th class="num">AP</th><th class="num">PQ</th><th class="num">mIoU</th></tr></thead>
+            <tbody>
+              <tr><td>Standard cross-attention</td><td class="num">37.8</td><td class="num">47.1</td><td class="num">45.5</td></tr>
+              <tr><td>SMCA (a Gaussian prior around a predicted location)</td><td class="num">37.9</td><td class="num">47.2</td><td class="num">46.6</td></tr>
+              <tr><td>Mask pooling (average the features inside the mask, no attention)</td><td class="num">43.1</td><td class="num">51.5</td><td class="num">46.0</td></tr>
+              <tr class="tot"><td>Masked attention</td><td class="num">43.7</td><td class="num">51.9</td><td class="num">47.2</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="figcap">Mask2Former's table 4c. Removing masked attention from the full model costs 5.9 AP, 4.8 PQ and 1.7 mIoU, the largest single effect in the paper's ablations. SMCA is the spatially modulated co-attention of Gao et al. (2021).</p>
+        <div class="prose">
+          <p><b>What the table says.</b> A soft Gaussian prior (SMCA) changes almost nothing on COCO. Plain mask pooling, with no attention at all, recovers most of the gain. So the important part is <i>where</i> a query reads (inside its own mask), and the attention weights within the mask add the last 0.4 to 1.2 points. The gain is largest for instances and panoptic things, which are the small, separate segments that global attention dilutes most.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does masked attention help small objects most?</summary><div class="why-body">
+          <p>Standard attention spreads a fixed total weight of 1 over all positions. The share that reaches an object depends on its area fraction \(a\) and its logit advantage \(\Delta\) (math M4): \(s = a e^\Delta / (a e^\Delta + 1 - a)\). For a 32 × 32-pixel object in a 512 × 512 image at stride 8, \(a\) = 16 of 4,096 positions = 0.39%; with \(\Delta = 2\), \(s\) = 2.8%. The query's update is 97% background.</p>
+          <p>Masked attention normalizes over the previous mask only. If 70% of the mask is object (its precision), the object's share is 70% at \(\Delta = 0\) and 94.5% at \(\Delta = 2\), whatever the object's size. Small objects go from almost invisible to dominant; large objects, which already had a large \(a\), gain less.</p>
+          <p><b>Measured.</b> In Mask2Former's instance table, its ResNet-50 model gains 7.0 AP<sub>S</sub> over MaskFormer (23.4 against 16.4). Small objects remain its weak spot, though: the paper's limitations section says so, and its AP<sub>S</sub> still lagged the best specialized detectors.</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="s76Ma">
+          <header><h3>Why masked attention converges faster</h3><span class="eyebrow">Interactive · exact softmax arithmetic</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <label class="ctl"><span>Object area: <output id="s76MaAOut">0.38%</output> of the map</span><input type="range" id="s76MaA" min="0" max="100" step="1" value="34"></label>
+              <label class="ctl"><span>Logit advantage Δ: <output id="s76MaGOut">2.0</output></span><input type="range" id="s76MaG" min="0" max="8" step="0.1" value="2"></label>
+              <label class="ctl"><span>Previous mask recall: <output id="s76MaROut">90%</output></span><input type="range" id="s76MaR" min="0.3" max="1" step="0.05" value="0.9"></label>
+              <label class="ctl"><span>Previous mask precision: <output id="s76MaPOut">70%</output></span><input type="range" id="s76MaP" min="0.2" max="1" step="0.05" value="0.7"></label>
+            </div>
+            <div class="scroll-x"><svg class="diag" id="s76MaSvg" viewBox="0 0 400 186" role="img" aria-label="Share of attention on the object with standard and with masked cross-attention"></svg></div>
+            <div class="results" id="s76MaRes"></div>
+            <p class="figcap">One query attends over the stride-8 features of a 512 × 512 image (64 × 64 = 4,096 positions). Object positions have attention logits higher than background positions by Δ (all object positions equal, all background positions equal). Standard attention normalizes over all positions; masked attention normalizes only over the previous layer's mask, described by its recall (the fraction of the object it covers) and its precision (the fraction of it that is object). The area slider runs from 0.05% to 20% on a log scale; the default, 0.38%, is a 32 × 32-pixel object.</p>
+          </div>
+          <div class="note" id="s76MaNote"><b>What to notice.</b> At the default (a 32 × 32-pixel object, Δ = 2), standard attention puts 2.8% of its weight on the object and masked attention 94.5%. Standard attention needs Δ = 7.8 before 90% lands on the object; slide the area up to 20% and that falls to 3.6. Set Δ to 0, as at initialization: standard attention gives the object exactly its area share (0.4%), masked attention exactly the mask's precision (70%). Lower the recall: the masked share does not change, but the query can no longer read the part of the object its mask missed, which is why masks are re-predicted after every layer.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== MULTI-SCALE AND OPTIMIZATION ===================== -->
+    <section class="sec" id="multiscale" data-title="Multi-scale features and training">
+      <div class="slide">
+        <h2>Multi-scale features and three training changes</h2>
+        <div class="prose">
+          <p><b>The pixel decoder.</b> Mask2Former's default pixel decoder is a multi-scale deformable-attention encoder (MSDeformAttn, lesson <a href="#m06-l10">6.10</a>): six layers on the stride-8, -16 and -32 features, where each position reads 4 sampled points per head and level. The stride-4 per-pixel embedding map comes from a simple upsampling of the final stride-8 map with a lateral connection from the backbone. The paper also tried other pixel decoders (FPN, Semantic FPN, FaPN, BiFPN) and found MSDeformAttn best across tasks.</p>
+          <p><b>Round-robin features for the queries.</b> MaskFormer's queries read only stride-32 features. Mask2Former feeds them the pixel decoder's stride-32, -16 and -8 maps, <b>one scale per decoder layer</b>, from coarse to fine, and repeats the cycle \(L = 3\) times: 9 decoder layers. A learned level embedding and sine positional encodings are added to each map's tokens. Masks are always predicted at stride 4 from the per-pixel embeddings.</p>
+        </div>
+        <div class="scroll-x">
+          <table class="wrap">
+            <thead><tr><th>Features read by the decoder</th><th class="num">AP</th><th class="num">PQ</th><th class="num">mIoU</th><th class="num">GFLOPs</th></tr></thead>
+            <tbody>
+              <tr><td>Stride 32 only</td><td class="num">41.5</td><td class="num">50.2</td><td class="num">46.1</td><td class="num">218</td></tr>
+              <tr><td>Stride 16 only</td><td class="num">43.0</td><td class="num">51.5</td><td class="num">46.5</td><td class="num">222</td></tr>
+              <tr><td>Stride 8 only</td><td class="num">44.0</td><td class="num">51.8</td><td class="num">47.4</td><td class="num">239</td></tr>
+              <tr><td>All three in every layer ("naive")</td><td class="num">44.0</td><td class="num">51.9</td><td class="num">46.3</td><td class="num">247</td></tr>
+              <tr class="tot"><td>One scale per layer, round robin</td><td class="num">43.7</td><td class="num">51.9</td><td class="num">47.2</td><td class="num">226</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="figcap">Mask2Former's table 4d (ResNet-50). FLOPs are for the whole model on COCO.</p>
+        <div class="prose">
+          <p><b>Reading the table.</b> Finer features help: from stride 32 to stride 8 alone, +2.5 AP. Round robin keeps almost all of the stride-8 accuracy (−0.3 AP, −0.2 mIoU, +0.1 PQ) for 13 fewer GFLOPs. The decoder's cost is small anyway: on a 1024 × 1024 input, one masked cross-attention layer computes \(2 \cdot 100 \cdot n \cdot 256\) multiply-adds for its products, 52 M at stride 32 (\(n\) = 1,024 tokens), 210 M at stride 16 and 839 M at stride 8, about 1.1 G per round of three layers.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why can queries afford stride-8 features at all, when DETR could not?</summary><div class="why-body">
+          <p>DETR's quadratic cost was in the <b>encoder</b>: self-attention among all image tokens, \(n^2\), which at stride 8 is 16,700<sup>2</sup> pairs per layer (lesson <a href="#m06-l10">6.10</a>). A decoder's cross-attention is \(N \times n\): 100 queries against 16,384 tokens is 1.6 M pairs, linear in the number of tokens. Mask2Former's pixel decoder, which does mix all image positions, uses deformable attention, which is also linear. So no part of the model has an \(n^2\) term on fine maps.</p>
+          <p>Masked attention does not reduce this cost as implemented: the blocked positions are still computed and then set to \(-\infty\). Its benefit is where the weight goes, not the arithmetic.</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Three optimization changes.</b> Each is small; together they are worth 1.4 AP, 1.1 PQ and 0.9 mIoU (table 4b, removing each from the full model):</p>
+        </div>
+        <div class="scroll-x">
+          <table class="wrap">
+            <thead><tr><th>Change</th><th>What it means</th><th class="num">AP / PQ / mIoU without it</th></tr></thead>
+            <tbody>
+              <tr><td>Cross-attention first</td><td>Each layer runs masked cross-attention, then self-attention among queries, then the FFN (DETR runs self-attention first).</td><td class="num">43.2 / 51.6 / 46.3</td></tr>
+              <tr><td>Learnable query features</td><td>The queries' starting features are learned vectors (DETR starts from zeros and learns only positional embeddings), and they are supervised directly: \(M_0\) is predicted from them.</td><td class="num">42.9 / 51.2 / 45.4</td></tr>
+              <tr><td>No dropout</td><td>Dropout in the decoder is set to 0 (MaskFormer used 0.1).</td><td class="num">43.0 / 51.3 / 47.2</td></tr>
+              <tr><td>All three removed</td><td></td><td class="num">42.3 / 50.8 / 46.3</td></tr>
+              <tr class="tot"><td>Full Mask2Former</td><td></td><td class="num">43.7 / 51.9 / 47.2</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="figcap">Mask2Former's table 4b (ResNet-50).</p>
+        <details class="why"><summary data-k="Why">Why put cross-attention before self-attention, and what do learnable query features do?</summary><div class="why-body">
+          <p><b>Order.</b> In the first layer, the queries' features do not depend on the image yet: every image starts from the same learned vectors. Self-attention among them can only mix fixed vectors, which adds nothing image-specific; the paper makes this argument. Reading the image first (cross-attention) gives each query image content, and only then is it worth letting queries compare notes.</p>
+          <p><b>Learnable features as proposals.</b> Because \(M_0\) is predicted directly from the learned query features (a dot product with the image's per-pixel embeddings, before any decoder layer) and supervised by the matching loss, those features learn to act like a region proposal network, in the paper's words: each produces a first mask that masked attention can use from layer 1 on.</p>
+          <p><b>Dropout.</b> Removing it helps AP and PQ and does not change mIoU. The paper gives no detailed reason; one plausible reading is that dropout's noise in the query features makes the per-layer masks, and therefore the attention masks of the next layer, noisier.</p>
+          <p class="tip"><b>In an interview:</b> "Mask2Former's decoder layer is masked cross-attention, then self-attention, then FFN; queries start from supervised learnable features that act like proposals; no dropout. Together about one point on each task."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== POINT-SAMPLED LOSS ===================== -->
+    <section class="sec" id="points" data-title="Point-sampled mask loss">
+      <div class="slide">
+        <h2>The point-sampled mask loss</h2>
+        <div class="prose">
+          <p><b>The memory problem.</b> MaskFormer computed the mask loss at full image resolution: each matched mask's stride-4 logits were upsampled to the padded image size, and the focal and Dice terms were evaluated on every pixel, after every decoder layer. With Mask2Former's 1024 × 1024 training crops, one float32 map is 1,048,576 values (4 MiB), and the loss keeps several such tensors per matched mask (logits, probabilities, focal terms and their gradients) for each of the 10 supervised outputs. Mask2Former reports 18 GB of training memory per image this way.</p>
+          <p><b>The fix: K sampled points.</b> Mask2Former evaluates both the matching cost and the loss on \(K = 112 \times 112 = 12{,}544\) points per mask, at fractional positions where the stride-4 prediction and the full-resolution target are both read by bilinear interpolation (no upsampling of the prediction at all):</p>
+          <ul>
+            <li><b>Matching:</b> one set of \(K\) points, drawn <b>uniformly</b>, shared by all prediction–target pairs of the image, so the cost matrix compares every pair on the same points.</li>
+            <li><b>Loss:</b> for each matched pair, \(K\) points chosen by <b>importance sampling</b> as in PointRend (lesson <a href="#m07-l05">7.5</a>): draw \(3K\) uniform candidates, keep the \(0.75K\) where the prediction is most uncertain (the logit closest to 0, uncertainty \(-|z|\)), and add \(0.25K\) uniform points for coverage.</li>
+          </ul>
+          <p>Binary cross-entropy is averaged over the points and Dice computed on them. Training memory fell to 6 GB per image, three times less.</p>
+        </div>
+        <div class="scroll-x">
+          <table class="wrap">
+            <thead><tr><th>Matching on</th><th>Loss on</th><th class="num">AP</th><th class="num">PQ</th><th class="num">mIoU</th><th class="num">Memory</th></tr></thead>
+            <tbody>
+              <tr><td>full masks</td><td>full masks</td><td class="num">41.0</td><td class="num">50.3</td><td class="num">45.9</td><td class="num">18 GB</td></tr>
+              <tr><td>full masks</td><td>points</td><td class="num">41.0</td><td class="num">50.8</td><td class="num">45.9</td><td class="num">6 GB</td></tr>
+              <tr><td>points</td><td>full masks</td><td class="num">43.1</td><td class="num">51.4</td><td class="num">47.3</td><td class="num">18 GB</td></tr>
+              <tr class="tot"><td>points</td><td>points</td><td class="num">43.7</td><td class="num">51.9</td><td class="num">47.2</td><td class="num">6 GB</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="figcap">Mask2Former's table 5 (ResNet-50, COCO and ADE20K; memory per image during COCO training). The row labels are garbled in the text extraction we checked; this reading follows the paper's own summary: sampled points in the loss cut memory by 3× without hurting accuracy, and sampled points in the matching improve all three tasks.</p>
+        <details class="why"><summary data-k="Why">Why is a loss on 1.2% of the pixels good enough?</summary><div class="why-body">
+          <p><b>Uniform points estimate the full loss without bias.</b> If the \(K\) points are drawn uniformly, the average loss over them has the full-resolution average as its expected value, and its standard deviation shrinks as \(1/\sqrt{K}\) (math M5). The gradient is an unbiased estimate too. SGD already works with noisy gradients (a mini-batch is a sample of the dataset); one more source of sampling noise with \(K = 12{,}544\) is small.</p>
+          <div class="eg"><p><b>Example (the widget's toy).</b> The per-pixel BCE has a standard deviation of 0.093 around its mean of 0.039. With 196 uniform points, 1.2% of the 16,384 pixels (the same fraction as 12,544 of 1,048,576), the estimate's spread is \(0.093/\sqrt{196} = 0.0066\), about 17% of the mean. With 12,544 points it would be \(0.093/112 = 0.0008\), 2%.</p></div>
+          <p><b>Most pixels carry no information.</b> Deep inside a confidently predicted object or far outside it, the loss and its gradient are almost 0. In the toy, the 18% of pixels within 4 pixels of the boundary hold most of the loss. Evaluating the other pixels at full resolution spends memory on numbers that are nearly zero.</p>
+          <p class="tip"><b>In an interview:</b> "Uniformly sampled points give an unbiased estimate of the full-resolution loss with variance falling as 1/K; most pixels have near-zero loss anyway. Mask2Former uses 12,544 points, which cut training memory per image from 18 to 6 GB."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why importance-sample for the loss but sample uniformly for the matching?</summary><div class="why-body">
+          <p><b>The matching must be fair.</b> The cost matrix compares every prediction with every target. If each pair used its own uncertain points, pairs would be scored on different pixels and their costs would not be comparable. One shared uniform set makes every cost an estimate of the same full-resolution quantity.</p>
+          <p><b>The loss can be biased on purpose.</b> Once the pair is fixed, the goal is to improve this mask where it is wrong. Importance sampling puts three quarters of the points where the prediction is uncertain, which is mostly along the boundary, so the gradient concentrates there. The expected loss is no longer the full-resolution average: it is a re-weighted average that up-weights hard pixels, the same spirit as focal loss or online hard example mining (lesson <a href="#m06-l07">6.7</a>).</p>
+          <p><b>Not too biased.</b> PointRend's ablation (Mask R-CNN, 14<sup>2</sup> points per box, COCO mask AP): regular grid 35.7, uniform 35.9, mildly biased (k = 3, β = 0.75) 36.3, heavily biased (k = 10, β = 1.0) 34.4. Sampling only the most uncertain points loses coverage: the network stops being told about the easy interior, and errors appear there. The quarter of uniform points keeps that signal.</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="s76Pt">
+          <header><h3>Point-sampled mask loss</h3><span class="eyebrow">Interactive · seeded sampling, exact losses</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Sampling</span><div class="seg" id="s76PtM"><button type="button" data-v="0">Uniform</button><button type="button" data-v="1">Importance</button></div></div>
+              <label class="ctl"><span>Points K: <output id="s76PtKOut">196</output></span><input type="range" id="s76PtK" min="0" max="15" step="1" value="6"></label>
+              <label class="ctl"><span>β (share chosen by uncertainty): <output id="s76PtBOut">0.75</output></span><input type="range" id="s76PtB" min="0" max="1" step="0.05" value="0.75"></label>
+              <button class="btn sm" type="button" id="s76PtGo">Draw again</button>
+            </div>
+            <canvas id="s76PtCv" role="img" aria-label="Predicted mask, ground-truth boundary and the sampled points"></canvas>
+            <div class="scroll-x"><svg class="diag" id="s76PtSvg" viewBox="0 0 400 114" role="img" aria-label="Binary cross-entropy estimates over repeated draws for uniform and importance sampling, with the full-resolution value"></svg></div>
+            <div class="results" id="s76PtRes"></div>
+            <p class="figcap">A 128 × 128 ground-truth mask (dark outline: an ellipse with a hole and a thin arm) and a prediction made as Mask2Former's is: logits on a 32 × 32 (stride-4) grid, from the fraction of each cell covered plus fixed seeded noise, read at each pixel by bilinear interpolation (shading: predicted probability). Points (green: uniform; orange: chosen by uncertainty, \(-|z|\), from 3K uniform candidates) are drawn at pixel centres. The strip shows the binary cross-entropy estimated from 200 independent draws of each kind (100 above 1,000 points; thin lines; thick line: their mean) against the full-resolution value (dashed). "Near the boundary" means within 4 pixels, one cell of the stride-4 grid. Dice uses the official +1 smoothing.</p>
+          </div>
+          <div class="note" id="s76PtNote"><b>What to notice.</b> At K = 196 (the same 1.2% of the pixels as 12,544 of 1024 × 1024), uniform draws scatter around the full-resolution BCE of 0.039 with a standard deviation of about 0.006, and 18% of their points fall near the boundary, the band's share of the pixels. Switch to Importance: about 40% of the points land near the boundary, and the estimate moves to about 0.09, more than twice the full-resolution value. That is not an error: importance sampling optimizes a different, boundary-weighted loss. Move K up to 3,136: the uniform spread falls to about a quarter (√16 = 4). Set β to 0 and Importance becomes Uniform; set it to 1 and the interior is never sampled.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== RESULTS ===================== -->
+    <section class="sec" id="results" data-title="Results across three tasks">
+      <div class="slide">
+        <h2>Results across three tasks</h2>
+        <div class="prose">
+          <p><b>Training.</b> COCO: AdamW with learning rate \(10^{-4}\) (0.1× for the backbone) and weight decay 0.05, batch 16, 50 epochs (100 for the Swin-L models), large-scale jitter (random scale 0.1 to 2.0, then a 1024 × 1024 crop). Loss weights: class 2 (∅: 0.1), binary cross-entropy 5, Dice 5. 100 queries, 200 for the Swin-L panoptic and instance models.</p>
+        </div>
+        <div class="scroll-x">
+          <table class="wrap">
+            <thead><tr><th>Task (dataset, metric)</th><th>Model</th><th class="num">Epochs</th><th class="num">Score</th></tr></thead>
+            <tbody>
+              <tr><td rowspan="4">Panoptic (COCO val, PQ)</td><td>DETR, R50</td><td class="num">500 + 25</td><td class="num">43.4</td></tr>
+              <tr><td>MaskFormer, R50</td><td class="num">300</td><td class="num">46.5</td></tr>
+              <tr><td>Mask2Former, R50</td><td class="num">50</td><td class="num">51.9</td></tr>
+              <tr><td>Mask2Former, Swin-L (200 queries)</td><td class="num">100</td><td class="num">57.8</td></tr>
+              <tr><td rowspan="5">Instance (COCO val, mask AP)</td><td>Mask R-CNN, R50</td><td class="num">36 / 400</td><td class="num">37.2 / 42.5</td></tr>
+              <tr><td>Mask R-CNN, R101</td><td class="num">36 / 400</td><td class="num">38.6 / 43.7</td></tr>
+              <tr><td>MaskFormer, R50</td><td class="num">300</td><td class="num">34.0</td></tr>
+              <tr><td>Mask2Former, R50</td><td class="num">50</td><td class="num">43.7</td></tr>
+              <tr><td>Mask2Former, Swin-L (200 queries)</td><td class="num">100</td><td class="num">50.1</td></tr>
+              <tr><td rowspan="4">Semantic (ADE20K val, mIoU single / multi-scale)</td><td>MaskFormer, R50</td><td class="num">160k it.</td><td class="num">44.5 / 46.7</td></tr>
+              <tr><td>Mask2Former, R50</td><td class="num">160k it.</td><td class="num">47.2 / 49.2</td></tr>
+              <tr><td>MaskFormer, Swin-L</td><td class="num">160k it.</td><td class="num">54.1 / 55.6</td></tr>
+              <tr><td>Mask2Former, Swin-L</td><td class="num">160k it.</td><td class="num">56.1 / 57.3</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="figcap">From Mask2Former's tables 1–3; DETR's 500 + 25 epochs are its detector plus the mask head; ADE20K models train for 160k iterations per task (as OneFormer's comparison states). Mask R-CNN's 400-epoch numbers are the strong baselines retrained in the paper's comparison. With Swin-L and the FaPN pixel decoder, Mask2Former reaches 57.7 multi-scale mIoU on ADE20K. On Cityscapes (Swin-L): 66.6 PQ, 43.7 AP and 83.3 mIoU single-scale.</p>
+        <div class="prose">
+          <p><b>What it costs.</b> Mask2Former with ResNet-50 has 44 M parameters and costs 226 GFLOPs on COCO; the paper measured 8.6 frames per second for panoptic segmentation (9.7 for instances) on a V100 with batch 1, post-processing included. Swin-L: 216 M parameters, 868 GFLOPs, 4.0 frames per second. On ADE20K's 512 × 512 crops, ResNet-50 Mask2Former costs 71 GFLOPs.</p>
+          <p><b>Limits the paper states.</b> (1) "Universal" means one architecture, not one model: a Mask2Former trained only on panoptic labels does slightly worse on instance and semantic segmentation than one trained for each task, so it is still trained three times. (2) Small objects: its ResNet-50 AP<sub>S</sub> is 23.4 against 64.8 AP<sub>L</sub>, and the paper says it does not yet fully exploit multi-scale features for them.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why did Mask2Former train in 50 epochs where MaskFormer needed 300?</summary><div class="why-body">
+          <p>Three of its changes attack the causes of slow convergence that lesson <a href="#m06-l10">6.10</a> listed for DETR:</p>
+          <ul>
+            <li><b>Attention starts focused.</b> With masked attention, a query reads its own region from layer 1 (thanks to \(M_0\)), instead of learning from scratch to concentrate weight among thousands of positions. This is the same cure as deformable attention's local start, reached differently.</li>
+            <li><b>Better first guesses.</b> Supervised learnable query features act as proposals, so the first masks are already meaningful.</li>
+            <li><b>Finer features.</b> Round-robin access to stride-8 features gives queries detail to work with.</li>
+          </ul>
+          <p>The paper's own convergence analysis adds that with standard augmentation Mask2Former converges in about 25 epochs, and that large-scale jitter needs about 50. MaskFormer's 300 epochs came from DETR's schedule. Comparing 300 with 50 overstates the speed-up slightly, because the augmentations differ, but the direction is clear.</p>
+          <p class="tip"><b>In an interview:</b> "Mask2Former trains in 50 epochs instead of 300 mainly because masked attention makes cross-attention local from the first layer; supervised query features and stride-8 features help further."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why does a box-free model beat Mask R-CNN on mask AP?</summary><div class="why-body">
+          <ul>
+            <li><b>Resolution.</b> Mask R-CNN predicts 28 × 28 per box (lesson <a href="#m07-l05">7.5</a>); Mask2Former predicts at stride 4 for the whole image, so a 400-pixel-wide object gets a 100-cell-wide mask. AP averages IoU thresholds up to 0.95, which rewards boundaries. Mask2Former's largest gains over MaskFormer are on large objects (+10.6 AP<sub>L</sub>).</li>
+            <li><b>No box bottleneck.</b> A mask cannot be better than its box allows in Mask R-CNN: if the box cuts off a hand, so does the mask. Mask2Former's masks are not constrained by a box.</li>
+            <li><b>Global context and set prediction.</b> Queries see the whole image and each other, and duplicates are trained away rather than suppressed by box NMS, which can delete a correct, overlapping instance.</li>
+          </ul>
+          <p>The comparison is not free: Mask R-CNN R50 at 36 epochs is much cheaper to train, and at 400 epochs it reaches 42.5, close to Mask2Former R50's 43.7 at 50.</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== AFTER MASK2FORMER ===================== -->
+    <section class="sec" id="after" data-title="After Mask2Former">
+      <div class="slide">
+        <h2>After Mask2Former</h2>
+        <div class="prose">
+          <p><b>OneFormer (Jain et al., CVPR 2023): one model, trained once.</b> It trains a single Mask2Former-style model on panoptic annotations and tells it, at every step, which task to perform:</p>
+          <ul>
+            <li>Each training image gets a task sampled uniformly from {panoptic, instance, semantic}, and the matching targets are derived from the panoptic labels for that task (one mask per class for semantic; things only for instance).</li>
+            <li>The text "the task is {task}" is tokenized and embedded as a <b>task token</b>, and the object queries are initialized from it, so the same weights behave differently per task (+1.4 PQ over zero-initialized queries in its ablation).</li>
+            <li>A <b>query–text contrastive loss</b> aligns each object query with a text embedding built from the ground truth ("a photo with a car"), to separate the tasks and reduce class confusions; the text branch is dropped at inference.</li>
+          </ul>
+          <p>With Swin-L on ADE20K, one OneFormer reached 49.8 PQ, 35.9 AP and 57.0 mIoU, against 48.7, 34.9 and 56.1 for three separately trained Mask2Formers. On COCO it matched them (57.9 PQ against 57.8; 49.0 AP against 49.1).</p>
+          <p><b>Mask DINO (Li et al., CVPR 2023): detection and segmentation in one DETR.</b> It adds Mask2Former's mask branch (a dot product of each query with a stride-4 pixel embedding map) to DINO (lesson <a href="#m06-l10">6.10</a>) and makes DINO's tricks work for masks: query selection from the encoder initializes content and anchor boxes and predicts masks from them, denoising queries reconstruct masks from noised boxes, and the matching cost combines class, box and mask terms. With ResNet-50 and 12 epochs it reached 41.4 mask AP (Mask2Former at 12 epochs: 38.7) and 49.0 PQ (46.9). With Swin-L and Objects365 pretraining: 54.5 AP, 59.4 PQ and 60.8 mIoU (with test-time augmentation).</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does adding boxes back help a mask model?</summary><div class="why-body">
+          <p>Mask2Former has no boxes, so it cannot use what made DETRs converge fast: anchor-box queries refined layer by layer, query selection from the encoder, and denoising of noised boxes (lesson <a href="#m06-l10">6.10</a>). Mask DINO keeps a box per query as a positional prior and as a cheap target for denoising, and lets detection and segmentation share one decoder, so each task's labels help the other. The 12-epoch numbers show the effect most: +2.7 mask AP over Mask2Former with the same backbone.</p>
+          <p>The cost is that the box must make sense: for stuff classes, whose "box" is often the whole image, Mask DINO removes the box loss in panoptic training ("decoupled box prediction").</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Video (Cheng et al., 2021).</b> Mask2Former for video instance segmentation changes neither the architecture, nor the loss, nor the training recipe. Each query predicts a 3D mask, a mask over \(T\) frames, and masked attention runs over the space-time features of all frames. Because a query is shared by all frames, its masks in different frames are the same object: tracking comes for free, with no association step. Training clips have \(T = 2\) frames; at inference the whole video is processed and the top 10 predictions are kept. It reached 60.4 AP on YouTube-VIS 2019 with Swin-L (46.4 with ResNet-50). Long videos, occlusions and online processing are lesson <a href="#m14-l04">14.4</a>.</p>
+          <p><b>Open vocabulary (map level; lesson <a href="#m12-l03">12.3</a>).</b> Mask classification separates "where is a segment?" from "what is it?". Replace the \(K+1\)-way linear classifier with a similarity between each query's embedding and text embeddings of class names from a vision–language model such as CLIP (lesson <a href="#m12-l01">12.1</a>), and the class list can change at test time. Many open-vocabulary segmenters of 2022–23 are built this way on a Mask2Former-style mask generator: they propose class-agnostic masks with queries and classify them with CLIP features (for example OVSeg, FC-CLIP and ODISE). SAM (lesson <a href="#m07-l07">7.7</a>) takes the other branch: it keeps the mask decoder and drops the classifier, answering a prompt instead of a class list.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why is mask classification a natural fit for open-vocabulary segmentation?</summary><div class="why-body">
+          <p><b>Classes are decided per segment.</b> A vision–language model such as CLIP is trained to match a whole image (or a region) with a sentence; its embedding describes a region, not a pixel. A mask classifier asks exactly that question once per segment: "which text best describes this region?". A per-pixel classifier would need a text-aligned embedding at every pixel, which CLIP does not provide directly.</p>
+          <p><b>Masks are class-agnostic.</b> A query that has learned to find "a coherent object or region" on COCO can find regions of classes it never saw; only the classifier needs to know the new name. The proposals transfer better than the classifier, so the classifier is the part that is swapped for text.</p>
+          <p class="tip"><b>In an interview:</b> "Mask classification splits segmentation into class-agnostic mask proposals and per-mask classification. Swap the linear classifier for similarity to text embeddings and the vocabulary is open; the mask generator is reused."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== DEPLOYMENT ===================== -->
+    <section class="sec" id="deploy" data-title="Cost, deployment and per-pixel models">
+      <div class="slide">
+        <h2>Cost, deployment, and when per-pixel models still win</h2>
+        <div class="prose">
+          <p><b>Where the cost is.</b> In Mask2Former, the backbone and the MSDeformAttn pixel decoder dominate; the transformer decoder adds about 1 G multiply-adds per round of three layers at 1024 × 1024, and the 100 masks at stride 4 cost one matrix product (\(100 \times 256 \times 65{,}536 \approx 1.7\) G multiply-adds at 1024 × 1024). Mask classification is not more expensive than strong per-pixel models: in MaskFormer's ADE20K table, DeepLabV3+ with ResNet-50 (lesson <a href="#m07-l04">7.4</a>) costs 177 GFLOPs against MaskFormer's 53 and Mask2Former's 71 at the same 512 × 512 crop: its dilated backbone runs the last stages at high resolution, while MaskFormer's FPN-style decoder works on a normal stride-32 backbone.</p>
+          <p><b>Deployment pains.</b></p>
+          <ul>
+            <li><b>Custom operators.</b> Multi-scale deformable attention is a custom CUDA kernel in the official code. Exporting to ONNX or TensorRT needs a plugin or a re-implementation with grid sampling, which is slower; some edge runtimes support neither.</li>
+            <li><b>Dynamic shapes.</b> Masked attention builds an image-dependent attention mask at every layer; it exports, but it prevents some fused attention kernels that assume no mask.</li>
+            <li><b>Post-processing.</b> Panoptic inference has per-segment loops and two thresholds; it is often run on the CPU and must be tuned per dataset.</li>
+            <li><b>Query budget.</b> \(N\) caps the number of segments: crowded scenes (shelves of products, cells, dense crowds) need more queries, at more cost, and the query ablation shows that too many hurt.</li>
+          </ul>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="scroll-x">
+          <table class="wrap">
+            <thead><tr><th>Situation</th><th>Better choice</th><th>Why</th></tr></thead>
+            <tbody>
+              <tr><td>Few, distinct classes, semantic output only (driving: road, lane, sky)</td><td>Per-pixel (DeepLabv3+, a real-time two-path model)</td><td>MaskFormer's gain is 0 mIoU on Cityscapes; per-pixel models are simpler and export everywhere (lesson <a href="#m07-l04">7.4</a>).</td></tr>
+              <tr><td>Real time on a phone or a microcontroller</td><td>Per-pixel, light decoder</td><td>Standard convolutions only; no deformable attention, no post-processing loops.</td></tr>
+              <tr><td>One or two foreground classes, tiny structures (medical, defects)</td><td>Per-pixel U-Net or nnU-Net with Dice plus cross-entropy</td><td>Segment-level classification brings nothing for one class; the per-pixel loss handles thin structures (lesson <a href="#m07-l03">7.3</a>).</td></tr>
+              <tr><td>Very large images processed in tiles (satellite, pathology)</td><td>Per-pixel, or queries per tile with stitching</td><td>A per-pixel map stitches trivially; a query's segment does not continue into the next tile.</td></tr>
+              <tr><td>Many classes, long-tailed taxonomy (ADE20K-style scenes, land use)</td><td>Mask classification</td><td>The gain grows with the class count: +3.5 mIoU at 847 classes.</td></tr>
+              <tr><td>Instances and stuff together; one model for several outputs</td><td>Mask2Former, OneFormer, Mask DINO</td><td>One architecture for all three tasks; no merging heuristics.</td></tr>
+              <tr><td>Classes that change after deployment</td><td>Open-vocabulary mask classifier, or SAM plus a classifier</td><td>Class-agnostic masks plus text similarity (lessons <a href="#m12-l03">12.3</a>, <a href="#m07-l07">7.7</a>).</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <details class="why"><summary data-k="Why">Why do per-pixel probabilities matter in some products, and what does mask classification give instead?</summary><div class="why-body">
+          <p>A per-pixel softmax gives a calibrated-looking distribution at every pixel, which downstream code can threshold, average over time, or fuse with other sensors (an occupancy grid in robotics, a probability map for a radiologist). Mask classification gives a set of segments with scores; its per-pixel "probability" from marginalization is a sum of products of independent sigmoids and class probabilities, not normalized and not trained to be calibrated per pixel. If the product needs per-pixel confidence, either keep a per-pixel model or calibrate the marginalized scores on validation data (lesson <a href="#m16-l04">16.4</a>).</p>
+        </div></details>
+        <details class="why"><summary data-k="Where">Where this lesson sits on the module's two threads</summary><div class="why-body">
+          <ul>
+            <li><b>How resolution is recovered.</b> FCN's stride-32 scores with skips (7.2) → decoders (7.3) → dilation (7.4) → 28 × 28 masks per RoI and PointRend's point refinement (7.5) → here: masks for the whole image at stride 4 from a shared embedding map, queries reading stride-8 features in turn, and a loss on sampled points, PointRend's idea moved from inference to training.</li>
+            <li><b>What one prediction is.</b> A pixel's class (7.2–7.4) → an object's mask in a box (7.5) → here: a query's (class, mask) pair, the same output for stuff, things and semantic regions → 7.7: a mask for a prompt, with the class list removed.</li>
+          </ul>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== MATH ===================== -->
+    <section class="sec" id="math" data-title="Math deep-dive">
+      <div class="slide">
+        <h2>Math deep-dive</h2>
+        <div class="prose"><p>Five derivations: mask classification and semantic inference as marginalization, the matching cost and the loss, masked attention, the attention share that reaches a small object, and point-sampled losses.</p></div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M1</span> Mask classification and semantic inference as marginalization</h3>
+          <ol class="steps">
+            <li><div><p>The output is \(z = \{(p_i, m_i)\}_{i=1}^{N}\), with \(p_i \in \Delta^{K+1}\) (a distribution over \(K\) classes and ∅) and</p>
+              \[ m_i[h,w] = \sigma\big(e_i^\top \mathcal{E}_{\text{pixel}}[:, h, w]\big) \in (0, 1). \]</div></li>
+            <li><div><p>Read \(m_i[h,w]\) as "the probability that pixel \((h,w)\) belongs to segment \(i\)" and \(p_i(c)\) as "the probability that segment \(i\) has class \(c\)". If the segments partitioned the image (\(\sum_i m_i[h,w] = 1\)), the law of total probability would give the pixel's class distribution:</p>
+              \[ P(c \mid h, w) = \sum_{i=1}^{N} P(c \mid i)\, P(i \mid h, w) \]
+              \[ = \sum_{i=1}^{N} p_i(c)\, m_i[h,w]. \]</div></li>
+            <li><div><p>Semantic inference takes the argmax of this sum over the \(K\) real classes. The masks are independent sigmoids, so the sum is not normalized, but normalizing would not change the argmax at a pixel:</p>
+              \[ \hat y[h,w] = \arg\max_{c \in \{1..K\}} \sum_{i} p_i(c)\, m_i[h,w]. \]</div></li>
+            <li><div><p><b>Per-pixel classification is the special case</b> \(N = K\), \(p_i = \text{one-hot}(i)\), \(m = \text{softmax}\) over \(i\): the sum collapses to \(m_c[h,w]\), the per-pixel probability of class \(c\).</p></div></li>
+            <li><div><p><b>Hard assignment replaces the sum by a maximum over queries</b>: \(i^* = \arg\max_i p_i(c_i)\, m_i[h,w]\), label \(c_{i^*}\). It keeps segment identity but discards the evidence of every other query.</p>
+              <div class="eg"><p><b>Example.</b> Two queries cover a pixel: A "car 0.5, truck 0.4", mask 0.9; B "truck 0.6, car 0.1", mask 0.8. Marginalized: car \(0.45 + 0.08 = 0.53\), truck \(0.36 + 0.48 = 0.84\), so truck. Hard: A scores \(0.5 \times 0.9 = 0.45\), B \(0.6 \times 0.8 = 0.48\), so B, truck. Make B's mask 0.7: hard now picks A (0.45 against 0.42), car, while marginalization still says truck (0.78 against 0.52).</p></div></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M2</span> The matching cost and the loss</h3>
+          <ol class="steps">
+            <li><div><p>For segment \(j\) (class \(c_j\), mask \(g_j\)) and prediction \(i\), with masks compared on \(P\) pixels or points (Mask2Former's weights):</p>
+              \[ \mathcal{C}(j,i) = -2\,\hat p_i(c_j) + 5\,\text{BCE}(m_i, g_j) + 5\,\text{Dice}(m_i, g_j), \]
+              \[ \text{BCE} = -\tfrac{1}{P}\textstyle\sum_{x}\big[g\log m + (1-g)\log(1-m)\big], \]
+              \[ \text{Dice} = 1 - \frac{2\sum_x m g + 1}{\sum_x m + \sum_x g + 1}. \]</div></li>
+            <li><div><p>The Hungarian algorithm minimizes \(\sum_j \mathcal{C}(j, \sigma(j))\) over one-to-one assignments of the \(M\) real segments to the \(N\) predictions. Adding a constant to all costs of one segment does not change the optimum, because every assignment uses each segment exactly once (lesson <a href="#m06-l10">6.10</a>).</p></div></li>
+            <li><div><p><b>Cost of building the matrix.</b> The BCE and Dice sums over pixels are matrix products: \(\sum_x m_i(x)\, g_j(x)\) for all \(i, j\) is an \((N \times P)(P \times M)\) product, \(N M P\) multiply-adds. At stride 4 for a 1024 × 1024 crop, \(P = 65{,}536\): with \(N = 100\) and \(M = 20\), 131 M per term and per decoder layer. On \(K = 12{,}544\) shared points, 25 M, 5.2 times less.</p></div></li>
+            <li><div><p><b>The loss</b>, with \(\hat\sigma\) fixed, normalized by the number of target masks \(M_b\) in the batch:</p>
+              \[ \mathcal{L} = \sum_{j=1}^{N} -w_j \log \hat p_{\hat\sigma(j)}(c_j) \]
+              \[ + \frac{1}{M_b}\sum_{j:\,c_j \ne \varnothing} \Big[5\,\text{BCE} + 5\,\text{Dice}\Big](m_{\hat\sigma(j)}, g_j), \]
+              <p>with class weight 2 and \(w_j = 0.1\) for ∅ targets, summed over the 10 supervised outputs (\(M_0\) and the 9 layers). The classification term is a weighted mean over all queries.</p></div></li>
+            <li><div><p><b>Worked example (the matching widget, Mask2Former weights).</b> Person A against q0 (person 0.85, BCE 0.186, Dice 0.923) and q1 (person 0.35, BCE 0.035, Dice 0.386):</p>
+              \[ \mathcal{C}(A, q_0) = -1.70 + 0.93 + 4.62 = 3.84, \]
+              \[ \mathcal{C}(A, q_1) = -0.70 + 0.18 + 1.93 = 1.41. \]
+              <p>q1 wins by 2.44, almost all from Dice. Without Dice the costs are \(-0.77\) and \(-0.52\), and q0 wins: the per-pixel term saw a 0.15 difference, the class term a 1.0 difference.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M3</span> Masked attention</h3>
+          <ol class="steps">
+            <li><div><p>Standard cross-attention for query features \(X_{l-1} \in \mathbb{R}^{N \times C}\) and image features at layer \(l\)'s scale (keys \(K_l\), values \(V_l\), \(n_l\) tokens), one head, scaling omitted:</p>
+              \[ X_l = \operatorname{softmax}(Q_l K_l^\top)\, V_l + X_{l-1}, \quad Q_l = f_Q(X_{l-1}). \]</div></li>
+            <li><div><p>Resize the previous layer's mask logits to \(n_l\) positions, binarize, and turn them into an additive bias:</p>
+              \[ \mathcal{M}_{l-1}(x) = \begin{cases} 0 & \sigma(\tilde M_{l-1}(x)) \gt 0.5,\\ -\infty & \text{otherwise,}\end{cases} \]
+              \[ X_l = \operatorname{softmax}\big(\mathcal{M}_{l-1} + Q_l K_l^\top\big)\, V_l + X_{l-1}. \]</div></li>
+            <li><div><p>For query \(i\) with allowed set \(S_i = \{x : \mathcal{M}_{l-1}(i, x) = 0\}\), the softmax becomes a softmax over \(S_i\) only:</p>
+              \[ \alpha_{ix} = \frac{e^{s_{ix}}\,\mathbb{1}[x \in S_i]}{\sum_{x' \in S_i} e^{s_{ix'}}}, \]
+              <p>so the update is a weighted average of the values inside the query's own mask. With \(S_i = \varnothing\) the ratio is \(0/0\); the code sets \(S_i\) to all positions in that case.</p></div></li>
+            <li><div><p><b>Mask pooling is the special case</b> \(s_{ix} = \text{const}\): \(\alpha_{ix} = 1/|S_i|\), the plain average of the features inside the mask (43.1 AP against masked attention's 43.7 in table 4c). <b>Cost:</b> the scores \(Q_l K_l^\top\) are computed for all \(N n_l\) pairs either way, \(2 N n_l C\) multiply-adds for scores and weighted sum; masking changes where the weight goes, not the arithmetic.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M4</span> How much attention reaches a small object</h3>
+          <ol class="steps">
+            <li><div><p>\(n\) positions; a fraction \(a\) are object positions with score \(\ell + \Delta\), the rest background with score \(\ell\). The object's share of the attention is</p>
+              \[ s = \frac{a n\, e^{\ell + \Delta}}{a n\, e^{\ell + \Delta} + (1 - a) n\, e^{\ell}} \]
+              \[ = \frac{a e^{\Delta}}{a e^{\Delta} + 1 - a}. \]</div></li>
+            <li><div><p>For \(s \ge 0.9\): \(a e^\Delta \ge 9(1 - a)\), so</p>
+              \[ \Delta \ge \ln\frac{9(1 - a)}{a}: \]
+              <p>4.4 for \(a = 10\%\), 6.8 for \(a = 1\%\), 9.1 for \(a = 0.1\%\). A 32 × 32-pixel object at stride 8 of a 512 × 512 image is 16 of 4,096 positions, \(a = 0.39\%\): \(\Delta \ge 7.7\).</p></div></li>
+            <li><div><p>At initialization \(\Delta \approx 0\), so \(s \approx a\): the query's update is \(1 - a\) background. The gradient that would teach it to raise \(\Delta\) passes through the object's small weight, so learning is slow, worst for the smallest objects.</p></div></li>
+            <li><div><p><b>With masked attention</b>, normalize over the previous mask. If a fraction \(\pi\) of the mask is object (its precision), \(a\) is replaced by \(\pi\):</p>
+              \[ s_{\text{mask}} = \frac{\pi e^{\Delta}}{\pi e^{\Delta} + 1 - \pi}, \]
+              <p>independent of the object's size. With \(\pi = 0.7\): \(s = 0.70\) at \(\Delta = 0\) and \(0.945\) at \(\Delta = 2\). The mask's recall \(r\) does not appear in \(s\), but only a fraction \(r\) of the object's positions is read at all.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M5</span> Point-sampled losses: what they estimate, and the memory arithmetic</h3>
+          <ol class="steps">
+            <li><div><p>The full-resolution per-pixel loss is the mean \(\bar\ell = \frac{1}{P}\sum_{x=1}^{P} \ell(x)\). Draw \(K\) points \(x_1, \dots, x_K\) uniformly and independently. The estimate \(\hat\ell = \frac{1}{K}\sum_k \ell(x_k)\) is unbiased, and its variance falls as \(1/K\):</p>
+              \[ \mathbb{E}[\hat\ell] = \bar\ell, \qquad \operatorname{Var}[\hat\ell] = \frac{\sigma^2}{K}, \]
+              \[ \sigma^2 = \tfrac{1}{P}\textstyle\sum_x (\ell(x) - \bar\ell)^2. \]
+              <p>The same holds for the gradient, by linearity. In the widget's toy, \(\sigma = 0.093\) and \(\bar\ell = 0.039\): at \(K = 196\), standard deviation \(0.093/14 = 0.0066\).</p></div></li>
+            <li><div><p><b>Importance sampling without re-weighting</b> picks point \(x\) with probability \(q(x)\), higher where the prediction is uncertain. The mean over the chosen points then estimates</p>
+              \[ \mathbb{E}[\hat\ell_q] = \textstyle\sum_x q(x)\,\ell(x) \ne \bar\ell \text{ unless } q \text{ is uniform}. \]
+              <p>Mask2Former does not divide by \(P\,q(x)\) to correct this, so it optimizes a different loss, one that up-weights uncertain (mostly boundary) pixels. With \(\beta = 0.75\), a quarter of the points still come from the uniform part of \(q\).</p></div></li>
+            <li><div><p><b>Memory per mask and supervised output</b>, one float32 tensor, for a 1024 × 1024 crop:</p>
+              \[ 1024^2 \times 4\ \text{B} = 4\ \text{MiB}, \]
+              \[ 12{,}544 \times 4\ \text{B} = 49\ \text{KiB}, \]
+              <p>84 times less. With, say, 20 matched masks and 10 supervised outputs, one such tensor costs 800 MiB at full resolution and 9.6 MiB on points, and the loss keeps several (logits, probabilities, per-pixel terms, gradients). The rest of the 6 GB per image is the backbone, the pixel decoder and the decoder's activations.</p></div></li>
+            <li><div><p><b>Why sample, not downsample?</b> Computing the loss at stride 4 (65,536 values) would save 16 times as much but would compare the prediction with a blurred, downsampled target, losing exactly the boundary detail the loss should teach. Points read the target at full resolution wherever they land, and importance sampling puts them on the boundary.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== DOMAIN ===================== -->
+    <section class="sec" id="domains" data-title="Domain lens">
+      <div class="slide">
+        <h2>Domain lens</h2>
+        <div class="domains">
+          <article class="domain">
+            <span class="code">AV · One model, three outputs</span>
+            <h4>Panoptic driving scenes</h4>
+            <p class="small">Drivable area and lane markings are stuff, vehicles and pedestrians are things, and planning needs both. A Mask2Former-style model gives all of them from one forward pass with no merging rules (Cityscapes: 66.6 PQ with Swin-L). The catch is latency: 4 to 9 frames per second on a V100 is far from a car's budget, so production stacks often keep a light per-pixel network for drivable area and a detector for objects, and use a query model offline for auto-labelling.</p>
+          </article>
+          <article class="domain">
+            <span class="code">GEO · Many classes</span>
+            <h4>Land use with long label lists</h4>
+            <p class="small">Land-use taxonomies have dozens to hundreds of fine-grained classes (kinds of crop, of building, of wetland), the regime where mask classification gained most. Two cautions: tiles of very large images break segments at tile borders, so overlap tiles and merge per-pixel marginalized scores; and parcels can be hundreds per tile, which may exceed 100 queries.</p>
+          </article>
+          <article class="domain">
+            <span class="code">MED · When per-pixel wins</span>
+            <h4>One organ, one lesion</h4>
+            <p class="small">For one or two foreground classes in 3D scans, nnU-Net's per-pixel Dice plus cross-entropy remains the reference (lesson <a href="#m07-l03">7.3</a>): there is nothing for segment-level classification to disambiguate. Query-based models earn their place in multi-instance tasks such as separating touching nuclei in histology, where a per-pixel model needs a hand-designed post-processing step.</p>
+          </article>
+          <article class="domain">
+            <span class="code">VID · Queries over time</span>
+            <h4>Video instance segmentation</h4>
+            <p class="small">Sharing a query across frames turns segmentation into tracking: Mask2Former for video reached 60.4 AP on YouTube-VIS 2019 with no association step. Long videos need queries carried from clip to clip, online, which is where tracking methods take over (lesson <a href="#m14-l04">14.4</a>).</p>
+          </article>
+          <article class="domain">
+            <span class="code">RET · Changing catalogues</span>
+            <h4>Products and open vocabulary</h4>
+            <p class="small">A store's catalogue changes weekly; retraining a K-way classifier each time is costly. Class-agnostic mask proposals plus a text or image-embedding classifier (lesson <a href="#m12-l03">12.3</a>) let new products be added by name or example. Dense shelves can hold more items than the query budget; tiling or more queries are needed.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== SENIOR ===================== -->
+    <section class="sec" id="senior" data-title="Senior discussion">
+      <div class="slide">
+        <h2>Senior discussion</h2>
+        <div class="senior">
+          <div><h4>Universal architecture, not universal model</h4><p>Mask2Former is trained once per task; OneFormer trains once for all three. Check which one a paper's "universal" means before comparing training budgets, and check that task labels are converted consistently (stuff for semantic, things only for instance).</p></div>
+          <div><h4>Match the inference rule to the metric</h4><p>Marginalize for mIoU, assign hard for PQ and AP. Reporting mIoU from panoptic outputs, or PQ from marginalized maps, leaves points on the table (0.9 to 2.1 mIoU in MaskFormer's table VII).</p></div>
+          <div><h4>Thresholds are hyperparameters</h4><p>No NMS, but a confidence threshold, an overlap threshold and stuff merging. Tune them on validation data per dataset and report them; 0.8 and 0.8 are COCO's defaults, not laws.</p></div>
+          <div><h4>Small objects and crowded scenes</h4><p>Masked attention helped AP<sub>S</sub> by 7 points over MaskFormer, but small objects are still the weak spot, and 100 queries cap the segment count. Measure by object size; consider higher input resolution, tiling with care, or more queries with one-to-many auxiliary supervision.</p></div>
+          <div><h4>Training memory and time</h4><p>Point-sampled losses are why Mask2Former fits in memory at 1024 × 1024; check that a re-implementation samples points and does not upsample masks. 50 epochs at batch 16 is still days of GPU time with Swin-L; fine-tune from COCO weights.</p></div>
+          <div><h4>Deployment first</h4><p>Check operator support (deformable attention, attention masks) on the target runtime before choosing the model. A per-pixel model that runs at 30 frames per second on the device beats a better model that cannot be exported.</p></div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="optional">
+          <span class="eyebrow">Optional practice</span>
+          <p>Load a pretrained Mask2Former from Hugging Face <code>transformers</code> (for example a COCO panoptic checkpoint), run it on a street image, and read the raw outputs: the class logits (100 × 134 for COCO panoptic: 133 classes and ∅) and the mask logits at stride 4. Implement semantic marginalization and panoptic inference yourself, compare with the library's post-processing, then vary the two thresholds and watch segments appear and disappear. Finally, plot the masks of the first decoder layer's queries (\(M_0\)): they are the proposals that masked attention starts from.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== CHEATS ===================== -->
+    <section class="sec" id="cheats" data-title="Cheat sheet">
+      <div class="slide">
+        <h2>Cheat sheet</h2>
+        <p class="muted">Click a card to flip it. Try to answer before flipping.</p>
+        <div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div>
+        <div class="cards" id="cards"></div>
+      </div>
+    </section>
+
+    <!-- ===================== QUIZ ===================== -->
+    <section class="sec" id="quiz" data-title="Check yourself">
+      <div class="slide">
+        <h2>Check yourself</h2>
+        <div class="quiz-summary">
+          <div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div>
+          <div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div>
+          <p class="muted small" style="flex:1 1 240px">Multiple-choice, numeric, code-reading and ordering questions. Every option has an explanation, shown after you check. Results are saved in this browser.</p>
+          <button class="btn sm" type="button" id="qsReset">Reset answers</button>
+        </div>
+      </div>
+      <div class="qlist" id="qlist"></div>
+    </section>
+
+    <!-- ===================== PRACTICE ===================== -->
+    <section class="sec" id="practice" data-title="Interview practice">
+      <div class="slide">
+        <h2>Interview practice</h2>
+        <div class="prose"><p>Answer out loud or in writing first, as you would in an interview. Then reveal the model answer, tick the checklist items your answer covered, and read the follow-up questions an interviewer would ask next.</p></div>
+      </div>
+      <div class="qlist" id="oelist"></div>
+    </section>
+
+    <!-- ===================== NEXT ===================== -->
+    <section class="sec" id="next" data-title="What comes next">
+      <div class="slide">
+        <h2>What comes next</h2>
+        <div class="prose"><p>Mask classification still needs a fixed list of classes and a large labelled dataset for them. The Segment Anything family asked a different question: given any prompt (a click, a box, and in SAM 3 a short phrase), return a valid mask for whatever it points at. Its mask decoder is a close relative of the one in this lesson (queries, cross-attention to image embeddings, masks as dot products), trained on a billion masks from a model-in-the-loop data engine. Open-vocabulary segmentation keeps the class head but makes it a text similarity, and video segmentation shares queries across frames.</p></div>
+        <div class="bridge">
+          <a href="#m07-l07"><span class="eyebrow">7.7 · 2023–2025</span><b>Promptable segmentation foundation models</b><span class="muted small">SAM, SAM 2 and SAM 3</span></a>
+          <a href="#m12-l03"><span class="eyebrow">12.3</span><b>Open-vocabulary detection</b><span class="muted small">Classes as text embeddings, for boxes and masks</span></a>
+          <a href="#m14-l04"><span class="eyebrow">14.4</span><b>Multi-object tracking</b><span class="muted small">Queries that persist across frames</span></a>
+        </div>
+      </div>
+    </section>
