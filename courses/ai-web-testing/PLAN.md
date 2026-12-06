@@ -14,7 +14,7 @@ Statuses are `planned`, `draft`, `review`, `done`, and `rework`. A person approv
 | --- | --- | --- | --- |
 | m01-l01 | Start here | review | Tour the course and try a scenario self-check. |
 | m01-l02 | Use self-checks to decide when to continue | review | Use answer explanations, lab evidence, and worked solutions. |
-| m01-l03 | Set up your QA repository and open your first pull request | planned | GitHub lab with Codex or Claude Code. |
+| m01-l03 | Set up your QA repository and open your first pull request | planned | Open the repository in Codex or Claude Code, name the README by its repository-relative path, and verify the assistant read it before requesting an edit. |
 | m01-l04 | Ask your AI tutor about a lesson | planned | Source links, a focused question, and a fresh chat. |
 
 ### Module 2 · AI-assisted test design
@@ -35,15 +35,15 @@ Statuses are `planned`, `draft`, `review`, `done`, and `rework`. A person approv
 
 | ID | Lesson | Status | Notes |
 | --- | --- | --- | --- |
-| m04-l01 | Set up pytest, reset, and traces | planned | Configure reproducible runs and diagnose a setup error. |
+| m04-l01 | Set up pytest, reset, and traces | planned | Create test dependencies, pytest configuration, and fixtures for shop startup, reset, and Playwright. Diagnose a setup error. |
 | m04-l02 | Read and run a Python Playwright test | planned | Introduce Python syntax, fixtures, locators, and assertions in context. |
-| m04-l03 | Draft and review a browser regression with AI | planned | Run the same assertion with the defect present and corrected. |
+| m04-l03 | Draft and review a browser regression with AI | planned | Give the coding assistant a test file path and the relevant section of the spec. Run the same assertion with the defect present and corrected. |
 
 ### Module 5 · API testing
 
 | ID | Lesson | Status | Notes |
 | --- | --- | --- | --- |
-| m05-l01 | Verify checkout through the API and browser | review | First complete lesson for local milestone review. |
+| m05-l01 | Verify checkout through the API and browser | review | Owner walkthrough complete. QA-007 revisions are ready for PR review. |
 | m05-l02 | Review API assertions against the contract | planned | Check status, response fields, and resulting shop state. |
 
 ### Module 6 · Intermittent failures
@@ -62,7 +62,11 @@ Statuses are `planned`, `draft`, `review`, `done`, and `rework`. A person approv
 
 ## Decisions
 
+- 2026-12-06 · Learners start with the shop and its requirements. They create their harness files in Module 4 and write their API and browser tests in lesson 5.1. The project harness is a maintainer reference.
+
+- 2026-12-06 · Put the public GitHub source URL inside the checkout tutor prompt so learners can paste the full prompt in one step. Name lessons 1.3 and 4.1 where checkout assumes the learner already has a local QA repository and a configured harness.
+
 - 2026-12-05 · The shell uses two short orientation lessons so learners can try the self-check and move between available lessons. Keep future lessons in the map as planned.
 - 2026-12-05 · Place the first complete checkout lesson at the start of API testing. It brings together a manual request, an API check, and a browser regression after the learner has met the harness.
 - 2026-12-05 · Use shared quiz explanations and ordinary lesson navigation. Learners decide whether they are ready to continue.
-- 2026-12-05 · Use the existing shop panel for saved-order evidence and a small, downloadable browser test for the shipping assertion exercise. Keep the walkthrough behind its own reveal.
+- 2026-12-05 · Use the existing shop panel for saved-order evidence. Keep the walkthrough behind its own reveal.

@@ -4,6 +4,20 @@ See the [repository tracking rules](../../AGENTS.md#tracking-file-formats) for t
 
 ## Open
 
+### T-004 · Address checkout preview feedback
+Status: doing · Lesson: m05-l01 · Owner: agent · From: F-001, [QA-007](https://github.com/oddcard2/qa_course/blob/main/tasks/QA-007-course-review.md)
+
+What: Address feedback from the course owner's local checkout lesson walkthrough.
+
+Done when: Review feedback and resulting changes are recorded and the course PR includes preview and verification evidence.
+
+### T-005 · Teach learners to build the test harness
+Status: todo · Lesson: m04-l01, m04-l02, m04-l03 · Owner: — · From: [QA-016](https://github.com/oddcard2/qa_course/blob/main/tasks/QA-016-learner-authored-harness.md)
+
+What: Guide learners from the runnable shop to a harness and tests they write themselves.
+
+Done when: A clean learner repository can follow Module 4 and run the lesson 5.1 exercises using its own fixtures and pytest configuration.
+
 ### T-001 · Build the GitHub onboarding lab
 Status: todo · Lesson: m01-l03 · Owner: — · From: [QA-009](https://github.com/oddcard2/qa_course/blob/main/tasks/QA-009-github-onboarding-lab.md)
 

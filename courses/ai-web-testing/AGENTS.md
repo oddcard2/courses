@@ -21,5 +21,5 @@ The first complete checkout lesson will be the model for later lessons once a pe
 
 - Use the shared engine and its relative paths. Keep `storeKey` as `ai-web-testing` after publication. Bump the catalog version when lesson files change.
 - Use Python, `pytest-playwright`, and the synchronous Playwright API for browser and API labs. Use written requirements for expected behavior, reset shop state, and use fictional data and simulated checkout.
-- Use the local practice shop and harness from [oddcard2/qa_course](https://github.com/oddcard2/qa_course). That repository owns the overall project plan and task dependencies.
+- Supply the practice shop app and spec from [oddcard2/qa_course](https://github.com/oddcard2/qa_course). Learners create their own harness files and tests. Use the project repository’s reference harness to verify the lessons. That repository owns the overall project plan and task dependencies.
 - Keep any lesson widget styles in `assets/ai-web-testing.css`.
