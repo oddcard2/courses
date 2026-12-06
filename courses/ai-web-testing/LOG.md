@@ -2,6 +2,11 @@
 
 Newest entry first.
 
+## 2026-12-06 · Codex · branch ai-web-testing/qa-017-curriculum-audit · PR #60
+Done: Added the learner path from setup to capstone, expanded the checkout and skill labs, and added an optional evaluation lab. Adjusted core time to 66–88 hours.
+Verified: Local Playwright exercised the 19 catalog lessons and quiz feedback at 390 and 1280 px in both themes; the SQL example returned the expected order and stock delta.
+Next: Pilot the lessons under T-001, T-003, T-005 and T-007 through T-010. The private capstone comparison is tracked in QA-015.
+
 ## 2026-12-06 · Codex · branch ai-web-testing/qa-007-course-review · PR #59
 Done: Added lesson 4.4 on creating and using a Playwright review skill in a fresh chat (F-010, T-006). Linked it from lesson 5.1.
 Verified: Chromium passed the course map link, lesson examples, quiz, and checkout link at 390 px and 1280 px in both themes. A local Codex app-server `skills/list` call discovered the example in a temporary Git repository. Checked the Claude Code paths and invocation against its official guide.

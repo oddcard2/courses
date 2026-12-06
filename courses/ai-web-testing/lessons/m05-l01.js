@@ -15,6 +15,18 @@ Course.lesson({
       explain: "<p>Compare both count and ID before and after the rejected request. The API test checks the saved state as well as the response.</p>"
     },
     {
+      id: "stock-preserved",
+      type: "single",
+      diff: 1,
+      stem: "<p>A checkout was rejected and the original order is still present. How would you detect a partial inventory change?</p>",
+      options: [
+        ["Compare stock for each SKU before and after the request.", "This detects a deduction on any line."],
+        ["Read the order ID again.", "An inventory deduction can occur without a new order."]
+      ],
+      correct: [0],
+      explain: "<p>Order history and stock are separate effects of checkout. Observe both.</p>"
+    },
+    {
       id: "browser-shipping-evidence",
       type: "single",
       diff: 1,

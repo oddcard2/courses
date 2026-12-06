@@ -7,23 +7,51 @@ See the [repository tracking rules](../../AGENTS.md#tracking-file-formats) for t
 ### T-005 · Teach learners to build the test harness
 Status: todo · Lesson: m04-l01, m04-l02, m04-l03 · Owner: — · From: [QA-016](https://github.com/oddcard2/qa_course/blob/main/tasks/QA-016-learner-authored-harness.md)
 
-What: Guide learners from the runnable shop to a harness and tests they write themselves.
+What: Pilot the authored lessons from the runnable shop to a harness and tests they write themselves.
 
 Done when: A clean learner repository can follow Module 4 and run the lesson 5.1 exercises using its own fixtures and pytest configuration.
 
 ### T-001 · Build the GitHub onboarding lab
 Status: todo · Lesson: m01-l03 · Owner: — · From: [QA-009](https://github.com/oddcard2/qa_course/blob/main/tasks/QA-009-github-onboarding-lab.md)
 
-What: Guide the learner through their own QA repository and a README pull request with Codex or Claude Code.
+What: Pilot the lesson for creating a QA repository and a README pull request with Codex or Claude Code.
 
 Done when: The learner verifies the remote and project instructions, then submits the reviewed PR link.
 
 ### T-003 · Build the tutor onboarding exercise
 Status: todo · Lesson: m01-l04 · Owner: — · From: [QA-012](https://github.com/oddcard2/qa_course/blob/main/tasks/QA-012-tutor-onboarding.md)
 
-What: Teach learners to ground an AI tutor question in a lesson source and check the answer.
+What: Verify both tutor paths for grounding a question in a lesson source and check the answer.
 
 Done when: The source-link workflow is tried in ChatGPT and Claude, with a fallback when a link is inaccessible and a short handoff to a fresh chat.
+
+### T-007 · Pilot pricing review and keyboard exploration
+Status: todo · Lesson: m02-l01, m02-l02, m03-l01, m03-l02 · Owner: — · From: [QA-018](https://github.com/oddcard2/qa_course/blob/main/tasks/QA-018-product-review.md)
+
+What: Pilot pricing review and keyboard exploration.
+
+Done when: A learner independently challenges the pricing diff, identifies the unsupported rule and justifies unit, API and UI coverage. Repeat the keyboard journey, record focus and reproduce one report from its evidence.
+
+### T-008 · Verify SQL and CI evidence
+Status: todo · Lesson: m05-l02, m06-l01, m06-l02 · Owner: — · From: [QA-019](https://github.com/oddcard2/qa_course/blob/main/tasks/QA-019-data-ci.md)
+
+What: Verify SQL and CI evidence.
+
+Done when: Reconcile an order with SQLite and detect a partial deduction on mixed-cart rejection. Retain a failure trace, identify the first failed step and link the failed and corrected PR runs or document the compute fallback. Demonstrate quantity 3 with $25 on the planted race and $35 on the corrected build with identical response order.
+
+### T-009 · Validate skill and elective runs
+Status: todo · Lesson: m04-l04, m07-l03 · Owner: — · From: [QA-020](https://github.com/oddcard2/qa_course/blob/main/tasks/QA-020-agent-evaluation.md)
+
+What: Validate skill and elective runs.
+
+Done when: Run the weak, sound and withheld-rule cases in local desktop Codex and Claude Code. Record invocation, transcripts with fictional data and verified findings. In the elective, retain human reference labels, repeated trials and the adjudication of a grader disagreement or borderline agreement.
+
+### T-010 · Pilot the release rubric
+Status: todo · Lesson: m07-l01, m07-l02 · Owner: — · From: [QA-014](https://github.com/oddcard2/qa_course/blob/main/tasks/QA-014-capstone-review.md)
+
+What: Pilot the release rubric.
+
+Done when: Compare the submitted learner evidence with the rubric on a new feature and check the instructions for requesting the private solution after submission.
 
 ## Done
 
