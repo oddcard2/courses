@@ -12,7 +12,7 @@ What: Pilot the authored lessons from the runnable shop to a harness and tests t
 Done when: A clean learner repository can follow Module 4 and run the lesson 5.1 exercises using its own fixtures and pytest configuration.
 
 ### T-001 · Build the GitHub onboarding lab
-Status: todo · Lesson: m01-l03 · Owner: — · From: [QA-009](https://github.com/oddcard2/qa_course/blob/main/tasks/QA-009-github-onboarding-lab.md)
+Status: blocked (learner PR #1 awaits human merge and local sync) · Lesson: m01-l03 · Owner: agent · From: [QA-009](https://github.com/oddcard2/qa_course/blob/main/tasks/QA-009-github-onboarding-lab.md)
 
 What: Pilot the lesson for creating a QA repository and a README pull request with Codex or Claude Code.
 

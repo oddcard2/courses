@@ -2,6 +2,11 @@
 
 Newest entry first.
 
+## 2026-12-06 · Codex · branch ai-web-testing/qa-009-github-onboarding
+Done: Piloted lesson 1.3 on macOS through review of the [private learner PR](https://github.com/oddcard2/qa-009-onboarding-pilot/pull/1). Restricted staging to the starter files after the shop run produced bytecode.
+Verified: Chromium showed the mug at $49.99. The revised lesson rendered at 390 and 1280 px in both themes without horizontal overflow or console errors.
+Next: After the learner PR is merged, switch to main, pull with --ff-only and verify the reviewed README. Record the merge and sync in QA-009.
+
 ## 2026-12-06 · Codex · branch ai-web-testing/qa-017-curriculum-audit · PR #60
 Done: Added the learner path from setup to capstone, expanded the checkout and skill labs, and added an optional evaluation lab. Adjusted core time to 66–88 hours.
 Verified: Local Playwright exercised the 19 catalog lessons and quiz feedback at 390 and 1280 px in both themes; the SQL example returned the expected order and stock delta.
