@@ -14,12 +14,6 @@ Status: todo · Owner: agent · From: —
 What: many older widgets draw a wide SVG (viewBox about 680 px) inside `.scroll-x` with no minimum width, so at 390 px the whole diagram shrinks to about half size and its text becomes hard to read (for example 3.2's Inception builder). Lesson 3.1 fixes its own widgets (stacked figures, or a `min-width` so the diagram scrolls sideways). Decide on one approach for the course or for `shared/` and apply it.
 Done when: every widget's text is readable at 390 px, and `tools/screens.py` shows no unintended change at 1280 px.
 
-## T-017 · Rewrite module 7 (Segmentation), 7 lessons
-Status: doing · Lesson: m07-l01 to m07-l07 · Owner: agent · From: T-004
-What: step 3 of the rewrite order (phase 2), see `PLAN.md` → Decisions. Start after T-016. First propose outlines for all 7 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson.
-Progress: outlines approved 2026-12-06 (`outlines/module-07.md`); lessons written by parallel agents following `PARALLEL.md`.
-Done when: all 7 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
-
 ## T-018 · Rewrite module 10 (Attention and transformers in vision), 6 lessons
 Status: todo · Lesson: m10-l01 to m10-l06 · Owner: agent · From: T-004
 What: step 4 of the rewrite order (phase 2), see `PLAN.md` → Decisions. Start after T-017. First propose outlines for all 6 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson.
@@ -32,7 +26,7 @@ Done when: all 5 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `
 
 ## T-020 · Write module 12 (Vision–language and open-vocabulary models), 6 lessons
 Status: todo · Lesson: m12-l01 to m12-l06 · Owner: agent · From: T-004
-What: step 6 of the rewrite order (phase 3), see `PLAN.md` → Decisions. Start after T-019. First propose outlines for all 6 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. New lessons: add them to `ready` in the catalog when they reach `review`.
+What: step 6 of the rewrite order (phase 3), see `PLAN.md` → Decisions. Start after T-019. First propose outlines for all 6 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. New lessons: add them to `ready` in the catalog when they reach `review`. SAM 3 is taught in full in 7.7 (decision 2026-12-06): 12.6 links back to it, and open-vocabulary segmentation in 12.3 builds on 7.6's mask classification.
 Done when: all 6 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
 
 ## T-021 · Write module 16 (CV system design and production), 7 lessons
@@ -128,7 +122,7 @@ Done when: the module 6 lessons are `done` in `PLAN.md`, or have feedback entrie
 
 ## T-039 · Update links into the rewritten module 6
 Status: todo · Lesson: — · Owner: agent · From: T-016
-What: lessons 3.3, 3.5, 4.4, 4.6, 5.5, 7.1, 7.2, 7.5, 7.6, 10.1 and 10.5 link into module 6. Check that each link's text and bridge-card subtitle match the new lessons (for example SimOTA is now in 6.8, not 6.9; RoIAlign is taught fully in 6.3; attention is introduced briefly in 6.10). Module 7 and 10 lessons will be rewritten later, so fix only what is wrong now.
+What: lessons 3.3, 3.5, 4.4, 4.6, 5.5, 10.1 and 10.5 link into module 6 (7.1, 7.2, 7.5 and 7.6 were fixed by the module 7 rewrite, PRs #56, #58, #61 and #63). Check that each link's text and bridge-card subtitle match the new lessons (for example SimOTA is now in 6.8, not 6.9; RoIAlign is taught fully in 6.3; attention is introduced briefly in 6.10). Module 10 lessons will be rewritten later, so fix only what is wrong now.
 Done when: every link into module 6 matches the lesson it points to.
 
 ## T-040 · A harder toy problem for 6.7's focal-loss lab
@@ -136,7 +130,19 @@ Status: todo · Lesson: m06-l07 · Owner: agent · From: T-016
 What: 6.7's live lab trains a logistic classifier on two features; all four losses (cross-entropy, α-balanced, focal, OHEM) end at nearly the same AP, because every loss settles on the same weight direction. Try a toy where ranking depends on more than one direction (more features, a small hidden layer, harder negatives) so the focal loss can show the gain the paper measures, still under about 15 s on a phone, measured over 5 seeds. Keep the current lab's lessons about the loss shares and the prior.
 Done when: the lab shows a reproducible AP difference between focal loss and cross-entropy, or the lesson explains why a toy cannot, with the measured attempts; numbers in the text match 5 seeds.
 
+## T-041 · Review module 7
+Status: todo · Lesson: m07-l01 to m07-l07 · Owner: you · From: T-017
+What: read the seven rewritten lessons of module 7 (PRs #56 7.1, #58 7.2, #57 7.3, #62 7.4, #61 7.5, #63 7.6, #67 7.7, merged with the wrap-up PR #68) and approve the module or write feedback in `FEEDBACK.md`. Answered in chat on 2026-12-06: 7.3 at 130 min and 7.5 at 125 min are acceptable; 7.1's datasets table (900 px minimum width) may scroll sideways inside the table on phones; 7.2's reading of FCN-GoogLeNet's learning rate (printed "5⁻⁵") as 5×10⁻⁵ is correct; 7.6's reading of Mask2Former's Table 5 row labels is correct. You will check later, and add tasks if needed: the live labs of 7.3 (about 4–6 s) and 7.4 (about 4–5 s) on a real phone (target under 15 s), and the rendered MathJax equations (split for phones by hand, never seen rendered by the agents). For information, stated in the lessons: 7.2 says only "a thin band" for VOC's void border (its 5 px width could not be confirmed); 7.4 cites BiSeNet's Table 6 (68.4 / 74.7 on the Cityscapes test set) because the paper's tables disagree; 7.6 says MaskFormer does not state which backbone its ADE20K-Full row uses; 7.7 gives SAM 3's LVIS mask AP as 48.5 (the introduction says 48.8) and SA-Co's unique phrases as 207K (the README says 270K), and cites RITM by its arXiv version only.
+Done when: the module 7 lessons are `done` in `PLAN.md`, or have feedback entries.
+
 ## Done
+
+## T-017 · Rewrite module 7 (Segmentation), 7 lessons
+Status: done (2026-12-06, PR #68) · Lesson: m07-l01 to m07-l07 · Owner: agent · From: T-004
+What: step 3 of the rewrite order (phase 2), see `PLAN.md` → Decisions. Start after T-016. First propose outlines for all 7 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson.
+Outlines: approved 2026-12-06, in `outlines/module-07.md` (PR #55); lessons written by parallel agents following `PARALLEL.md`, one pull request each, then the wrap-up pull request.
+Done when: all 7 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
+Result: all seven lessons rewritten in two parts (PRs #56 7.1, #58 7.2, #57 7.3, #62 7.4, #61 7.5, #63 7.6, #67 7.7) and set to `review`; catalog version 24; module hours 9 → 14; module review task T-041.
 
 ## T-016 · Rewrite module 6 (Object detection), 10 lessons
 Status: done (2026-12-06, PR #54) · Lesson: m06-l01 to m06-l10 · Owner: agent · From: T-004

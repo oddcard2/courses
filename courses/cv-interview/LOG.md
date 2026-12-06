@@ -2,6 +2,12 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-12-06 · Claude · branch cv-interview/module-07-wrapup · PR #68
+Done: module 7 rewritten in two parts per lesson by seven parallel agents (PRs #56–#58, #61–#63, #67; outlines PR #55); this wrap-up sets catalog lines (version 24), module 7 hours (9 → 14 h), PLAN rows to `review`, the decision with all deviations, T-017 done; takes 7.1, 7.2, 7.5 and 7.6 off T-039; notes in T-020 that 12.6 links back to 7.7's SAM 3. The coordinator also softened one unverified sentence in 7.7 (the IoU head's training, on PR #67's branch).
+Next: you merge #55, the lesson PRs, then this one; then T-041 (review module 7) and T-018 (module 10 outlines).
+Open questions: answered in chat (recorded in T-041); you will check the 7.3 and 7.4 labs on a real phone and the rendered equations, and add tasks if needed.
+Added: T-041 review.
+
 ## 2026-12-06 · Claude · branch cv-interview/module-07-outlines · PR #55
 Done: you approved the module 7 outlines (T-017, now `doing`); recorded in `outlines/module-07.md` with a decision in `PLAN.md` (two live labs in 7.3 and 7.4, SAM 3 in full in 7.7, post-2018 semantic segmentation at map level in 7.4, hours as the sum of the lessons in the wrap-up); added empty `cv.css` groups 7.1–7.7 so parallel lesson branches do not conflict.
 Next: seven lesson agents, three at a time (branches `cv-interview/rewrite-7-1` … `-7-7`, one pull request each); then the module 7 wrap-up pull request (which also takes 7.1, 7.2, 7.5 and 7.6 off T-039).
