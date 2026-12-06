@@ -2,6 +2,11 @@
 
 Newest entry first.
 
+## 2026-12-06 · Codex · branch ai-web-testing/qa-014-capstone
+Done: Corrected the reload sequence, added a fresh-session review prompt and clarified failed-check evidence.
+Pilot: The planted restore failed on the displayed amounts and the corrected build passed. The private learner PR records the rubric assessment.
+Next: Complete the independent learner sign-off and hosted pilot check for T-010.
+
 ## 2026-12-06 · Codex · branch ai-web-testing/qa-012-tutor-onboarding
 Done: Linked checkout to lesson 1.4. Added a source-retrieval prompt, a public fallback URL and a fresh-chat question about a discount crossing the threshold.
 Verified: Chromium followed the checkout link into orientation at 390 and 1280 px in light and dark themes without horizontal overflow or console errors. The published checkout body matched main byte for byte.

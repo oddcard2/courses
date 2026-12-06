@@ -33,7 +33,7 @@ What: Validate skill and elective runs.
 Done when: Run the weak, sound and withheld-rule cases in local desktop Codex and Claude Code. Record invocation, transcripts with fictional data and verified findings. In the elective, retain human reference labels, repeated trials and the adjudication of a grader disagreement or borderline agreement.
 
 ### T-010 · Pilot the release rubric
-Status: todo · Lesson: m07-l01, m07-l02 · Owner: — · From: [QA-014](https://github.com/oddcard2/qa_course/blob/main/tasks/QA-014-capstone-review.md)
+Status: doing · Lesson: m07-l01, m07-l02 · Owner: — · From: [QA-014](https://github.com/oddcard2/qa_course/blob/main/tasks/QA-014-capstone-review.md)
 
 What: Pilot the release rubric.
 
