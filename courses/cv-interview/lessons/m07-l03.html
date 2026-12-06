@@ -2,24 +2,28 @@
     <section class="sec" id="intro" data-title="Overview">
       <div class="slide hero">
         <div class="eyebrow">Module 7 · Segmentation</div>
-        <h1>Encoder–Decoder Architectures: U-Net and Its Family</h1>
-        <p class="lede">An encoder downsamples to gain context and semantics; a decoder upsamples back to full resolution. The question is how the decoder recovers the detail the encoder threw away. SegNet reused the positions of the max-pooling winners; U-Net copied entire encoder feature maps across to the decoder at every scale and concatenated them. U-Net, designed for cell images with only 30 training examples, turned out to be the most reused architecture in dense prediction: in medical imaging (where the self-configuring nnU-Net still wins challenges), in satellite mapping, and as the denoiser of diffusion models. This lesson also covers the losses that segmentation with tiny foregrounds needs.</p>
+        <h1>Encoder–Decoder Architectures: U-Net, nnU-Net and Losses for Tiny Foregrounds</h1>
+        <p class="lede">An FCN (lesson 7.2) predicts at one eighth or one thirty-second of the input resolution and then stretches the scores back up, so its masks have blurry edges. In 2015 three groups gave the network a real second half, a decoder, that rebuilds the resolution step by step. DeconvNet mirrored the whole classifier, SegNet reused the positions of the max-pooling winners, and U-Net copied whole encoder feature maps across to the decoder at every scale. U-Net, trained on 30 microscopy images, became the most reused architecture in dense prediction: in medical imaging, where the self-configuring nnU-Net is the baseline to beat, in satellite mapping, and inside image-to-image GANs and diffusion models. This lesson covers how these decoders work and what they cost in memory, how nnU-Net turns a dataset's properties into a training recipe, how to run a network on an image too big for the GPU, and which losses work when the object covers 1% of the image or less. A live lab trains four copies of a small network in your browser, one per loss, so you can watch the losses disagree.</p>
         <div class="meta">
           <span class="pill core">Core · the default dense-prediction architecture</span>
-          <span class="pill">≈ 60 min</span>
-          <span class="pill">Builds on <a href="#m07-l02">7.2</a></span>
+          <span class="pill">≈ 120 min</span>
+          <span class="pill">Builds on <a href="#m07-l02">7.2</a>, <a href="#m07-l01">7.1</a></span>
           <span class="pill">Leads to <a href="#m07-l04">7.4</a>, <a href="#m13-l06">13.6</a></span>
         </div>
       </div>
       <div class="slide">
         <h3>After this lesson you can</h3>
         <ul class="objectives">
-          <li><span>draw U-Net and compute its feature sizes with valid and same padding, including why the original took 572-pixel inputs;</span></li>
-          <li><span>compare decoders: FCN score fusion, SegNet unpooling, U-Net concatenation, and lightweight decoders;</span></li>
-          <li><span>explain overlap-tile inference and the border-weighted loss for touching objects;</span></li>
-          <li><span>derive the soft Dice loss and its gradient, and choose between cross-entropy, weighted, focal, Dice and combined losses;</span></li>
-          <li><span>describe nnU-Net's idea of configuring the pipeline from dataset properties.</span></li>
+          <li><span>explain why a decoder is needed, and compare how DeconvNet, SegNet and U-Net pass detail from the encoder to the decoder, with the memory each one pays;</span></li>
+          <li><span>compute U-Net's feature sizes with valid convolutions (why 572 pixels in gives 388 out), and explain overlap-tile inference, the border weight map and elastic deformation;</span></li>
+          <li><span>describe what 3D U-Net, V-Net, UNet++ and Attention U-Net changed, and what nnU-Net fixes, infers from the data and picks empirically;</span></li>
+          <li><span>plan sliding-window inference: number of passes, overlap, Gaussian weighting and what they cost;</span></li>
+          <li><span>derive the soft Dice loss and its gradient, relate Tversky to Dice, explain the Lovász extension, and choose a loss for a tiny foreground knowing what it does to calibration.</span></li>
         </ul>
+        <details class="why"><summary data-k="How to use">How the "Why?" blocks in this lesson work</summary><div class="why-body">
+          <p>The main text gives every claim with a short reason. Blocks like this one hold the full explanation: the step-by-step argument, a worked example with numbers, and what to say in an interview. They are optional. Skip them on a first read if the short reason is enough, and open them when you could not defend the claim to an interviewer who keeps asking "why?". The buttons in the overview open or close all of them at once.</p>
+        </div></details>
+        <div class="note"><b>Where this lesson sits.</b> Module 7 follows two threads. <i>How resolution is recovered:</i> FCN's skip fusion (7.2) → <b>decoders with skips at every scale (this lesson)</b> → dilation instead of downsampling (7.4) → per-RoI masks (7.5) → per-query masks (7.6). <i>What one prediction is:</i> here still <b>one class per pixel</b>, as in 7.2; objects as separate masks start in 7.5.</div>
       </div>
     </section>
 
@@ -28,18 +32,36 @@
       <div class="slide">
         <h2>Where this comes from</h2>
         <div class="prose">
-          <p>In 2015, three groups gave FCN a real decoder. Noh, Hong and Han's DeconvNet mirrored VGG-16 with unpooling and deconvolution layers. Badrinarayanan, Kendall and Cipolla's SegNet stored the indices of max-pooling winners and used them to place values during upsampling, which saved memory because no encoder feature maps had to be kept. Ronneberger, Fischer and Brox's U-Net, for biomedical images, concatenated the encoder's feature maps with the decoder's at every level. Trained on 30 electron-microscopy images with heavy elastic deformations, it ranked first in the ISBI 2012 EM challenge's warping error and won the 2015 cell-tracking challenge by a wide margin (IoU 92% versus 83% on PhC-U373, 77.5% versus 46% on DIC-HeLa).</p>
-          <p>Variants followed: 3D U-Net and V-Net (2016) for volumes, with V-Net introducing the Dice loss; Attention U-Net and UNet++ (2018) with gated and nested skips. Isensee et al.'s nnU-Net (2021) showed that a plain U-Net whose preprocessing, patch size, depth and training were set automatically from the dataset's properties beat most specialized pipelines across 23 biomedical datasets. Outside medicine, U-Net became the backbone of image-to-image translation (pix2pix) and of diffusion denoisers (lesson 13.6).</p>
+          <p><b>The problem in early 2015.</b> FCN (Long, Shelhamer and Darrell, arXiv November 2014, lesson 7.2) had shown that a classifier with its dense layers turned into convolutions labels every pixel in one pass. But its last feature map sits at output stride 32: one value per 32 × 32 block of pixels. FCN-8s fused in scores from two earlier layers and upsampled by 8 at the end. Masks still came out with rounded corners, and thin parts (legs, poles, cell membranes) were lost.</p>
+          <p><b>Three answers in 2015.</b> All three kept FCN's idea of a fully convolutional network and added a second half that goes back up in resolution in several learned steps, a <b>decoder</b>. The first half, which goes down in resolution while the number of channels grows, is the <b>encoder</b>.</p>
+          <ul>
+            <li><b>DeconvNet</b> (Noh, Hong and Han, ICCV 2015) mirrored VGG-16 layer by layer: unpooling layers that put each value back where the max-pooling winner was, and transposed convolutions ("deconvolutions"). It had about 252 million parameters and ran on object proposals, not whole images.</li>
+            <li><b>SegNet</b> (Badrinarayanan, Kendall and Cipolla; arXiv 2015, TPAMI 2017) kept only VGG-16's 13 convolutional layers as the encoder and stored the index of each max-pooling winner, 2 bits per 2 × 2 window, for the decoder to place values with. It was built for road scenes, where memory at inference mattered.</li>
+            <li><b>U-Net</b> (Ronneberger, Fischer and Brox, MICCAI 2015) copied the encoder's whole feature map at every level across to the decoder and concatenated it with the upsampled features. It was built for cell images in microscopy, where only a few dozen annotated images exist.</li>
+          </ul>
+          <p><b>What happened next.</b> U-Net won. In medical imaging it was extended to volumes (3D U-Net and V-Net, 2016) and given nested or gated skips (UNet++ and Attention U-Net, 2018). Losses based on overlap, starting with V-Net's Dice loss, became standard because lesions and organs are tiny compared with the scan. Then nnU-Net (Isensee et al., Nature Methods 2021) showed that a plain U-Net, configured by fixed rules from the dataset's properties, beat most of the specialized designs. Outside medicine, U-Net's skips became the backbone of image-to-image translation (lesson 13.4) and of diffusion denoisers (13.6).</p>
         </div>
+        <details class="why"><summary data-k="Why">Why could the medical community not just use FCN?</summary><div class="why-body">
+          <ol>
+            <li><b>Too few labeled images.</b> FCN was fine-tuned from an ImageNet classifier on 8,498 PASCAL images with extra labels (SBD). The ISBI 2012 electron-microscopy challenge that U-Net entered had 30 training images. Grayscale microscopy also looks nothing like ImageNet photos, so a pretrained encoder helps less.</li>
+            <li><b>Thin structures decide the score.</b> The EM task is to find cell membranes, lines one or two pixels wide. One missing pixel in a membrane merges two cells. At output stride 8, FCN cannot even represent a line that thin: one output value covers 8 × 8 pixels.</li>
+            <li><b>Huge images.</b> Microscopy and later whole-slide images are far larger than a GPU can process at once, so the network must work on tiles, and the tiles must fit together without seams.</li>
+            <li><b>The previous best was slow.</b> Ciresan et al. (2012) won the EM challenge with a network that classified every pixel separately from a patch around it. That works but repeats almost all computation for neighboring pixels, and a patch is a trade-off between context (large patch) and precision (small patch). U-Net's abstract says it beat this sliding-window network.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "FCN solved the efficiency problem of per-patch classifiers but lost resolution. The medical setting needed both: full resolution for thin structures and enough context, from very little data. U-Net's skips give the decoder the encoder's full-resolution features, so it can be precise without a huge dataset."</p>
+        </div></details>
       </div>
       <div class="slide">
         <ol class="timeline" aria-label="Milestones">
-          <li><span class="yr">2015</span><span class="ev">DeconvNet and SegNet: mirrored decoders, unpooling with indices</span></li>
-          <li class="now"><span class="yr">2015</span><span class="ev">U-Net: skip concatenation at every scale; 30 training images</span></li>
-          <li><span class="yr">2016</span><span class="ev">3D U-Net and V-Net: volumes and the Dice loss</span></li>
-          <li><span class="yr">2018</span><span class="ev">Attention U-Net, UNet++; DeepLabv3+ adds a light decoder</span></li>
-          <li><span class="yr">2018</span><span class="ev">Lovász-softmax: a surrogate loss for IoU</span></li>
-          <li><span class="yr">2021</span><span class="ev">nnU-Net: self-configuring U-Net wins across 23 datasets</span></li>
+          <li><span class="yr">2014</span><span class="ev">FCN: dense prediction in one pass, output stride 32 (lesson 7.2)</span></li>
+          <li><span class="yr">2015</span><span class="ev">DeconvNet and SegNet: mirrored decoders, unpooling with stored indices</span></li>
+          <li class="now"><span class="yr">2015</span><span class="ev">U-Net: skip concatenation at every scale, trained on 30 images</span></li>
+          <li><span class="yr">2016</span><span class="ev">3D U-Net (sparse labels in volumes); V-Net and the Dice loss</span></li>
+          <li><span class="yr">2017</span><span class="ev">Generalized Dice and Tversky losses for very unbalanced masks</span></li>
+          <li><span class="yr">2018</span><span class="ev">UNet++, Attention U-Net; Lovász-softmax; DeepLabv3+'s light decoder (7.4)</span></li>
+          <li><span class="yr">2019</span><span class="ev">Boundary loss; focal Tversky loss</span></li>
+          <li><span class="yr">2021</span><span class="ev">nnU-Net in Nature Methods: a self-configuring U-Net; clDice for thin tubes</span></li>
+          <li><span class="yr">2024</span><span class="ev">"nnU-Net Revisited": well-tuned CNN U-Nets still beat newer architectures</span></li>
         </ol>
       </div>
       <div class="slide">
@@ -49,245 +71,304 @@
             <span class="tag">Milestone</span>
             <h4><a href="https://arxiv.org/abs/1505.04597" target="_blank" rel="noopener">U-Net: Convolutional Networks for Biomedical Image Segmentation</a></h4>
             <span class="cite">Ronneberger, Fischer &amp; Brox · MICCAI · 2015</span>
-            <p class="read"><b>Read:</b> the whole paper (8 pages): architecture figure, overlap-tile strategy, weight map for touching cells, elastic deformations.</p>
+            <p class="read"><b>Read:</b> all 8 pages: the architecture figure, the overlap-tile strategy, the weight map for touching cells (equation 2), elastic deformations and the two challenge tables.</p>
           </article>
           <article class="paper">
             <span class="tag">Core</span>
             <h4><a href="https://arxiv.org/abs/1511.00561" target="_blank" rel="noopener">SegNet: A Deep Convolutional Encoder-Decoder Architecture for Image Segmentation</a></h4>
-            <span class="cite">Badrinarayanan, Kendall &amp; Cipolla · TPAMI · 2017</span>
-            <p class="read"><b>Read:</b> section 3 (unpooling with max-pooling indices) and the decoder-variant comparison in section 4, which weighs memory against accuracy.</p>
+            <span class="cite">Badrinarayanan, Kendall &amp; Cipolla · TPAMI · 2017 (arXiv 2015)</span>
+            <p class="read"><b>Read:</b> section 3 (unpooling with indices), table 1 (decoder variants against memory) and table 6 (inference memory of SegNet, FCN, DeconvNet and DeepLab).</p>
           </article>
           <article class="paper">
             <span class="tag">Core</span>
             <h4><a href="https://www.nature.com/articles/s41592-020-01008-z" target="_blank" rel="noopener">nnU-Net: a self-configuring method for deep learning-based biomedical image segmentation</a></h4>
-            <span class="cite">Isensee, Jaeger, Kohl, Petersen &amp; Maier-Hein · Nature Methods · 2021</span>
-            <p class="read"><b>Read:</b> the description of fixed, rule-based and empirical parameters: what is decided from the data "fingerprint".</p>
+            <span class="cite">Isensee, Jaeger, Kohl, Petersen &amp; Maier-Hein · Nature Methods · 2021 (<a href="https://arxiv.org/abs/1904.08128" target="_blank" rel="noopener">arXiv version</a>)</span>
+            <p class="read"><b>Read:</b> the fixed, rule-based and empirical parameters and the dataset fingerprint; the KiTS 2019 leaderboard analysis.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Ingredient</span>
+            <h4><a href="https://arxiv.org/abs/1606.04797" target="_blank" rel="noopener">V-Net: Fully Convolutional Neural Networks for Volumetric Medical Image Segmentation</a></h4>
+            <span class="cite">Milletari, Navab &amp; Ahmadi · 3DV · 2016</span>
+            <p class="read"><b>Read:</b> section 3 (the Dice loss and its gradient) and table 2 (Dice loss against a logistic loss).</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Senior depth</span>
+            <h4><a href="https://arxiv.org/abs/1705.08790" target="_blank" rel="noopener">The Lovász-Softmax Loss: A Tractable Surrogate for the Optimization of the Intersection-over-Union Measure</a></h4>
+            <span class="cite">Berman, Rannen Triki &amp; Blaschko · CVPR · 2018</span>
+            <p class="read"><b>Read:</b> sections 2–3: the Jaccard loss as a submodular set function and its Lovász extension; the remark on image, batch and dataset mIoU.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Context</span>
+            <h4><a href="https://arxiv.org/abs/2404.09556" target="_blank" rel="noopener">nnU-Net Revisited: A Call for Rigorous Validation in 3D Medical Image Segmentation</a></h4>
+            <span class="cite">Isensee et al. · MICCAI · 2024</span>
+            <p class="read"><b>Read:</b> the abstract and the validation pitfalls: why many "beats U-Net" claims did not survive a fair comparison.</p>
           </article>
         </div>
+      </div>
+    </section>
+
+    <!-- ===================== WHY A DECODER ===================== -->
+    <section class="sec" id="decoder" data-title="Why a decoder">
+      <div class="slide">
+        <h2>Why a decoder: DeconvNet and SegNet</h2>
+        <div class="prose">
+          <p><b>What the encoder throws away.</b> A classification backbone halves the resolution four or five times. Each halving lets the next layers see a larger area for the same cost and builds the abstract features that recognize objects. It also throws away <i>where exactly</i> things are: after a 2 × 2 max pooling, the network knows that one of four pixels had a strong response, not which one. By output stride 32, a 512-pixel-wide image is described by 16 columns of features.</p>
+          <p><b>Two kinds of information.</b> Deep features know <i>what</i> is in a region (this blob is a car) but not precisely <i>where</i> its border runs. Shallow features know where edges are but not what they belong to. A segmentation needs both at every pixel. A decoder is a learned path back to full resolution that can combine the two. The three 2015 designs differ in what they carry from the encoder to the decoder.</p>
+          <p><b>DeconvNet: mirror everything.</b> DeconvNet put a mirror image of VGG-16 behind VGG-16: for every pooling layer an <b>unpooling</b> layer, for every convolution a transposed convolution. Unpooling needs to know where each pooled value came from, so the pooling layers record the position of each maximum ("switch variables"). The network also kept VGG's two dense layers in the middle, which is why it had about 252 million parameters. It segmented one object proposal at a time: about 2,000 EdgeBoxes proposals per image, of which the top 50 by objectness were segmented and combined. On PASCAL VOC 2012 test it reached 69.6 mean IoU, against 62.2 for FCN-8s, and 72.5 as an ensemble with FCN plus a CRF.</p>
+        </div>
+        <details class="why"><summary data-k="How">How does unpooling with switches work, step by step?</summary><div class="why-body">
+          <ol>
+            <li><b>During pooling.</b> Take one channel and one 2 × 2 window with values 3, 9, 1 and 4. Max pooling outputs 9 and records that it was at position 1 (top right) of the window. Two bits are enough to name one of four positions.</li>
+            <li><b>During unpooling.</b> The decoder holds a value for that window, say 7 (it is a different value now: it has passed through more layers). Unpooling writes 7 at the recorded top-right position and 0 at the other three. The output is twice as large in each direction and three quarters of it is zero.</li>
+            <li><b>Densifying.</b> A sparse map is a poor input, so a trainable convolution follows (DeconvNet used transposed convolutions; SegNet ordinary convolutions). It spreads the values into the zeros, guided by what it learned.</li>
+            <li><b>What it buys.</b> The decoder puts each value back exactly where the strong response was in the encoder: an edge that sat on the left pixel of a window comes back on the left pixel, not smeared over the window as with nearest-neighbor or bilinear upsampling.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> A vertical edge runs down column 0 of each 2 × 2 window. Max pooling records positions 0 or 2 (the left column) in every window. Unpooling puts the decoder's values back in the left column, so the edge comes back one pixel wide in the right place. Bilinear upsampling would spread it over two columns.</p></div>
+          <p class="tip"><b>In an interview:</b> "Unpooling is upsampling with memory: the encoder records which pixel won each max pooling, and the decoder writes values back to that pixel. It recovers positions, not content; the convolutions after it fill in the rest."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>SegNet: keep only the indices.</b> SegNet dropped VGG's dense layers, which cut the encoder from 134 million to 14.7 million parameters, and built a decoder of unpooling plus ordinary convolutions. Its key design choice is what it does <i>not</i> keep: the encoder's feature maps. The decoder gets only the pooling indices. The paper measured what that saves. For a 360 × 480 input, SegNet needed 1,052 MB of GPU memory at inference, against 1,806 MB for FCN, 1,872 MB for DeconvNet and 1,993 MB for DeepLab-LargeFOV; its model file was 117 MB against 539 MB for FCN and 877 MB for DeconvNet. It was not faster: 422 ms per forward pass against 110 ms for DeepLab-LargeFOV in the same table.</p>
+          <p><b>The honest trade-off.</b> SegNet's own ablation (table 1) compares small versions of the decoders on road scenes. SegNet-Basic reached 47.7 mean IoU while storing only indices; FCN-Basic reached 47.3 while storing encoder maps that take 11 times more memory. But the best variant, at 50.1, kept the encoder maps in full (64 times more storage), and the paper concludes that the best performance comes when encoder feature maps are stored in full. Indices are a cheap partial substitute for the features, not a better one.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why do the indices cost so little, in numbers?</summary><div class="why-body">
+          <ol>
+            <li><b>Per channel and window.</b> Each channel pools independently, so each channel has its own winner in each 2 × 2 window: 2 bits per window per channel.</li>
+            <li><b>Against the features.</b> The encoder map before pooling holds 4 values per window per channel, at 32 bits each in FP32: 128 bits. Indices take 2 bits: 64 times less. Against the pooled map (1 value per window) they are 16 times smaller.</li>
+            <li><b>A real layer.</b> SegNet's first encoder level on a 360 × 480 input has 64 channels. Its pre-pooling map is 360 × 480 × 64 × 4 bytes = 44.2 MB. The indices are 180 × 240 windows × 64 channels × 2 bits = 0.69 MB. (Computed here; frameworks usually store indices as 64-bit integers, which loses most of this saving in practice.)</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "SegNet stores 2 bits per pooling window instead of the 128 bits of the window's FP32 features: about 64 times less memory for the skip. It pays in accuracy: its own ablation got the best result when the full feature maps were kept."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why did U-Net's choice win over SegNet's?</summary><div class="why-body">
+          <ol>
+            <li><b>Indices carry positions, not appearance.</b> They tell the decoder where the maximum was, but not what the region looked like: texture, the side of an edge that is darker, a faint membrane that never won a pooling window. Copied feature maps carry all of that.</li>
+            <li><b>The decoder can choose.</b> With the full encoder features next to the upsampled deep features, the decoder's convolutions learn which source to trust at each pixel. With indices, the choice is fixed: values go where the maxima were.</li>
+            <li><b>Memory got cheaper; accuracy did not.</b> In 2015 SegNet targeted inference on limited hardware. Training memory, the real constraint, is dominated by the activations that backpropagation stores anyway (the encoder maps are stored for the backward pass whether the decoder reads them or not). So U-Net's skips cost little extra during training.</li>
+            <li><b>Few images.</b> In medicine the dataset is the bottleneck, so a design that wastes less information per image wins.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Indices give the decoder positions; features give it positions and content. When memory at inference is the hard limit, indices are a reasonable compromise; otherwise the full features are better, which SegNet's own ablation shows."</p>
+        </div></details>
       </div>
     </section>
 
     <!-- ===================== U-NET ===================== -->
     <section class="sec" id="unet" data-title="U-Net">
       <div class="slide">
-        <h2>The U-Net design</h2>
+        <h2>U-Net</h2>
         <div class="prose">
-          <ul>
-            <li><b>Encoder:</b> at each level, two 3 × 3 convolutions with ReLU, then 2 × 2 max pooling; channels double each level, 64 to 1024.</li>
-            <li><b>Decoder:</b> 2 × 2 up-convolution halving the channels, concatenation with the encoder map of the same level, two 3 × 3 convolutions. A final 1 × 1 convolution gives class scores.</li>
-            <li><b>Valid convolutions:</b> no padding, so every 3 × 3 convolution shrinks the map by 2 pixels; encoder maps are cropped before concatenation, and a 572 × 572 input yields a 388 × 388 output. Every output pixel has its full context, with no padding artifacts.</li>
-            <li><b>Overlap-tile inference:</b> large images are processed in tiles whose outputs abut; the missing context at the image border is filled by mirroring.</li>
-            <li><b>Touching cells:</b> a per-pixel weight map up-weights the thin background gaps between neighboring cells so the network learns to separate them.</li>
-            <li><b>Data:</b> with 30 training images, random elastic deformations were the key augmentation.</li>
-          </ul>
-          <p>Most modern implementations use same padding (output size = input size) and batch or instance normalization, accepting some border effects for simpler tiling. Concatenation keeps the encoder's features intact for the decoder to use as it sees fit, at the cost of storing them and processing more channels; FCN added only class scores, and SegNet only positions.</p>
+          <p><b>The shape.</b> Drawn with resolution going down and back up, the network is a U. The <b>contracting path</b> (encoder) repeats one block four times: two 3 × 3 convolutions, each followed by a ReLU, then a 2 × 2 max pooling that halves the size. The number of channels doubles at each level: 64, 128, 256, 512, and 1,024 at the bottom. The <b>expanding path</b> (decoder) repeats the mirror block four times: a 2 × 2 "up-convolution" (a transposed convolution with stride 2) that doubles the size and halves the channels, concatenation with the encoder map of the same level, and two 3 × 3 convolutions. A final 1 × 1 convolution maps the 64 channels to class scores. That is 23 convolutional layers and, for one input channel and two classes, 31.0 million parameters (counted here).</p>
+          <p><b>The skips.</b> The horizontal arrows of the U are the point. At each level the decoder concatenates its upsampled features with the encoder's features from the same level. FCN added only class scores from earlier layers; SegNet passed only positions; U-Net passes whole feature maps, 64 to 512 channels each. The decoder is also as wide as the encoder, so it has the capacity to use them: U-Net's paper names this, many feature channels in the upsampling part, as one important change from FCN.</p>
+          <p><b>Concatenate, do not add.</b> Concatenation keeps the encoder's features and the decoder's features in separate channels, and the next convolution learns how to mix them. Addition (as in FCN, FPN and ResNet) forces both into the same channels. Concatenation costs more (the convolution after it has twice the input channels) and keeps more. Lesson 3.6 compares the two operations in general with DenseNet; the same trade-off applies here.</p>
         </div>
-      </div>
-      <div class="slide">
-        <div class="bench" id="un">
-          <header><h3>U-Net sizes and memory</h3><span class="eyebrow">Interactive · exact size arithmetic</span></header>
-          <div class="bench-body">
-            <div class="controls">
-              <div class="ctl"><label for="unI">Input size: <output id="unIOut">572</output> px</label><input type="range" id="unI" min="128" max="1024" step="4" value="572"></div>
-              <div class="ctl"><label for="unD">Poolings: <output id="unDOut">4</output></label><input type="range" id="unD" min="2" max="6" step="1" value="4"></div>
-              <div class="ctl"><span>Padding</span><div class="seg" id="unP"><button type="button" data-v="0">Valid (original)</button><button type="button" data-v="1">Same</button></div></div>
-            </div>
-            <div class="scroll-x"><svg class="diag" id="svgUn" viewBox="0 0 680 300" role="img" aria-label="U-Net feature map sizes at each level"></svg></div>
-            <div class="results" id="unRes"></div>
-            <p class="figcap">Each box is one level's feature map after its two 3 × 3 convolutions, labeled with spatial size and channels (64 at the top, doubling per level). Valid padding removes 2 pixels per convolution; pooling needs an even size, so some inputs are impossible. Activation memory counts every convolution, pooling and up-convolution output once, at batch 1 in FP32, roughly what backpropagation must store.</p>
-          </div>
-        </div>
-        <div class="note"><b>What to notice.</b> With valid padding, only certain input sizes work (572 → 388 is one); one pixel more and a pooling meets an odd size. Each output pixel then depends on a 184-pixel-wider input window, which is why tiles must overlap. With same padding any multiple of 2<sup>depth</sup> works. Memory is dominated by the full-resolution top level: halving the input size cuts activation memory about four times, while adding a level barely changes it.</div>
-      </div>
-    </section>
-
-    <!-- ===================== LOSSES ===================== -->
-    <section class="sec" id="losses" data-title="Losses for imbalance">
-      <div class="slide">
-        <h2>Losses when the foreground is tiny</h2>
-        <div class="prose">
-          <p>A lesion may cover 0.1% of a scan. Plain cross-entropy averages over all pixels, so a model that predicts "background" everywhere already has a small loss, and the few foreground pixels contribute little gradient. Options:</p>
-          <ul>
-            <li><b>Weighted cross-entropy:</b> weight classes by inverse frequency (or its square root); simple, but extreme weights cause false positives.</li>
-            <li><b>Focal loss:</b> down-weights well-classified pixels (lesson 6.7).</li>
-            <li><b>Soft Dice loss:</b> \(1 - \text{Dice}\) computed with probabilities; a ratio over the foreground, so the number of background pixels hardly matters. It can be unstable when the foreground is empty or tiny, and it is poorly calibrated.</li>
-            <li><b>Combinations:</b> Dice + cross-entropy (nnU-Net's default) gets Dice's robustness to imbalance and cross-entropy's smooth, well-behaved gradients.</li>
-            <li><b>Metric surrogates:</b> Lovász-softmax optimizes a convex surrogate of the Jaccard index (IoU) directly; boundary losses penalize distance to the true contour.</li>
-          </ul>
-        </div>
-      </div>
-      <div class="slide">
-        <div class="bench" id="ls">
-          <header><h3>What each loss says about a prediction</h3><span class="eyebrow">Interactive · exact loss values</span></header>
-          <div class="bench-body">
-            <div class="controls">
-              <div class="ctl"><label for="lsF">Foreground fraction: <output id="lsFOut">1%</output></label><input type="range" id="lsF" min="0" max="100" step="1" value="50"></div>
-              <div class="ctl"><label for="lsP">Predicted p on foreground pixels: <output id="lsPOut">0.10</output></label><input type="range" id="lsP" min="0.01" max="0.99" step="0.01" value="0.1"></div>
-              <div class="ctl"><label for="lsQ">Predicted p on background pixels: <output id="lsQOut">0.01</output></label><input type="range" id="lsQ" min="0.001" max="0.5" step="0.001" value="0.01"></div>
-            </div>
-            <div class="scroll-x"><svg class="diag" id="svgLs" viewBox="0 0 680 240" role="img" aria-label="Loss values and the share of gradient from foreground pixels"></svg></div>
-            <div class="results" id="lsRes"></div>
-            <p class="figcap">A binary task on 100,000 pixels. Every foreground pixel gets foreground probability p, every background pixel q. Bars on the left: each loss normalized by its value for a useless constant prediction (p = q = 0.5), so 1 means "as bad as guessing". Bars on the right: the share of the total gradient magnitude (with respect to the predicted probabilities) that comes from foreground pixels. Weighted CE uses inverse-frequency weights; focal loss uses γ = 2 without α; soft Dice is 1 − 2Σpg / (Σp + Σg).</p>
-          </div>
-        </div>
-        <div class="note"><b>What to notice.</b> At 1% foreground with p = 0.1 the model misses almost every lesion, yet cross-entropy is only 5% of the guessing loss and gets 9% of its gradient from foreground pixels: the easy background makes it look fine. Weighted CE (1.67) and soft Dice (0.92) correctly report failure, and weighted CE and focal loss put most of their gradient on the foreground. Dice spreads its gradient differently: each background pixel is pushed down in proportion to the current overlap, and with 99,000 background pixels holding about 990 pixels of false-positive probability, that push adds up. Raise q and watch Dice and the false-positive mass react; raise p to 0.9 and every loss improves.</div>
-      </div>
-    </section>
-
-    <!-- ===================== MATH ===================== -->
-    <section class="sec" id="math" data-title="Math deep-dive">
-      <div class="slide">
-        <h2>Math deep-dive</h2>
-        <div class="prose"><p>U-Net's sizes, the cost of concatenation, the soft Dice loss and its gradient, the border weight map, and combined losses.</p></div>
-      </div>
-
-      <div class="slide">
-        <div class="deriv" data-steps>
-          <h3><span class="eyebrow">M1</span> U-Net sizes with valid convolutions</h3>
-          <ol class="steps">
-            <li><div><p>Each encoder level applies two 3 × 3 valid convolutions and a 2× pooling: \(n \mapsto (n - 4)/2\), which requires \(n - 4\) even. With four poolings and the bottleneck's two convolutions:</p>
-            \[ 572 \to 568 \to 284 \to 280 \to 140 \]
-            \[ \to 136 \to 68 \to 64 \to 32 \to 28. \]</div></li>
-            <li><div><p>Each decoder level doubles and applies two convolutions: \(n \mapsto 2n - 4\):</p>
-            \[ 28 \to 52 \to 100 \to 196 \to 388. \]
-            <p>The skip at each level is center-cropped from the encoder size (64, 136, 280, 568, from the deepest level up) to the upsampled decoder size (56, 104, 200, 392).</p></div></li>
-            <li><div><p>Valid inputs: working backward from a bottleneck size \(b\), the input must be \(16b + 124\) for four poolings (\(b = 28\) gives 572). The output is \(16b - 60\) and the border lost on each side is 92 pixels, so tiles must overlap by 184 pixels in total.</p></div></li>
+        <details class="why"><summary data-k="Why">Why does a decoder level need both the skip and the upsampled path?</summary><div class="why-body">
+          <ol>
+            <li><b>The upsampled path brings meaning.</b> It comes from deeper layers whose receptive fields cover a large area. It can say "this region is a cell interior" or "this is a membrane between two cells", but at the coarse level's resolution: after one up-convolution, still only one value per 2 × 2 block of the level above.</li>
+            <li><b>The skip brings precision.</b> The encoder map at the same level has the full resolution of that level and features that respond to local edges and textures, but its receptive field is small, so it cannot tell a membrane from a similar-looking line inside a cell.</li>
+            <li><b>The convolution combines them.</b> A 3 × 3 convolution over the concatenated channels can learn rules such as "if the deep features say a membrane is near and the shallow features show a dark line here, put the boundary on this exact pixel".</li>
+            <li><b>Repeated at every scale.</b> Each decoder level refines the previous one by a factor of 2, so no single step has to recover 16 or 32 times the resolution, as FCN-32s's final upsampling had to.</li>
           </ol>
-          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+          <div class="eg"><p><b>Example.</b> At the top decoder level of the original U-Net, the up-convolution brings 64 channels at 392 × 392 from below, and the skip brings 64 channels cropped to 392 × 392 from the encoder's 568 × 568 map. The first 3 × 3 convolution reads 128 channels and writes 64: \(9 \cdot 128 \cdot 64 = 73{,}728\) weights. With addition it would read 64 channels: 36,864 weights and half the multiply-adds.</p></div>
+          <p class="tip"><b>In an interview:</b> "Deep features know what, shallow features know where. U-Net's skips put both side by side at every scale, and the decoder's convolutions learn the combination. FCN only added coarse score maps, which carry much less."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Valid convolutions.</b> The original U-Net pads nothing: a 3 × 3 convolution without padding drops one pixel on each side, so every convolution shrinks the map by 2. Each output pixel is then computed only from real image pixels, never from zeros invented at a border. The price is bookkeeping. A 572 × 572 input gives a 388 × 388 output, 92 pixels lost on each side. The encoder maps are larger than the decoder maps they meet, so each skip is cropped to the center before concatenation. And not every input size works: every map entering a 2 × 2 pooling must have an even size. With four poolings the valid inputs are 188, 204, …, 572, … (16 apart); 573 already meets an odd size at the first pooling.</p>
+          <p><b>Overlap-tile inference.</b> Because the output is smaller than the input, the network naturally works on tiles: to predict a 388 × 388 output tile, feed the 572 × 572 input window around it. Neighboring input windows overlap by 184 pixels, and the output tiles fit together exactly, with no seam, because every output pixel had its full context. At the border of the image there is no context, so U-Net fills it by mirroring the image. This is what the paper means by seamless segmentation of arbitrarily large images.</p>
+          <p><b>Today most U-Nets use same padding</b> (output size = input size), which removes the cropping and the odd-size constraint and makes the network easy to use as a drop-in module. Zero padding then puts slightly wrong values at the border of every map, so tiles are overlapped and blended at inference instead (the last section of this part).</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why do valid convolutions make the tiles fit together with no seam?</summary><div class="why-body">
+          <ol>
+            <li><b>A valid output pixel depends only on input pixels.</b> No zero padding enters its computation, so its value is the same whatever tile it is computed in, as long as its whole context is inside the tile.</li>
+            <li><b>The 92-pixel margin is exactly that context.</b> The network shrinks the map by 92 pixels on each side, so a 572-pixel input window contains the full context of the 388 central output pixels and nothing else.</li>
+            <li><b>So the output tiles are pieces of one whole-image result.</b> Computing the image tile by tile gives exactly the same numbers as running the network on the whole image at once (if it fit in memory). With same padding that is false: pixels near a tile's edge see zeros where the neighbor tile has real pixels, and their predictions change. That is the seam.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> A 1,000 × 1,000 image with output tiles of 388: three tiles per axis cover 1,164 pixels, so 9 passes; each needs a 572 × 572 input window, and the windows near the border reach outside the image and are filled by mirroring.</p></div>
+          <p class="tip"><b>In an interview:</b> "Valid convolutions trade convenient sizes for exactness: each output pixel sees only real pixels, so tiling is exact, seams cannot appear, and the overlap between input tiles equals the pixels the network crops, 184 for the original U-Net."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="s73Un">
+          <header><h3>U-Net sizes and memory</h3><span class="eyebrow">Kept · extended · exact size arithmetic</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <label class="ctl"><span>Input size: <output id="s73UnIOut">572</output> px</span><input type="range" id="s73UnI" min="128" max="1024" step="1" value="572"></label>
+              <label class="ctl"><span>Poolings: <output id="s73UnDOut">4</output></span><input type="range" id="s73UnD" min="2" max="6" step="1" value="4"></label>
+              <div class="ctl"><span>Padding</span><div class="seg" id="s73UnP"><button type="button" data-v="0">Valid (original)</button><button type="button" data-v="1">Same</button></div></div>
+              <div class="ctl"><span>Channels at the top</span><div class="seg" id="s73UnB"><button type="button" data-v="0">64 (original)</button><button type="button" data-v="1">32 (nnU-Net)</button></div></div>
+            </div>
+            <div class="scroll-x"><svg class="diag" id="s73UnSvg" viewBox="0 0 680 300" role="img" aria-label="U-Net feature map sizes and channels at each level of the encoder and decoder"></svg></div>
+            <div class="results" id="s73UnRes"></div>
+            <p class="figcap">Each box is one level's feature map after its two 3 × 3 convolutions: spatial size and channels (doubling per level). Blue: encoder; green: decoder; orange: bottleneck. Valid padding removes 2 pixels per convolution, and a pooling needs an even size, so some inputs are impossible. Activation memory counts every convolution, pooling, up-convolution and concatenation output once, at batch 1 in FP32: roughly what backpropagation stores. Parameters count weights and biases for 1 input channel and 2 output classes.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> With valid padding and 4 poolings, 572 gives 388 and 92 pixels are lost per side; try 573 or 576 and a pooling meets an odd size. Move the input to 188 and the output is a 4 × 4 map: the network needs a 184-pixel margin whatever the input. Switch to same padding: any multiple of 16 works. Memory is set by the input size: at same padding, 512 needs 923 MB and 256 needs 231 MB, four times less, while a fifth pooling adds only 3%. The full-resolution level holds about half of all activation memory (50% at 572 with valid padding, 51% at 512 with same padding), so the top level, not the deep ones, decides what fits. The original U-Net has 31.0 M parameters; with 32 channels at the top, as in nnU-Net, a quarter of that (7.76 M), because every layer's weight count scales with the product of its input and output channels.</div>
         </div>
       </div>
-
       <div class="slide">
-        <div class="deriv">
-          <h3><span class="eyebrow">M2</span> Concatenation versus addition</h3>
-          <p>At a decoder level with \(C\) channels from below (after up-convolution) and \(C\) from the skip, concatenation feeds a 3 × 3 convolution with \(2C\) input channels:</p>
-          \[ \text{MACs} = 9 \cdot 2C \cdot C \cdot HW, \]
-          <p>twice the cost of addition-based fusion (FPN, FCN), which first projects both to \(C\) channels. Concatenation keeps the two sources separate, so the convolution can learn how to combine them; addition forces them into a common space. Both require storing the encoder maps until the decoder uses them, the main memory cost that SegNet avoided by storing only pooling indices (one small integer per pooled value).</p>
+        <div class="prose">
+          <p><b>Touching cells: the border weight map.</b> In microscopy, cells often touch. A per-pixel loss that gets 99% of pixels right can still merge two cells by missing the one-pixel gap between them, and merged cells ruin cell counts and tracking. U-Net's answer is to weight each pixel's cross-entropy by a precomputed map:</p>
+          \[ w(x) = w_c(x) + w_0 \exp\!\Big(-\frac{(d_1(x) + d_2(x))^2}{2\sigma^2}\Big), \]
+          <p>where \(w_c\) balances the class frequencies, \(d_1\) and \(d_2\) are the distances to the border of the nearest and the second-nearest cell, \(w_0 = 10\) and \(\sigma \approx 5\) pixels. A background pixel in a 2-pixel gap between two cells has \(d_1 + d_2 = 2\) and gets an extra weight of 9.2; in a 10-pixel gap, 1.4; in a 20-pixel gap, almost nothing. Errors in narrow gaps, the ones that merge cells, cost up to ten times more. Derivation M2 works through the numbers.</p>
+          <p><b>Elastic deformation.</b> With 30 training images, augmentation did most of the work. Besides shifts and rotations, U-Net used smooth random warps: random displacement vectors on a coarse 3 × 3 grid, drawn from a Gaussian with a standard deviation of 10 pixels, interpolated bicubically to every pixel. The paper calls elastic deformation the key to training with very few images, because tissue really does deform this way. The image and the label map are warped with the same field, as any geometric augmentation for segmentation must be (lesson 4.4, part 2, on label-equivariant augmentation; elastic distortions first appear there for handwritten digits).</p>
+          <p><b>Training details worth knowing.</b> Large tiles were preferred over large batches, so the batch was one image, and the momentum was raised to 0.99 so that many previous images still shape each update. Weights were initialized from a Gaussian with standard deviation \(\sqrt{2/N}\) (He initialization, lesson 3.3), where \(N\) is the number of inputs of a unit: \(N = 9 \cdot 64 = 576\) for a 3 × 3 convolution on 64 channels, a standard deviation of 0.059. Dropout sat at the end of the contracting path. Training took 10 hours on a 6 GB NVIDIA Titan; segmenting a 512 × 512 image took less than a second.</p>
         </div>
-      </div>
-
-      <div class="slide">
-        <div class="deriv">
-          <h3><span class="eyebrow">M3</span> The soft Dice loss and its gradient</h3>
-          <p>With predicted probabilities \(p_i\), binary labels \(g_i\), \(I = \sum_i p_i g_i\), \(P = \sum_i p_i\) and \(G = \sum_i g_i\):</p>
-          \[ \mathcal{L}_{\text{Dice}} = 1 - \frac{2I + \epsilon}{P + G + \epsilon}. \]
-          <p>Ignoring \(\epsilon\), the gradient with respect to one pixel is</p>
-          \[ \frac{\partial \mathcal{L}}{\partial p_i} = -\frac{2\big(g_i (P + G) - I\big)}{(P + G)^2}. \]
-          <p>For a foreground pixel the magnitude is \(2(P + G - I)/(P + G)^2\); for a background pixel it is \(2I/(P + G)^2\). Both scale with \(1/(P + G)\), set by the foreground size, not by the number of background pixels: this is why Dice is insensitive to imbalance. When \(G\) and \(P\) are tiny the gradients become very large and noisy, the source of Dice's instability; \(\epsilon\) (often 1) smooths it and defines the loss for empty masks.</p>
-        </div>
-      </div>
-
-      <div class="slide">
-        <div class="deriv">
-          <h3><span class="eyebrow">M4</span> The border weight map</h3>
-          <p>U-Net's loss weights each pixel by</p>
-          \[ w(x) = w_c(x) + w_0\, e^{-\delta(x)^2 / 2\sigma^2}, \]
-          \[ \delta(x) = d_1(x) + d_2(x), \]
-          <p>where \(w_c\) balances class frequencies, \(d_1\) and \(d_2\) are the distances to the nearest and second-nearest cell, \(w_0 = 10\) and \(\sigma \approx 5\) pixels. Background pixels in a narrow gap between two cells have small \(d_1 + d_2\) and weights near 11, so errors there, which merge cells, cost much more. Instance-aware alternatives predict boundaries or distance maps as extra outputs (as in StarDist and Cellpose for cells).</p>
-        </div>
-      </div>
-
-      <div class="slide">
-        <div class="deriv">
-          <h3><span class="eyebrow">M5</span> Combined and surrogate losses</h3>
-          <p>nnU-Net's default is the sum of soft Dice (computed over the batch, per class) and cross-entropy:</p>
-          \[ \mathcal{L} = \mathcal{L}_{\text{Dice}} + \mathcal{L}_{\text{CE}}, \]
-          <p>often with deep supervision: the same loss on downsampled targets at several decoder levels, weighted by halving factors. The Lovász-softmax loss sorts per-pixel errors and applies the gradient of the Lovász extension of the Jaccard loss, giving a piecewise-linear convex surrogate that directly targets IoU; it is usually used for fine-tuning after cross-entropy training. Whatever the loss, threshold or argmax at inference may need re-tuning, since Dice-trained probabilities are poorly calibrated.</p>
-        </div>
+        <details class="why"><summary data-k="Why">Why can U-Net learn from 30 images when classifiers need thousands?</summary><div class="why-body">
+          <ol>
+            <li><b>Every pixel is a label.</b> 30 images of 512 × 512 are 7.9 million labeled pixels. They are strongly correlated, so they are worth far fewer independent examples, but each image still teaches the network thousands of local decisions, not one.</li>
+            <li><b>The task is local.</b> Whether a pixel is membrane depends mostly on a neighborhood of tens of pixels. A fully convolutional network with shared weights learns one local rule and applies it everywhere, so it needs to see many neighborhoods, not many images.</li>
+            <li><b>Augmentation matches the real variation.</b> Elastic warps, shifts and rotations generate plausible new tissue. Each epoch shows the network geometry it has never seen.</li>
+            <li><b>Skips make the decoder's job easy.</b> The decoder does not have to rebuild detail from a compressed code; it gets the detail handed over at every level. Less has to be learned.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> Cell tracking challenge, ISBI 2015: on the phase-contrast set PhC-U373 (35 partially annotated training images), U-Net reached 92% IoU against 83% for the second-best entry; on the differential interference contrast set DIC-HeLa (20 training images), 77.5% against 46%.</p></div>
+          <p class="tip"><b>In an interview:</b> "Dense labels, a local task with shared weights, augmentation that matches the real variation, and skips that hand detail to the decoder. Data efficiency comes from all four, not from the U shape alone."</p>
+        </div></details>
+        <details class="why"><summary data-k="Result">What exactly did U-Net win in 2015?</summary><div class="why-body">
+          <p><b>ISBI 2012 EM segmentation</b> (Drosophila larva nerve cord, serial-section transmission electron microscopy, 30 training images of 512 × 512): warping error 0.000353, the best on the leaderboard ranked by warping error as of 6 March 2015; Rand error 0.0382. The warping error counts topological mistakes (splits and merges) rather than pixels, which is why the border weights matter.</p>
+          <p><b>ISBI 2015 cell tracking</b>, segmentation part: 92.0% IoU on PhC-U373 against 83% for the second best, and 77.5% on DIC-HeLa (0.7756 in the paper's table) against 46%.</p>
+          <p class="tip"><b>In an interview:</b> quote the cell-tracking margin (77.5 against 46 on DIC-HeLa); it is the clearest evidence, and it was won with 20 training images.</p>
+        </div></details>
       </div>
     </section>
 
-    <!-- ===================== DOMAIN ===================== -->
-    <section class="sec" id="domains" data-title="Domain lens">
+    <!-- ===================== FAMILY ===================== -->
+    <section class="sec" id="family" data-title="The U-Net family">
       <div class="slide">
-        <h2>Domain lens</h2>
-        <div class="domains">
-          <article class="domain">
-            <span class="code">MED · 3D volumes</span>
-            <h4>nnU-Net as the baseline</h4>
-            <p class="small">For CT and MRI, a 3D (or 2D + 3D cascade) nnU-Net is the baseline every new method must beat. Patch size, spacing and normalization often matter more than architecture.</p>
-          </article>
-          <article class="domain">
-            <span class="code">GEO · Building and road maps</span>
-            <h4>U-Nets on tiles</h4>
-            <p class="small">Satellite segmentation uses U-Nets on overlapping tiles with pretrained encoders; roads need connectivity-aware losses because a few missing pixels break a route.</p>
-          </article>
-          <article class="domain">
-            <span class="code">BIO · Touching cells</span>
-            <h4>Separate instances</h4>
-            <p class="small">Cell and nucleus segmentation adds boundary weights or predicts distances and flows (StarDist, Cellpose) on top of U-Nets to split touching instances.</p>
-          </article>
-          <article class="domain">
-            <span class="code">GEN · Beyond segmentation</span>
-            <h4>The universal image-to-image net</h4>
-            <p class="small">pix2pix, super-resolution, depth estimation and diffusion denoisers all use U-Net-style skips: whenever output and input are aligned images, skips carry the detail.</p>
-          </article>
+        <h2>The U-Net family: 3D, V-Net, UNet++ and Attention U-Net</h2>
+        <div class="prose">
+          <p><b>3D U-Net</b> (Çiçek et al., MICCAI 2016) replaced every 2D operation with its 3D version for volumes (here, confocal microscopy of Xenopus kidneys). Two changes made it practical. First, it learns from <b>sparse annotations</b>: an annotator labels a few slices of a volume, unlabeled voxels get weight 0 in the loss, and the network fills in the rest. The three volumes had 77 annotated slices in total. Second, it added batch normalization before each ReLU. The network takes a 132 × 132 × 116 voxel tile and predicts the central 44 × 44 × 28, with 19.1 million parameters. Trained on sparse slices of the same volumes, it reached 0.863 IoU (against 0.796 for the 2D version); trained on two volumes and tested on the third, 0.723.</p>
+          <p><b>V-Net</b> (Milletari, Navab and Ahmadi, 3DV 2016) segmented the prostate in MRI with three changes. Each stage learns a residual function (lesson 3.5). Downsampling is a 2 × 2 × 2 convolution with stride 2 instead of pooling, which the authors chose partly for memory. And the loss is the <b>Dice loss</b>, a differentiable version of the Dice overlap, so the paper needed no class weights for its small foreground. On the PROMISE 2012 test set (30 volumes; 50 for training), Dice loss reached a mean Dice of 0.869 against 0.739 for the same network trained with a logistic loss. Part 2 of this lesson is about that loss and its descendants.</p>
+          <p>In medical imaging, 3D matters because organs and lesions are 3D objects and a slice-by-slice network cannot use the neighboring slices. The cost is memory: a 3D patch of 128³ voxels has as many voxels as a 2D image of 1,448 × 1,448, and the activations grow with the number of voxels, so 3D networks work on patches and small batches (and use InstanceNorm or GroupNorm, lesson 4.3).</p>
         </div>
+        <details class="why"><summary data-k="Why">Why does a zero weight on unlabeled voxels work?</summary><div class="why-body">
+          <ol>
+            <li><b>The loss is a sum over voxels.</b> A voxel with weight 0 contributes nothing to the loss and nothing to the gradient, so the network is not told anything about it: neither "background" nor "foreground".</li>
+            <li><b>The network still predicts it.</b> Because the network is fully convolutional, the rule it learns on labeled slices applies to every voxel, including those between the labeled slices.</li>
+            <li><b>Orthogonal slices help.</b> 3D U-Net's annotators labeled slices in all three orientations, so the labels constrain the shape from every direction.</li>
+            <li><b>The trap.</b> An unlabeled voxel must not be stored as background. If it were, the network would be taught that most of every organ is background. This is the same reason segmentation datasets use an ignore index (lesson 7.1).</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Sparse labels are handled by masking the loss: unlabeled voxels get weight zero, so they give no gradient, and the convolutional network generalizes from the labeled slices to the rest. Never encode 'unlabeled' as background."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>UNet++</b> (Zhou et al., DLMIA 2018) argued that U-Net's skips join features that are too different: the encoder's shallow features and the decoder's deep features. It filled the gap between them with a grid of intermediate convolution blocks: each node \(x^{i,j}\) at encoder depth \(i\) gets the outputs of all earlier nodes at its depth (a dense connection, as in DenseNet, lesson 3.6) plus the upsampled output of the node below. Every top-level node can carry a segmentation head (deep supervision), which also allows <b>pruning</b>: cut the network after a shallower head at inference. Across four datasets (nuclei, polyps, liver, lung nodules) it reported average IoU gains of 3.9 points over U-Net and 3.4 over a wider U-Net with a similar parameter count (9.04 M for UNet++, 7.76 M for U-Net and 9.13 M for the wide U-Net). Pruned to three levels, it was 32.2% faster at inference for 0.6 IoU points less.</p>
+          <p><b>Attention U-Net</b> (Oktay et al., MIDL 2018) put a gate on each skip. The gate computes a coefficient between 0 and 1 for every pixel of the skip from two inputs, the skip's own features \(x\) and a coarser decoder signal \(g\):</p>
+          \[ \alpha = \sigma\big(\psi^{\top}\,\mathrm{ReLU}(W_x^{\top} x + W_g^{\top} g + b_g) + b_\psi\big), \]
+          <p>and multiplies the skip by it. Where the coarse signal says "not the pancreas", the skip's features are suppressed. On a set of 150 abdominal CT scans, pancreas Dice rose from 0.814 to 0.840, for 0.5 M more parameters (6.40 M against 5.88 M) and 7% more inference time. It is a per-pixel gate driven by context, the same idea as the spatial gates of scSE and CBAM (lesson 3.7).</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why do these variants matter less than their papers suggested?</summary><div class="why-body">
+          <ol>
+            <li><b>Small gains on tuned baselines.</b> Attention U-Net's pancreas gain on the public TCIA set after fine-tuning was 0.820 to 0.831. Gains of a point or two are within what a different patch size, augmentation or training length can give.</li>
+            <li><b>Baselines were often under-tuned.</b> nnU-Net's analysis of the KiTS 2019 kidney tumor challenge found that all 15 top entries were variants of the 2016 3D U-Net, and that residual, dense, attention or dilated modifications were not necessary for a high rank: entries with residual U-Nets covered the whole range of scores.</li>
+            <li><b>The 2024 re-check.</b> "nnU-Net Revisited" re-ran many newer designs (transformer and Mamba hybrids included) under one fair protocol and concluded that CNN-based U-Nets in the nnU-Net framework, scaled to modern GPUs, remained the recipe for state-of-the-art results.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> know what each variant changes (nested dense skips; gated skips), then say: "Before trusting a reported gain, I check that the baseline U-Net had the same preprocessing, patch size, augmentation and training length. Most architectural gains in medical segmentation shrink under that check."</p>
+        </div></details>
       </div>
     </section>
 
-    <!-- ===================== SENIOR ===================== -->
-    <section class="sec" id="senior" data-title="Senior discussion">
+    <!-- ===================== nnU-Net ===================== -->
+    <section class="sec" id="nnunet" data-title="nnU-Net">
       <div class="slide">
-        <h2>Senior discussion points</h2>
-        <div class="senior">
-          <div><h4>Pipeline beats architecture</h4><p>nnU-Net's lesson: preprocessing, patch size, augmentation and post-processing decided by the data often outperform architectural novelty. Establish that baseline first.</p></div>
-          <div><h4>Pretrained encoders</h4><p>For natural or aerial images, a U-Net decoder on an ImageNet-pretrained encoder (ResNet, ConvNeXt) converges faster and generalizes better than training from scratch.</p></div>
-          <div><h4>Loss and calibration</h4><p>Dice-trained models give extreme probabilities; if downstream decisions use probabilities (uncertainty, triage), add cross-entropy or calibrate afterward.</p></div>
-          <div><h4>Memory planning</h4><p>The top level dominates activation memory. Use mixed precision, gradient checkpointing or smaller patches before cutting model depth.</p></div>
-          <div><h4>Tiling correctly</h4><p>Overlap tiles and blend predictions (Gaussian weighting toward tile centers, as nnU-Net does); hard tile seams are a common deployment bug.</p></div>
+        <h2>nnU-Net: configure the pipeline, not the architecture</h2>
+        <div class="prose">
+          <p><b>The observation.</b> By 2018, medical segmentation papers proposed new architectures every month, each tuned by hand for one dataset. Isensee and colleagues noticed that the hard part was not the network but the configuration: what spacing to resample to, how to normalize intensities, what patch and batch size fit in memory, how deep to make the network for that patch, 2D or 3D. Experts made these choices by experience, and a bad choice cost more than any architectural trick gained.</p>
+          <p><b>The method.</b> nnU-Net ("no-new-Net") turns those choices into a procedure with three kinds of parameters:</p>
+          <ul>
+            <li><b>Fixed parameters</b>, the same for every dataset: a plain U-Net template (strided convolutions for downsampling, instance normalization, leaky ReLU), the loss (Dice plus cross-entropy, with deep supervision), the optimizer (SGD with Nesterov momentum 0.99, initial learning rate 0.01, polynomial decay), 1,000 epochs of 250 iterations, and a fixed, heavy augmentation pipeline.</li>
+            <li><b>Rule-based parameters</b>, computed from a <b>dataset fingerprint</b>: image sizes, voxel spacings, modality, number of classes, number of training cases and foreground intensity statistics. The rules set the target spacing, the normalization, the patch size, the batch size and the network's depth.</li>
+            <li><b>Empirical parameters</b>, chosen by five-fold cross-validation: which configuration to use (2D U-Net, 3D U-Net at full resolution, or a 3D cascade), whether to ensemble two of them, and whether to keep only the largest connected component as post-processing.</li>
+          </ul>
+          <p><b>The result.</b> Applied unchanged to 23 public datasets from international challenges, it beat most existing approaches, including highly specialized ones; the institute's announcement counts best results in 33 of 53 segmentation tasks.</p>
         </div>
+        <details class="why"><summary data-k="How">How do the rules turn a fingerprint into a configuration?</summary><div class="why-body">
+          <ol>
+            <li><b>Target spacing.</b> Resample all images to the median voxel spacing of the dataset. If one axis is much coarser (typical for MRI with thick slices), use the 10th percentile of spacings for that axis instead, so the resampled images are not blown up along the coarse axis.</li>
+            <li><b>Normalization.</b> CT values are physical (Hounsfield units), so CT is clipped to the 0.5 and 99.5 percentiles of the foreground intensities and normalized with the foreground's global mean and standard deviation. MRI values have no fixed scale, so each MRI image is z-scored on its own.</li>
+            <li><b>Patch size, batch size and depth.</b> Start from the median image shape at the target spacing as the patch size. Downsample along each axis until the feature map would fall below 4 voxels. Estimate the network's memory; while it exceeds the GPU budget, shrink the patch along its largest axis. Batch size is at least 2. In the current code (nnU-Net v2) the default budget is 8 GB; the network starts with 32 channels, doubling per level, capped at 320 in 3D and 512 in 2D.</li>
+            <li><b>Cascade.</b> If the full-resolution 3D patch covers less than 12.5% of the median image, the image is too large to see in one patch, so nnU-Net also trains a cascade: a 3D U-Net on downsampled images first, whose coarse segmentation is fed to a full-resolution 3D U-Net as extra input channels.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> A CT dataset with median spacing 0.8 × 0.8 × 2.5 mm and median shape 512 × 512 × 120 at that spacing will not fit as one 3D patch on an 8 GB GPU. The planner shrinks the patch along its largest axis until the estimated memory fits the budget, checks the 12.5% rule, and trains the 2D, 3D full-resolution and cascade configurations for cross-validation to choose from.</p></div>
+          <p class="tip"><b>In an interview:</b> "nnU-Net's rules encode what an expert would do: resample to the median spacing, normalize by modality, make the patch as large as memory allows and the network as deep as the patch allows, and pick 2D, 3D or a cascade by cross-validation."</p>
+        </div></details>
       </div>
       <div class="slide">
-        <div class="optional">
-          <span class="eyebrow">Optional practice</span>
-          <p>Implement a small U-Net (same padding, 4 levels) in PyTorch, train it on a public segmentation set with cross-entropy, Dice and Dice + CE, and compare Dice on the smallest structure and calibration (reliability diagram). Then implement overlap-tile inference with Gaussian blending and check for seams.</p>
+        <div class="prose">
+          <p><b>Why the pipeline beat new architectures.</b> Each design choice in segmentation is a lever on accuracy; the architecture is one lever among many, and usually not the strongest. A patch that does not contain the whole organ removes context no attention gate can recover. Wrong spacing changes the apparent size of every structure. Poor normalization makes intensities mean different things in different scans. nnU-Net pulls all of these levers to sensible positions at once, for every dataset, so its plain U-Net starts from a configuration that a hand-tuned specialized network rarely reaches.</p>
+          <p><b>Small details that matter for tiny foregrounds.</b> nnU-Net forces a third of the patches in each batch to contain foreground (the trainer's <code>oversample_foreground_percent = 0.33</code>): with random patches from a large scan, most would contain no lesion at all. Sampling is the first answer to imbalance, before any loss. Its Dice term ignores the background class and uses a tiny smoothing constant (\(10^{-5}\)), and deep supervision applies the loss at several decoder resolutions with weights halving per level (the lowest ones get weight 0), normalized to sum to 1.</p>
+          <p><b>Inference.</b> nnU-Net predicts with sliding windows that overlap by half a patch, weights each window's prediction with a Gaussian, and averages predictions over mirrored copies of the input (test-time augmentation, lesson 4.4). The next section explains why the Gaussian matters.</p>
         </div>
+        <details class="why"><summary data-k="Why">Why InstanceNorm and batch size 2, and what does it cost?</summary><div class="why-body">
+          <ol>
+            <li><b>Memory forces tiny batches.</b> A 3D patch of 128³ voxels with 32 channels at full resolution is 67 million activations in one tensor. Two patches fill a mid-range GPU.</li>
+            <li><b>BatchNorm needs a batch.</b> Its statistics over 2 samples are noisy, and the statistics used at inference (running averages) do not match what each training step saw (lesson 3.4).</li>
+            <li><b>InstanceNorm normalizes each sample alone.</b> Mean and variance are computed per sample and channel over the spatial positions, so the batch size does not matter (lesson 4.3 compares IN, GroupNorm and LayerNorm).</li>
+            <li><b>The cost.</b> IN removes each channel's absolute level per image. For tasks where absolute intensity matters (some CT tasks), the first layers must preserve the information before normalization removes it. In practice nnU-Net's results show the trade-off is acceptable.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Batch size 2 makes BatchNorm statistics noisy; InstanceNorm or GroupNorm do not depend on the batch. nnU-Net uses InstanceNorm."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why choose configurations by cross-validation rather than by rules?</summary><div class="why-body">
+          <p>Some choices have no reliable rule. Whether a 2D network on slices beats a 3D network depends on how anisotropic the data are, how much context the task needs and how much data there is; the paper notes that 2D works well on strongly anisotropic data, while the 3D full-resolution network is the best overall. Rather than guess, nnU-Net trains the candidates with five-fold cross-validation (five models each), compares their mean foreground Dice, and keeps the best single configuration or the best pair as an ensemble. Post-processing (keep the largest connected component) is kept only if it improves cross-validated Dice.</p>
+          <p class="tip"><b>In an interview:</b> "Rules for what can be computed from the data, cross-validation for what cannot. The cost is compute: three configurations times five folds is fifteen trainings before the final choice."</p>
+        </div></details>
       </div>
     </section>
 
-    <!-- ===================== CHEATS ===================== -->
-    <section class="sec" id="cheats" data-title="Cheat sheet">
+    <!-- ===================== TILING ===================== -->
+    <section class="sec" id="tiling" data-title="Inference on large inputs">
       <div class="slide">
-        <h2>Cheat sheet</h2>
-        <p class="muted">Click a card to flip it. Try to answer before flipping.</p>
-        <div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div>
-        <div class="cards" id="cards"></div>
+        <h2>Inference on large inputs: sliding windows</h2>
+        <div class="prose">
+          <p><b>Why tile at all.</b> A whole-slide pathology image can be 100,000 pixels wide; a CT scan is 512 × 512 × several hundred voxels. A network trained on patches also behaves best on inputs of the size it was trained on. So inference runs the network on overlapping windows ("tiles") and stitches the predictions.</p>
+          <p><b>Where the seams come from.</b> With same padding, a pixel near a tile's edge is predicted from a context that contains zeros where the real image continues. Its prediction is worse than in the tile's center, and different from what the neighboring tile predicts for the same pixel. Stitching non-overlapping tiles shows a grid of visible seams.</p>
+          <p><b>The fix: overlap and weight.</b> Let the tiles overlap, so every pixel near one tile's edge is also covered by another tile, nearer that tile's center. Then average the predictions (the logits or probabilities) with weights. With equal weights, the bad edge prediction still counts half. nnU-Net weights each tile's prediction with a Gaussian centered on the tile, with a standard deviation of one eighth of the tile size. At the tile's edge (half a tile from the center, 4 standard deviations) the weight is \(e^{-8} \approx 0.0003\) of the center weight, so wherever another tile covers the pixel, the edge prediction practically disappears.</p>
+          <p><b>The tile positions.</b> nnU-Net's rule: with tile size \(k\), image size \(n\) and step fraction \(s\) (0.5 for half-tile overlap), use \(\lceil (n - k)/(s k) \rceil + 1\) tiles per axis, spread evenly so the last tile ends exactly at the border. A 10,000-pixel side with 1,024-pixel tiles takes 10 tiles without overlap and 19 with half-tile overlap: 100 against 361 passes for the square image, 3.6 times the compute.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does Gaussian weighting beat equal weighting, step by step?</summary><div class="why-body">
+          <ol>
+            <li><b>Model the error.</b> Let a tile's prediction at distance \(d\) from its nearest inner edge have an error \(e\,\exp(-d/\ell)\), where \(\ell\) is how far the missing context reaches (roughly the network's effective receptive field). At the edge the error is \(e\); a few \(\ell\) inside, it is gone.</li>
+            <li><b>Equal weights.</b> A pixel on tile A's edge, deep inside tile B: blended error \(= (e_A + 0)/2\). Half the edge error survives, everywhere along every seam. With 50% overlap the edges of tiles two steps apart coincide, so two edge errors meet in some places.</li>
+            <li><b>Gaussian weights.</b> The same pixel: A's weight is about 0.0003, B's about 0.14 or more (B's center is at most a quarter tile away with 50% overlap: \(e^{-2} \approx 0.14\)). Blended error \(\approx 0.0003\,e_A / 0.14 \approx 0.002\,e_A\).</li>
+            <li><b>The limit.</b> If the overlap is smaller than the error's reach \(\ell\), the second tile's own edge is near too, and no weighting can help. Overlap must exceed the context the network needs.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Seams come from border pixels predicted with missing context. Overlap gives each pixel a second opinion; Gaussian weighting makes the opinion from nearer a tile's center win. Average logits or probabilities, never thresholded masks."</p>
+        </div></details>
       </div>
-    </section>
-
-    <!-- ===================== QUIZ ===================== -->
-    <section class="sec" id="quiz" data-title="Check yourself">
       <div class="slide">
-        <h2>Check yourself</h2>
-        <div class="quiz-summary">
-          <div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div>
-          <div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div>
-          <p class="muted small" style="flex:1 1 240px">Multiple-choice, numeric, code-reading and ordering questions. Every option has an explanation, shown after you check. Results are saved in this browser.</p>
-          <button class="btn sm" type="button" id="qsReset">Reset answers</button>
+        <div class="bench" id="s73Sw">
+          <header><h3>Sliding-window planner</h3><span class="eyebrow">New · tile positions as in nnU-Net · toy error model</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <label class="ctl"><span>Image side: <output id="s73SwSOut">2,048</output> px</span><input type="range" id="s73SwS" min="512" max="8192" step="64" value="2048"></label>
+              <div class="ctl"><span>Tile</span><div class="seg" id="s73SwT"><button type="button" data-v="0">128</button><button type="button" data-v="1">256</button><button type="button" data-v="2">512</button><button type="button" data-v="3">1024</button></div></div>
+              <div class="ctl"><span>Overlap</span><div class="seg" id="s73SwO"><button type="button" data-v="0">0</button><button type="button" data-v="1">25%</button><button type="button" data-v="2">50%</button><button type="button" data-v="3">75%</button></div></div>
+              <div class="ctl"><span>Blending</span><div class="seg" id="s73SwW"><button type="button" data-v="0">Equal weights</button><button type="button" data-v="1">Gaussian, σ = tile/8</button></div></div>
+              <label class="ctl"><span>Error reach ℓ: <output id="s73SwLOut">16</output> px</span><input type="range" id="s73SwL" min="4" max="64" step="4" value="16"></label>
+            </div>
+            <div class="s73-sw">
+              <figure class="s73-swmap"><canvas id="s73SwMap" width="240" height="240" role="img" aria-label="Map of the blended prediction error over the whole image"></canvas><figcaption class="figcap">Blended error over the image: background colour = none; blue = positive, orange = negative.</figcaption></figure>
+              <div class="scroll-x"><svg class="diag" id="s73SwSvg" viewBox="0 0 530 200" role="img" aria-label="Blended error along the middle row of the image, with tile edges marked"></svg></div>
+            </div>
+            <div class="results" id="s73SwRes"></div>
+            <p class="figcap">A square image cut into square tiles placed by nnU-Net's rule (steps of at most (1 − overlap) × tile, spread evenly, the last tile flush with the border). Toy error model: each tile's prediction is off by \(s\,e^{-d/\ell}\), where \(d\) is the distance to the tile's nearest edge inside the image and \(s\) a fixed random amplitude between 0.5 and 1 with a random sign per tile. Edges on the image border are left out, because whole-image inference has the same error there. Predictions are averaged with equal or Gaussian weights. The map is computed on a 240 × 240 grid of cells.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> Start with the defaults (2,048 px, tile 512, 50% overlap, Gaussian, ℓ = 16): 49 passes, 3.06 times the image's pixels processed, and a worst seam error of 0.001, invisible. Switch to equal weights: the worst error jumps to about 0.5 and the seams show as a grid; raising the overlap to 75% (169 passes, 10.6 times the pixels) does not fix it, because edges still get half the vote. Set overlap 0: 16 passes, and the full edge error (0.75 at the map's resolution) on every seam, whatever the blending. Now take Gaussian with 25% overlap: at ℓ = 16 it works (worst 0.019), but raise ℓ to 32 and the worst error grows to 0.13, because the 128-pixel overlap is no longer much wider than the error's reach. Half-tile overlap with Gaussian weights, nnU-Net's default, stays below 0.02 for ℓ up to 32.</div>
         </div>
       </div>
-      <div class="qlist" id="qlist"></div>
-    </section>
-
-    <!-- ===================== PRACTICE ===================== -->
-    <section class="sec" id="practice" data-title="Interview practice">
       <div class="slide">
-        <h2>Interview practice</h2>
-        <div class="prose"><p>Answer out loud or in writing first, as you would in an interview. Then reveal the model answer, tick the checklist items your answer covered, and read the follow-up questions an interviewer would ask next.</p></div>
-      </div>
-      <div class="qlist" id="oelist"></div>
-    </section>
-
-    <!-- ===================== NEXT ===================== -->
-    <section class="sec" id="next" data-title="What comes next">
-      <div class="slide">
-        <h2>What comes next</h2>
-        <div class="prose"><p>Decoders recover resolution after the fact. The DeepLab family took the other route: keep the feature maps large in the first place with atrous (dilated) convolution, and capture context at several scales with parallel atrous branches and pyramid pooling.</p></div>
-        <div class="bridge">
-          <a href="#m07-l04"><span class="eyebrow">7.4</span><b>Context and receptive field</b><span class="muted small">Atrous convolution, ASPP and PSPNet</span></a>
-          <a href="#m07-l05"><span class="eyebrow">7.5</span><b>Instance segmentation</b><span class="muted small">Separating touching objects properly</span></a>
-          <a href="#m13-l06"><span class="eyebrow">13.6</span><b>Denoising diffusion</b><span class="muted small">The U-Net as a denoiser</span></a>
+        <div class="prose">
+          <p><b>Memory planning.</b> At training time, the activations stored for backpropagation dominate memory, and they grow with the number of pixels or voxels in the patch, times the batch, times the channels at full resolution. The U-Net widget above shows the pattern: the full-resolution level holds about half of all activation memory, so halving the patch side cuts memory four times (eight times in 3D), while adding a level costs a few percent. In order of preference, a team running out of memory usually tries: mixed precision (FP16 or BF16 activations: half the memory), gradient checkpointing (store only some activations and recompute the rest in the backward pass: much less memory for roughly one extra forward pass), a smaller patch (less context), and only then a narrower or shallower network.</p>
+          <p><b>At inference</b> nothing is stored for a backward pass, so a network can process much larger tiles than it was trained on, at the cost of a mismatch between training and test conditions: normalization statistics and the amount of context differ. Most pipelines infer at the training patch size, or a small multiple of it, with the overlap and weighting above.</p>
         </div>
+        <details class="why"><summary data-k="Example">A worked plan: one CT scan</summary><div class="why-body">
+          <ol>
+            <li><b>The volume.</b> 512 × 512 × 300 voxels after resampling; patch 128 × 128 × 128; half-patch steps.</li>
+            <li><b>Tiles per axis.</b> In-plane: \(\lceil (512 - 128)/64 \rceil + 1 = 7\). Along the slices: \(\lceil (300 - 128)/64 \rceil + 1 = 4\), at starts 0, 57, 115 and 172 (spread evenly so the last ends at 300).</li>
+            <li><b>Passes.</b> \(7 \times 7 \times 4 = 196\) forward passes; with mirroring along three axes, 8 times as many, 1,568.</li>
+            <li><b>The bill.</b> If one pass takes 50 ms on the GPU, 196 passes take about 10 s and 1,568 take about 80 s. That is why products often drop mirroring, use a step of 0.75 instead of 0.5, or run a fast low-resolution model first to find the region of interest.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "I would compute the number of passes first: overlap and test-time mirroring multiply the cost, and in 3D a half-tile overlap alone costs up to eight times the passes of non-overlapping tiles. Then I would decide which to keep based on the seam error and the latency budget."</p>
+        </div></details>
       </div>
     </section>
