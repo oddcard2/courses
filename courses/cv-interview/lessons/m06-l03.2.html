@@ -1,0 +1,495 @@
+    <!-- ===================== ROIALIGN ===================== -->
+    <section class="sec" id="roialign" data-title="RoIAlign">
+      <div class="slide">
+        <h2>RoIAlign: no rounding anywhere</h2>
+        <div class="prose">
+          <p><b>Where RoI pooling loses position.</b> It rounds twice. First, each projected corner is rounded to a whole cell: at stride 16 a corner can move by up to 8 pixels (and the inclusive end cell can add one more cell). Second, the bins are cut with floor and ceil, so bins have unequal sizes and neighbouring bins share a row or column of cells. Mask R-CNN calls this <i>quantization</i>: the pooled features describe a region that is slightly off from the RoI, by an amount that depends on where the box happens to fall on the 16-pixel grid.</p>
+          <p><b>What RoIAlign does instead</b> (He, Gkioxari, Dollár and Girshick, 2017):</p>
+          <ol>
+            <li>Project the RoI with \(x/16\), not \(\text{round}(x/16)\). Keep the fractions.</li>
+            <li>Split it into \(7 \times 7\) (or \(14 \times 14\)) bins of exactly equal, fractional size.</li>
+            <li>In each bin, place a few regularly spaced sampling points; Mask R-CNN uses four (2 × 2).</li>
+            <li>Read the feature value at each point by <b>bilinear interpolation</b> of the four nearest cells.</li>
+            <li>Aggregate the points of a bin by average (or max).</li>
+          </ol>
+          <p>Every output now depends continuously on the box coordinates: move the box by one pixel and the features move a little, not in jumps of 16 pixels. The paper reports that the results are not sensitive to the exact sampling positions or the number of points, as long as nothing is quantized.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does an 8-pixel misalignment matter at high IoU? The numbers</summary><div class="why-body">
+          <p>Consider a square box of side \(s\) and the same box shifted by \(d\) pixels both horizontally and vertically. The intersection is \((s-d)^2\) and the union \(2s^2 - (s-d)^2\). For the worst corner shift at stride 16, \(d = 8\):</p>
+          <div class="scroll-x">
+            <table>
+              <thead><tr><th>Box side</th><th class="num">IoU, shifted 8 px in x and y</th><th class="num">IoU, shifted 8 px in x only</th></tr></thead>
+              <tbody>
+                <tr><td>32 px (2 cells)</td><td class="num">0.39</td><td class="num">0.60</td></tr>
+                <tr><td>64 px (4 cells)</td><td class="num">0.62</td><td class="num">0.78</td></tr>
+                <tr><td>128 px (8 cells)</td><td class="num">0.78</td><td class="num">0.88</td></tr>
+                <tr><td>256 px (16 cells)</td><td class="num">0.88</td><td class="num">0.94</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p>The features of a 64-pixel object can describe a region whose IoU with the RoI is only 0.62. The box regressor predicts offsets from those features, but the shift is not consistent: it depends on the box position modulo 16, which the features do not reveal. To the regressor it looks like noise of several pixels. At AP50 that hardly matters; at AP75 and above (COCO's AP averages thresholds up to 0.95, lesson <a href="#m06-l01">6.1</a>) it costs detections. For a mask predicted on a 28×28 grid over a 64-pixel object, 8 pixels are 3.5 mask cells.</p>
+          <p class="tip"><b>In an interview:</b> "Quantization shifts features by up to half a stride per corner. For small objects that is a large fraction of the box, and the error is position-dependent, so the head cannot learn it away. It hurts high-IoU metrics and masks most."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <h3>Bilinear sampling, and the half-pixel correction</h3>
+        <div class="prose">
+          <p><b>Bilinear interpolation.</b> A point \((u, v)\) in feature-map coordinates usually falls between four cells. With \(u_0 = \lfloor u \rfloor\), \(\delta_u = u - u_0\) and the same for \(v\), its value is the four cells weighted by how close the point is to each:</p>
+          \[ f(u, v) = (1-\delta_u)(1-\delta_v)\, x_{v_0, u_0} + \delta_u (1-\delta_v)\, x_{v_0, u_0+1} \]
+          \[ +\; (1-\delta_u)\,\delta_v\, x_{v_0+1, u_0} + \delta_u\, \delta_v\, x_{v_0+1, u_0+1}. \]
+          <p>The weights are positive and sum to 1, so the gradient of each sample flows to all four cells in proportion to their weights, instead of to one argmax cell.</p>
+          <p><b>Where is a cell's center?</b> Pixel \(i\) covers the continuous interval \([i, i+1)\), so its center is at \(i + 0.5\). The same holds for feature cells in feature units. A sampling point at continuous coordinate \(c\) therefore lies between the cells \(\lfloor c - 0.5 \rfloor\) and \(\lceil c - 0.5 \rceil\). The original RoIAlign code (Detectron, and torchvision's default <code>aligned=False</code>) interpolated at \(c\) without the 0.5, as if cell \(j\)'s center were at \(j\). That shifts every sample by half a cell, 8 image pixels at stride 16. Detectron2's <code>ROIAlign(aligned=True)</code> fixes it by shifting the scaled box by −0.5 before sampling, and its documentation gives the example \(c = 1.3\): the right neighbours are cells 0 and 1 (centers 0.5 and 1.5), not 1 and 2.</p>
+          <p>The same documentation says the correction makes no difference to accuracy when RoIAlign is followed by convolutional layers: a constant half-cell shift is something the head can learn to compensate. It does matter whenever coordinates must be exact, for example when a mask or a keypoint heatmap is pasted back into the image, and a model trained with one setting must be run with the same setting. Detectron2's default box pooler is <code>ROIAlignV2</code>, its name for <code>aligned=True</code>.</p>
+        </div>
+        <details class="why"><summary data-k="Example">c = 1.3, with and without the correction</summary><div class="why-body">
+          <p>Feature row values: cell 0 = 2.0, cell 1 = 6.0, cell 2 = 4.0. Their centers are at continuous coordinates 0.5, 1.5 and 2.5. We want the value at \(c = 1.3\), which lies between the centers of cells 0 and 1, 0.8 of the way from 0.5 to 1.5.</p>
+          <ul>
+            <li><b>aligned=True:</b> \(c - 0.5 = 0.8\), neighbours 0 and 1, \(\delta = 0.8\): \(0.2 \cdot 2.0 + 0.8 \cdot 6.0 = 5.2\). Correct under the pixel model.</li>
+            <li><b>aligned=False:</b> interpolate at 1.3 directly: neighbours 1 and 2, \(\delta = 0.3\): \(0.7 \cdot 6.0 + 0.3 \cdot 4.0 = 5.4\). That is the correct value for the point at 1.8, half a cell to the right.</li>
+          </ul>
+          <p>A second difference: the legacy code also forces every RoI to be at least one cell wide and high, which stretches very small RoIs. With <code>aligned=True</code> the RoI keeps its true size.</p>
+          <p class="tip"><b>In an interview:</b> "Pixel i's center is at i + 0.5. Legacy RoIAlign forgot the half, which shifts samples by half a cell. aligned=True subtracts 0.5 after scaling. Accuracy barely changes because the network can absorb a constant shift, but exported models and mask pasting must use the same convention as training."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why max or average, and why do the number of points barely matter?</summary><div class="why-body">
+          <p>Mask R-CNN's table 2c tried both aggregations: max gave 30.2 mask AP, average 30.3. The difference between RoIPool and RoIAlign (3.3 to 3.4 points) comes from alignment, not from the aggregation. The number of points matters little because the feature map is smooth at the scale of one cell: neighbouring cells have large overlapping receptive fields, so two or four bilinear samples per bin already estimate the bin's average well.</p>
+          <p><b>The adaptive setting.</b> torchvision's <code>sampling_ratio=-1</code> and Detectron2's <code>0</code> use \(\lceil \text{RoI size} / \text{output size} \rceil\) points per bin along each axis. A large RoI of 40 cells pooled to 7 bins gets \(\lceil 40/7 \rceil = 6\) points per axis, 36 per bin, so no cell between samples is skipped. A fixed 2 × 2 would read only 4 points from a bin of 5.7 × 5.7 cells, skipping most of it, a form of aliasing.</p>
+          <p><b>Gradient with respect to the box.</b> Because the sampling positions depend smoothly on the box, RoIAlign is differentiable with respect to the box coordinates too (almost everywhere). Standard implementations still return no gradient for the boxes; the boxes are treated as constants, which matters for joint training of proposals and head (lesson <a href="#m06-l04">6.4</a>).</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="d63Ra">
+          <header><h3>RoI pooling against RoIAlign</h3><span class="eyebrow">Real computation on a synthetic feature map</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <label class="ctl"><span>RoI x₁ (px)</span><input type="range" id="d63RaX" min="0" max="180" step="1" value="37"><output id="d63RaXo">37</output></label>
+              <label class="ctl"><span>RoI y₁ (px)</span><input type="range" id="d63RaY" min="0" max="120" step="1" value="29"><output id="d63RaYo">29</output></label>
+              <label class="ctl"><span>RoI width (px)</span><input type="range" id="d63RaW" min="16" max="200" step="1" value="117"><output id="d63RaWo">117</output></label>
+              <label class="ctl"><span>RoI height (px)</span><input type="range" id="d63RaH" min="16" max="160" step="1" value="91"><output id="d63RaHo">91</output></label>
+              <div class="ctl"><span>Output grid</span><div class="seg" id="d63RaG"><button type="button" data-v="2">2×2</button><button type="button" data-v="3">3×3</button><button type="button" data-v="7">7×7</button></div></div>
+              <div class="ctl"><span>Drawn on the map</span><div class="seg" id="d63RaM"><button type="button" data-v="0">RoI pooling</button><button type="button" data-v="1">RoIAlign</button></div></div>
+              <div class="ctl"><span>Points per bin (RoIAlign)</span><div class="seg" id="d63RaS"><button type="button" data-v="1">1</button><button type="button" data-v="2">2 × 2</button><button type="button" data-v="4">4 × 4</button><button type="button" data-v="0">adaptive</button></div></div>
+              <label class="check"><input type="checkbox" id="d63RaAl" checked> aligned (half-pixel correction)</label>
+            </div>
+            <div class="scroll-x"><svg class="diag" id="d63RaSvg" viewBox="0 0 680 300" role="img" aria-label="Feature map with the RoI, its bins and sample points, and the pooled outputs of RoI pooling and RoIAlign"></svg></div>
+            <div class="scroll-x"><svg class="diag" id="d63RaSw" viewBox="0 0 680 190" role="img" aria-label="How much the pooled output changes as the RoI is shifted right by 0 to 32 pixels, for RoI pooling and RoIAlign"></svg></div>
+            <div class="results" id="d63RaRes"></div>
+            <p class="figcap">A 256×192 image gives a 16×12 feature map at stride 16 (one channel, a smooth synthetic pattern; stronger colour = larger value). The dashed box is the exact RoI. RoI pooling (as in the Caffe layer) rounds the corners to cells, counts the end cell inclusively, cuts bins with floor and ceil and takes each bin's max (outlined cell). RoIAlign keeps exact coordinates and averages bilinear samples (dots). Bottom: the mean absolute change of the pooled grid when the whole RoI is moved right by 0 to 32 pixels, relative to its current position; the marker shows 8 pixels.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> At the default RoI (37, 29) to (154, 120), RoI pooling's rounded box is (32, 32) to (176, 144): its far corner moved 24 pixels, because rounding and the inclusive end cell add up. In the bottom plot, RoI pooling's curve is a staircase: shifting the RoI by 1 to 2 pixels changes nothing, then a step happens when a rounded edge crosses to the next cell. RoIAlign's curve rises smoothly from 0. Untick "aligned": every sample moves half a cell and the outputs change, though the curve stays smooth. Pick the 7×7 grid and shrink the RoI to 32×32: RoI pooling's rounded box covers 3×3 cells, so its 49 outputs take only 9 different values, and an 8-pixel shift changes them by 0.126 on average against 0.059 for RoIAlign.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <h3>What RoIAlign was worth</h3>
+        <div class="prose">
+          <p>Mask R-CNN measured RoIAlign on COCO instance segmentation. All numbers are mask AP unless marked as box AP.</p>
+        </div>
+        <div class="scroll-x">
+          <table>
+            <thead><tr><th>Mask R-CNN table 2c (ResNet-50-C4, stride 16)</th><th class="num">AP</th><th class="num">AP50</th><th class="num">AP75</th></tr></thead>
+            <tbody>
+              <tr><td>RoIPool (rounded, max)</td><td class="num">26.9</td><td class="num">48.8</td><td class="num">26.4</td></tr>
+              <tr><td>RoIWarp (rounded, bilinear, max)</td><td class="num">27.2</td><td class="num">49.2</td><td class="num">27.1</td></tr>
+              <tr><td>RoIWarp (rounded, bilinear, average)</td><td class="num">27.1</td><td class="num">48.9</td><td class="num">27.1</td></tr>
+              <tr><td>RoIAlign (exact, bilinear, max)</td><td class="num">30.2</td><td class="num">51.0</td><td class="num">31.8</td></tr>
+              <tr><td>RoIAlign (exact, bilinear, average)</td><td class="num">30.3</td><td class="num">51.2</td><td class="num">31.5</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="scroll-x">
+          <table>
+            <thead><tr><th>Table 2d (ResNet-50-C5, stride 32)</th><th class="num">AP</th><th class="num">AP50</th><th class="num">AP75</th></tr></thead>
+            <tbody>
+              <tr><td>Mask, RoIPool</td><td class="num">23.6</td><td class="num">46.5</td><td class="num">21.6</td></tr>
+              <tr><td>Mask, RoIAlign</td><td class="num">30.9</td><td class="num">51.8</td><td class="num">32.1</td></tr>
+              <tr><td>Box, RoIPool</td><td class="num">28.2</td><td class="num">52.7</td><td class="num">26.9</td></tr>
+              <tr><td>Box, RoIAlign</td><td class="num">34.0</td><td class="num">55.3</td><td class="num">36.4</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="prose">
+          <ul>
+            <li><b>The gain grows with the threshold:</b> at stride 16, +2.4 AP50 but +5.1 AP75 (average rows). Alignment matters most where localization must be precise.</li>
+            <li><b>The gain grows with the stride:</b> at stride 32 the mask gain is +7.3 AP and +10.5 AP75, and boxes gain +5.8 AP and +9.5 AP75. A coarser grid means larger rounding errors in pixels.</li>
+            <li><b>Bilinear sampling alone does not help.</b> RoIWarp (from MNC, Dai et al.) already used bilinear resampling but still rounded the RoI; it performed on par with RoIPool. The gain comes from removing the rounding.</li>
+            <li><b>Boxes too:</b> replacing RoIPool with RoIAlign in a ResNet-101-FPN Faster R-CNN added 1.1 box AP (Mask R-CNN table 3); with FPN's finer levels, the gain was 1.5 mask AP and 0.5 box AP.</li>
+          </ul>
+          <p>The mask head that needs this alignment, and how its 28×28 output is pasted back into the image, are in lesson <a href="#m07-l05">7.5</a>.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why is the gain smaller with FPN than with a single stride-32 map?</summary><div class="why-body">
+          <p>Rounding error is at most half a cell, measured in pixels: 16 pixels at stride 32, 8 at stride 16, and only 2 to 4 for the small RoIs that FPN assigns to its stride-4 and stride-8 levels (lesson <a href="#m06-l06">6.6</a>). FPN already gives small objects fine features, so there is less error left for RoIAlign to remove. The direction is still the same, and since RoIAlign costs almost nothing, every modern two-stage detector uses it.</p>
+          <p class="tip"><b>In an interview:</b> "RoIAlign's gain scales with stride in pixels and with the IoU threshold: +7.3 mask AP at stride 32, about +3 at stride 16, +1.5 with FPN, and always larger at AP75 than at AP50."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== SVD ===================== -->
+    <section class="sec" id="svd" data-title="Truncated SVD">
+      <div class="slide">
+        <h2>Truncated SVD for the fully connected head</h2>
+        <div class="prose">
+          <p><b>The new bottleneck.</b> After sharing the convolutions, the per-RoI head runs about 2,000 times per image. Fast R-CNN's figure 2 times VGG-16 at 320 ms per image (proposals excluded): conv 146 ms, fc6 122 ms, fc7 20 ms, RoI pooling 17 ms, other 11 ms. fc6 and fc7 take 45% of the time.</p>
+          <p><b>The idea.</b> Approximate a \(u \times v\) weight matrix \(W\) by its singular value decomposition truncated to the largest \(t\) singular values:</p>
+          \[ W \approx U_t\, \Sigma_t\, V_t^\top, \]
+          <p>with \(U_t\) of size \(u \times t\), \(\Sigma_t\) the \(t \times t\) diagonal of the largest singular values, and \(V_t\) of size \(v \times t\). Implement it as two fully connected layers with no nonlinearity between them: the first has weights \(\Sigma_t V_t^\top\) and no bias, the second has weights \(U_t\) and the original bias. Parameters and multiply-adds per RoI drop from \(uv\) to \(t(u + v)\).</p>
+          <div class="eg"><p><b>Example.</b> fc6 maps 25,088 inputs to 4,096 outputs: 102.8 M weights. With \(t = 1{,}024\): \(1{,}024 \times (25{,}088 + 4{,}096) = 29.9\) M, 3.4× fewer. fc7 (4,096 × 4,096, 16.8 M) with \(t = 256\): \(256 \times 8{,}192 = 2.1\) M, 8× fewer. Measured: fc6 122 → 37 ms, fc7 20 → 4 ms, the whole forward pass 320 → 223 ms (30% less), mAP 66.9% → 66.6%, with no fine-tuning after compression.</p></div>
+        </div>
+        <details class="why"><summary data-k="Why">Why is the truncated SVD the best possible rank-t approximation, and why is no fine-tuning needed?</summary><div class="why-body">
+          <p><b>Eckart–Young.</b> Among all matrices of rank at most \(t\), the truncated SVD \(W_t\) minimizes both the Frobenius norm \(\|W - W_t\|_F\) and the spectral norm \(\|W - W_t\|_2\). Its errors are the discarded singular values: \(\|W - W_t\|_F^2 = \sum_{i > t} \sigma_i^2\) and \(\|W - W_t\|_2 = \sigma_{t+1}\). So if the singular values of a trained layer fall quickly, a small \(t\) keeps nearly all of it.</p>
+          <p><b>What that means for the outputs.</b> For an input \(x\), the output error is \((W - W_t)x\), at most \(\sigma_{t+1}\|x\|\). If the inputs are spread evenly in all directions, the expected relative error is \(\sqrt{\sum_{i>t}\sigma_i^2 / \sum_i \sigma_i^2}\). Real fc6 inputs are not spread evenly; they lie near a lower-dimensional set, which is one reason the measured loss (0.3 mAP) is small.</p>
+          <p><b>Why the paper could skip fine-tuning.</b> The error lands in the fc6 and fc7 activations, and the softmax and box layers above are fairly tolerant of small perturbations. Fine-tuning after compression could recover more, but at a loss of 0.3 points the authors did not need it.</p>
+          <p class="tip"><b>In an interview:</b> "Truncated SVD is the optimal low-rank approximation in Frobenius and spectral norm. Two thin layers replace one: t(u + v) instead of uv weights. It pays off only when t &lt; uv/(u + v), and for a head that runs 2,000 times per image."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="d63Sv">
+          <header><h3>Truncated SVD of a fully connected layer</h3><span class="eyebrow">Exact arithmetic · error computed on a synthetic layer</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Layer</span><div class="seg" id="d63SvL"><button type="button" data-v="0">fc6 25,088 → 4,096</button><button type="button" data-v="1">fc7 4,096 → 4,096</button></div></div>
+              <label class="ctl"><span>Rank t</span><input type="range" id="d63SvT" min="0" max="120" step="1" value="100"><output id="d63SvTo">1024</output></label>
+              <div class="ctl"><span>Spectrum of the synthetic layer</span><div class="seg" id="d63SvP"><button type="button" data-v="0">fast decay</button><button type="button" data-v="1">slow decay</button><button type="button" data-v="2">random weights</button></div></div>
+            </div>
+            <div class="scroll-x"><svg class="diag" id="d63SvSvg" viewBox="0 0 680 280" role="img" aria-label="Singular values of the synthetic layer with the kept ones highlighted, and the weight count before and after truncation"></svg></div>
+            <div class="results" id="d63SvRes"></div>
+            <p class="figcap">Weights and multiply-adds are exact for the real VGG-16 layer at rank \(t\) (biases ignored); the 2,000-RoI figure multiplies by the number of proposals. The VGG-16 weights are not in this page, so the error is computed on a synthetic 256 × 128 layer at the same fraction of full rank (\(t\) / 4,096 of 128 singular values): the widget builds the matrix, computes its SVD by Jacobi rotations, truncates it and measures the error. "Fast decay" has \(\sigma_i \propto 1/i\), "slow decay" \(\sigma_i \propto 1/\sqrt{i}\), "random weights" is an untrained Gaussian matrix. Milliseconds are only the paper's measurements at its own setting.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> At the paper's fc6 setting, \(t = 1{,}024\), the weights drop from 102.8 M to 29.9 M (3.4×) and the synthetic layer with fast decay (32 of 128 singular values kept) has a relative error of 0.118. Switch to "slow decay": 0.50. Switch to "random weights": 0.70, because an untrained matrix has no dominant directions. Low rank works on trained layers only to the extent that their spectra decay. Move \(t\) above the break-even rank (3,521 for fc6, 2,048 for fc7): the two thin layers then have more weights than the original. Switch to fc7 at \(t = 256\): 8× fewer weights, while the paper measured 20 → 4 ms, a 5× speedup, because small matrix products run less efficiently.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <h3>Why truncated SVD is rarely used in detectors today</h3>
+        <div class="prose">
+          <p><b>Heads got smaller.</b> The FPN-era box head pools 7×7×256 and uses two fully connected layers of 1,024 units: its first layer has \(12{,}544 \times 1{,}024 = 12.8\) M weights, eight times less than VGG-16's fc6, and runs on about 512 to 1,000 proposals instead of 2,000. The head is no longer 45% of the time.</p>
+          <p><b>Better compression tools.</b> Quantization, pruning and distillation (lesson <a href="#m05-l04">5.4</a>) compress the whole network, not only dense layers, and are supported by inference engines.</p>
+          <p><b>The idea lives on.</b> Low-rank factorization is the basis of LoRA for fine-tuning (lesson <a href="#m04-l05">4.5</a>), of the 1×1 bottlenecks that limit a layer's rank (lesson <a href="#m03-l02">3.2</a>), and of compressing large linear layers in transformers. The interview point is general: if a layer runs many times per input, its cost is multiplied, and that is where to compress.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== TIMINGS ===================== -->
+    <section class="sec" id="timings" data-title="Timings and ablations">
+      <div class="slide">
+        <h2>From 47 seconds to 0.32: the measured timings</h2>
+        <div class="scroll-x">
+          <table>
+            <thead><tr><th>Fast R-CNN table 4, VOC 2007</th><th class="num">R-CNN</th><th class="num">SPPnet</th><th class="num">Fast R-CNN</th></tr></thead>
+            <tbody>
+              <tr><td>Train time, VGG-16 (h)</td><td class="num">84</td><td class="num">25</td><td class="num">9.5</td></tr>
+              <tr><td>Train speedup</td><td class="num">1×</td><td class="num">3.4×</td><td class="num">8.8×</td></tr>
+              <tr><td>Test time per image, VGG-16 (s)</td><td class="num">47.0</td><td class="num">2.3</td><td class="num">0.32</td></tr>
+              <tr><td>Test speedup</td><td class="num">1×</td><td class="num">20×</td><td class="num">146×</td></tr>
+              <tr><td>with truncated SVD (s, speedup)</td><td class="num">–</td><td class="num">–</td><td class="num">0.22 (213×)</td></tr>
+              <tr><td>VOC07 mAP, VGG-16</td><td class="num">66.0</td><td class="num">63.1</td><td class="num">66.9</td></tr>
+              <tr><td>with truncated SVD</td><td class="num">–</td><td class="num">–</td><td class="num">66.6</td></tr>
+              <tr><td>Test time, S / M models (s)</td><td class="num">9.8 / 12.1</td><td class="num">–</td><td class="num">0.10 / 0.15</td></tr>
+              <tr><td>VOC07 mAP, S / M models</td><td class="num">58.5 / 60.2</td><td class="num">–</td><td class="num">57.1 / 59.2</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="figcap">Test times exclude proposals. SPPnet here is a VGG-16 version that Fast R-CNN's author trained for comparison: fully connected layers fine-tuned only, five test scales, timing provided by the SPPnet authors. Fast R-CNN runs at one scale.</p>
+        <div class="prose">
+          <p><b>Reading the table.</b> The test speedup (146×) is much larger than the training speedup (8.8×). Testing R-CNN meant 2,000 full CNN passes per image; Fast R-CNN does one, plus 2,000 cheap head passes. Training R-CNN was already sampling 128 regions per step, and its 84 hours include caching features and training SVMs. Fast R-CNN is also more accurate than both with VGG-16, mostly because it fine-tunes the convolutions (SPPnet 63.1%, Fast R-CNN 66.9%). With the smaller S and M networks it is slightly less accurate than R-CNN; the paper reports this without explaining it (Why block below).</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why is Fast R-CNN less accurate than R-CNN with the small networks?</summary><div class="why-body">
+          <p>With VGG-16 Fast R-CNN wins (66.9% against 66.0%), but with S (CaffeNet) it loses 57.1% against 58.5%, and with M 59.2% against 60.2%. The paper reports the numbers without giving a cause, so what follows is a hypothesis, not a finding.</p>
+          <p>R-CNN warps every proposal to a fixed 227×227 crop, so every region reaches the network at the same scale. Fast R-CNN's single-scale table 4 setting pools small and large regions from one shared map, so small objects get few cells. A deep network such as VGG-16 learns scale invariance well enough to make up for it; the small networks may not. Consistent with this, five test scales (table 7) give S and M 1.3 and 1.5 points back, about the size of the gap, at about 4× the test time.</p>
+          <p class="tip"><b>In an interview:</b> "The gain from shared computation is speed; the accuracy gain at VGG-16 comes from fine-tuning a deep network end to end. With small networks single-scale Fast R-CNN was about a point behind R-CNN, and multi-scale testing closed that gap."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="d63Tm">
+          <header><h3>Where the time goes, R-CNN to Fast R-CNN</h3><span class="eyebrow">Measured values from the papers</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Time axis</span><div class="seg" id="d63TmS"><button type="button" data-v="0">0 to 50 s</button><button type="button" data-v="1">zoom: 0 to 3 s</button></div></div>
+              <label class="check"><input type="checkbox" id="d63TmP" checked> add selective search (1.51 s)</label>
+            </div>
+            <div class="scroll-x"><svg class="diag" id="d63TmSvg" viewBox="0 0 680 250" role="img" aria-label="Horizontal bars of seconds per image for R-CNN, SPPnet, Fast R-CNN and Fast R-CNN with truncated SVD, with and without proposal time"></svg></div>
+            <div class="results" id="d63TmRes"></div>
+            <p class="figcap">VGG-16 network times per image on VOC 2007 from Fast R-CNN table 4 (one GPU of 2015). Selective search: 1,510 ms per image, measured in the Faster R-CNN paper (table 5) for the same pipeline; it runs on the CPU, so its time adds to every system. Hover a bar for its value.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> On the full axis R-CNN's 47 s dwarfs everything; zoom to 3 s to compare the rest (R-CNN's bar is then cut off). With selective search added, Fast R-CNN takes 1.83 s per image and the proposals are 83% of it; with truncated SVD, 87%. Making the network faster again would hardly help: to go faster, the proposals had to come from the network itself. That is Faster R-CNN, lesson <a href="#m06-l04">6.4</a>.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <h3>The ablations that shaped later detectors</h3>
+        <div class="prose">
+          <p>Fast R-CNN's section 5 asked, for each design choice, whether it was needed. Four results are standard interview material.</p>
+        </div>
+        <div class="scroll-x">
+          <table>
+            <thead><tr><th>Which layers to fine-tune (table 5, VGG-16)</th><th class="num">VOC07 mAP</th></tr></thead>
+            <tbody>
+              <tr><td>SPPnet, fc6 and above</td><td class="num">63.1</td></tr>
+              <tr><td>Fast R-CNN, fc6 and above</td><td class="num">61.4</td></tr>
+              <tr><td>Fast R-CNN, conv3_1 and above (default; 9 of 13 conv layers)</td><td class="num">66.9</td></tr>
+              <tr><td>Fast R-CNN, conv2_1 and above (training 1.3× slower: 12.5 h against 9.5 h)</td><td class="num">67.2</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="prose">
+          <p><b>1. Fine-tune the convolutions.</b> Training only the fully connected layers gave 61.4%; training from conv3_1 up gave 66.9%. Shared features must be adapted to detection, which is exactly what SPPnet could not do. Going down to conv2_1 added only 0.3 points for 1.3× the training time, and for the small networks conv1 was generic and could stay frozen. Freezing the first stage of the backbone is still the default in detection libraries.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why is Fast R-CNN with frozen convolutions worse than SPPnet (61.4 against 63.1)?</summary><div class="why-body">
+          <p>Both fine-tune only fc6 and above, but SPPnet pools a 50-bin pyramid from features computed at five scales (with a scale chosen per window, which table 5's caption notes costs 7× the time) and trains SVMs, while this Fast R-CNN variant pools one 7×7 grid at one scale. With frozen ImageNet features, the multi-scale, multi-level pooling gives a better scale-normalized view. Once the convolutions are fine-tuned, the single scale is enough (66.9%). The lesson: the shared features' quality matters more than the pooling scheme around them.</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="scroll-x">
+          <table>
+            <thead><tr><th>Multi-task training (table 6, VOC07 mAP)</th><th class="num">S</th><th class="num">M</th><th class="num">L</th></tr></thead>
+            <tbody>
+              <tr><td>Classification loss only, no box regression</td><td class="num">52.2</td><td class="num">54.7</td><td class="num">62.6</td></tr>
+              <tr><td>Multi-task training, box outputs ignored at test</td><td class="num">53.3</td><td class="num">55.5</td><td class="num">63.4</td></tr>
+              <tr><td>Stage-wise: classifier first, then box layer trained on frozen features</td><td class="num">54.6</td><td class="num">56.6</td><td class="num">64.0</td></tr>
+              <tr><td>Multi-task training, box regression used at test</td><td class="num">57.1</td><td class="num">59.2</td><td class="num">66.9</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="prose">
+          <p><b>2. Train classification and boxes together.</b> Even when the box outputs are thrown away at test time, training with the box loss raised classification-only mAP by 0.8 to 1.1 points (row 2 against row 1). Training the box layer afterwards on frozen features (stage-wise) is 2.5 to 2.9 points worse than joint training. The box task acts as an extra supervision signal that improves the shared features.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why would a box loss improve classification?</summary><div class="why-body">
+          <ol>
+            <li><b>Both heads read the same features.</b> fc7 and everything below get gradients from both losses.</li>
+            <li><b>The box loss asks for localization information.</b> To predict how far an RoI is from its object, the features must encode where the object's extent lies within the RoI. Features that encode extent also separate "a whole car" from "a quarter of a car", which is exactly the confusion between foreground and nearby background RoIs that the classifier faces.</li>
+            <li><b>It is a regularizer.</b> An extra related task constrains the shared layers, as auxiliary losses did in GoogLeNet (lesson <a href="#m03-l02">3.2</a>).</li>
+            <li><b>Why stage-wise loses.</b> With frozen features, the box layer can only use what the classifier happened to learn; the features never adapt to localization.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Fast R-CNN's table 6: multi-task training improved classification-only mAP by about a point, and joint training beat stage-wise by about 3. Shared features benefit from related tasks; this is the argument behind Mask R-CNN's extra mask head too."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="scroll-x">
+          <table>
+            <thead><tr><th>Softmax or SVMs (table 8, VOC07 mAP)</th><th class="num">S</th><th class="num">M</th><th class="num">L</th></tr></thead>
+            <tbody>
+              <tr><td>R-CNN, SVM</td><td class="num">58.5</td><td class="num">60.2</td><td class="num">66.0</td></tr>
+              <tr><td>Fast R-CNN, SVM on its features</td><td class="num">56.3</td><td class="num">58.7</td><td class="num">66.8</td></tr>
+              <tr><td>Fast R-CNN, softmax</td><td class="num">57.1</td><td class="num">59.2</td><td class="num">66.9</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="prose">
+          <p><b>3. Drop the SVMs.</b> In R-CNN the SVMs had beaten a softmax trained during fine-tuning (lesson <a href="#m06-l02">6.2</a> explains why: different positive definitions and hard negatives). With end-to-end training the softmax was 0.1 to 0.8 points <i>better</i> than SVMs trained on the same features, with no extra stage. The paper adds that a softmax makes the classes compete when scoring an RoI, unlike one-against-rest SVMs.</p>
+          <p><b>4. More proposals do not help.</b> Varying selective search from 1,000 to 10,000 proposals per image (model M), mAP rose and then fell slightly. Average recall of the proposals kept rising, so the paper warns that higher recall from more proposals does not imply higher mAP. Dense sliding-window boxes were worse: replacing each selective-search box by its nearest dense box cost about 1 point (57.7%), adding dense boxes to 2,000 selective-search boxes brought mAP down to 53.0%, and dense boxes alone (45,000 per image) gave 52.9%; with SVMs instead of softmax, 49.3%. Fewer, better proposals were what the head needed.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why can more proposals lower mAP while recall rises?</summary><div class="why-body">
+          <ol>
+            <li><b>Recall saturates.</b> At 2,000 selective-search boxes most objects already have a proposal at IoU 0.5 or more. Extra proposals add little recall.</li>
+            <li><b>False positives grow.</b> Each extra proposal is another chance for the classifier to give a background region a high score. Most extra proposals are background, so precision falls.</li>
+            <li><b>The head was trained on a different distribution.</b> Dense boxes are not object-like: they cut objects at arbitrary places. A head trained and tested on them sees harder, less informative RoIs, which the 45,000-box result (52.9%) shows.</li>
+            <li><b>AP is not recall.</b> Average precision depends on how well true detections are ranked above false ones (lesson <a href="#m06-l01">6.1</a>); a proposal method should be judged by the detector's AP, not by recall alone.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Fast R-CNN showed that proposal recall is not the goal: more selective-search boxes raised recall but not mAP, and dense boxes were worse. Proposals act as an attention mechanism: their job is to give the head few, object-like regions."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <h3>Proposals become the bottleneck</h3>
+        <div class="prose">
+          <p>With the network at 0.32 s (or 0.22 s with truncated SVD), selective search at about 1.5 s on a CPU was now most of the time per image, and it was a separate, hand-designed algorithm that could not be trained or put on the GPU with the rest. Two observations pointed to the fix. First, the convolutional feature map already computed for the head contains the information needed to find objects. Second, the ablations had shown that a few good proposals beat many weak ones. Faster R-CNN's region proposal network predicts proposals from the same shared feature map, with anchors, at about 10 ms per image (lesson <a href="#m06-l04">6.4</a>).</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== MATH ===================== -->
+    <section class="sec" id="math" data-title="Math deep-dive">
+      <div class="slide">
+        <h2>Math deep-dive</h2>
+        <div class="prose"><p>Spatial pyramid pooling arithmetic, RoI pooling forward and backward, RoIAlign's bilinear sampling and its gradients, the multi-task loss, and truncated SVD.</p></div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M1</span> Spatial pyramid pooling arithmetic</h3>
+          <ol class="steps">
+            <li><div><p>A region covers \(w\) cells horizontally. For a level with \(n\) bins, bin \(i \in \{0, \dots, n-1\}\) spans the cells</p>
+              \[ \Big\lfloor \tfrac{i\,w}{n} \Big\rfloor \;\le\; \text{cell} \;\le\; \Big\lceil \tfrac{(i+1)\,w}{n} \Big\rceil - 1, \]
+              <p>and the same along the height.</p></div></li>
+            <li><div><p><b>Every cell is covered and no bin is empty.</b> Consecutive bins satisfy \(\lfloor (i+1)w/n \rfloor \le \lceil (i+1)w/n \rceil\), so the next bin starts no later than one cell after the previous one ends: no gaps. The first starts at 0 and the last ends at \(\lceil w \rceil - 1 = w - 1\). Each bin has \(\lceil (i+1)w/n \rceil - \lfloor iw/n \rfloor \ge \lceil w/n \rceil \ge 1\) cells. Two bins overlap by one cell exactly when \((i+1)w/n\) is not a whole number.</p></div></li>
+            <li><div><p><b>Output length.</b> Each level gives \(n^2\) numbers per channel, independent of \(w\) and \(h\):</p>
+              \[ D = C \sum_{n \in \mathcal{L}} n^2. \]
+              <p>SPPnet: \(\mathcal{L} = \{1, 2, 3, 6\}\), \(C = 256\): \(D = 256 \times 50 = 12{,}800\). Fast R-CNN: \(\mathcal{L} = \{7\}\), \(C = 512\): \(D = 25{,}088\), VGG-16's fc6 input.</p></div></li>
+            <li><div><p><b>The window-and-stride shortcut.</b> For a fixed \(a \times a\) map SPPnet implements a level as a sliding max pool with</p>
+              \[ \text{win} = \lceil a/n \rceil, \quad \text{str} = \lfloor a/n \rfloor, \]
+              <p>which yields \(\lfloor (a - \text{win})/\text{str} \rfloor + 1\) windows. For \(a = 13\): \(n = 6\) gives win 3, stride 2, \(\lfloor 10/2 \rfloor + 1 = 6\) windows; \(n = 3\) gives win 5, stride 4, 3 windows. For \(a = 10\) and \(n = 6\): win 2, stride 1, 9 windows, not 6. The shortcut is exact for the paper's 13×13 example but not for every size; the bin formula of step 1 always is.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M2</span> RoI pooling: forward and backward</h3>
+          <ol class="steps">
+            <li><div><p><b>Forward.</b> For RoI \(r\), output cell \(j\) covers a set of input cells \(\mathcal{R}(r, j)\) (after rounding the RoI and cutting bins with floor and ceil):</p>
+              \[ y_{rj} = \max_{i \in \mathcal{R}(r,j)} x_i, \]
+              \[ i^*(r, j) = \arg\max_{i \in \mathcal{R}(r,j)} x_i. \]
+              <p>Store \(i^*\) for the backward pass.</p></div></li>
+            <li><div><p><b>Local derivative.</b> Away from ties, \(y_{rj}\) equals \(x_{i^*}\), so \(\partial y_{rj}/\partial x_i = 1\) if \(i = i^*(r,j)\) and 0 otherwise. (At a tie the max is not differentiable; implementations pick one argmax, a valid subgradient.)</p></div></li>
+            <li><div><p><b>Chain rule over all outputs that read \(x_i\).</b> The loss depends on \(x_i\) through every \(y_{rj}\):</p>
+              \[ \frac{\partial L}{\partial x_i} = \sum_r \sum_j \frac{\partial L}{\partial y_{rj}}\, \frac{\partial y_{rj}}{\partial x_i} \]
+              \[ = \sum_r \sum_j \big[\, i = i^*(r,j) \,\big]\, \frac{\partial L}{\partial y_{rj}}. \]</div></li>
+            <li><div><p><b>Cost.</b> The backward pass is a scatter-add of \(R \cdot H \cdot W \cdot C\) values: for 128 RoIs, 7×7 bins and 512 channels, about 3.2 M additions, negligible next to the convolutions' backward pass, which runs once per image because all RoIs add into the same map.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M3</span> RoIAlign's bilinear sampling and its gradients</h3>
+          <ol class="steps">
+            <li><div><p><b>Coordinates.</b> RoI \((x_1, y_1, x_2, y_2)\) in pixels, stride \(S\), offset \(o = 0.5\) if aligned, else 0. In feature units:</p>
+              \[ a = x_1/S - o, \qquad b = x_2/S - o, \]
+              <p>bin width \(\beta = (b - a)/W\) for \(W\) output bins (legacy code first clamps \(b - a\) to at least 1). With \(g\) points per axis, sample \(k \in \{0, \dots, g-1\}\) of bin \(q\) sits at</p>
+              \[ u_{qk} = a + q\,\beta + \frac{(k + 0.5)\,\beta}{g}. \]</div></li>
+            <li><div><p><b>Bilinear read.</b> With \(u_0 = \lfloor u \rfloor\), \(\delta_u = u - u_0\), and the same for the vertical coordinate \(v\):</p>
+              \[ f(u, v) = \sum_{p, q \in \{0,1\}} \omega_p(\delta_u)\, \omega_q(\delta_v) \]
+              \[ \times\; x_{v_0 + q,\, u_0 + p}, \]
+              <p>with \(\omega_0(\delta) = 1 - \delta\), \(\omega_1(\delta) = \delta\). The bin output is the average of its \(g^2\) samples.</p></div></li>
+            <li><div><p><b>Gradient to the features.</b> \(f\) is linear in the four cells, so each sample sends its upstream gradient to them, weighted:</p>
+              \[ \frac{\partial f}{\partial x_{v_0+q,\, u_0+p}} = \omega_p(\delta_u)\,\omega_q(\delta_v). \]
+              <p>With averaging, each bin's gradient is divided by \(g^2\). Every cell near a sample gets a share; nothing is all-or-nothing as in max pooling.</p></div></li>
+            <li><div><p><b>Gradient to the position.</b> Between cell centers \(f\) is linear in \(u\) for fixed \(v\):</p>
+              \[ \frac{\partial f}{\partial u} = (1-\delta_v)\,(x_{v_0, u_0+1} - x_{v_0, u_0}) \]
+              \[ +\; \delta_v\,(x_{v_0+1, u_0+1} - x_{v_0+1, u_0}). \]
+              <p>Through \(u_{qk}\) this gives a gradient with respect to \(x_1\) and \(x_2\): piecewise constant, jumping where a sample crosses a cell center. RoI pooling has zero gradient almost everywhere with respect to the box. Standard RoIAlign code still returns no box gradient; lesson 6.4 shows where that matters.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M4</span> The multi-task loss and smooth L1</h3>
+          <ol class="steps">
+            <li><div><p>For one RoI with true class \(u\) and normalized targets \(v\):</p>
+              \[ L = -\log p_u \]
+              \[ +\; \lambda\,[u \ge 1] \sum_{i \in \{x,y,w,h\}} \text{smooth}_{L_1}(t^u_i - v_i). \]
+              <p>A mini-batch averages \(L\) over its \(R = 128\) RoIs; with 25% foreground, only about 32 RoIs contribute box terms.</p></div></li>
+            <li><div><p><b>Smooth L1 and its gradient</b>, with threshold β (Fast R-CNN: β = 1):</p>
+              \[ \text{smooth}_{L_1}(z) = \begin{cases} 0.5\,z^2/\beta & |z| \lt \beta \\ |z| - 0.5\,\beta & \text{otherwise} \end{cases} \]
+              \[ \frac{d}{dz}\,\text{smooth}_{L_1}(z) = \begin{cases} z/\beta & |z| \lt \beta \\ \operatorname{sign}(z) & \text{otherwise.} \end{cases} \]
+              <p>Both pieces meet at \(|z| = \beta\) with value \(0.5\beta\) and slope \(\pm 1\): the loss and its first derivative are continuous, the second derivative jumps from \(1/\beta\) to 0.</p></div></li>
+            <li><div><p><b>Relation to Huber.</b> The Huber loss with threshold δ is \(0.5 z^2\) inside and \(\delta(|z| - 0.5\delta)\) outside. Smooth L1 with parameter β equals Huber with δ = β divided by β. At β = 1 they are identical; as \(\beta \to 0\) smooth L1 tends to \(|z|\).</p></div></li>
+            <li><div><p><b>Gradients to the head.</b> Cross-entropy on the softmax gives \(\partial L/\partial s_k = p_k - [k = u]\) for logits \(s\). The box layer's output \(t^k_i\) receives \(\lambda\,[u \ge 1][k = u]\, \frac{d}{dz}\text{smooth}_{L_1}(t^u_i - v_i)\): only the true class's four outputs, only for foreground, at most \(\lambda\) in size.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M5</span> Truncated SVD</h3>
+          <ol class="steps">
+            <li><div><p>Write \(W \in \mathbb{R}^{u \times v}\) as \(W = \sum_{i=1}^{r} \sigma_i\, \mathbf{u}_i \mathbf{v}_i^\top\) with \(\sigma_1 \ge \sigma_2 \ge \dots \ge 0\). Keep the first \(t\) terms:</p>
+              \[ W_t = U_t \Sigma_t V_t^\top. \]</div></li>
+            <li><div><p><b>As two layers.</b> \(y = W_t x + b = U_t\,(\Sigma_t V_t^\top x) + b\): a \(t \times v\) layer without bias, then a \(u \times t\) layer with the original bias, no nonlinearity between. Weights and multiply-adds per input:</p>
+              \[ uv \;\to\; t\,(u + v). \]</div></li>
+            <li><div><p><b>Break-even.</b> It saves only if \(t(u+v) \lt uv\), that is</p>
+              \[ t \lt \frac{uv}{u + v}. \]
+              <p>fc6 (\(u = 4{,}096\), \(v = 25{,}088\)): \(t \lt 3{,}521\). fc7 (4,096 × 4,096): \(t \lt 2{,}048\). The paper's \(t = 1{,}024\) and \(t = 256\) give 3.4× and 8× fewer weights; fc6 + fc7 go from 119.5 M to 32.0 M per RoI, or from 239 G to 64 G multiply-adds for 2,000 RoIs.</p></div></li>
+            <li><div><p><b>Error (Eckart–Young).</b> No rank-\(t\) matrix is closer to \(W\):</p>
+              \[ \|W - W_t\|_F = \sqrt{\textstyle\sum_{i > t} \sigma_i^2}, \qquad \|W - W_t\|_2 = \sigma_{t+1}. \]
+              <p>The relative Frobenius error \(\sqrt{\sum_{i>t}\sigma_i^2 / \sum_i \sigma_i^2}\) is also the expected relative output error for isotropic inputs, which is what the widget measures.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== DOMAIN ===================== -->
+    <section class="sec" id="domains" data-title="Domain lens">
+      <div class="slide">
+        <h2>Domain lens</h2>
+        <div class="domains">
+          <article class="domain">
+            <span class="code">AV · Small, distant objects</span>
+            <h4>Half a stride is a lot at 50 meters</h4>
+            <p class="small">A pedestrian 50 m away may be 30 pixels tall: 2 cells at stride 16. RoI pooling's rounding can shift its features by a quarter of its height, so high-IoU localization suffers. Driving detectors use RoIAlign on fine pyramid levels (stride 4 or 8, lesson 6.6), where half a cell is 2 to 4 pixels.</p>
+          </article>
+          <article class="domain">
+            <span class="code">MED · Cells and lesions</span>
+            <h4>Pixel-accurate regions</h4>
+            <p class="small">Nucleus and cell instance segmentation in microscopy uses Mask R-CNN-style heads on RoIAlign features. Objects are small and tightly packed, so mask alignment matters, and the half-pixel convention must match between training and the code that pastes masks back into whole-slide tiles.</p>
+          </article>
+          <article class="domain">
+            <span class="code">RET · Dense shelves</span>
+            <h4>The head cost multiplies</h4>
+            <p class="small">A supermarket shelf image can hold hundreds of products, so a detector keeps many proposals and the per-RoI head runs hundreds of times. That is the Fast R-CNN situation again: the head, not the backbone, dominates. Lighter heads, class-agnostic boxes, or one-stage detectors keep latency in check.</p>
+          </article>
+          <article class="domain">
+            <span class="code">GEO · Aerial images</span>
+            <h4>Rotated RoIAlign</h4>
+            <p class="small">Ships, planes and vehicles in aerial images are long and arbitrarily oriented, so axis-aligned boxes include much background. Rotated detectors extend RoIAlign to rotated rectangles: the sampling grid is rotated with the box, and bilinear interpolation reads features along the object's axis.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== SENIOR ===================== -->
+    <section class="sec" id="senior" data-title="Senior discussion">
+      <div class="slide">
+        <h2>Senior discussion points</h2>
+        <div class="senior">
+          <div><h4>Share what overlaps, then do cheap per-instance work</h4><p>The R-CNN → Fast R-CNN step is a general pattern: compute the expensive, shared part once (a backbone), then run a small head per instance. It applies to re-identification, tracking-by-detection, multi-task heads and batched inference. Cost becomes one shared pass plus (instances × head); know which term dominates in your system.</p></div>
+          <div><h4>End-to-end beats stages, when it is affordable</h4><p>Joint training raised accuracy (fine-tuning the convolutions: +5.5 mAP; joint against stage-wise boxes: about +3) and removed hundreds of gigabytes of cached features. The obstacle was cost, and hierarchical sampling removed it. When a pipeline has separately trained stages, ask what it would take to train them together.</p></div>
+          <div><h4>Coordinate conventions are silent bugs</h4><p>spatial_scale = 1/stride, pixel centers at i + 0.5, inclusive or exclusive box ends, xyxy against xywh: a mistake raises no error and costs a few AP points, most at high IoU. Unit-test pooling on a known feature map, and keep aligned=True or False the same between training and deployment.</p></div>
+          <div><h4>Balance the loss terms deliberately</h4><p>λ, β and the target normalization together set the effective weight of the box loss. Detectron2 uses L1 (β = 0) with target weights (10, 10, 5, 5); torchvision uses β = 1/9 and normalizes the box loss by the number of sampled RoIs. Changing one without the others changes localization quality; watch AP75 and per-term gradient norms.</p></div>
+          <div><h4>Measure, then optimize the real bottleneck</h4><p>Fast R-CNN's timing breakdown made the next steps obvious: truncated SVD for the 45% spent in fully connected layers, then learned proposals when selective search became 83% of the time. A senior engineer profiles before choosing what to speed up (lesson <a href="#m04-l07">4.7</a> on timing methodology).</p></div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="optional">
+          <span class="eyebrow">Optional practice</span>
+          <p>With <code>torchvision.ops.roi_pool</code> and <code>roi_align</code>, pool a 7×7 feature for one box from a random smooth feature map at <code>spatial_scale=1/16</code>, then shift the box right by 1 to 32 pixels and plot the mean absolute change of the output. RoI pooling should step every 16 pixels; RoIAlign should change smoothly. Repeat with <code>aligned=True</code> and <code>False</code>, and with <code>sampling_ratio</code> 1, 2 and −1 on a large box. Finally, compress a trained classifier's last hidden fully connected layer with <code>torch.linalg.svd</code> at several ranks and plot accuracy against the number of weights.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== CHEATS ===================== -->
+    <section class="sec" id="cheats" data-title="Cheat sheet">
+      <div class="slide">
+        <h2>Cheat sheet</h2>
+        <p class="muted">Click a card to flip it. Try to answer before flipping.</p>
+        <div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div>
+        <div class="cards" id="cards"></div>
+      </div>
+    </section>
+
+    <!-- ===================== QUIZ ===================== -->
+    <section class="sec" id="quiz" data-title="Check yourself">
+      <div class="slide">
+        <h2>Check yourself</h2>
+        <div class="quiz-summary">
+          <div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div>
+          <div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div>
+          <p class="muted small" style="flex:1 1 240px">Multiple-choice, numeric, code-reading and ordering questions. Every option has an explanation, shown after you check. Results are saved in this browser.</p>
+          <button class="btn sm" type="button" id="qsReset">Reset answers</button>
+        </div>
+      </div>
+      <div class="qlist" id="qlist"></div>
+    </section>
+
+    <!-- ===================== PRACTICE ===================== -->
+    <section class="sec" id="practice" data-title="Interview practice">
+      <div class="slide">
+        <h2>Interview practice</h2>
+        <div class="prose"><p>Answer out loud or in writing first, as you would in an interview. Then reveal the model answer, tick the checklist items your answer covered, and read the follow-up questions an interviewer would ask next.</p></div>
+      </div>
+      <div class="qlist" id="oelist"></div>
+    </section>
+
+    <!-- ===================== NEXT ===================== -->
+    <section class="sec" id="next" data-title="What comes next">
+      <div class="slide">
+        <h2>What comes next</h2>
+        <div class="prose"><p>Fast R-CNN made the detector one trainable network, except for its input: proposals still came from selective search, at about 1.5 s per image on a CPU. The next lesson puts a small network on the same shared feature map to predict proposals, with anchors, and trains both together. RoIAlign returns in lesson 7.5, where its alignment feeds the mask head.</p></div>
+        <div class="bridge">
+          <a href="#m06-l04"><span class="eyebrow">6.4 · 2015–2018</span><b>Learning the proposals</b><span class="muted small">RPN, anchors, Faster R-CNN, Cascade R-CNN</span></a>
+          <a href="#m06-l06"><span class="eyebrow">6.6 · 2017</span><b>Multi-scale features</b><span class="muted small">FPN and RoIs assigned to pyramid levels</span></a>
+          <a href="#m07-l05"><span class="eyebrow">7.5 · 2017</span><b>Instance segmentation</b><span class="muted small">Mask R-CNN's mask head on RoIAlign features</span></a>
+        </div>
+      </div>
+    </section>
