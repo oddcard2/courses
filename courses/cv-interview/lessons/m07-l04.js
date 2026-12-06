@@ -401,12 +401,21 @@ const Lab = (function () {
       if (two && s.px[0].ag === false && Math.min(...s.px.slice(0, LAB.W).map(p => p.d)) <= 4) { exIdx = i; break; }
     }
   }
+  /* after training: show a strip where the networks disagree (plain wrong and dilated right with one cue; global wrong with two) */
+  function pickShowcase() {
+    const right = (net, s, idx) => { const z = forward(net, s.X).z; let ok = 0; idx.forEach(i => { const p = s.px[i]; if ((z[p.x] > 0 ? 1 : 0) === p.y) ok++; }); return ok / idx.length; };
+    for (let i = 0; i < run.test.length; i++) {
+      const s = run.test[i], all = s.px.map((p, k) => k), ds = s.px.map(p => p.d);
+      if (!two && Math.min(...ds) >= 7 && Math.max(...ds) <= 15 && right(run.nets[0], s, all) < 0.5 && right(run.nets[1], s, all) > 0.9) { exIdx = i; return; }
+      if (two && s.px[0].ag === false && right(run.nets[2], s, all) < 0.75 && right(run.nets[1], s, all) > 0.9) { exIdx = i; return; }
+    }
+  }
   function reset() { stop(); run = makeRun(seed, two); pickExample(); evalAll(); render(); }
   function frame() {
     const t0 = performance.now();
     while (run.s < LAB.STEPS && performance.now() - t0 < 14) { runStep(run); if (run.s % EVAL === 0) evalAll(); }
     render();
-    if (run.s < LAB.STEPS) raf = requestAnimationFrame(frame); else { running = false; raf = 0; $("#s74LabRun").textContent = "Train again"; }
+    if (run.s < LAB.STEPS) raf = requestAnimationFrame(frame); else { running = false; raf = 0; pickShowcase(); render(); $("#s74LabRun").textContent = "Train again"; }
   }
   function start() { if (run.s >= LAB.STEPS) reset(); running = true; $("#s74LabRun").textContent = "Training…"; raf = requestAnimationFrame(frame); }
   function stop() { if (raf) cancelAnimationFrame(raf); raf = 0; running = false; const b = $("#s74LabRun"); if (b) b.textContent = "Train"; }
