@@ -2,6 +2,11 @@
 
 Newest entry first.
 
+## 2026-12-06 · Codex · branch ai-web-testing/qa-012-tutor-onboarding
+Done: Linked checkout to lesson 1.4. Added a source-retrieval prompt, a public fallback URL and a fresh-chat question about a discount crossing the threshold.
+Verified: Chromium followed the checkout link into orientation at 390 and 1280 px in light and dark themes without horizontal overflow or console errors. The published checkout body matched main byte for byte.
+Verified: ChatGPT cited the GitHub file and Claude cited the Pages fallback. Both identified “Checkout requirement,” checked both threshold amounts and applied the post-discount rule in a fresh chat. T-003 is complete in PR #64.
+
 ## 2026-12-06 · Codex · branch ai-web-testing/qa-009-github-onboarding
 Done: Piloted lesson 1.3 on macOS through review of the [private learner PR](https://github.com/oddcard2/qa-009-onboarding-pilot/pull/1). Restricted staging to the starter files after the shop run produced bytecode.
 Verified: Chromium showed the mug at $49.99. The revised lesson rendered at 390 and 1280 px in both themes without horizontal overflow or console errors.
