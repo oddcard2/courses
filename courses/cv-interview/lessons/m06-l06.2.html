@@ -1,0 +1,421 @@
+    <!-- ===================== NECKS ===================== -->
+    <section class="sec" id="necks" data-title="Later necks">
+      <div class="slide">
+        <h2>After FPN: PANet</h2>
+        <div class="prose">
+          <p>The part of a detector between the backbone and the heads is now called its <i>neck</i>. FPN's neck sends information one way, from coarse to fine. Later necks asked what flows the other way.</p>
+          <p><b>The problem PANet saw.</b> Fine levels hold precise positions and strong responses to edges and object boundaries. In FPN those reach P5 only through the backbone itself: from C2 to C5 is dozens of layers (39 convolutions on the main path of ResNet-50, and PANet's authors cite more than 100 for deep backbones). Large objects, which are handled at P4 and P5, then get their localization detail through that long path.</p>
+          <p><b>Bottom-up path augmentation.</b> PANet (Liu et al., 2018) adds a second pathway after FPN that goes back up: \(N_2 = P_2\), and \(N_{i+1}\) is made by a 3×3 convolution with stride 2 on \(N_i\), added to \(P_{i+1}\), followed by another 3×3 convolution, all with 256 channels and a ReLU after each convolution. From P2 to the top is now fewer than 10 layers.</p>
+          <p><b>Adaptive feature pooling.</b> Instead of pooling each proposal from the one level the size rule picks, PANet pools it from every level and fuses the results by an element-wise maximum (sum works about as well). For proposals that FPN's rule would send to the finest level, nearly 70% of the kept maxima came from other levels; for the coarsest, more than half came from finer ones. The hard size rule was throwing information away.</p>
+          <p><b>What it bought.</b> On COCO, the bottom-up path added more than 0.9 box AP and 0.6 mask AP, most on large objects; adaptive pooling (max after the first fully connected layer) moved the baseline from 37.1 to 37.9 box AP and 35.7 to 36.3 mask AP. PANet won the COCO 2017 instance segmentation challenge and took second place in detection. Its bottom-up path stayed: YOLOv4 used a "modified PAN" that concatenates instead of adding, and PAN-style necks are in the YOLO family since (lesson <a href="#m06-l09">6.9</a>).</p>
+        </div>
+        <details class="why"><summary data-k="Why">Is the "100 layers" argument convincing?</summary><div class="why-body">
+          <p><b>The argument.</b> Information that has to cross many layers gets transformed many times; the fine, location-specific signal of an early layer is mostly gone by the time it reaches the top. A short path keeps it.</p>
+          <p><b>The objection.</b> A ResNet's identity shortcuts already give short paths: a signal can skip every residual branch, so the shortest path from C2 to C5 crosses only the few downsampling projections (one per stage). Counting convolutions overstates how far apart C2 and C5 are.</p>
+          <p><b>What the evidence supports.</b> The measured gain is modest (about +0.9 box AP), and it is largest on large instances, which is what the argument predicts: large objects are pooled from the top levels, which got new access to fine detail. So the path does help, through a new aggregation route rather than because ResNet's gradients were blocked.</p>
+          <p class="tip"><b>In an interview:</b> "FPN's top-down path gives fine levels semantics; PANet's bottom-up path gives coarse levels localization through a short route, and adaptive pooling lets each RoI read every level. Gains are around a point of AP, mostly on large objects."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <h3>NAS-FPN: let a search wire the pyramid</h3>
+        <div class="prose">
+          <p>Ghiasi, Lin and Le (2019) asked whether hand-designed top-down and bottom-up paths are the best wiring. They defined a <i>merging cell</i>: pick two input levels, pick an output resolution, resize both inputs to it, and combine them with one of two operations: a sum, or a "global pooling" merge adapted from Pyramid Attention Networks. A pyramid network is a chain of such cells whose outputs form P3 to P7. An RNN controller trained with reinforcement learning (PPO) proposed architectures; each was scored on a cheap proxy task (ResNet-10, 512 × 512 inputs, 10 epochs instead of 50) on a pool of 100 TPUs, and the search converged after about 8,000 steps.</p>
+          <p><b>What it found.</b> The best design, with 7 merging cells, mixes top-down and bottom-up connections, as PANet does by hand, but in an irregular pattern. Because its inputs and outputs are both P3–P7, it can be stacked. In RetinaNet it gave better accuracy for the same latency; with an AmoebaNet backbone, 7 stacked modules of 384 channels, DropBlock and 1280 × 1280 inputs, it reached 48.3 AP; and on mobile it beat SSDLite with MobileNetV2 by 2 AP.</p>
+          <p><b>The cost.</b> The searched wiring is hard to read, hard to change, and was found for one setting; the search itself needed a TPU pool. EfficientDet's ablation (below) later found regular, hand-designed bidirectional necks more accurate.</p>
+        </div>
+      </div>
+      <div class="slide">
+        <h3>BiFPN: weighted, bidirectional, repeated</h3>
+        <div class="prose">
+          <p>EfficientDet (Tan, Pang and Le, 2019) started from PANet and made three changes to its wiring:</p>
+          <ol>
+            <li><b>Remove nodes with a single input.</b> A node that does not fuse anything contributes little, so the top and bottom levels' extra nodes go.</li>
+            <li><b>Add an edge from each original input to the output node of the same level,</b> so every output also sees its own level's backbone features directly, at almost no cost.</li>
+            <li><b>Repeat the whole bidirectional layer</b> several times, as one stackable block.</li>
+          </ol>
+          <p><b>Weighted fusion.</b> FPN adds its inputs with equal weight, but inputs at different resolutions usually contribute unequally. BiFPN gives each input of each fusion node one learnable scalar weight. Three ways to use them were compared: <i>unbounded</i> (\(O = \sum_i w_i I_i\)), which can make training unstable; <i>softmax</i> (\(O = \sum_i \frac{e^{w_i}}{\sum_j e^{w_j}} I_i\)), which was slow on GPUs; and the chosen <i>fast normalized fusion</i>:</p>
+          \[ O = \sum_i \frac{w_i}{\epsilon + \sum_j w_j}\, I_i, \]
+          \[ w_i = \text{ReLU}(\hat w_i), \quad \epsilon = 10^{-4}. \]
+          <p>For level 6, for example: \(P_6^{td} = \text{Conv}\big((w_1 P_6^{in} + w_2\,\text{Resize}(P_7^{in})) / (w_1 + w_2 + \epsilon)\big)\) on the way down, and \(P_6^{out}\) fuses \(P_6^{in}\), \(P_6^{td}\) and the resized \(P_5^{out}\) with three weights on the way up. Each Conv is a depthwise separable convolution followed by batch normalization and an activation. In table 6 of the paper, fast fusion matched softmax fusion within 0.11 AP for three model sizes and ran 1.26 to 1.31 times faster on a GPU. In the official code every weight starts at 1.</p>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="bench" id="d66Fu">
+          <header><h3>Fusion weights</h3><span class="eyebrow">Exact formulas · one fusion node</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Node</span><div class="seg" id="d66FuN"><button type="button" data-v="2">2 inputs (P6 td)</button><button type="button" data-v="3">3 inputs (P6 out)</button></div></div>
+              <div class="ctl"><span>Preset raw weights</span><div class="seg" id="d66FuP"><button type="button" data-v="0">1, 1, 1</button><button type="button" data-v="1">2, 1, −1</button><button type="button" data-v="2">all −0.5</button><button type="button" data-v="3">3, 0.1, 0.1</button></div></div>
+            </div>
+            <div class="controls">
+              <div class="ctl"><label for="d66FuW1">ŵ₁: <output id="d66FuW1o">1.00</output></label><input type="range" id="d66FuW1" min="-1" max="3" step="0.05" value="1"></div>
+              <div class="ctl"><label for="d66FuW2">ŵ₂: <output id="d66FuW2o">1.00</output></label><input type="range" id="d66FuW2" min="-1" max="3" step="0.05" value="1"></div>
+              <div class="ctl" id="d66FuC3"><label for="d66FuW3">ŵ₃: <output id="d66FuW3o">1.00</output></label><input type="range" id="d66FuW3" min="-1" max="3" step="0.05" value="1"></div>
+            </div>
+            <div class="scroll-x"><svg class="diag" id="d66FuSvg" viewBox="0 0 360 310" role="img" aria-label="Effective weight of each input under four fusion rules, with the fused value"></svg></div>
+            <div class="scroll-x"><table class="d66-tab" id="d66FuTab"></table></div>
+            <p class="figcap">One channel at one position: the inputs, already resized to level 6, hold the values \(I = (1.0,\ 0.2,\ -0.6)\) (P6 in, then the resized P7 in or the top-down P6, then the resized P5 out). Plain sum: FPN's rule, every weight 1. Unbounded: the raw weights as they are. Softmax: \(e^{\hat w_i}/\sum_j e^{\hat w_j}\). Fast normalized: \(\text{ReLU}(\hat w_i)/(\epsilon + \sum_j \text{ReLU}(\hat w_j))\) with \(\epsilon = 10^{-4}\). The last column is the gradient of the fused value with respect to each raw weight, \(\partial O/\partial \hat w_i\) (math M5).</p>
+          </div>
+          <div class="note"><b>What to notice.</b> At the start (all raw weights 1, 3 inputs) softmax and fast fusion agree exactly: weights 0.333 each, fused value 0.200, and the same gradients (0.267, 0, −0.267), while the plain sum gives 0.600, three times the average, because its weights add up to 3. Choose "2, 1, −1": fast fusion switches input 3 off completely (weight 0.000, gradient 0) and gives 0.667 and 0.333 to the others; softmax keeps 0.035 on input 3 and can never reach exactly 0. Choose "all −0.5": softmax is back to one third each, but fast fusion outputs 0 and every gradient is 0, a dead node that training cannot revive. Unbounded fusion gives −0.300 there and 2.960 at "3, 0.1, 0.1": its output scale follows the raw weights.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Which neck wins?</b> EfficientDet's table 5 compared necks with the same backbone, heads and training, each neck repeated several times and built from depthwise separable convolutions, on COCO validation:</p>
+        </div>
+        <div class="scroll-x">
+          <table>
+            <thead><tr><th>Neck</th><th class="num">AP</th><th class="num">Params (× FPN)</th><th class="num">FLOPs (× FPN)</th></tr></thead>
+            <tbody>
+              <tr><td>Repeated top-down FPN</td><td class="num">42.29</td><td class="num">1.0</td><td class="num">1.0</td></tr>
+              <tr><td>Repeated FPN + PANet</td><td class="num">44.08</td><td class="num">1.0</td><td class="num">1.0</td></tr>
+              <tr><td>NAS-FPN</td><td class="num">43.16</td><td class="num">0.71</td><td class="num">0.72</td></tr>
+              <tr><td>Fully connected FPN</td><td class="num">43.06</td><td class="num">1.24</td><td class="num">1.21</td></tr>
+              <tr><td>BiFPN without weights</td><td class="num">43.94</td><td class="num">0.88</td><td class="num">0.67</td></tr>
+              <tr class="tot"><td>BiFPN with weights</td><td class="num">44.39</td><td class="num">0.88</td><td class="num">0.68</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="figcap">EfficientDet paper, table 5. Ratios are relative to the repeated FPN.</p>
+        <div class="prose">
+          <p><b>Reading it.</b> Going bidirectional is the big step (+1.8 AP from FPN to FPN + PANet). BiFPN's pruned wiring keeps nearly all of that for about two thirds of the FLOPs, and the weights add 0.45 AP on top. The searched NAS-FPN is cheaper but less accurate.</p>
+          <p><b>Compound scaling.</b> EfficientDet scales its neck together with its backbone and input with one coefficient \(\varphi\) (the same idea as EfficientNet's compound scaling, lesson <a href="#m05-l03">5.3</a>): BiFPN width \(W = 64 \cdot 1.35^{\varphi}\) channels (1.35 chosen by a grid search over 1.2 to 1.45), BiFPN depth \(D = 3 + \varphi\) layers, head depth \(3 + \lfloor \varphi/3 \rfloor\), input size \(R = 512 + 128\varphi\) (a multiple of \(2^7 = 128\), because the neck goes down to P7). The published configurations round the widths: D0 has 64 channels and 3 BiFPN layers at 512 pixels; D1 88 and 4 at 640; D4 224 and 7 at 1024; D7 384 and 8 at 1536. D0 reached 34.6 AP on COCO test-dev with 3.9 M parameters and 2.5 B FLOPs; D7 reached 53.7 AP with 52 M parameters and 325 B FLOPs.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why normalize the weights at all, and why is the fast version faster?</summary><div class="why-body">
+          <p><b>Why bound them.</b> With unbounded weights the fused output's scale is whatever the weights make it. If one weight grows to 3, every value of the fused map triples, the batch normalization after it has to keep adapting, and a weight can also turn negative and invert an input. The paper reports that unbounded fusion can make training unstable. Normalizing makes the weights a convex combination (non-negative, summing to about 1), so the output stays in the range of its inputs.</p>
+          <p><b>Why not softmax.</b> Softmax is the textbook way to normalize, and here it costs almost nothing in arithmetic: each node has only two or three scalar weights. The slowdown the paper measured (fast fusion ran 1.26 to 1.31 times faster) comes from the GPU, where every extra small operation (an exponential, a sum, a division, per node, many nodes per layer, several layers) launches its own kernel and waits on memory. Fast fusion needs a ReLU, a sum and a division, and the paper found it learns the same weights as softmax.</p>
+          <p><b>A side effect: exact zeros.</b> ReLU lets a weight reach exactly 0, so fast fusion can switch an input off completely. Softmax can only make a weight small. That makes fast fusion a little more like a learned selection of connections.</p>
+          <p class="tip"><b>In an interview:</b> "Learned scalar weights per input, made non-negative by ReLU and divided by their sum plus a small epsilon. Same accuracy as softmax, about 30% faster on GPU because it avoids extra small kernels, not because of FLOPs."</p>
+        </div></details>
+        <details class="why"><summary data-k="Debug">Two ways fast normalized fusion can fail</summary><div class="why-body">
+          <p><b>A dead node.</b> If every raw weight of a node becomes negative, ReLU outputs 0 for all of them, the fused map is 0, and the gradient with respect to every raw weight is 0 (the ReLU blocks it). Nothing can bring the node back, the same failure as a dead ReLU unit (lesson <a href="#m03-l03">3.3</a>). Initializing all weights at 1, as the official code does, makes this unlikely but not impossible with a large learning rate.</p>
+          <p><b>Tiny weights.</b> The gradient with respect to a positive raw weight is \((I_i - O)/(\epsilon + \sum_j w_j)\) (math M5). If all weights shrink toward 0, the denominator shrinks and the gradient explodes: with weights \((0.0002, 0, 0)\) and our inputs, it is about 1,111 for the first weight. When the sum is close to \(\epsilon\), \(\epsilon\) also stops being negligible: weights summing to \(10^{-4}\) give normalized weights that sum to only 0.5. If weight decay is applied to these scalars, it pushes them that way.</p>
+          <p class="tip"><b>In an interview:</b> "Watch for nodes whose weights all go non-positive, they die, and for weights near zero, where epsilon dominates and gradients blow up. Log the normalized weights during training."</p>
+        </div></details>
+        <details class="why"><summary data-k="Senior">FLOPs against latency for BiFPN-style necks</summary><div class="why-body">
+          <p><b>Why fewer FLOPs need not mean faster.</b> BiFPN uses depthwise separable convolutions, many resize operations and many small fusion nodes. Depthwise convolutions do little arithmetic per byte of memory they read, so on GPUs they are often limited by memory bandwidth rather than arithmetic (lesson <a href="#m05-l01">5.1</a>). Each node also adds kernel launches. A plain FPN with dense 3×3 convolutions may have more FLOPs and still run faster on a given GPU.</p>
+          <p><b>What to do.</b> Compare necks by measured latency on the deployment hardware, at the deployment batch size and precision (lesson <a href="#m05-l05">5.5</a>). That is why real-time detectors (the YOLO family) chose PAN-style necks with dense convolutions and concatenation rather than BiFPN, and why EfficientDet's own paper reports GPU and CPU latency besides FLOPs.</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== SCALE-AWARE TRAINING ===================== -->
+    <section class="sec" id="snip" data-title="Scale-aware training">
+      <div class="slide">
+        <h2>Scale-aware training: SNIP and SNIPER</h2>
+        <div class="prose">
+          <p>FPN changes the architecture. Bharat Singh and Larry Davis asked a different question: given a detector, at what resolution should each object be trained?</p>
+          <p><b>A classification experiment first.</b> They downsampled ImageNet images to low resolution and upsampled them back, then tested three networks on them: one trained on high-resolution images (CNN-B), one trained on the low-resolution images themselves (CNN-S), and CNN-B fine-tuned on the upsampled low-resolution images (CNN-B-FT). CNN-B did poorly: a train/test mismatch in object scale is a domain shift. CNN-B-FT did best: keep the pretrained filters and show them objects at the size they were trained for, by upsampling.</p>
+          <p><b>Then detection.</b> Upsampling the whole image to help small objects makes large objects too large. Their table 1 (R-FCN with ResNet-50, all models tested at 1400 × 2000) measured small-object AP for different training setups:</p>
+        </div>
+        <div class="scroll-x">
+          <table class="wrap">
+            <thead><tr><th>Training</th><th class="num">AP on small objects</th><th>Why</th></tr></thead>
+            <tbody>
+              <tr><td>800 × 1400, all objects</td><td class="num">19.6</td><td>Trained at a lower resolution than the test</td></tr>
+              <tr><td>1400 × 2000, all objects</td><td class="num">19.9</td><td>Matches the test, but large objects become too large to classify well</td></tr>
+              <tr><td>1400 × 2000, objects under 80 px only</td><td class="num">16.4</td><td>Drops about 30% of the objects and their variation in appearance and pose</td></tr>
+              <tr><td>Multi-scale training</td><td class="num">19.5</td><td>Every object at every scale, including scales it does not suit</td></tr>
+              <tr class="tot"><td>SNIP</td><td class="num">21.4</td><td>All objects, each trained only at the scales where its size is in range</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="figcap">SNIP paper, table 1: mAP on objects smaller than 32 × 32 pixels.</p>
+        <div class="prose">
+          <p><b>SNIP: scale normalization for image pyramids.</b> Train on an image pyramid of three resolutions (shorter side 480, 800 and 1400, longer side 800, 1200 and 2000). At each resolution, only objects in a "valid" size range (measured in the original image) produce gradients: [0, 80] pixels at 1400 × 2000, [40, 160] at 800 × 1200 and [120, ∞) at 480 × 800. Ground-truth boxes outside the range are marked invalid, and anchors overlapping an invalid box by more than 0.3 IoU are excluded, so they are neither positives nor negatives. At test time each resolution keeps only the detections in its range, and the three sets are merged with Soft-NMS. A single model reached 45.7 AP on COCO test-dev (AP<sub>S</sub> 29.3) and an ensemble of three 48.3.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does ignoring some objects in training help?</summary><div class="why-body">
+          <p><b>What the network is asked to learn.</b> Multi-scale training also shows a person who already fills much of the original image at the 1400 × 2000 scale, where it becomes several times larger than any anchor and than what the pretrained filters have seen. The network must spend capacity on that case, and its errors there produce large gradients that pull on filters shared with the cases that matter.</p>
+          <p><b>What SNIP asks instead.</b> Every object is still used, but only at the resolutions where its size falls into a moderate range. Small objects are trained upsampled, large ones downsampled. The detector sees a narrower range of object sizes in pixels, close to what its pretrained filters handle, and the capacity goes to one scale range done well. That is the image-pyramid idea of 2005 applied to training: one template size, many image scales.</p>
+          <p><b>Why "invalid" anchors are not negatives.</b> If a too-large person at 1400 × 2000 were simply left unlabelled, the anchors on it would become negatives, teaching the detector that people are background. Excluding them from the loss avoids that contradiction.</p>
+          <p class="tip"><b>In an interview:</b> "SNIP trains on an image pyramid but back-propagates each object only at the scales where its pixel size is in a fixed range, ignoring it elsewhere instead of calling it background. Its point: scale variation hurts when the network must learn every size; normalize the size instead."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>SNIPER: the same idea, at single-scale cost.</b> SNIP processes every pixel of three resolutions, mostly background. SNIPER (Singh, Najibi and Davis, 2018) trains on 512 × 512 <i>chips</i> cut from the pyramid instead. Positive chips are chosen greedily to cover as many valid ground-truth boxes as possible (a box is covered if it lies entirely inside the chip). Negative chips are placed where an RPN, trained for a couple of epochs first, still proposes false positives. On average that is about 5 chips per image.</p>
+          <p><b>What it costs.</b> The paper reports processing only about 30% more pixels per image than single-scale training at 800 × 1333, and a third of SNIP's. Because chips are small and equal-sized, a batch of 20 fits on each GPU (160 on 8 GPUs), large enough for ordinary batch normalization, which detectors trained on two full images per GPU must freeze or synchronize (lesson <a href="#m04-l03">4.3</a>). Training took 14 hours on one 8-GPU V100 machine, and a ResNet-101 SNIPER reached 46.1 AP on COCO test-dev (47.6 with extra pretraining and a segmentation head). Inference still runs on a three-scale image pyramid merged with Soft-NMS; the paper reports about 5 images per second on one V100.</p>
+        </div>
+        <details class="why"><summary data-k="Example">SNIPER's pixel arithmetic</summary><div class="why-body">
+          <p><b>SNIP, per image:</b> \(480 \cdot 800 + 800 \cdot 1200 + 1400 \cdot 2000 = 0.384 + 0.96 + 2.8 = 4.14\) M pixels.</p>
+          <p><b>Single scale:</b> \(800 \cdot 1333 = 1.07\) M pixels.</p>
+          <p><b>SNIPER:</b> about 5 chips of \(512^2 = 262{,}144\) pixels, 1.31 M pixels.</p>
+          <p>Our arithmetic gives 1.23 times single scale and 3.2 times fewer than SNIP; the paper reports about 30% more and 3 times fewer (its chip count is an average). The saving comes from skipping background: a 1400 × 2000 COCO image is mostly sky, floor and wall, and only regions with objects or likely false positives are kept.</p>
+          <p class="tip"><b>In an interview:</b> "SNIPER keeps SNIP's scale normalization but trains on 512-pixel chips around objects and hard negatives, so it costs about as much as single-scale training and allows big batches with real batch norm."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== VITDET ===================== -->
+    <section class="sec" id="vitdet" data-title="A pyramid from a plain ViT">
+      <div class="slide">
+        <h2>A pyramid from a plain ViT</h2>
+        <div class="prose">
+          <p>A Vision Transformer (lesson <a href="#m10-l03">10.3</a>) cuts the image into 16 × 16 patches and keeps one map of tokens at stride 16 through every layer. There is no C2 to C5 hierarchy to build FPN on. Hierarchical transformers such as Swin rebuilt a CNN-like hierarchy for that reason (lesson <a href="#m10-l05">10.5</a>). ViTDet (Li, Mao, Girshick and He, 2022) tried the opposite: keep the plain ViT and build the pyramid from its last map alone.</p>
+          <p><b>The simple feature pyramid.</b> From the final stride-16 map: stride 32 by a 2×2 max pooling with stride 2; stride 16 is the map itself; stride 8 by one 2×2 transposed convolution with stride 2 ("deconvolution"); stride 4 by two. Each level then gets a 1×1 convolution to 256 channels and a 3×3 convolution, each with layer normalization. No top-down path, no laterals.</p>
+          <p><b>It is enough.</b> In table 1 of the paper (Mask R-CNN, ViT-B), no pyramid at all gave 47.8 box AP; an FPN built on four intermediate ViT blocks 50.3; an FPN on the last map only 50.9; the simple pyramid 51.2. With ViT-L: 51.2, 54.4, 54.6 and 54.6. Most of the gain is from having several resolutions; the top-down fusion adds nothing measurable. The backbone uses window attention inside non-overlapping windows plus four blocks of global attention to propagate information across windows. With a ViT-H pretrained by MAE on ImageNet-1K and a Cascade Mask R-CNN it reached 61.3 box AP on COCO with multi-scale testing (60.4 single-scale).</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why doesn't a plain ViT need FPN's top-down path?</summary><div class="why-body">
+          <p><b>What the top-down path was for.</b> In a CNN, fine maps are shallow: few layers and small receptive fields. The top-down path brings deep semantics down to them.</p>
+          <p><b>A ViT's last map has no such gap.</b> Every token of the last layer has passed through all the blocks and, through attention, can depend on the whole image. The stride-16 map is already deep everywhere. Making it finer (transposed convolutions) or coarser (pooling) only changes the resolution; there is no shallow fine map waiting for semantics.</p>
+          <p><b>What the pyramid still gives.</b> Several resolutions, so that each object is handled at a level where it spans a similar number of cells and an RoI head or a dense head works at its comfortable scale: the same reason an image pyramid helped DPM. The 3.4-point gain from adding any pyramid (47.8 to 51.2 with ViT-B) is that effect.</p>
+          <p><b>A caveat.</b> The finest levels are made by upsampling a stride-16 map, so detail lost in 16 × 16 patches cannot come back. ViTDet compensates with large inputs (1024 pixels in the paper) and strong pretraining. Small objects remain where hierarchical backbones with true stride-4 features can still help.</p>
+          <p class="tip"><b>In an interview:</b> "FPN fixes a CNN's semantic gap between levels. A plain ViT's single map is semantically strong everywhere, so a simple pyramid that only resamples it is as good as FPN; what's left is the resolution benefit of multiple levels."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== SMALL OBJECTS ===================== -->
+    <section class="sec" id="small" data-title="Small objects in practice">
+      <div class="slide">
+        <h2>Small objects in practice</h2>
+        <div class="prose">
+          <p>A 12-pixel object in a 4K frame is the everyday case in drone footage, traffic cameras, satellite tiles and inspection images. The levers, and what each costs:</p>
+          <ul>
+            <li><b>Input resolution.</b> An object's size in pixels grows linearly with the input scale, the compute grows with its square. Doubling the input side turns a 6-pixel object into a 12-pixel one at 4 times the cost. Downscaling a 4K frame to a 640-pixel input divides every object by 6.</li>
+            <li><b>A finer level (P2).</b> Stride 4 instead of 8 doubles the cells across each object for the same input, but P2 has 4 times the positions of P3, so neck and head cost on that level is 4 times P3's. Anchors must also be resized, or tiny objects match none (lesson <a href="#m06-l08">6.8</a> on assignment).</li>
+            <li><b>Tiling and sliced inference.</b> Cut the full-resolution image into overlapping tiles, run the detector on each tile at native resolution, map the boxes back and merge duplicates with NMS. Compute grows linearly with the number of tiles while memory stays that of one tile. SAHI (Akyon et al., 2022) packaged this; on VisDrone with a TOOD detector, sliced inference with 640 × 640 tiles and 25% overlap plus a full-image pass raised AP50 from 29.4 to 34.7, small-object AP50 from 18.1 to 23.8, and with slicing also used in fine-tuning the total gain was 14.5 points.</li>
+            <li><b>Train at the scale you test.</b> If inference runs on tiles at native resolution, train on crops at native resolution too; SNIP's table shows what a train/test scale mismatch costs. FixRes made the same point for classification (lesson <a href="#m04-l04">4.4</a>).</li>
+          </ul>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="bench" id="d66Sp">
+          <header><h3>Small-object planner</h3><span class="eyebrow">Exact arithmetic · RetinaNet-style detector</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Image</span><div class="seg" id="d66SpImg"><button type="button" data-v="0">1920 × 1080</button><button type="button" data-v="1">3840 × 2160</button><button type="button" data-v="2">8192 × 8192</button></div></div>
+              <div class="ctl"><label for="d66SpObj">Object size in the image: <output id="d66SpObjO">12</output> px</label><input type="range" id="d66SpObj" min="0" max="15" step="1" value="4"></div>
+            </div>
+            <div class="controls">
+              <div class="ctl"><span>Strategy</span><div class="seg" id="d66SpMode"><button type="button" data-v="0">Resize</button><button type="button" data-v="1">Tiles, full res</button></div></div>
+              <div class="ctl"><span>Finest level</span><div class="seg" id="d66SpLv"><button type="button" data-v="3">P3 (stride 8)</button><button type="button" data-v="2">P2 (stride 4)</button></div></div>
+            </div>
+            <div class="controls">
+              <div class="ctl" id="d66SpInC"><label for="d66SpIn">Network input, long side: <output id="d66SpInO">1280</output> px</label><input type="range" id="d66SpIn" min="384" max="3840" step="128" value="1280"></div>
+              <div class="ctl" id="d66SpTC"><span>Tile size</span><div class="seg" id="d66SpT"><button type="button" data-v="512">512</button><button type="button" data-v="640">640</button><button type="button" data-v="1024">1024</button></div></div>
+              <div class="ctl" id="d66SpOvC"><label for="d66SpOv">Tile overlap: <output id="d66SpOvO">25</output>%</label><input type="range" id="d66SpOv" min="0" max="50" step="5" value="25"></div>
+            </div>
+            <div class="d66-grid">
+              <svg class="diag" id="d66SpImgSvg" viewBox="0 0 320 210" role="img" aria-label="The image with the network input or the tile grid drawn on it"></svg>
+              <svg class="diag" id="d66SpObjSvg" viewBox="0 0 320 210" role="img" aria-label="The object drawn on the finest feature level's grid of cells"></svg>
+            </div>
+            <div class="results" id="d66SpRes"></div>
+            <p class="figcap">Detector: ResNet-50 v1.5, FPN with d = 256 from the chosen finest level to P5, P6 and P7 by 3×3 stride-2 convolutions, and RetinaNet-style heads on every level (two subnets of four 3×3 convolutions with 256 channels, 9 anchors, 80 classes), counted layer by layer. Anchors are 4 × stride × {2⁰, 2^⅓, 2^⅔} per level, as in RetinaNet; the IoU is for a square object centred on a square anchor, \((\min/\max)^2\), and RetinaNet calls an anchor positive from IoU 0.5. Tiles are placed every tile − overlap pixels, the last one moved back to end at the image edge. The baseline is the whole image resized to 640 pixels on its long side with P3–P7.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> The default is a 12-pixel person in a 4K drone frame, resized to 1280 pixels: it becomes 4 pixels, half a cell of P3, with a best anchor IoU of 0.016. Choose "Tiles, full res": 40 tiles of 640 pixels, the person stays 12 pixels (1.5 cells of P3), objects up to 160 pixels are guaranteed whole in some tile, and the compute is 70 times the 640-pixel baseline (18 times the 1280-pixel resize). The best IoU is still only 0.141: with 32-pixel anchors nothing is positive. Now choose P2: 3 cells, IoU 0.563 with a 16-pixel anchor, at 2.9 times the compute of P3 tiles, 79% of it in the heads. Set the overlap to 0: 24 tiles instead of 40, but an object on a tile border is cut in two.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <details class="why"><summary data-k="Why">How much tile overlap do you need?</summary><div class="why-body">
+          <p><b>The rule.</b> With tiles every \(t - o\) pixels (tile size \(t\), overlap \(o\)), any object no larger than \(o\) pixels along an axis lies entirely inside at least one tile along that axis. Proof: an object starting at position \(x\) with size \(s \le o\) ends at \(x + s\). The tiles start at \(0, (t - o), 2(t - o), \dots\); take the last tile start \(a \le x\). Then \(x - a \lt t - o\), so \(x + s - a \lt t - o + o = t\): the object ends inside that tile.</p>
+          <div class="eg"><p><b>Example.</b> 640-pixel tiles with 25% overlap (160 pixels) on a 3840 × 2160 frame: starts every 480 pixels, 8 columns × 5 rows = 40 tiles, 1.98 times the frame's pixels. Every object up to 160 pixels is whole in some tile. Larger objects can be cut; that is what the extra full-image pass is for.</p></div>
+          <p><b>Merging.</b> An object in an overlap appears in two to four tiles, so the predictions are merged with NMS across tiles. A cut object gives two partial boxes with low IoU with each other, which NMS keeps both of; matching by intersection over the smaller box instead of IoU is one fix.</p>
+          <p class="tip"><b>In an interview:</b> "Overlap at least the largest object size you need whole; cost grows like \((t/(t-o))^2\) in the number of tiles; merge with NMS across tiles and keep a downscaled full-image pass for big objects."</p>
+        </div></details>
+        <details class="why"><summary data-k="Senior">Resolution, P2 or tiles: how to choose</summary><div class="why-body">
+          <ul>
+            <li><b>Resize up (or don't resize down)</b> when the whole image fits in memory at the needed scale and the deployment can afford the quadratic cost. Simple, no merging, context preserved.</li>
+            <li><b>Add P2</b> when objects are at 1 to 2 cells of P3 at the affordable input size. It doubles cells per object for about 4 times the neck and head cost on that level. Retune anchors or use an anchor-free assignment so tiny objects get positives.</li>
+            <li><b>Tile</b> when the image is far larger than any affordable input (satellite scenes, gigapixel pathology slides, 4K frames on an edge device). Memory stays fixed; compute is linear in tiles; you pay in merging, cut objects and lost context.</li>
+            <li><b>Always</b> look at the object-size histogram at the network input first. If most objects already span several cells of P3, none of this is needed.</li>
+          </ul>
+          <p class="tip"><b>In an interview:</b> "I'd compute object size in pixels and in cells of the finest level, then pick the cheapest lever that gets small objects to two or more cells with a positive anchor or point, and verify with AP<sub>S</sub> and latency on the target device."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== MATH ===================== -->
+    <section class="sec" id="math" data-title="Math deep-dive">
+      <div class="slide">
+        <h2>Math deep-dive</h2>
+        <div class="prose"><p>The top-down merge as a linear map, assigning RoIs to levels, anchor counts and anchor spacing, the cost of image pyramids and tiles, and the gradients of weighted fusion.</p></div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M1</span> The top-down merge</h3>
+          <ol class="steps">
+            <li><div><p>Backbone outputs \(C_l\) at stride \(2^l\), \(l = 2, \dots, 5\). With a lateral 1×1 convolution \(L_l\) to \(d = 256\) channels and 2× nearest upsampling \(U\):</p>
+              \[ M_5 = L_5 C_5, \]
+              \[ M_l = L_l C_l + U M_{l+1}, \quad l = 4, 3, 2. \]</div></li>
+            <li><div><p>Unrolling the recursion (all operations are linear):</p>
+              \[ M_l = \sum_{j=l}^{5} U^{\,j-l} L_j C_j . \]
+              <p>So \(M_2 = L_2 C_2 + U L_3 C_3 + U^2 L_4 C_4 + U^3 L_5 C_5\): a sum of every stage's projection, each copied up to stride 4. One C5 value is spread over an \(8 \times 8\) block of \(M_2\).</p></div></li>
+            <li><div><p>Then \(P_l = K_l * M_l\) with a 3×3 kernel \(K_l\), and \(P_6 = \text{subsample}_2(P_5)\). With no nonlinearity, every \(P_l\) is a linear function of \(C_l, \dots, C_5\), which is why it carries C5's semantics (receptive field 427 pixels for ResNet-50) at C2's resolution.</p></div></li>
+            <li><div><p>Shapes: with "same" padding, \(|C_{l+1}| = \lceil |C_l| / 2 \rceil\) along each axis, but \(|U M_{l+1}| = 2 \lceil |C_l|/2 \rceil\), which exceeds \(|C_l|\) by one when \(|C_l|\) is odd. For 801 rows: C4 has 51, C5 has 26, and \(U\) gives 52. Hence pad inputs to a multiple of \(2^5 = 32\) or upsample to the lateral's exact size.</p></div></li>
+            <li><div><p>Weights: \(\sum_l C_l^{\text{ch}} \cdot d = (256 + 512 + 1024 + 2048) \cdot 256 = 983{,}040\) for the laterals and \(4 \cdot 9 d^2 = 2{,}359{,}296\) for the output convolutions: 3.34 M in total.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M2</span> Assigning RoIs to levels</h3>
+          <ol class="steps">
+            <li><div><p>Goal: every RoI should span about as many cells as a 224-pixel object on the stride-16 map of a single-scale detector, \(224/16 = 14\). An object of size \(s = \sqrt{wh}\) spans \(s/2^k\) cells on level \(k\). Setting \(s/2^k = 14\):</p>
+              \[ k = \log_2(s/14) \]
+              \[ \;\;= 4 + \log_2(s/224). \]</div></li>
+            <li><div><p>Levels are integers, so FPN floors: \(k = \lfloor 4 + \log_2(s/224) \rfloor\). Then \(k \le 4 + \log_2(s/224) \lt k + 1\), which gives</p>
+              \[ 224 \cdot 2^{k-4} \le s \lt 224 \cdot 2^{k-3}, \]
+              \[ 14 \le s/2^k \lt 28 . \]</div></li>
+            <li><div><p>With a 7 × 7 RoIAlign grid, each bin covers \(s/(7 \cdot 2^k) \in [2, 4)\) cells. Examples: 112 px → \(k = 3\), 14 cells; 223 px → \(k = 3\), 27.9 cells; 224 px → \(k = 4\), 14 cells; 448 px → \(k = 5\).</p></div></li>
+            <li><div><p>Clamping to 2…5: a 40 × 90 box has \(s = 60\), \(4 + \log_2(60/224) = 2.10\), so \(k = 2\) and 15 cells. A 30-pixel box gives 1.10, clamped to 2, only 7.5 cells (about one cell per bin). A 1,000-pixel box gives 6.16, clamped to 5, 31 cells.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M3</span> Anchor counts and anchor spacing</h3>
+          <ol class="steps">
+            <li><div><p>With \(a\) anchors per position, an \(H \times W\) input has</p>
+              \[ N = a \sum_{l} \Big\lceil \frac{H}{2^l} \Big\rceil \Big\lceil \frac{W}{2^l} \Big\rceil \]
+              <p>anchors. For FPN's RPN at 800 × 1333 (\(a = 3\), P2–P6): 200,400 + 50,100 + 12,600 + 3,150 + 819 = 267,069, of which P2 holds 75.0%.</p></div></li>
+            <li><div><p>Each level has about a quarter of the positions of the one below, so the total is at most</p>
+              \[ N_{\text{finest}} \,(1 + \tfrac14 + \tfrac1{16} + \dots) = \tfrac43 N_{\text{finest}} . \]
+              <p>RetinaNet (\(a = 9\), P3–P7) at 800 × 1333: \(9 \cdot (16{,}700 + 4{,}200 + 1{,}050 + 273 + 77) = 200{,}700\).</p></div></li>
+            <li><div><p>Spacing. A square object of size \(s\) centred on a square anchor of size \(A\) has IoU \((\min(s,A)/\max(s,A))^2\). With one anchor size per octave (\(A\) and \(2A\)), the worst object lies at the geometric midpoint \(s = \sqrt2 A\):</p>
+              \[ \text{IoU} = (1/\sqrt2)^2 = 0.5 . \]</div></li>
+            <li><div><p>With three sizes per octave (RetinaNet: \(A \cdot 2^{0}, 2^{1/3}, 2^{2/3}\)), neighbours differ by \(2^{1/3}\) and the worst case is</p>
+              \[ \text{IoU} = (2^{-1/6})^2 = 2^{-1/3} \approx 0.794, \]
+              <p>between 32 and \(512 \cdot 2^{2/3} \approx 813\) pixels. An RPN can live with 0.5 at worst because the best-matching anchor of every ground-truth box is positive even below 0.7 (lesson <a href="#m06-l04">6.4</a>). RetinaNet labels anchors positive from IoU 0.5, and denser sizes give every object several anchors above that.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M4</span> The cost of an image pyramid, and of tiles</h3>
+          <ol class="steps">
+            <li><div><p>A convolutional network's cost is proportional to the number of input pixels. Running it at scales \(s_1, \dots, s_n\) of the image costs</p>
+              \[ C_{\text{pyr}} = C_1 \sum_i s_i^2 . \]
+              <p>For \(\{0.5, 0.75, 1, 1.25, 1.5\}\): \(0.25 + 0.5625 + 1 + 1.5625 + 2.25 = 5.625\) passes. Counting ResNet-50 layer by layer with rounded sizes at 800 × 1333 gives 5.64.</p></div></li>
+            <li><div><p>FPN instead adds, per level \(l\) with \(n_l\) positions, \(n_l(c_l d + 9 d^2)\) multiply-adds (lateral plus output convolution). At 800 × 1333 with \(d = 256\): 60.6 G with P2 (69% of the 87.3 G backbone) and 16.8 G without (19%). P2 alone is \(66{,}800 \cdot 9 \cdot 256^2 = 39.4\) G for its 3×3, 45% of the backbone.</p></div></li>
+            <li><div><p>Tiles of size \(t\) with overlap \(o\) along an axis of length \(W \gt t\):</p>
+              \[ n = \Big\lceil \frac{W - t}{t - o} \Big\rceil + 1 . \]
+              <p>3840 × 2160 with \(t = 640\), \(o = 160\): \(\lceil 3200/480 \rceil + 1 = 8\) columns and \(\lceil 1520/480 \rceil + 1 = 5\) rows, 40 tiles of 0.41 M pixels each, 16.4 M pixels: 1.98 times the frame.</p></div></li>
+            <li><div><p>Roughly, the overhead of overlap is \((t/(t - o))^2\): \((640/480)^2 = 1.78\) for 25%; rounding the tile count up adds the rest. Compute is linear in the number of tiles; memory is that of one tile (or of one batch of tiles).</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M5</span> Weighted fusion and its gradients</h3>
+          <ol class="steps">
+            <li><div><p>Fast normalized fusion with \(w_i = \text{ReLU}(\hat w_i)\) and \(S = \sum_j w_j\):</p>
+              \[ O = \sum_i \frac{w_i}{\epsilon + S}\, I_i . \]
+              <p>The normalized weights are non-negative and sum to \(S/(\epsilon + S)\), just under 1 unless \(S\) is tiny.</p></div></li>
+            <li><div><p>Gradient with respect to a positive weight (quotient rule, \(\partial S/\partial w_i = 1\)):</p>
+              \[ \frac{\partial O}{\partial w_i} = \frac{I_i}{\epsilon + S} - \frac{\sum_j w_j I_j}{(\epsilon + S)^2} \]
+              \[ \;\;= \frac{I_i - O}{\epsilon + S} . \]
+              <p>For \(\hat w_i \lt 0\) the ReLU passes no gradient: \(\partial O/\partial \hat w_i = 0\).</p></div></li>
+            <li><div><p>Softmax fusion with \(p_i = e^{\hat w_i}/\sum_j e^{\hat w_j}\):</p>
+              \[ \frac{\partial O}{\partial \hat w_i} = p_i (I_i - O) . \]
+              <p>Both push a weight up when its input is above the current output (and the loss wants a larger output): the same direction, different scale. Softmax's gradient shrinks with \(p_i\) but never reaches 0; fast fusion's is exactly 0 for a switched-off input.</p></div></li>
+            <li><div><p>Worked example: \(I = (1.0, 0.2, -0.6)\), \(\hat w = (2, 1, -1)\). Fast: \(w = (2, 1, 0)\), \(S = 3\), normalized weights \((0.667, 0.333, 0)\), \(O = 0.733\), gradients \((0.089, -0.178, 0)\). Softmax: \(p = (0.705, 0.259, 0.035)\), \(O = 0.736\), gradients \((0.186, -0.139, -0.047)\).</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== DOMAIN ===================== -->
+    <section class="sec" id="domains" data-title="Domain lens">
+      <div class="slide">
+        <h2>Domain lens</h2>
+        <div class="domains">
+          <article class="domain">
+            <span class="code">AV · Driving</span>
+            <h4>The same car at 5 m and 80 m</h4>
+            <p class="small">Apparent size falls with distance, so one class spans a huge size range in every frame, and the far objects are the ones that matter at speed. With a 1920-pixel-wide camera and a 60° horizontal field of view (focal length about 1,663 pixels, pinhole model), a 1.8 m-wide car is about 37 pixels wide at 80 m and about 600 pixels at 5 m. FPN's fine levels carry the far one, P5 or P6 the near one. Some stacks also run a second, high-resolution pass on a crop around the horizon, a targeted form of tiling.</p>
+          </article>
+          <article class="domain">
+            <span class="code">GEO · Drones and satellites</span>
+            <h4>Tiny objects in huge images</h4>
+            <p class="small">Drone and satellite images are thousands of pixels wide with vehicles and people of 5 to 20 pixels. Downscaling them to a network's input erases the objects, so tiling at native resolution is the norm (SAHI's benchmarks are VisDrone and xView). Ground sampling distance (metres per pixel) fixes an object's pixel size per sensor, so resampling all sensors to one resolution narrows the size range the pyramid has to cover.</p>
+          </article>
+          <article class="domain">
+            <span class="code">MED · Mammography and pathology</span>
+            <h4>From microcalcifications to masses</h4>
+            <p class="small">Mammograms are several thousand pixels on a side; calcifications are a few pixels, masses hundreds. Detectors keep full resolution and use fine levels, so memory becomes the limit: patches for training, sliding windows for inference. Gigapixel pathology slides are always processed as tiles, with overlap and merging, exactly as in the planner.</p>
+          </article>
+          <article class="domain">
+            <span class="code">MFG · Inspection</span>
+            <h4>Small defects, known sizes</h4>
+            <p class="small">In visual inspection the camera, distance and part are fixed, so the size range is narrow and known. That is the case for trimming the pyramid: keep only the levels whose sizes occur (often P2–P4 for scratches and solder defects), drop the coarse ones, and spend the saved compute on input resolution.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== SENIOR ===================== -->
+    <section class="sec" id="senior" data-title="Senior discussion">
+      <div class="slide">
+        <h2>Senior discussion points</h2>
+        <div class="senior">
+          <div><h4>Start from the size histogram</h4><p>Plot object sizes in pixels at the network input, and in cells of each level. That one plot decides input resolution, which levels to keep, anchor sizes and whether to tile. Levels no object needs are pure cost; objects below the finest level's comfort zone need a lever.</p></div>
+          <div><h4>P2 is three quarters of the cost</h4><p>Every per-position cost is about 75% on the finest level. RetinaNet, FCOS and the YOLO family start at P3 and recover small objects with resolution. Add P2 only when objects sit at one or two cells of P3 at the affordable input, and retune anchors or assignment when you do.</p></div>
+          <div><h4>Resolution beats architecture for tiny objects</h4><p>No neck recovers detail that resizing threw away. A different neck moves AP by a point or two; doubling the pixels on a 6-pixel object changes what can be detected at all. Price both, quadratic cost against linear tiles.</p></div>
+          <div><h4>Necks are judged by latency, not FLOPs</h4><p>FPN, PAN-style and BiFPN necks trade accuracy and speed differently on different hardware. Depthwise convolutions and many small fusion nodes are memory-bound on GPUs. Benchmark at deployment batch size and precision.</p></div>
+          <div><h4>Train at the scale you infer</h4><p>A detector trained on downscaled full frames and run on full-resolution tiles sees objects at sizes it never trained on. SNIP showed the cost of such mismatches; match crop scale and object size distribution between training and inference.</p></div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="optional">
+          <span class="eyebrow">Optional practice</span>
+          <p>Implement an FPN in PyTorch for torchvision's ResNet-50 C2–C5 (1×1 laterals, nearest 2× upsampling, addition, 3×3 outputs, P6 by stride-2 subsampling) and check the output shapes for 800 × 1333 and 801 × 1333 inputs; fix the second with exact-size upsampling. Count its weights (3,342,336 without biases) and its multiply-adds per level. Then use <code>torchvision.ops.MultiScaleRoIAlign</code> and confirm that a 100 × 100 box is pooled from P2 and a 300 × 300 box from P4. Finally, take any COCO-trained detector, run it on a 4K drone frame resized to 1280 pixels and on 640-pixel tiles with 25% overlap (merged by NMS), and compare small-object recall and wall-clock time.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== CHEATS ===================== -->
+    <section class="sec" id="cheats" data-title="Cheat sheet">
+      <div class="slide">
+        <h2>Cheat sheet</h2>
+        <p class="muted">Click a card to flip it. Try to answer before flipping.</p>
+        <div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div>
+        <div class="cards" id="cards"></div>
+      </div>
+    </section>
+
+    <!-- ===================== QUIZ ===================== -->
+    <section class="sec" id="quiz" data-title="Check yourself">
+      <div class="slide">
+        <h2>Check yourself</h2>
+        <div class="quiz-summary">
+          <div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div>
+          <div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div>
+          <p class="muted small" style="flex:1 1 240px">Multiple-choice, numeric, code-reading and ordering questions. Every option has an explanation, shown after you check. Results are saved in this browser.</p>
+          <button class="btn sm" type="button" id="qsReset">Reset answers</button>
+        </div>
+      </div>
+      <div class="qlist" id="qlist"></div>
+    </section>
+
+    <!-- ===================== PRACTICE ===================== -->
+    <section class="sec" id="practice" data-title="Interview practice">
+      <div class="slide">
+        <h2>Interview practice</h2>
+        <div class="prose"><p>Answer out loud or in writing first, as you would in an interview. Then reveal the model answer, tick the checklist items your answer covered, and read the follow-up questions an interviewer would ask next.</p></div>
+      </div>
+      <div class="qlist" id="oelist"></div>
+    </section>
+
+    <!-- ===================== NEXT ===================== -->
+    <section class="sec" id="next" data-title="What comes next">
+      <div class="slide">
+        <h2>What comes next</h2>
+        <div class="prose"><p>With a pyramid from P3 to P7 and 9 anchors per position, a one-stage detector scores about 200,000 anchors on an 800 × 1333 image, nearly all of them background. RetinaNet showed that this imbalance, not the one-stage design, was why one-stage detectors trailed two-stage ones, and fixed it with the focal loss. On the two threads of this module: FPN changes where an object is looked for (which level) but not which prediction counts as positive (still IoU thresholds per anchor) or who removes duplicates (still NMS, now across levels). Anchor-free detectors then replace anchors with points and per-level size ranges, and ATSS chooses positives per level from statistics.</p></div>
+        <div class="bridge">
+          <a href="#m06-l07"><span class="eyebrow">6.7 · 2017</span><b>Class imbalance in dense detection</b><span class="muted small">Focal loss and RetinaNet on P3–P7</span></a>
+          <a href="#m06-l08"><span class="eyebrow">6.8 · 2019–2021</span><b>Anchor-free detection</b><span class="muted small">FCOS's size ranges per level, ATSS</span></a>
+          <a href="#m07-l03"><span class="eyebrow">7.3 · 2015–2018</span><b>Encoder–decoder architectures</b><span class="muted small">U-Net and top-down paths for masks</span></a>
+        </div>
+      </div>
+    </section>
