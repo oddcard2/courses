@@ -5,7 +5,7 @@ Newest entry first. Each session adds one entry before its pull request (see `/A
 ## 2026-12-06 · Claude · branch cv-interview/module-07-wrapup · PR #68
 Done: module 7 rewritten in two parts per lesson by seven parallel agents (PRs #56–#58, #61–#63, #67; outlines PR #55); this wrap-up sets catalog lines (version 24), module 7 hours (9 → 14 h), PLAN rows to `review`, the decision with all deviations, T-017 done; takes 7.1, 7.2, 7.5 and 7.6 off T-039; notes in T-020 that 12.6 links back to 7.7's SAM 3. The coordinator also softened one unverified sentence in 7.7 (the IoU head's training, on PR #67's branch).
 Next: you merge #55, the lesson PRs, then this one; then T-041 (review module 7) and T-018 (module 10 outlines).
-Open questions: listed in T-041 (7.3 at 130 and 7.5 at 125 min; lab timings on a real phone; 7.1's 900 px table; FCN-GoogLeNet's learning rate; Mask2Former Table 5 labels; SAM 3 numbers that differ between paper and README).
+Open questions: answered in chat (recorded in T-041); you will check the 7.3 and 7.4 labs on a real phone and the rendered equations, and add tasks if needed.
 Added: T-041 review.
 
 ## 2026-12-06 · Claude · branch cv-interview/module-07-outlines · PR #55
