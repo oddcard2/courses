@@ -3,7 +3,7 @@
  * The shared engine derives lesson IDs from the module number and lesson order.
  */
 window.COURSE = {
-  version: "3",
+  version: "13",
   title: "AI-Assisted Web Testing for QA Engineers",
   storeKey: "ai-web-testing",
   home: {
@@ -28,7 +28,8 @@ window.COURSE = {
     { n: 4, title: "QA harness and browser automation", hours: 17, lessons: [
       "Set up pytest, reset, and traces",
       "Read and run a Python Playwright test",
-      "Draft and review a browser regression with AI"
+      "Draft and review a browser regression with AI",
+      "Use an agent skill to review a Playwright test"
     ] },
     { n: 5, title: "API testing", hours: 7, lessons: [
       "Verify checkout through the API and browser",
@@ -46,6 +47,7 @@ window.COURSE = {
   ready: {
     "m01-l01": { q: 1, min: 10 },
     "m01-l02": { q: 1, min: 10 },
+    "m04-l04": { q: 2, min: 35 },
     "m05-l01": { q: 2, min: 60 }
   }
 };

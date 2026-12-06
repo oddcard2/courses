@@ -2,6 +2,19 @@
 
 Newest entry first.
 
+## 2026-12-06 · Codex · branch ai-web-testing/qa-007-course-review · PR #59
+Done: Added lesson 4.4 on creating and using a Playwright review skill in a fresh chat (F-010, T-006). Linked it from lesson 5.1.
+Verified: Chromium passed the course map link, lesson examples, quiz, and checkout link at 390 px and 1280 px in both themes. A local Codex app-server `skills/list` call discovered the example in a temporary Git repository. Checked the Claude Code paths and invocation against its official guide.
+Next: Review lesson 4.4 with the other QA-007 changes. Build the preceding Module 4 labs in T-005.
+
+## 2026-12-06 · Codex · branch ai-web-testing/qa-007-course-review · PR #59
+Done: Added the public tutor link, named prerequisites, and clarified how to find the self-check panel (F-001 to F-003). The practice shop now outlines that panel after navigation.
+Done: Added the file paths and spec section to the browser-test prompt. Planned earlier practice in lessons 1.3 and 4.3 (F-004).
+Done: Specified the shipping mismatch and the purpose of the starter. Updated the review prompt to ask the coding assistant to read the diff and spec in the repository (F-005 and F-006).
+Done: Replaced the supplied tests with authoring exercises and recorded the learner-built harness plan (F-007 and F-008). Added fresh-chat review and steps to act on findings (F-009).
+Verified: Both lesson pages passed Chromium checks at 390 px and 1280 px in both themes, including the revised review instructions. Fresh test drafts ran against the reference harness, including the expected browser fail and pass.
+Next: Human review of the QA-007 pull requests. Write and verify the Module 4 lessons in T-005.
+
 ## 2026-12-05 · Codex · branch ai-web-testing/qa-006-checkout-lesson · PR #45
 Done: Added lesson 5.1 with a tutor prompt, manual and automated checkout checks, a browser exercise, a quiz, and a separate walkthrough. T-002 moves to Done and T-003 to todo.
 Verified: The manual requests returned 201 and 409 with one saved order. The API tests passed, and the revised browser test failed at $0.00 and passed at $5.00. The lesson and walkthrough passed Chromium checks at both widths in both themes.
