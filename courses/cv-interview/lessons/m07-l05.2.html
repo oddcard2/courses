@@ -224,7 +224,7 @@
             </div>
             <div class="scroll-x"><table class="s75-tab" id="s75pmTab"></table></div>
             <div class="results" id="s75pmRes"></div>
-            <p class="figcap">A 60 × 40 grid; each cell stands for 8 × 8 pixels of a 480 × 320 image, so the area limits are in image pixels. Person A stands behind person B; the instance model predicted A's full body, including the part hidden behind B, with a higher score than B. The semantic map labels thing pixels "other" (shown hatched) and contains a spurious 768-pixel "water" blob; the ground truth has a small 1,536-pixel fence. PQ is computed against the ground truth as in lesson 7.1: matches at IoU &gt; 0.5 within a class, PQ per class, then the mean over classes.</p>
+            <p class="figcap">A 60 × 40 grid; each cell stands for 8 × 8 pixels of a 480 × 320 image, so the area limits are in image pixels. Person A stands behind person B; the instance model predicted A's full body, including the part hidden behind B, with a higher score than B. The semantic map labels thing pixels "other" (shown hatched) and contains a spurious 768-pixel "water" blob; the ground truth has a small 1,536-pixel fence. In the merged output, void pixels (no segment) are drawn in a flat grey. PQ is computed against the ground truth as in lesson 7.1: matches at IoU &gt; 0.5 within a class, PQ per class, then the mean over classes.</p>
           </div>
           <div class="note" id="s75pmNote"><b>What to notice.</b> With Detectron2's defaults PQ is 63.4. Person A (0.91) is pasted first and claims 24% of person B's mask, so both match at IoU of only 0.67 and 0.70 (person PQ 68.3). The 4,096-pixel limit voids the true 1,536-pixel fence, and the dog (0.45) is below the score threshold. Set the area limit to 1,024: the fence is kept, the spurious water blob is still removed, PQ 77.6; at 0 the water becomes a false positive (67.9). Switch the paste order to "front first": person PQ rises to 89.1 and PQ to 80.6, which is what a learned occlusion order would buy. Back to "by score": lower the score threshold to 0.44 and the dog is recovered (PQ 89.9); at 0.40 the shadow "person" (0.42) comes in as a false positive and person PQ falls to 54.6. With the score threshold back at 0.50, raise the overlap threshold to 0.75: the duplicate car (73% already claimed) survives as a sliver, things PQ 43.3. Lower it to 0.20: person B (24%) is dropped as if it were a duplicate.</div>
         </div>
@@ -351,14 +351,17 @@
           <h3><span class="eyebrow">M4</span> Masks as matrix products</h3>
           <ol class="steps">
             <li><div><p><b>YOLACT.</b> Flatten the prototypes to \(P \in \mathbb{R}^{hw \times k}\) and stack the n detections' coefficients as \(C \in \mathbb{R}^{n \times k}\). All mask logits at once:</p>
-              \[ Z = P\,C^\top \in \mathbb{R}^{hw \times n}, \qquad M = \sigma(Z). \]
+              \[ Z = P\,C^\top \in \mathbb{R}^{hw \times n}, \]
+              \[ M = \sigma(Z). \]
               <p>Cost: \(hw \cdot k \cdot n\) multiply-adds. For \(138^2 \cdot 32 \cdot 100\) that is 61 M, against 53 G for 100 Mask R-CNN mask heads.</p></div></li>
             <li><div><p><b>The rank constraint.</b> Every column of \(Z\) is a combination of the same \(k\) columns of \(P\): \(\text{rank}(Z) \le k\). All instances' logit maps live in one k-dimensional subspace. With k = 32 that is enough for COCO (AP flat from 32 to 128 prototypes), but no instance can have a logit map outside the span.</p></div></li>
             <li><div><p><b>SOLOv2.</b> The mask feature \(F \in \mathbb{R}^{hw \times E}\) and a 1 × 1 dynamic kernel \(g_{ij} \in \mathbb{R}^E\) per grid cell:</p>
               \[ z_{ij} = F\,g_{ij}, \qquad Z = F\,G^\top, \]
               <p>the same algebra with \(E = 256\) basis maps, and with the basis computed by a heavier branch at 1/4 resolution.</p></div></li>
             <li><div><p><b>CondInst.</b> For instance n at location \(c_n\), with \(f(x)\) the 8 shared features and \(r(x) = x - c_n\) the relative coordinates,</p>
-              \[ z_n(x) = W^{(3)}_n\,\phi\Big(W^{(2)}_n\,\phi\big(W^{(1)}_n\,[f(x); r(x)] + b^{(1)}_n\big) + b^{(2)}_n\Big) + b^{(3)}_n, \]
+              \[ h_1(x) = \phi\big(W^{(1)}_n\,[f(x); r(x)] + b^{(1)}_n\big), \]
+              \[ h_2(x) = \phi\big(W^{(2)}_n\,h_1(x) + b^{(2)}_n\big), \]
+              \[ z_n(x) = W^{(3)}_n\,h_2(x) + b^{(3)}_n, \]
               <p>with \(\phi\) = ReLU and 169 generated numbers. Because of \(\phi\) and the instance-specific \(r(x)\), the logit maps are not confined to a fixed subspace.</p></div></li>
             <li><div><p><b>Mask R-CNN in the same terms.</b> Its mask is a deep nonlinear function of 14 × 14 × 256 RoI features, computed separately per instance at 0.53 G multiply-adds, but only at 28 × 28. The families trade expressiveness per instance (Mask R-CNN most, YOLACT least) against cost per instance and output resolution (YOLACT, SOLOv2 and CondInst at 1/4 to 1/2 of the image).</p></div></li>
           </ol>
@@ -374,11 +377,15 @@
             <li><div><p>Matrix NMS approximates this in parallel. How suppressed is mask \(i\) itself? Use its largest overlap with any higher-scored mask:</p>
               \[ \text{iou}_{\cdot,i} = \max_{k \lt i} \text{iou}_{k,i}. \]</div></li>
             <li><div><p>The decay of mask \(j\) divides each potential suppressor's effect by how suppressed that suppressor is, and takes the strongest:</p>
-              \[ d_j = \min_{i \lt j} \frac{f(\text{iou}_{i,j})}{f(\text{iou}_{\cdot,i})}, \qquad s'_j = s_j\, d_j, \]
+              \[ d_j = \min_{i \lt j} \frac{f(\text{iou}_{i,j})}{f(\text{iou}_{\cdot,i})}, \]
+              \[ s'_j = s_j\, d_j, \]
               <p>with \(f(x) = 1 - x\) (linear) or \(f(x) = e^{-x^2/\sigma}\) (Gaussian). If \(i\) is barely suppressed, its full effect counts; if \(i\) is a near-duplicate of something better, its effect on \(j\) is discounted.</p></div></li>
             <li><div><p><b>Example</b> (Gaussian, \(\sigma = 0.5\)): scores 0.9, 0.8, 0.7; \(\text{iou}_{1,2} = 0.6\), \(\text{iou}_{2,3} = 0.7\), \(\text{iou}_{1,3} = 0\).</p>
-              \[ d_2 = \frac{f(0.6)}{f(0)} = e^{-0.72} = 0.487 \;\Rightarrow\; s'_2 = 0.39. \]
-              \[ d_3 = \min\Big(\frac{f(0)}{f(0)},\; \frac{f(0.7)}{f(0.6)}\Big) = \min(1,\, e^{-0.26}) = 0.771 \;\Rightarrow\; s'_3 = 0.54. \]
+              \[ d_2 = \frac{f(0.6)}{f(0)} = e^{-0.72} = 0.487, \]
+              \[ s'_2 = 0.8 \cdot 0.487 = 0.39. \]
+              \[ d_3 = \min\Big(\frac{f(0)}{f(0)},\; \frac{f(0.7)}{f(0.6)}\Big) \]
+              \[ = \min(1,\, e^{-0.26}) = 0.771, \]
+              \[ s'_3 = 0.7 \cdot 0.771 = 0.54. \]
               <p>Mask 3 keeps more of its score than mask 2, because its only suppressor was itself suppressed. Hard NMS at 0.5 would keep masks 1 and 3; Fast NMS would keep only mask 1.</p></div></li>
             <li><div><p><b>Why it is fast.</b> Every term is an element-wise function of one \(n \times n\) matrix, followed by a column-wise max and a column-wise min: a few GPU kernels, no loop over masks. The paper reports under 1 ms for 500 masks and 36.6 AP against 36.3 for hard NMS. <b>A convention to check:</b> the paper writes \(e^{-x^2/\sigma}\); MMDetection's implementation computes \(e^{-\sigma x^2}\) with default \(\sigma = 2\), the same function as the paper's \(\sigma = 0.5\).</p></div></li>
           </ol>

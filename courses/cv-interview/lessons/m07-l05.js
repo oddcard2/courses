@@ -488,7 +488,7 @@ const QS = [
     ], correct: [0, 1, 2],
     explain: "<p>Render where it matters: interior points are confident after upsampling, boundary points are not.</p>" },
   { id: "code", type: "code", diff: 2,
-    stem: "<p>A custom Mask R-CNN training loop produces masks that are blurry and often cover neighbouring objects of other classes. The mask loss is:</p><pre><code>logits = mask_head(roi_feats)            # [R, K, 28, 28]\nloss = F.binary_cross_entropy_with_logits(\n    logits, targets[:, None].expand_as(logits))</code></pre><p>What is wrong?</p>",
+    stem: "<p>A custom Mask R-CNN training loop produces masks that are blurry and often cover neighbouring objects of other classes. The mask loss is:</p><pre>logits = mask_head(roi_feats)            # [R, K, 28, 28]\nloss = F.binary_cross_entropy_with_logits(\n    logits, targets[:, None].expand_as(logits))</pre><p>What is wrong?</p>",
     options: [
       ["Binary cross-entropy should be replaced by mean squared error.", "BCE with a sigmoid is the correct loss."],
       ["The loss trains all K class channels on every RoI's target, so every channel learns every object's mask; select each RoI's ground-truth class channel, e.g. logits[torch.arange(R), gt_classes]", "Correct. Mask R-CNN applies the loss only to channel k of the ground-truth class."],
@@ -516,7 +516,7 @@ const QS = [
     mistakes: { 0.21: "That is 0.7 × (1 − 0.7): you forgot to divide by how suppressed mask 2 is itself, f(iou(1, 2)) = 0.4.", 0.7: "Mask 3 does overlap mask 2, so its score decays.", 0: "Matrix NMS decays scores, it does not delete masks; and mask 2's suppression is discounted.", 0.32: "That is mask 2's new score, 0.8 × 0.4." },
     explain: "<p>d₃ = min(f(0)/f(0), f(0.7)/f(0.6)) = min(1, 0.3/0.4) = 0.75, so 0.7 × 0.75 = 0.525. Mask 2 is itself heavily suppressed by mask 1, so its effect on mask 3 is discounted.</p>" },
   { id: "paste", type: "code", diff: 3,
-    stem: "<p>An exported Mask R-CNN pastes its 28 × 28 masks with this code (box from x0 with width w, pixel x):</p><pre><code>j = (x - x0) * 28 / w          # mask column for pixel x\nvalue = bilinear(mask, i, j)    # border values beyond the grid\nkeep = value >= 0.5</code></pre><p>Training used Detectron2's targets. On large objects the masks look shifted and spill over the box edge. Which two problems does this code have?</p>",
+    stem: "<p>An exported Mask R-CNN pastes its 28 × 28 masks with this code (box from x0 with width w, pixel x):</p><pre>j = (x - x0) * 28 / w          # mask column for pixel x\nvalue = bilinear(mask, i, j)    # border values beyond the grid\nkeep = value >= 0.5</pre><p>Training used Detectron2's targets. On large objects the masks look shifted and spill over the box edge. Which two problems does this code have?</p>",
     options: [
       ["It uses pixel corners instead of centres and forgets the half-cell offset of mask cells: the correct column is (x + 0.5 − x0)·28/w − 0.5. It also extends border values outside the grid, so a mask that touches the edge spills over instead of fading to zero.", "Correct. Both conventions must match training (math M2); the shift is up to half a cell, several pixels on large boxes."],
       ["The threshold should be 0.75 for large objects.", "The threshold is 0.5 at training and test; changing it trades over- for under-segmentation everywhere."],
