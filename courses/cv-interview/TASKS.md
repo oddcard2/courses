@@ -14,11 +14,6 @@ Status: todo · Owner: agent · From: —
 What: many older widgets draw a wide SVG (viewBox about 680 px) inside `.scroll-x` with no minimum width, so at 390 px the whole diagram shrinks to about half size and its text becomes hard to read (for example 3.2's Inception builder). Lesson 3.1 fixes its own widgets (stacked figures, or a `min-width` so the diagram scrolls sideways). Decide on one approach for the course or for `shared/` and apply it.
 Done when: every widget's text is readable at 390 px, and `tools/screens.py` shows no unintended change at 1280 px.
 
-## T-016 · Rewrite module 6 (Object detection), 10 lessons
-Status: doing · Lesson: m06-l01 to m06-l10 · Owner: agent · From: T-004
-What: step 2 of the rewrite order (phase 1), see `PLAN.md` → Decisions. Start after T-015. Follow `PARALLEL.md` (lesson agents three at a time). First propose outlines for all 10 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. Outlines approved 2026-12-05 (`outlines/module-06.md`).
-Done when: all 10 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
-
 ## T-017 · Rewrite module 7 (Segmentation), 7 lessons
 Status: todo · Lesson: m07-l01 to m07-l07 · Owner: agent · From: T-004
 What: step 3 of the rewrite order (phase 2), see `PLAN.md` → Decisions. Start after T-016. First propose outlines for all 7 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson.
@@ -125,7 +120,29 @@ Status: todo · Lesson: m02-l04 · Owner: agent · From: T-015
 What: 2.4's augmentation widget hard-codes its scene colours (4.4's version now uses theme variables). Apply the same fix: theme variables, like 4.4 (you accepted scenes that look like night scenes in dark mode, 2026-12-05).
 Done when: no hard-coded colours remain in 2.4's widget.
 
+## T-038 · Review module 6
+Status: todo · Lesson: m06-l01 to m06-l10 · Owner: you · From: T-016
+What: read the ten rewritten lessons of module 6 (PRs #42, #43, #46–#53, merged with the wrap-up PR #54) and approve the module or write feedback in `FEEDBACK.md`. Answered in chat on 2026-12-06: 6.5's frontier from the TensorFlow model zoo is fine; 6.4's coverage map counts strictly (Detectron2's `>=` now named); 6.4's two figures scroll sideways inside the widget on phones and look good. Still open from the writing agents: 6.7's live lab shows the loss shares and the effect of the prior, but no AP gain for focal loss (all four losses end within about 0.01 AP; accepted for now, follow-up T-040); 6.8's dynamic-assignment widget runs on simulated predictions, and SimOTA is described as in YOLOX's first release (2.5-stride candidates; the current code uses 1.5 strides, also mentioned); 6.9 is longer than the others (about 15,800 words; catalogued at 140 min, the agent estimated 170); 6.10's lab takes about 5 s in desktop Chrome, never timed on a real phone (target under 15 s); MathJax could not be loaded in the agents' checks, so long equations were split for phones by hand but never seen rendered; 6.3 calls its explanation of Fast R-CNN's lower accuracy with small networks a hypothesis; 6.6 notes that SAHI's abstract and table disagree for FCOS (+6.8 against +5.2 AP) and quotes only a row that matches both.
+Done when: the module 6 lessons are `done` in `PLAN.md`, or have feedback entries.
+
+## T-039 · Update links into the rewritten module 6
+Status: todo · Lesson: — · Owner: agent · From: T-016
+What: lessons 3.3, 3.5, 4.4, 4.6, 5.5, 7.1, 7.2, 7.5, 7.6, 10.1 and 10.5 link into module 6. Check that each link's text and bridge-card subtitle match the new lessons (for example SimOTA is now in 6.8, not 6.9; RoIAlign is taught fully in 6.3; attention is introduced briefly in 6.10). Module 7 and 10 lessons will be rewritten later, so fix only what is wrong now.
+Done when: every link into module 6 matches the lesson it points to.
+
+## T-040 · A harder toy problem for 6.7's focal-loss lab
+Status: todo · Lesson: m06-l07 · Owner: agent · From: T-016
+What: 6.7's live lab trains a logistic classifier on two features; all four losses (cross-entropy, α-balanced, focal, OHEM) end at nearly the same AP, because every loss settles on the same weight direction. Try a toy where ranking depends on more than one direction (more features, a small hidden layer, harder negatives) so the focal loss can show the gain the paper measures, still under about 15 s on a phone, measured over 5 seeds. Keep the current lab's lessons about the loss shares and the prior.
+Done when: the lab shows a reproducible AP difference between focal loss and cross-entropy, or the lesson explains why a toy cannot, with the measured attempts; numbers in the text match 5 seeds.
+
 ## Done
+
+## T-016 · Rewrite module 6 (Object detection), 10 lessons
+Status: done (2026-12-06, PR #54) · Lesson: m06-l01 to m06-l10 · Owner: agent · From: T-004
+Outlines: approved 2026-12-05, in `outlines/module-06.md` (PR #41); lessons written by parallel agents, one pull request each, then the wrap-up pull request.
+What: step 2 of the rewrite order (phase 1), see `PLAN.md` → Decisions. Start after T-015. Follow `PARALLEL.md` (lesson agents three at a time). First propose outlines for all 10 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson.
+Done when: all 10 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
+Result: all ten lessons rewritten in two parts (PRs #43 6.1, #46 6.2, #42 6.3, #48 6.4, #47 6.5, #49 6.6, #51 6.7, #50 6.8, #52 6.9, #53 6.10) and set to `review`; catalog version 23; module review task T-038.
 
 ## T-015 · Rewrite module 4 (Training CNNs well), 7 lessons
 Status: done (2026-12-04, PR #39) · Lesson: m04-l01 to m04-l07 · Owner: agent · From: T-004

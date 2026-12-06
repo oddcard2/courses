@@ -23,6 +23,8 @@ How a whole module is written by several agents at once. Used for module 4 (2026
 
 - Lesson pull requests that each edited their own `PLAN.md` row and catalog line still conflicted: neighbouring lessons' rows and lines are adjacent, and git treats adjacent edits as a conflict. So only the wrap-up touches `PLAN.md`, `TASKS.md`, `LOG.md` and `catalog.js`.
 - `cv.css` groups prepared in advance, separated by blank lines, let parallel branches add CSS without conflicts.
+- In module 6 the person was asked to approve many web fetches although `.claude/settings.json` allows them: the coordinator's session had started in the parent folder of the clone, so the repo's settings were not loaded. Start the coordinator session with the repo as its working folder.
+- Background agents can stop on the 5-hour usage limit (three did, twice, in module 6). Their work is saved: after the reset, resume each one with a message (SendMessage) instead of starting a new agent, and ask agents to commit after every major step.
 - In module 4, web fetches from background agents were refused when a site needed the person's approval and nobody answered the prompt (arxiv.org, ar5iv, GitHub, JMLR). Since then `.claude/settings.json` allows WebFetch and WebSearch without prompts. If a fetch is still refused, agents check the paper through another copy (another arXiv version, the CVF open-access page, Hugging Face paper pages, the author's site) and say so in their report.
 
 ---

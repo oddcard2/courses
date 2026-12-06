@@ -91,3 +91,17 @@ Approved by you in chat on 2026-12-05 (T-016). Each lesson is rewritten in the s
 - **Widgets:** Bipartite matching; global against deformable attention cost (kept). New: live lab (decided in chat): toy set prediction trained in the browser, where N queries regress K target points with a Hungarian one-to-one loss against a nearest-target one-to-many loss; one-to-many produces duplicates that need NMS, one-to-one does not; ranges measured over 5 seeds. New: deformable attention sampler (reference point, learned offsets and weights across levels).
 - **Math:** M1 the matching problem as an assignment linear program. M2 the Hungarian loss. M3 why there are no duplicates. M4 global against deformable attention cost. M5 denoising queries.
 - **Boundaries:** transformers in depth are 10.1; Mask2Former is 7.6; Grounding DINO and open-vocabulary detection are 12.3; query-based tracking is 14.4.
+
+## Changes during writing (2026-12-06)
+
+The lessons follow the outlines above, with these deviations reported by the writing agents (see also `PLAN.md` → Decisions, 2026-12-06):
+
+- 6.2: sliding windows appear in the proposal-budget chart as 27 setting dots, not one curve.
+- 6.3: adds a timing bar chart from the papers; the RoI pooling/RoIAlign widget sits in part 2's RoIAlign section.
+- 6.4: "Two-stage detectors today" is its own section; the coverage map counts IoU strictly above the threshold.
+- 6.5: adds a "Why one stage" section; the speed/accuracy frontier uses the TensorFlow Object Detection API model zoo (Huang et al. give no per-model timings in tables) plus the paper's table of five trade-off points.
+- 6.6: the pyramid cost calculator and a "What FPN bought" section are in part 1; the small-object planner reports multiply-adds, not latency; no paper-discussion question (SNIP is discussed in the debug question).
+- 6.7: adds "Earlier fixes" and "The long tail"; the live lab shows the loss shares and the effect of the prior, but no AP gain for focal loss (follow-up T-040).
+- 6.8: "Quality branches" and "Choosing an assignment" are separate sections; the output-count arithmetic is in M1.
+- 6.9: adds EIoU to the box-loss widget and a short "Balancing the losses" section.
+- 6.10: the live lab trains a third, hybrid network (both heads in training, one-to-one at test); the one-to-many rule is "each target takes its 2 nearest queries".
