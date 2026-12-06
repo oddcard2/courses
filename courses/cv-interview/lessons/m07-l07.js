@@ -359,7 +359,7 @@ const QS = [
     stem: "<p>In a 24 fps video, a car clicked on frame 0 is hidden behind a truck for 30 frames and then reappears. SAM 2 loses it. What best explains this and what is the cheapest fix?</p>",
     options: [
       ["The memory bank overflowed; increase num_maskmem to 64", "Raising the recent memory to 64 frames would cost about 35 G MACs per extra frame in memory attention, and the extra frames would still be mostly 'hidden'."],
-      ["On reappearance, all recent memories and pointers are 'no object' frames, so only the frame-0 memory, 1.25 s old and seen from another angle, carries the car's appearance; a correction click on the reappearance frame adds a prompted frame that anchors the memory", "Correct. Prompted frames stay in memory for the whole video."],
+      ["On reappearance, all recent memories and pointers are 'no object' frames, so only the frame-0 memory, at least 1.25 s old and possibly from another angle, carries the car's appearance; a correction click on the reappearance frame adds a prompted frame that anchors the memory", "Correct. Prompted frames stay in memory for the whole video."],
       ["The occlusion head is disabled by default", "It is on (pred_obj_scores: true); it is what marked those frames as 'no object'."],
       ["SAM 2 cannot track objects that leave the view", "It can, through prompted-frame memories and the occlusion head; long occlusions are the hard case."]
     ], correct: [1],
