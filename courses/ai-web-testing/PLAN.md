@@ -58,8 +58,8 @@ Statuses are `planned`, `draft`, `review`, `done`, and `rework`. A person approv
 
 | ID | Lesson | Status | Notes |
 | --- | --- | --- | --- |
-| m07-l01 | Plan coverage from a feature brief | review | Choose which checks belong at the browser and API levels. |
-| m07-l02 | Submit and review a release recommendation | review | Submit tests, evidence, an AI review, and a recommendation in a PR. |
+| m07-l01 | Plan coverage from a feature brief | review | Prioritize unit, API and browser checks for a same-tab cart reload. |
+| m07-l02 | Submit and review a release recommendation | review | Submit tests, diagnose a failed check, verify review findings and justify a release decision. |
 | m07-l03 | Optional: evaluate a shop support assistant | review | Add 2–3 elective hours. Grade repeated answers against reference facts and review grader disagreements. |
 
 ## Decisions
