@@ -2,6 +2,10 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-12-06 · Claude · branch cv-interview/module-07-outlines · PR #?
+Done: you approved the module 7 outlines (T-017, now `doing`); recorded in `outlines/module-07.md` with a decision in `PLAN.md` (two live labs in 7.3 and 7.4, SAM 3 in full in 7.7, post-2018 semantic segmentation at map level in 7.4, hours as the sum of the lessons in the wrap-up); added empty `cv.css` groups 7.1–7.7 so parallel lesson branches do not conflict.
+Next: seven lesson agents, three at a time (branches `cv-interview/rewrite-7-1` … `-7-7`, one pull request each); then the module 7 wrap-up pull request (which also takes 7.1, 7.2, 7.5 and 7.6 off T-039).
+
 ## 2026-12-06 · Claude · branch cv-interview/module-06-wrapup · PR #54
 Done: module 6 rewritten in two parts per lesson by ten parallel agents (PRs #42, #43, #46–#53; 6.4 merged as #48); this wrap-up sets catalog lines (version 23), module hours (6 → 20 h, 4 → 14 h), PLAN rows to `review`, the decision with all deviations, T-016 done; adds 6.4's sentence on Detectron2's `>=` (6.3's links to 6.4 were fixed on its own branch).
 Next: you merge the lesson PRs, then this one; then T-038 (review module 6) and T-017 (module 7 outlines).
