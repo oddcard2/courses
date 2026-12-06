@@ -1,0 +1,421 @@
+    <!-- ===================== SAM 2 ===================== -->
+    <section class="sec" id="sam2" data-title="SAM 2: video as memory">
+      <div class="slide">
+        <h2>SAM 2: video as streaming memory</h2>
+        <div class="prose">
+          <p><b>The video task.</b> Promptable visual segmentation: the user clicks, draws a box or gives a mask on any frame, and the model returns a <b>masklet</b>, the object's mask on every frame of the video. Further clicks on any frame correct it. Running SAM independently on each frame does not work: every frame would need its own prompt, and nothing would say that the object in frame 40 is the one clicked in frame 0. Video object segmentation methods before SAM 2 (such as XMem) kept a memory of past frames, but needed a full mask as the first prompt and were trained on small datasets.</p>
+          <p><b>SAM 2's answer (Ravi et al., 2024): a SAM with a memory.</b> Frames are processed one at a time, in order, as they arrive (streaming). For each frame:</p>
+          <ol>
+            <li>An <b>image encoder</b> (Hiera, a hierarchical vision transformer pre-trained with MAE) runs once on the frame. Its stride-16 and stride-32 features go through a small feature pyramid to form the frame embedding (64 × 64 × 256 for a 1,024 input); its stride-4 and stride-8 features skip to the mask decoder's upsampling layers, which gives sharper boundaries than SAM's single stride-16 embedding.</li>
+            <li><b>Memory attention</b> (4 transformer blocks: self-attention, cross-attention to the memory bank, MLP, with 2D rotary position encodings) conditions the frame embedding on what earlier frames showed.</li>
+            <li>The <b>prompt encoder and mask decoder</b>, as in SAM, predict the mask (and use prompts if this frame has any). An extra <b>occlusion head</b> predicts whether the object is visible in this frame at all.</li>
+            <li>A <b>memory encoder</b> turns the prediction into a memory: it downsamples the predicted mask, adds it to the frame's embedding, fuses them with two light convolutional blocks and projects to 64 channels. The memory goes into the <b>memory bank</b>.</li>
+          </ol>
+          <p>An image is a video of one frame with an empty memory, so one SAM 2 model does both. On images, SAM 2 (Hiera-B+) ran at 130.1 frames per second against SAM's 21.7 on an A100, about 6 times faster, with better accuracy in the paper's tables. On video it ran at 43.8 frames per second (Hiera-B+) and 30.2 (Hiera-L), and reached better accuracy than earlier methods with more than 3 times fewer interactions.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why condition the frame on memory before decoding, rather than propagating the last mask?</summary><div class="why-body">
+          <p><b>Propagating masks</b> (warp the last mask with optical flow, or feed it as a mask prompt) is what simple trackers do. It fails as soon as the mask is wrong once: the error is copied forward, and after an occlusion there is no mask to propagate.</p>
+          <p><b>Conditioning features on memory</b> lets each frame look back at several earlier frames, including the one the user prompted, and find "where is the thing that looked like that?" by attention. A memory is built from the frame's features <i>and</i> its predicted mask, so attending to it retrieves "features of the object" and "features of the background" separately. If the last frame was wrong, older frames and the prompted frame still vote.</p>
+          <p><b>Why streaming.</b> Processing frames in order with a bounded memory means constant cost per frame, any video length, and real-time use (robots, live editing). Methods that attend to all frames at once grow with the video's length (M4).</p>
+          <p class="tip"><b>In an interview:</b> "SAM 2 does not propagate a mask; it conditions each new frame's features on a memory bank of past predictions with cross-attention, then decodes as SAM does. That survives single-frame errors and occlusions, at constant cost per frame."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>The memory bank.</b> Two first-in, first-out queues plus a list of pointers, with these defaults in the released code:</p>
+          <ul>
+            <li><b>Recent frames:</b> the memories of the last <b>6</b> frames before the current one (<code>num_maskmem=7</code>: the current frame plus 6). The paper's ablation tried 4, 6 and 8 memories, found small differences, and chose 6 as a balance between context and compute.</li>
+            <li><b>Prompted frames:</b> the memories of frames the user prompted. By default all of them are kept (<code>max_cond_frames_in_attn=-1</code>), so a correction keeps influencing every later frame.</li>
+            <li><b>Object pointers:</b> one 256-dimensional vector per frame, taken from the mask decoder's output token: a compact summary of "what the object is". They are kept for up to 16 frames (<code>max_obj_ptrs_in_encoder=16</code>: prompted frames in the past plus up to 15 recent ones). Each is split into 4 tokens of 64 dimensions to match the memory width.</li>
+          </ul>
+          <p>Each spatial memory is a 64 × 64 × 64 map, that is 4,096 tokens of 64 dimensions; each carries a temporal position encoding telling the attention how many frames ago it was made. At 24 frames per second, 6 recent frames cover a quarter of a second, and 16 pointer frames two-thirds of a second.</p>
+          <p><b>The occlusion head.</b> When the object leaves the view or is hidden, the right output is an empty mask, not the nearest look-alike. The head predicts a visibility score; when it says "absent", the mask is empty, the frame's memory gets a learned "no object" embedding added, and its object pointer is replaced by a learned "no object" pointer. Without this, the model would be forced to paint something on every frame.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why keep prompted frames separately from recent frames?</summary><div class="why-body">
+          <p><b>The prompted frame is ground truth.</b> On a frame the user clicked or masked, the prediction is as good as the user made it. On every other frame it is the model's guess. Keeping the prompted frames in memory for the whole video anchors the tracker to a known-good view of the object.</p>
+          <p><b>Recent frames carry the current appearance.</b> The object turns, the light changes, the camera zooms. The last few frames show it as it looks now, which the first frame cannot. So the bank holds both: a long-term anchor and short-term context.</p>
+          <div class="eg"><p><b>Example.</b> A dog is clicked on frame 0, runs behind a sofa on frame 18 and reappears on frame 28. On frame 28 the six recent memories (frames 22–27) all say "no object", and the pointers from frames 18–27 are "no object" pointers too. What the dog looks like comes from frame 0's memory and pointer, plus pointers from frames 13–17, which are still within the 16-frame window. If the dog came back on frame 40 instead, only frame 0 would remember it. A correction click on the reappearance frame becomes a second prompted frame and fixes the anchor. Try both in the widget below.</p></div>
+          <p class="tip"><b>In an interview:</b> "The bank keeps the 6 most recent frames for current appearance and all prompted frames as anchors, plus object-pointer tokens. After a long occlusion only the prompted frames still remember the object, which is why a click on the reappearance frame helps so much."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="s77Mm">
+          <header><h3>SAM 2 memory bank timeline</h3><span class="eyebrow">Interactive · the released code's selection rules</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <label class="ctl"><span>Current frame</span><input type="range" id="s77MmT" min="1" max="47" step="1" value="28"><output id="s77MmTo">28</output></label>
+              <label class="ctl"><span>Occlusion starts at</span><input type="range" id="s77MmO" min="1" max="46" step="1" value="18"><output id="s77MmOo">18</output></label>
+              <label class="ctl"><span>Occlusion length</span><input type="range" id="s77MmL" min="0" max="30" step="1" value="10"><output id="s77MmLo">10</output></label>
+            </div>
+            <div class="controls">
+              <div class="ctl"><span>Recent memories N</span><div class="seg" id="s77MmN"><button type="button" data-v="4">4</button><button type="button" data-v="6">6</button><button type="button" data-v="8">8</button></div></div>
+              <button class="btn sm" type="button" id="s77MmC">Keep only the frame-0 prompt</button>
+            </div>
+            <div class="s77-mm-grid" id="s77MmGrid" role="group" aria-label="48 video frames; press a frame to add or remove a prompt on it"></div>
+            <div class="s77-mm-key small" aria-hidden="true">
+              <span><i class="s77-k s77-k-p"></i>prompted</span>
+              <span><i class="s77-k s77-k-r"></i>recent memory</span>
+              <span><i class="s77-k s77-k-o"></i>object pointer only</span>
+              <span><i class="s77-k s77-k-h"></i>object hidden</span>
+              <span><i class="s77-k s77-k-c"></i>current frame</span>
+            </div>
+            <div class="results" id="s77MmRes"></div>
+            <p class="figcap">48 frames at 24 frames per second. Press a frame to add or remove a prompt on it (frame 0 is always prompted); prompts are given before propagation. Selection follows <code>sam2_base.py</code>: all prompted frames' memories; the N most recent non-prompted frames; object pointers from prompted frames up to now and from up to 15 recent frames. We assume the occlusion head is right, so hidden frames store "no object" memories and pointers. Token counts: 4,096 per spatial memory, 4 per pointer.</p>
+          </div>
+        </div>
+        <div class="note" id="s77MmNote"><b>What to notice.</b> At the defaults (occlusion on frames 18–27, current frame 28, the first frame after the object reappears), 7 spatial memories are attended (frame 0 and frames 22–27) but only frame 0 shows the object; 16 pointers are attended, 6 of them showing it (frame 0 and frames 13–17). Move the current frame to 40 with a 22-frame occlusion (18–39): still only frame 0 remembers the object, through both its memory and its pointer. Press frame 40 to add a correction prompt there and look at frame 41: two spatial memories now show the object. Switch N to 8: frames 20–27 are attended, all hidden. More recent memories cannot help after a long occlusion; prompted frames can.</div>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Training.</b> SAM 2 was trained on images and videos together. A video sample is a sequence of 8 frames, of which up to 2 (always including the first) receive simulated prompts; the first prompt is a ground-truth mask half of the time, a positive click a quarter of the time and a box otherwise. As in SAM, corrective clicks are then sampled from the errors.</p>
+          <p><b>The SA-V data engine.</b> Video masks are even more expensive than image masks, so Meta again put the model in the loop, in three phases:</p>
+        </div>
+        <div class="scroll-x">
+          <table class="wrap">
+            <thead><tr><th>Phase</th><th>How annotators worked</th><th class="num">Time per frame</th><th class="num">Masklets</th></tr></thead>
+            <tbody>
+              <tr><td>1 · SAM per frame</td><td>SAM plus brush and eraser on every annotated frame</td><td class="num">37.8 s</td><td class="num">16 K</td></tr>
+              <tr><td>2 · SAM + SAM 2 Mask</td><td>SAM on the first frame, a mask-only SAM 2 propagates; fix frames with SAM again</td><td class="num">7.4 s (5.1×)</td><td class="num">63.5 K</td></tr>
+              <tr><td>3 · full SAM 2</td><td>SAM 2 with clicks on any frame and memory; annotators only correct</td><td class="num">4.5 s (8.4×)</td><td class="num">197.0 K</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="prose">
+          <p><b>SA-V</b>: 50.9 thousand videos, 642.6 thousand masklets (190.9 thousand manual, 451.7 thousand automatic), 35.5 million masks (10.0 million manual), about 4.2 million frames, 53 times more masks than any earlier video object segmentation dataset. Masks are annotated at 6 frames per second on 24 fps videos. Released under CC BY 4.0, as the SAM 2 code and weights are under Apache 2.0.</p>
+          <p><b>J&amp;F in brief.</b> Video object segmentation reports <b>J&amp;F</b>, from the DAVIS benchmark: \(\mathcal{J}\) is region similarity, the mean IoU (Jaccard index) between predicted and true masks over the frames; \(\mathcal{F}\) is contour accuracy, the boundary F-score (lesson <a href="#m07-l01">7.1</a>); J&amp;F is their mean. With the SAM 2.1 checkpoints (September 2024), the repository reports SA-V test J&amp;F of 76.5 (Hiera-T) to 79.5 (Hiera-L). Tracking metrics and video instance segmentation in depth are lesson <a href="#m14-l04">14.4</a>.</p>
+        </div>
+        <details class="why"><summary data-k="Detail">Why do the frame rates in the paper and the repository differ?</summary><div class="why-body">
+          <p>The paper reports 43.8 frames per second for Hiera-B+ and 30.2 for Hiera-L. The repository's tables for the same model sizes report 64.8 and 39.7 (original SAM 2) and 64.1 and 39.5 (SAM 2.1), measured on an A100 with a newer PyTorch and with every component compiled. Same hardware class, different software. When you quote a speed, quote the setup with it, and measure on your own hardware before planning a product around a number.</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== SAM 3 ===================== -->
+    <section class="sec" id="sam3" data-title="SAM 3: concepts">
+      <div class="slide">
+        <h2>SAM 3: segment every instance of a concept</h2>
+        <div class="prose">
+          <p><b>The new task: promptable concept segmentation (PCS).</b> SAM and SAM 2 segment <i>one</i> object per prompt, the one under the click. SAM 3 (Carion et al., Meta, November 2025) takes a <b>concept prompt</b>: a short noun phrase ("yellow school bus", "striped cat"), <b>image exemplars</b> (boxes drawn around one or more examples, positive or negative), or both. It returns a mask and an identity for <i>every</i> matching instance, in an image or across a video. Text is the natural interface for "all of them"; exemplars cover what words describe badly ("this kind of screw"). Clicks and boxes still work for single objects, as in SAM 2.</p>
+          <p><b>Why a new model was needed.</b> PCS is detection, segmentation and tracking with an open vocabulary at once. It also requires <i>saying no</i>: most noun phrases are absent from most images, and a good answer to "a red umbrella" on a beach without one is an empty set. Open-vocabulary detectors (lesson <a href="#m12-l03">12.3</a>) existed, but they were trained on far fewer concepts and were weak at rejecting absent ones.</p>
+        </div>
+        <div class="scroll-x">
+          <table class="wrap">
+            <thead><tr><th>Model</th><th>Prompt</th><th>Output</th><th>One prediction is</th></tr></thead>
+            <tbody>
+              <tr><td>SAM</td><td>points, box, mask</td><td>1 mask (or 3 candidates)</td><td>the object under the prompt, in one image</td></tr>
+              <tr><td>SAM 2</td><td>points, box, mask on any frame</td><td>1 masklet</td><td>that object across the video</td></tr>
+              <tr><td>SAM 3</td><td>noun phrase and/or exemplar boxes (plus SAM 2's prompts)</td><td>all matching masks with identities</td><td>a set of instances of a concept, across the video</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Architecture: a detector and a tracker on one backbone.</b> About 850 million parameters in total.</p>
+          <ul>
+            <li><b>Shared backbone: Perception Encoder (PE).</b> Meta's image–text model, pre-trained on 5.4 billion image–text pairs (a CLIP-style contrastive encoder, lesson <a href="#m12-l01">12.1</a>). The "L+" size: a vision encoder of about 450 M parameters, patch size 14, 1,008-pixel input (a 72 × 72 token grid), windowed attention in 24 × 24-token windows with global attention in 4 of its 32 layers; and a text encoder of about 300 M parameters.</li>
+            <li><b>Detector: DETR-style</b> (lesson <a href="#m06-l10">6.10</a>). The prompt (text tokens from PE's text encoder, exemplar tokens from an exemplar encoder) conditions the image features in a 6-block <b>fusion encoder</b>. A 6-block decoder with <b>200 object queries</b> attends to the conditioned image; each query predicts a box, a mask (through a MaskFormer-style mask head, lesson <a href="#m07-l06">7.6</a>) and a score.</li>
+            <li><b>Presence token.</b> One extra learned token in the decoder predicts whether the concept appears in the image <i>at all</i>. Each query's score only has to answer "is this a good instance, given that the concept is present?" The final score of an object is the <b>product</b> of the presence score and the query score (M5).</li>
+            <li><b>Tracker: SAM 2's design</b>, with its memory bank, prompt encoder and mask decoder, on the same backbone. It propagates each instance through the video and still accepts clicks for refinement.</li>
+          </ul>
+          <p><b>Speed.</b> The paper reports 30 ms for a single image with more than 100 detected objects on an H200 GPU.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why separate recognition from localization? The presence head, step by step</summary><div class="why-body">
+          <ol>
+            <li><b>Queries see locally.</b> A DETR query ends up attending to one region. It is good at "is this region a player, and where are its edges?" It is poor at "is there a player in red anywhere in this image?", which needs the whole image: the red player may be elsewhere, and the region under this query may show a player in white.</li>
+            <li><b>Without a presence token,</b> every query must solve both problems. On an image without the concept, all 200 queries must independently stay below the threshold; one confused query is a false positive.</li>
+            <li><b>With it,</b> one global token answers "present?" for the whole image, and each query answers "which one?" Multiplying the two means that if the presence token says 0.05, even a query scoring 0.9 ends at 0.045, below a 0.5 threshold. The decision "is it here" is made once, with global context.</li>
+            <li><b>The evidence.</b> In the paper's ablation the presence head raised cgF1 (the main metric, below) by 1.5 points, 50.7 to 52.2, and the gain came from recognition: the image-level score IL_MCC rose from 0.77 to 0.82.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> Prompt "a player in red" on a frame with only players in white. Query 17 sits on a white-shirted player and scores 0.6 (it is a player, the shirt colour is local evidence it partly ignores). Without presence: 0.6, a false positive. With presence 0.08 (the global token sees no red shirts): 0.048, rejected. On a frame with red players the presence is 0.97 and the query on a red player keeps 0.97 × 0.9 = 0.87.</p></div>
+          <p class="tip"><b>In an interview:</b> "SAM 3 factorizes the score into p(concept present in the image) × p(this query is an instance | present). A global presence token makes the yes/no decision once; queries only localize. It mainly reduces false positives for absent or near-miss concepts."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why a separate tracker instead of one model that does everything?</summary><div class="why-body">
+          <p><b>The two jobs want different features.</b> A detector should be <i>identity-agnostic</i>: every dog should look like "dog". A tracker should be <i>identity-specific</i>: this dog must differ from that dog. Training one head for both pulls its features in opposite directions. The README describes the decoupled detector–tracker design as one that minimizes this task interference.</p>
+          <p><b>How they cooperate on a video frame.</b> (1) The detector finds the concept's instances in the frame. (2) The tracker propagates every existing masklet from its memory. (3) Propagated masks and new detections are matched by IoU; unmatched detections start new masklets. (4) Masklets whose detection scores stay low are suppressed, and every 16 frames by default the tracker is re-prompted with confident detection masks, so drift is corrected.</p>
+          <p><b>Training reflects the split.</b> Four stages: PE pre-training, detector pre-training, detector fine-tuning, then tracker training with the backbone frozen, so the tracker cannot damage the detector's features.</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>The metric: cgF1.</b> Average precision ranks detections and rewards a good ranking even when the scores are badly calibrated, but a PCS user gets a set of masks, not a ranking. SAM 3 therefore reports <b>classification-gated F1</b>: \(\text{cgF1} = 100 \cdot \text{pmF1} \cdot \text{IL\_MCC}\). <b>pmF1</b> (positive micro F1) measures localization on image–phrase pairs where the concept is present; <b>IL_MCC</b> is the Matthews correlation coefficient of the image-level decision "present or not", which stays honest when most pairs are negatives. Only predictions with confidence above 0.5 are evaluated, so calibration matters.</p>
+          <p><b>The SA-Co benchmark.</b> 207 thousand unique noun phrases over 121 thousand images and videos, with more than 3 million media–phrase pairs including <b>hard negatives</b> (phrases that are absent but plausible), more than 50 times as many concepts as earlier benchmarks. Splits: <b>Gold</b> (7 domains, each image–phrase pair annotated by 3 people, which gives a human score), <b>Silver</b> (10 domains, one annotation), <b>Bronze</b> and <b>Bio</b> (existing datasets), and <b>VEval</b> for video (3 domains).</p>
+          <p><b>Results.</b> On SA-Co/Gold, SAM 3 reaches 54.1 cgF1 against 24.6 for the strongest baseline (OWLv2), 2.2 times more, and 74% of the human score of 72.8. Zero-shot on LVIS it reaches 48.5 mask AP against 38.5 for DINO-X, the best previous system in the paper's table (the paper's introduction quotes 48.8; its table and the repository say 48.5). In March 2026 Meta released SAM 3.1, which shares one memory across many tracked objects to speed up multi-object tracking.</p>
+        </div>
+        <details class="why"><summary data-k="Example">Why MCC and not accuracy for "is the concept present"?</summary><div class="why-body">
+          <p>Suppose 90% of image–phrase pairs are negatives. A model that always says "absent" has 90% accuracy and is useless. The Matthews correlation coefficient uses all four cells of the confusion matrix:</p>
+          \[ \text{MCC} = \frac{TP\cdot TN - FP\cdot FN}{\sqrt{(TP+FP)(TP+FN)(TN+FP)(TN+FN)}}. \]
+          <p>For the always-absent model, TP = FP = 0, so the numerator is 0 and MCC = 0 (by convention, when a factor in the denominator is 0). A model with TP = 80, FN = 20, TN = 850, FP = 50 out of 1,000 pairs gets \((80\cdot850 - 50\cdot20)/\sqrt{130\cdot100\cdot900\cdot870} = 67{,}000/100{,}900 \approx 0.66\), although its accuracy is 93%, only 3 points above the useless model. Multiplying pmF1 by IL_MCC makes cgF1 collapse when either recognition or localization fails.</p>
+          <p class="tip"><b>In an interview:</b> "cgF1 = pmF1 × IL_MCC: localization quality on positive pairs, gated by a class-balanced measure of the present/absent decision. It punishes false positives on absent concepts, which AP on positive-only data never sees."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>The SAM 3 data engine.</b> Exhaustive concept labels ("every instance of every phrase") are the most expensive labels yet, so the engine automated the <i>checking</i> as well as the masking. Each item goes through: mine images or videos (guided by an ontology) → an AI model proposes noun phrases, including hard negatives → SAM 3 (or, at first, SAM 2 prompted by an open-vocabulary detector) proposes masks → <b>mask verification</b> (is each mask good?) and <b>exhaustivity verification</b> (are all instances masked?) → people correct only what fails.</p>
+          <ul>
+            <li><b>Phase 1:</b> all verification by people. 4.3 million image–phrase pairs. SAM 3 is trained on them and becomes the mask proposer.</li>
+            <li><b>Phase 2:</b> Llama 3.2 models fine-tuned on phase 1's human verification labels become <b>AI verifiers</b>, with near-human accuracy, roughly doubling throughput; a Llama-based pipeline also proposes hard negatives. 122 million more pairs; SAM 3 retrained 6 times.</li>
+            <li><b>Phase 3:</b> more domains (15 datasets) and rarer concepts from alt-text and a 22.4-million-node ontology: 19.5 million more pairs.</li>
+            <li><b>Phase 4:</b> video, giving SA-Co/VIDEO: 52.5 thousand videos and 467 thousand masklets.</li>
+          </ul>
+          <p>The high-quality training set (SA-Co/HQ) has 5.2 million images, 4 million unique noun phrases and 52 million masks; a synthetic set (SA-Co/SYN) adds 38 million phrases and 1.4 billion masks.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why do hard negatives matter so much?</summary><div class="why-body">
+          <p><b>The model only learns to say no if it is asked questions whose answer is no.</b> If every training phrase is present in its image, the presence token's best strategy is "always present", and every query learns to fire on its nearest look-alike. The data engine therefore proposes phrases that are absent but plausible, especially ones the previous SAM 3 wrongly predicted masks for, so they are adversarial to the current model.</p>
+          <p><b>The ablation.</b> With 0 hard negatives per image the paper reports cgF1 28.3 and IL_MCC 0.44; with 30 per image, cgF1 43.0 and IL_MCC 0.68. Localization (pmF1) barely moved, 62.4 to 62.8: almost the whole gain is in recognition.</p>
+          <p class="tip"><b>In an interview:</b> "For an open-vocabulary model, negatives are the training signal for recognition. SAM 3 mined absent-but-plausible phrases the previous model fell for; going from 0 to 30 per image raised cgF1 from 28 to 43, almost all through the present/absent decision."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why can an AI verifier replace a person here, when stage 3 of SAM 1 needed hand-designed filters?</summary><div class="why-body">
+          <p><b>Verification is easier than generation.</b> Deciding "is this mask a good 'striped cat'?" or "is any striped cat left unmasked?" is a classification question about a proposed answer, easier than drawing the mask. A multimodal language model fine-tuned on a few million human verification decisions can learn it.</p>
+          <p><b>SAM 1 had no such signal.</b> Its masks had no names, so the only filters available were the model's own predicted IoU and the threshold-free stability score: quality proxies, not checks. With concept labels, a separate model can check whether the mask matches the phrase, which catches errors the mask model is confident about.</p>
+          <p><b>The risk to watch.</b> A verifier trained on the same kind of data can share the mask model's blind spots. The paper measured the verifiers against human decisions and kept humans for correction; in your own pipeline, keep a human-audited sample to measure verifier drift.</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== PRODUCTION ===================== -->
+    <section class="sec" id="production" data-title="In production">
+      <div class="slide">
+        <h2>In production</h2>
+        <div class="prose">
+          <p><b>Detector plus SAM (Grounded-SAM).</b> Before SAM 3, the standard way to get labelled masks from text was a two-stage pipeline: an open-vocabulary detector (Grounding DINO, lesson <a href="#m12-l03">12.3</a>) turns a phrase into boxes, and SAM turns each box into a mask. Ren et al. (2024) packaged this as Grounded SAM, reported 48.7 mean AP on the zero-shot SegInW benchmark (Grounding DINO-Base with SAM-Huge), and added models for automatic tagging and for editing (Stable Diffusion inpainting inside the masks). The pattern is still useful: each stage can be swapped, evaluated and fine-tuned on its own. Its weakness is that errors multiply: a missed box is a missed mask, and a box on a look-alike becomes a confident wrong mask. SAM 3 does both steps in one model with a shared backbone.</p>
+          <p><b>Annotation tools.</b> Most labelling platforms now run a SAM-family model behind a click tool: the server computes the embedding when an image opens, the browser runs the decoder per click. The annotator's job shifts from drawing to reviewing. Quality control must shift too:</p>
+          <ul>
+            <li>a <b>gold set</b> of expert masks, mixed into the queue, to measure each annotator's and the model's agreement;</li>
+            <li><b>correction rates</b> per class and per annotator: a very low rate can mean the annotator accepts everything;</li>
+            <li><b>provenance</b>: record whether each mask was drawn, corrected or accepted as generated, so that you can measure and later filter;</li>
+            <li><b>known biases</b>: SAM's boundaries are smooth and it drops thin parts, so check those classes with boundary metrics (lesson <a href="#m07-l01">7.1</a>), not only mask IoU.</li>
+          </ul>
+        </div>
+        <details class="why"><summary data-k="Why">Why is training a production model on SAM's masks risky, and how do you contain it?</summary><div class="why-body">
+          <p><b>The student learns the teacher's errors.</b> If SAM's masks are 2 pixels too smooth and miss thin cracks, a model trained on them will be too, and evaluating it against more SAM masks will not notice: the test labels share the bias. This is the same confirmation-bias risk as in SA-1B, with no filters and no human bootstrap.</p>
+          <p><b>Containment.</b> (1) Evaluate on human labels only, from the real deployment distribution. (2) Audit a random sample of generated masks per class and measure their IoU and boundary F-score against expert corrections; classes that fail get human labels. (3) Fine-tune the labelling model on the corrected masks (your own small data engine), so the correction rate falls over time. (4) Keep provenance so a later model can down-weight unverified masks.</p>
+          <div class="eg"><p><b>Example.</b> A pilot of 500 generated masks for road cracks shows mean IoU 0.71 and boundary F 0.48 against expert masks, against 0.93 and 0.85 for potholes. Potholes go to "accept with spot checks"; cracks go to human annotation with SAM only as a starting point, and the decoder is fine-tuned on the first 2,000 corrected cracks. (Numbers invented for the example.)</p></div>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Licences.</b> Code, weights and data have different licences, and a product needs all three cleared. As published by Meta (check the current files before you rely on this; it is not legal advice):</p>
+        </div>
+        <div class="scroll-x">
+          <table class="wrap">
+            <thead><tr><th>Release</th><th>Licence</th><th>What to watch</th></tr></thead>
+            <tbody>
+              <tr><td>SAM code and weights</td><td>Apache 2.0</td><td>Permissive, commercial use allowed, keep the notices.</td></tr>
+              <tr><td>SA-1B</td><td>Meta's SA-1B data licence: research purposes only</td><td>Training a commercial model on SA-1B is not covered; faces and licence plates are de-identified.</td></tr>
+              <tr><td>SAM 2 code and weights</td><td>Apache 2.0</td><td>The demo's fonts are under the SIL Open Font License.</td></tr>
+              <tr><td>SA-V</td><td>CC BY 4.0</td><td>Attribution required.</td></tr>
+              <tr><td>SAM 3 code and weights</td><td>"SAM License" (Meta's own, November 2025)</td><td>Royalty-free use, modification and redistribution, but redistribution must carry the agreement, publications must acknowledge it, military, weapons, nuclear and espionage uses are excluded, trade controls apply, and Meta may update the terms.</td></tr>
+              <tr><td>SA-Co benchmarks</td><td>Set per subset</td><td>For example, SA-Co/VEval's SA-V and YT-Temporal-1B subsets are CC BY-NC 4.0 (non-commercial) and its SmartGlasses subset is CC BY 4.0; many images come from other datasets with their own terms.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="figcap">From the LICENSE files and READMEs of the segment-anything, sam2 and sam3 repositories and Meta's SA-1B page, checked December 2026. Note that SA-V itself is CC BY 4.0 while the SA-V subset of SA-Co/VEval is CC BY-NC 4.0: a licence belongs to a release, not to the images in it.</p>
+        <div class="prose">
+          <p><b>SAM or a specialist?</b> A foundation model is not always the right tool.</p>
+        </div>
+        <div class="scroll-x">
+          <table class="wrap">
+            <thead><tr><th>Situation</th><th>Better choice</th><th>Why</th></tr></thead>
+            <tbody>
+              <tr><td>Labelling a new dataset; many or changing categories; a person in the loop</td><td>SAM family</td><td>No training needed; clicks fix errors; class-agnostic.</td></tr>
+              <tr><td>Fixed classes, a real-time budget on a device, plenty of labels</td><td>Specialist (for example a YOLO or Mask2Former-style model, lessons <a href="#m07-l05">7.5</a>, <a href="#m07-l06">7.6</a>)</td><td>A small model trained on the target data is faster and usually more accurate on its own classes.</td></tr>
+              <tr><td>Thin structures, exact boundaries, unusual imaging</td><td>Specialist, or a fine-tuned SAM (MedSAM, SAM-HQ)</td><td>Zero-shot SAM is weakest exactly there.</td></tr>
+              <tr><td>Open-ended text queries ("find every forklift without a driver")</td><td>SAM 3, or detector + SAM</td><td>Needs an open vocabulary and a calibrated "absent" answer.</td></tr>
+              <tr><td>Bootstrapping a specialist</td><td>Both</td><td>SAM-assisted labels with QA, then distil into a small model (lesson <a href="#m05-l04">5.4</a>).</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <details class="why"><summary data-k="Why">Why does a small specialist often beat SAM on its own classes?</summary><div class="why-body">
+          <p><b>It solves an easier problem.</b> SAM must segment anything for any prompt and pick the right level of a hierarchy. A specialist has to segment, say, 12 defect types on one kind of image, from one camera. Its capacity goes entirely to those, and it learns the dataset's annotation conventions (where a scratch ends, whether a shadow counts), which SAM cannot know.</p>
+          <p><b>It needs no prompt.</b> SAM still needs points or boxes to say what to segment; in an automated system those come from another model, whose errors add to SAM's. A specialist detects and segments in one pass.</p>
+          <p><b>It is cheaper to run.</b> SAM's ViT-H encoder costs about 3 trillion multiply-adds per image; a real-time segmenter costs one or two orders of magnitude less.</p>
+          <p class="tip"><b>In an interview:</b> "Use SAM where generality and human interaction matter (labelling, long-tail queries); use a specialist where the classes are fixed and latency, boundary quality or cost matter, often trained on SAM-assisted labels."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== MATH ===================== -->
+    <section class="sec" id="math" data-title="Math deep-dive">
+      <div class="slide">
+        <h2>Math deep-dive</h2>
+        <div class="prose"><p>Five derivations: the minimum-over-masks loss, the stability score, the cost of the encoder against the decoder, the cost of memory attention, and the presence factorization.</p></div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M1</span> The multi-mask minimum loss</h3>
+          <ol class="steps">
+            <li><div><p>For a prompt with target \(y\), the decoder outputs masks \(\hat m_1, \hat m_2, \hat m_3\) and IoU estimates \(\hat s_1, \hat s_2, \hat s_3\). With \(\ell(\hat m, y) = 20\,\mathcal{L}_{\text{focal}} + \mathcal{L}_{\text{Dice}}\):</p>
+              \[ \mathcal{L} = \min_{k} \ell(\hat m_k, y) \]
+              \[ \;+\; \textstyle\sum_{k} \big(\hat s_k - \text{IoU}(\hat m_k, y)\big)^2. \]</div></li>
+            <li><div><p>Why not the average? Take one pixel inside the shirt but outside the logo, and a click on the logo whose target is the logo in half of the training samples and the shirt in the other half. With per-pixel cross-entropy on probability \(p\), the expected loss of <i>one</i> output is \(-\tfrac12\log p - \tfrac12\log(1-p)\), minimized at \(p = 0.5\): the output learns a blur, which matches neither target.</p></div></li>
+            <li><div><p>With the minimum, the gradient flows only to the best output for each sample. If output 1 currently fits the logo better and output 2 the shirt, each sample trains only the output that is already closest, so output 1 drifts to "logo" (\(p \to 0\) on that pixel) and output 2 to "shirt" (\(p \to 1\)). The expected loss tends to 0 instead of \(\log 2 \approx 0.69\) per pixel.</p></div></li>
+            <li><div><p>This is a multiple-choice (winner-takes-all) loss. Two consequences: the outputs specialize by the data, not by name, so "output 1 = subpart" is a tendency, not a rule; and the IoU head is trained on all three, so at inference it can rank them.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M2</span> The stability score</h3>
+          <ol class="steps">
+            <li><div><p>Logits \(z(x)\); masks \(M_+ = \{z \gt \delta\}\) and \(M_- = \{z \gt -\delta\}\), with \(\delta = 1\) in SAM's code. Since \(z \gt \delta \Rightarrow z \gt -\delta\), \(M_+ \subseteq M_-\), so \(M_+ \cap M_- = M_+\) and \(M_+ \cup M_- = M_-\):</p>
+              \[ \text{stab} = \text{IoU}(M_+, M_-) = \frac{|M_+|}{|M_-|}. \]</div></li>
+            <li><div><p>Model the logits near the edge as linear in the signed distance \(r\) to the 0-boundary (positive inside): \(z = s\,r\), with slope \(s\) logits per pixel. Then \(M_+\) is the shape eroded by \(\delta/s\) pixels and \(M_-\) the shape dilated by \(\delta/s\).</p></div></li>
+            <li><div><p>For a disc of radius \(R\), with \(a = \delta/s\):</p>
+              \[ \text{stab} = \Big(\frac{R - a}{R + a}\Big)^2 \approx 1 - \frac{4a}{R}. \]
+              <p>For a strip of width \(w\): \(\text{stab} \approx (w - 2a)/(w + 2a)\).</p></div></li>
+            <li><div><p>Keeping a disc needs \(\text{stab} \ge 0.95\), so \((R - a)/(R + a) \ge \sqrt{0.95} = 0.9747\), which gives</p>
+              \[ sR \ge \delta\cdot\frac{1 + 0.9747}{1 - 0.9747} \approx 78\,\delta. \]
+              <p>Radius 20 needs \(s \ge 3.9\); radius 5 needs \(s \ge 15.6\). A 3-pixel strip at \(s = 1\) scores \(1/5\). In probability terms, \(\delta = 1\) compares the masks at \(\sigma(1) = 0.731\) and \(\sigma(-1) = 0.269\).</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M3</span> Amortizing the encoder</h3>
+          <ol class="steps">
+            <li><div><p>ViT-H at 1,024 px: \(N = 64^2 = 4{,}096\) tokens, width \(d = 1{,}280\), 32 blocks. Per block, projections \(4Nd^2\) and MLP \(8Nd^2\):</p>
+              \[ 12 N d^2 = 12\cdot4{,}096\cdot1{,}280^2 \approx 80.5\ \text{G}. \]</div></li>
+            <li><div><p>Attention scores and weighted sum: \(2N^2d \approx 42.9\) G in each of the 4 global blocks; in a windowed block, 25 windows of \(14^2 = 196\) tokens (the grid padded to 70 × 70) give \(2\cdot25\cdot196^2\cdot d \approx 2.5\) G. Adding the patch embedding and the neck, the encoder costs about 2,973 G multiply-adds (our arithmetic).</p></div></li>
+            <li><div><p>The decoder per prompt (7 tokens, width 256, two layers, 4× upsampling): about 1.8 G, 1,640 times less. With times \(T_E\) and \(T_D\):</p>
+              \[ T(n) = T_E + n\,T_D, \]
+              \[ \frac{T(n)}{n} = \frac{T_E}{n} + T_D \xrightarrow{n\to\infty} T_D. \]</div></li>
+            <li><div><p>With MobileSAM's measurements (\(T_E = 452\) ms, \(T_D = 4\) ms): 456 ms for 1 click, 94 ms per click for 5, 27 ms for 20, 4.4 ms for the 1,024 points of the automatic generator, where the encoder is only 10% of the time. Interactive use is encoder-bound; automatic generation becomes decoder-bound, which is why its points are batched.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M4</span> Memory attention and its cost</h3>
+          <ol class="steps">
+            <li><div><p>For frame \(t\) with features \(F_t\) (4,096 tokens, width 256), the memory set is</p>
+              \[ \mathcal{M}_t = \{\text{mem}_\tau\}_{\tau \in P \cup R_t} \cup \{\text{ptr}_\tau\}, \]
+              <p>where \(P\) are prompted frames, \(R_t\) the 6 most recent other frames, and the pointers come from up to 16 frames. Each of 4 blocks computes</p>
+              \[ F \leftarrow F + \text{SelfAttn}(F), \]
+              \[ F \leftarrow F + \text{CrossAttn}(F, \mathcal{M}_t), \]
+              \[ F \leftarrow F + \text{MLP}(F). \]</div></li>
+            <li><div><p>Memory tokens: \(M = 4{,}096\,(|P| + |R_t|) + 4\,n_{\text{ptr}}\). With one prompted frame, 6 recent frames and 16 pointers: \(M = 28{,}672 + 64 = 28{,}736\).</p></div></li>
+            <li><div><p>Cross-attention with 4,096 queries, internal width 256 and 64-dimensional memory: query and output projections \(2\cdot4{,}096\cdot256^2\), key and value projections \(2M\cdot64\cdot256\), scores and weighted sum \(2\cdot4{,}096\cdot M\cdot256\). For \(M = 28{,}736\): about 61.7 G per block; with self-attention and MLP, about 303 G for the 4 blocks (our arithmetic).</p></div></li>
+            <li><div><p>Each extra memory frame adds about \(4\cdot(2\cdot4{,}096\cdot4{,}096\cdot256) \approx 34.9\) G: cost is linear in the memory size and <b>independent of the video length</b>. Attending to all \(T\) past frames instead would grow linearly with \(T\) per frame, and quadratically for the whole video; a 10-minute video at 24 fps has 14,400 frames. Bounded memory is what makes streaming possible.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M5</span> The presence head: recognition × localization</h3>
+          <ol class="steps">
+            <li><div><p>For image \(I\), concept \(c\) and query \(q\), let \(A\) = "the concept is present in \(I\)" and \(B_q\) = "\(q\) is an instance of \(c\)". \(B_q\) implies \(A\), so \(B_q = B_q \cap A\) and by the chain rule</p>
+              \[ p(B_q) = p(A)\; p(B_q \mid A). \]</div></li>
+            <li><div><p>SAM 3 predicts the two factors with different parts of the network: the presence token gives \(p(A)\) from the whole image, each query gives \(p(B_q \mid A)\) from its region. The final score is their product, and the paper supervises the presence score with binary cross-entropy on every image–phrase pair, positive or negative.</p></div></li>
+            <li><div><p>Why it helps: without the factorization, on an absent concept every one of \(Q = 200\) queries must score below the threshold on its own. If each look-alike query exceeds it independently with probability \(\varepsilon\), the image gets at least one false positive with probability \(1 - (1-\varepsilon)^{Q_{\text{la}}}\) for \(Q_{\text{la}}\) look-alike queries: with \(\varepsilon = 0.05\) and 10 look-alikes, 40%.</p></div></li>
+            <li><div><p>With the factorization, the decision is shared: if \(p(A) \lt 0.5\), every product is below 0.5 whatever the queries say. One well-calibrated global decision replaces many local ones, and the conditional query scores only need to be learned where the concept is present. The ablation's gain (IL_MCC 0.77 to 0.82, cgF1 +1.5) is in exactly this recognition term.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== DOMAINS ===================== -->
+    <section class="sec" id="domains" data-title="Domain lens">
+      <div class="slide">
+        <h2>Domain lens</h2>
+        <div class="domains">
+          <article class="domain">
+            <span class="code">DATA · Labelling tools</span>
+            <h4>Click-to-mask annotation</h4>
+            <p class="small">Labelling platforms precompute a SAM-family embedding per image so annotators get a mask from one or two clicks; SA-1B's own first stage went from 34 to 14 seconds per mask this way. The work moves from drawing to reviewing, so quality control moves to gold sets, correction rates and provenance.</p>
+          </article>
+          <article class="domain">
+            <span class="code">MED · Domain gap</span>
+            <h4>Fine-tune before trusting</h4>
+            <p class="small">On CT, MRI, ultrasound and microscopy, zero-shot SAM often misses low-contrast boundaries. MedSAM fine-tuned the encoder and decoder on 1.57 million medical image–mask pairs with box prompts. With less data, fine-tune the decoder or adapters, and validate on a scanner or hospital not seen in training.</p>
+          </article>
+          <article class="domain">
+            <span class="code">ROB · Open-world perception</span>
+            <h4>Objects never seen in training</h4>
+            <p class="small">A robot asked to "pick up the blue mug" can run SAM 3 (or a detector plus SAM) to get a mask, then SAM 2-style tracking while the arm and camera move. The presence decision matters: if there is no blue mug, the right answer is to say so, not to grasp the nearest mug.</p>
+          </article>
+          <article class="domain">
+            <span class="code">VID · Editing and effects</span>
+            <h4>Rotoscoping</h4>
+            <p class="small">Cutting an object out of every frame of a shot used to be hours of manual rotoscoping. With SAM 2 an editor clicks once, checks the masklet and adds corrections where the tracker drifts, typically after occlusions or fast motion; each correction becomes a prompted frame that anchors the memory.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== SENIOR ===================== -->
+    <section class="sec" id="senior" data-title="Senior discussion">
+      <div class="slide">
+        <h2>Senior discussion points</h2>
+        <div class="senior">
+          <div><h4>Class-agnostic by design</h4><p>SAM and SAM 2 return objects, not categories. For labelled outputs, pair them with a detector or classifier, or use a concept-promptable model like SAM 3, and evaluate the whole pipeline, since the errors of the stages multiply.</p></div>
+          <div><h4>Zero-shot is a starting point</h4><p>Thin structures, low contrast, camouflage and unusual imaging break zero-shot masks, and the predicted IoU can be confidently wrong there. Measure on your data with boundary metrics; fine-tune the decoder, add adapters, or fine-tune fully when data allows.</p></div>
+          <div><h4>Cost lives in the encoder</h4><p>About 3 trillion multiply-adds per image against about 2 billion per prompt. Cache embeddings, batch prompts, and buy speed with a smaller encoder (MobileSAM, EfficientViT-SAM, SAM 2's Hiera sizes), checking accuracy on your data.</p></div>
+          <div><h4>Filters shape the data</h4><p>Predicted IoU, stability and NMS made a billion unverified masks usable, but they systematically remove small, thin and ambiguous masks. Know what your filters reject before trusting what they keep.</p></div>
+          <div><h4>Memory is a design budget</h4><p>SAM 2's cost grows with the number of memories, not the video length. Six recent frames are a quarter of a second at 24 fps, so long occlusions are recovered through prompted frames; plan correction clicks into the workflow.</p></div>
+          <div><h4>Licences differ per release</h4><p>Apache 2.0 for SAM and SAM 2, Meta's own SAM License for SAM 3, research-only SA-1B, CC BY 4.0 SA-V, mixed terms in SA-Co. Clear code, weights and data separately, with legal review, before a product depends on them.</p></div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="optional">
+          <span class="eyebrow">Optional practice</span>
+          <p>Run SAM or SAM 2 on 20 of your own images. (1) Time <code>set_image</code> once and <code>predict</code> for 1, 5 and 20 prompts, and fit \(T_E + nT_D\). (2) For single clicks, record all three masks with their predicted IoU and label which level each is (subpart, part, whole). (3) Run the automatic mask generator, keep the raw logits, and plot predicted IoU against stability score; look at the masks each default threshold removes. (4) Repeat with <code>stability_score_offset</code> 0.5 and 2.0 and count the masks kept. Optionally, run SAM 2 on a video with an occlusion and add a correction click after it.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== CHEATS ===================== -->
+    <section class="sec" id="cheats" data-title="Cheat sheet">
+      <div class="slide">
+        <h2>Cheat sheet</h2>
+        <p class="muted">Click a card to flip it. Try to answer before flipping.</p>
+        <div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div>
+        <div class="cards" id="cards"></div>
+      </div>
+    </section>
+
+    <!-- ===================== QUIZ ===================== -->
+    <section class="sec" id="quiz" data-title="Check yourself">
+      <div class="slide">
+        <h2>Check yourself</h2>
+        <div class="quiz-summary">
+          <div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div>
+          <div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div>
+          <p class="muted small" style="flex:1 1 240px">Multiple-choice, numeric, code-reading and ordering questions. Every option has an explanation, shown after you check. Results are saved in this browser.</p>
+          <button class="btn sm" type="button" id="qsReset">Reset answers</button>
+        </div>
+      </div>
+      <div class="qlist" id="qlist"></div>
+    </section>
+
+    <!-- ===================== PRACTICE ===================== -->
+    <section class="sec" id="practice" data-title="Interview practice">
+      <div class="slide">
+        <h2>Interview practice</h2>
+        <div class="prose"><p>Answer out loud or in writing first, as you would in an interview. Then reveal the model answer, tick the checklist items your answer covered, and read the follow-up questions an interviewer would ask next.</p></div>
+      </div>
+      <div class="qlist" id="oelist"></div>
+    </section>
+
+    <!-- ===================== NEXT ===================== -->
+    <section class="sec" id="next" data-title="What comes next">
+      <div class="slide">
+        <h2>What comes next</h2>
+        <div class="prose"><p>This completes the segmentation module: from a pixel's class (FCN) to an object's mask in a box (Mask R-CNN), a query's class-and-mask pair (Mask2Former) and a prompt's mask (SAM), while resolution came back through skips, dilation, per-RoI heads, per-query masks at stride 4 and, here, stride-4 decoding with high-resolution skips in SAM 2. Module 8 turns from labelling pixels to comparing images: embeddings in which distance means similarity, the same idea that lets SAM 3 match a phrase to a region. Concept-level vision–language models beyond SAM 3 come in 12.6, and model-assisted labelling as a production strategy in 16.2.</p></div>
+        <div class="bridge">
+          <a href="#m08-l01"><span class="eyebrow">8.1 · Module 8</span><b>Siamese networks and contrastive loss</b><span class="muted small">Learning similarity</span></a>
+          <a href="#m12-l06"><span class="eyebrow">12.6 · Module 12</span><b>Concept-level foundation models</b><span class="muted small">Language-prompted perception beyond SAM 3</span></a>
+          <a href="#m16-l02"><span class="eyebrow">16.2 · Module 16</span><b>Data strategy</b><span class="muted small">Model-assisted labelling in production</span></a>
+        </div>
+      </div>
+    </section>
