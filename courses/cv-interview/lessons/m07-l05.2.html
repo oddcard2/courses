@@ -1,0 +1,484 @@
+    <!-- ===================== MASK QUALITY ===================== -->
+    <section class="sec" id="quality" data-title="Mask quality">
+      <div class="slide">
+        <h2>Mask quality: the 28 × 28 limit, PointRend and Mask Scoring R-CNN</h2>
+        <div class="prose">
+          <p><b>The limit.</b> A 28 × 28 mask over a box of side S has cells of S/28 pixels: 2.3 pixels for a 64-pixel object, 18.3 for a 512-pixel one. The pasted boundary can only follow the object to within a fraction of a cell, so the error in pixels grows with the object. For a compact object the lost <i>fraction</i> of IoU is roughly constant (part 1's widget; math M3). For thin parts it is not: a structure narrower than a cell (a pole, a leg, a bicycle frame) can vanish entirely.</p>
+          <p><b>Why COCO numbers hid it.</b> COCO's polygon annotations are themselves coarse, so a sharper mask does not always score higher against them. PointRend's authors re-evaluated COCO-trained models against the finer LVIS annotations of the same images and the same 80 categories, a metric they call AP*. Their table 1 (ResNet-50-FPN):</p>
+        </div>
+        <div class="scroll-x">
+          <table class="wrap">
+            <thead><tr><th>Mask head</th><th>Output</th><th class="num">COCO AP</th><th class="num">AP*</th><th class="num">Cityscapes AP</th></tr></thead>
+            <tbody>
+              <tr><td>Mask R-CNN, 4 × conv</td><td>28 × 28</td><td class="num">35.2</td><td class="num">37.6</td><td class="num">33.0</td></tr>
+              <tr><td>PointRend</td><td>28 × 28</td><td class="num">36.1</td><td class="num">39.2</td><td class="num">35.5</td></tr>
+              <tr><td>PointRend</td><td>224 × 224</td><td class="num">36.3</td><td class="num">39.7</td><td class="num">35.8</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="prose">
+          <p>The gain is +1.1 AP on COCO, but +2.1 AP* against better labels and +2.8 on Cityscapes, whose annotations are finer and whose objects (cars, people at street scale) are larger in pixels. The benchmark you measure on decides how much boundary quality is worth.</p>
+        </div>
+      </div>
+      <div class="slide">
+        <h3>PointRend: render the mask, do not paint every pixel</h3>
+        <div class="prose">
+          <p><b>The idea (Kirillov, Wu, He and Girshick, 2020).</b> A renderer does not compute every pixel at full cost: it computes a coarse image and spends effort where the image changes. A mask is the same. Most of a 224 × 224 mask is confidently inside or outside; only cells near the boundary are uncertain. So predict a coarse mask, then re-predict only the most uncertain points at higher resolution.</p>
+          <ol>
+            <li><b>Coarse head.</b> For each box, pool 14 × 14 features from P2 (stride 4), reduce to 7 × 7 with a stride-2 convolution, and predict a 7 × 7 mask per class with a small MLP (two 1,024-wide layers).</li>
+            <li><b>Subdivide.</b> Upsample the current mask 2× bilinearly. Its uncertainty is how close each value is to 0.5.</li>
+            <li><b>Re-predict.</b> Take the N most uncertain points (N = 28² = 784 in the paper). For each, read a 256-dimensional feature from P2 by bilinear interpolation at the point's exact position, concatenate the coarse prediction there, and run a point head: an MLP with three hidden layers of 256 channels shared by all points and all boxes. Replace those N values.</li>
+            <li><b>Repeat</b> steps 2 and 3 until the output is large enough: 7 → 14 → 28 → 56 → 112 → 224 takes five steps.</li>
+          </ol>
+          <p><b>What it costs.</b> The paper's table 2: a 224 × 224 output from the standard 4 × conv head would cost 34 G multiply-adds and 33 M activations per box; PointRend at 224 × 224 costs 0.9 G and 0.7 M, against 0.5 G and 0.5 M for the standard 28 × 28 head. In five steps it evaluates at most 196 + 4 × 784 = 3,332 points, 6.6% of the 50,176 pixels of a 224 × 224 mask. Its own table 3 shows the output resolution saturating: 36.1, 36.2, 36.3 and 36.3 COCO AP at 28, 56, 112 and 224.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why the most uncertain points, and why does a point head need fine features?</summary><div class="why-body">
+          <p><b>Where errors live.</b> After bilinear upsampling, a cell deep inside the object has a value near 1 and stays right at any resolution. A cell whose value is near 0.5 lies near the boundary, and whether it ends up in the mask depends on detail the coarse grid did not resolve. Spending computation there is spending it where the answer can change.</p>
+          <p><b>What the point head sees.</b> The coarse prediction says "about half of this neighbourhood is object". The P2 feature at the exact point (stride 4, so 4-pixel detail in the image) says what is under this particular point: an edge, the object's texture, background. The concatenation lets the MLP decide which side of the boundary the point is on. Without fine features the head could only re-smooth the coarse mask; without the coarse prediction it would have to recognize the object from one 256-dimensional feature vector.</p>
+          <p><b>Why a selection, not a threshold.</b> Taking a fixed N keeps the cost fixed and predictable per box, which matters for batching on a GPU. A threshold on uncertainty would make the cost depend on the object's shape.</p>
+          <p class="tip"><b>In an interview:</b> "Bilinear upsampling makes interior cells confident and boundary cells near 0.5. PointRend re-predicts the N most uncertain points per step with an MLP on stride-4 features plus the coarse prediction: 224 × 224 masks at about 0.9 G multiply-adds per box instead of 34 G."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why is training different from inference?</summary><div class="why-body">
+          <p><b>The problem.</b> Inference subdivides step by step, and each step depends on the previous step's selections. Running that during training would be sequential, and the selection itself is not differentiable.</p>
+          <p><b>What PointRend does instead.</b> For each box it samples N = 14² = 196 training points in one shot, biased toward uncertain regions of the coarse prediction:</p>
+          <ol>
+            <li>Over-generate: draw kN = 588 random points (k = 3).</li>
+            <li>Importance: keep the βN ≈ 147 (β = 0.75) whose interpolated coarse prediction is closest to 0.5.</li>
+            <li>Coverage: add (1 − β)N ≈ 49 points drawn uniformly, so the head also sees easy interior and exterior points.</li>
+          </ol>
+          <p>The point head is trained with binary cross-entropy at those points against the ground truth interpolated there. The paper reports that values of k between 2 and 5 and β between 0.75 and 1 work about equally well.</p>
+          <p><b>Why the bias matters.</b> Uniform sampling puts most points deep inside or outside the object, where the coarse head is already right. The point head would learn mostly easy answers and see few boundary cases, the ones it is used for at test time. Mask2Former's point-sampled mask loss reuses exactly this sampling (lesson 7.6).</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="s75pr">
+          <header><h3>PointRend subdivision</h3><span class="eyebrow">Ideal heads · exact computation</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Shape</span><div class="seg" id="s75prH"><button type="button" data-v="0">Person</button><button type="button" data-v="1">Ring</button><button type="button" data-v="2">Sign on a pole</button></div></div>
+              <div class="ctl"><span>Points per step N</span><div class="seg" id="s75prN"><button type="button" data-v="49">7² = 49</button><button type="button" data-v="196">14² = 196</button><button type="button" data-v="784">28² = 784</button></div></div>
+              <div class="ctl"><span>Step</span><div class="seg" id="s75prL"><button type="button" data-v="0">7²</button><button type="button" data-v="1">14²</button><button type="button" data-v="2">28²</button><button type="button" data-v="3">56²</button><button type="button" data-v="4">112²</button><button type="button" data-v="5">224²</button></div></div>
+            </div>
+            <div class="s75-pair">
+              <figure><canvas id="s75prCv" width="224" height="224" role="img" aria-label="The current mask grid with the points re-predicted at this step"></canvas><figcaption id="s75prCap"></figcaption></figure>
+              <div class="scroll-x"><svg class="diag" id="s75prSvg" viewBox="0 0 330 230" role="img" aria-label="Mask IoU after each subdivision step, against a dense 28 by 28 head"></svg></div>
+            </div>
+            <div class="results" id="s75prRes"></div>
+            <p class="figcap">The object fills a 224 × 224 box. The coarse 7 × 7 head is "ideal": each cell holds the exact fraction of the cell covered by the object. Each step upsamples 2× bilinearly and replaces the N values closest to 0.5 by the value of an ideal full-resolution head at that point (orange dots on the canvas). The mask at each step is sampled at the 224 × 224 pixel centres and thresholded at 0.5. "Dense 28 × 28" is an ideal standard Mask R-CNN head of that resolution; a dense 224 × 224 head would evaluate all 50,176 pixels.</p>
+          </div>
+          <div class="note" id="s75prNote"><b>What to notice.</b> …</div>
+        </div>
+      </div>
+      <div class="slide">
+        <h3>Mask Scoring R-CNN: rank masks by their quality</h3>
+        <div class="prose">
+          <p><b>The problem.</b> Mask AP ranks all detections of a class by score, then matches them to ground truth by mask IoU (lessons 6.1, 7.1). Mask R-CNN's score is the box classifier's confidence. It says "this is a person", not "this mask is good". A confident detection with a poor mask (an occluded person whose mask includes a neighbour) ranks above a slightly less confident one with an excellent mask, and AP at strict thresholds pays for it. Huang et al. (CVPR 2019) state that classification score and mask IoU are not well correlated in Mask R-CNN.</p>
+          <p><b>The fix: a MaskIoU head.</b></p>
+          <ul>
+            <li>Input: the RoI features concatenated with the predicted mask (max-pooled 2× to match the 14 × 14 features).</li>
+            <li>Four 3 × 3 convolutions with 256 channels, three fully connected layers (1,024, 1,024, K): one predicted mask IoU per class.</li>
+            <li>Target: the IoU between the predicted mask of the ground-truth class, binarized at 0.5, and its matched ground-truth mask. Trained with an L2 loss, weight 1, on RoIs whose box IoU with the ground truth exceeds 0.5.</li>
+            <li>At test time the final score is \(s_{\text{mask}} = s_{\text{cls}} \cdot s_{\text{iou}}\).</li>
+          </ul>
+          <p><b>Results (COCO 2017 val, mask AP, Mask R-CNN → Mask Scoring R-CNN):</b> ResNet-18-FPN 27.7 → 29.3, ResNet-50-FPN 34.5 → 36.0, ResNet-101-FPN 36.6 → 38.2, about +1.5 everywhere and about +2 at AP75. No mask changes: the same masks, ranked differently. The paper reports the MaskIoU head at about 0.39 G FLOPs per proposal (the mask head about 0.53 G) and the same measured speed per image.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does re-ranking alone raise AP?</summary><div class="why-body">
+          <p><b>AP integrates precision over the ranking.</b> At IoU threshold 0.75, a detection whose mask IoU is 0.7 is a false positive even if its class is right. If it is ranked above a detection with mask IoU 0.85, precision drops before that true positive is reached. Swapping the two raises the precision at every recall level from there on.</p>
+          <div class="eg"><p><b>Example.</b> Two person detections in a dataset with two people. A: class score 0.95, mask IoU 0.70. B: class score 0.90, mask IoU 0.85. At threshold 0.75, A is a false positive and B a true positive. Ranked by class score: A then B, precision at the first true positive is 1/2. Ranked by \(s_{\text{cls}} \cdot s_{\text{iou}}\) with perfect IoU predictions: B (0.765) then A (0.665), precision 1/1. AP at 0.75 for this class rises from 0.25 to 0.5. At threshold 0.5 both are true positives and the order does not matter: the gain is concentrated at strict thresholds, as the paper's AP75 numbers show.</p></div>
+          <p><b>Why it is cheap.</b> The head reuses the RoI features and the mask already computed; it adds no work to the backbone or the mask itself. The same idea appears for boxes (IoU-Net, IoU-aware scores in 6.8 and 6.9) and as SAM's predicted IoU per mask (lesson 7.7).</p>
+          <p class="tip"><b>In an interview:</b> "AP ranks by score, so the score must predict localization quality, not just class. Mask Scoring R-CNN regresses mask IoU and multiplies it in: +1.5 mask AP with unchanged masks."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== ONE-STAGE ===================== -->
+    <section class="sec" id="oneshot" data-title="Masks without RoIs">
+      <div class="slide">
+        <h2>Masks without RoIs</h2>
+        <div class="prose">
+          <p><b>What the per-RoI head costs.</b> Mask R-CNN runs RoIAlign and a 0.53 G multiply-add head per detection, then pastes each mask with its own resize. The work grows with the number of objects, the masks are 28 × 28, and RoIAlign is an awkward operation for compilers and edge accelerators. Three families remove the per-RoI head, and all three turn out to be the same algebra: an image-wide feature map, combined per instance with a small set of numbers (math M4).</p>
+          <ul>
+            <li><b>Prototypes and coefficients</b> (YOLACT, YOLO segmentation heads): k masks for the whole image, mixed with k coefficients per detection.</li>
+            <li><b>Location categories</b> (SOLO, SOLOv2): the grid cell at an object's centre owns its mask.</li>
+            <li><b>Dynamic filters</b> (CondInst, SOLOv2's kernels): each instance generates the weights of a tiny network that runs over shared features.</li>
+          </ul>
+        </div>
+      </div>
+      <div class="slide">
+        <h3>YOLACT: prototypes, coefficients, crop</h3>
+        <div class="prose">
+          <p><b>The model (Bolya, Zhou, Xiao and Lee, ICCV 2019).</b> A one-stage detector on a ResNet-101-FPN, with input 550 × 550, plus two additions:</p>
+          <ul>
+            <li><b>Protonet:</b> a small fully convolutional network on P3 that outputs k = 32 prototype masks at 138 × 138 (a quarter of the input), with ReLU. Prototypes are not tied to any object; they learn generic patterns: object-like blobs, edges, position gradients.</li>
+            <li><b>Coefficients:</b> next to its class and box outputs, each anchor predicts 32 mask coefficients with tanh, so it can add and subtract prototypes.</li>
+          </ul>
+          <p><b>Assembly.</b> After NMS, the n kept detections' coefficients form an n × 32 matrix C. All masks at once: \(M = \sigma(P C^\top)\), one matrix product with the 138 × 138 × 32 prototypes P. Each mask is then <b>cropped</b> to its box (the ground-truth box in training, the predicted box at test time) and thresholded at 0.5. The mask loss is pixel-wise binary cross-entropy inside the crop, divided by the ground-truth box area so that small objects are not drowned out, with weight 6.125 against 1 for classes and 1.5 for boxes.</p>
+          <p><b>Results (COCO test-dev, Titan Xp):</b> YOLACT-550 29.8 mask AP at 33.5 fps, against 35.7 for Mask R-CNN at 8.6 fps and 29.5 for FCIS at 6.6 fps. Smaller and larger inputs trade the same way: YOLACT-400 24.9 at 45.3 fps, YOLACT-700 31.2 at 23.4 fps. The number of prototypes barely matters past a few dozen: 26.8, 27.1, 27.7, 27.8 and 27.6 AP for k = 8, 16, 32, 64 and 128 (val, table 2b).</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why do 32 image-wide prototypes give separate masks for different people?</summary><div class="why-body">
+          <p><b>Linear combinations can be selective.</b> One prototype may fire on all people; another may be a left-to-right ramp; another may fire on the left half of every object. A positive weight on "people" plus a negative weight on "right side of the image" gives a mask of the person on the left. The paper's visualizations show exactly such prototypes: partitions of the image, object-like blobs, and edges on one side of objects.</p>
+          <p><b>Why the network can learn position.</b> A fully convolutional network is translation-equivariant, so how can a prototype be "left half of the image"? The padding: zero padding at the image border lets convolutions tell how far a pixel is from the edge. The YOLACT paper discusses this explicitly.</p>
+          <p><b>What the crop does.</b> Whatever the combination leaves outside the box is removed. Two people far apart are separated by the crop alone. Two people close together share part of a box, and then the linear combination must separate them inside it, which it often cannot: the widget below shows both cases.</p>
+          <p class="tip"><b>In an interview:</b> "Prototypes are an image-wide basis; coefficients select a combination per detection; the box crop removes the rest. Overlapping same-class instances inside one box are the weak spot, because the crop cannot separate them."</p>
+        </div></details>
+        <details class="why"><summary data-k="How">Fast NMS: suppression as one matrix operation</summary><div class="why-body">
+          <p><b>Standard NMS is sequential:</b> take the best box, remove its overlaps, take the next best survivor, and so on (lesson 6.1). <b>Fast NMS</b> decides all boxes at once. Per class, sort the top detections by score and compute their IoU matrix X. Zero the diagonal and lower triangle, so \(X_{ij}\) is the IoU of detection j with a higher-scored detection i. Take each column's maximum, \(K_j = \max_i X_{ij}\), and keep detection j if \(K_j\) is below the threshold.</p>
+          <p><b>The difference:</b> a detection that is itself suppressed can still suppress others. With boxes 1 &gt; 2 &gt; 3 by score, IoU(1, 2) = 0.6, IoU(2, 3) = 0.7 and IoU(1, 3) = 0 at threshold 0.5: standard NMS removes 2, and 3 survives because its only big overlap is with a removed box. Fast NMS removes both 2 and 3.</p>
+          <p><b>What it cost:</b> 29.9 against 30.0 mask AP for YOLACT (table 2a), and about 11.8 ms saved per image against the authors' Cython implementation of standard NMS. In 2019 that was a large part of a 30 ms budget. Matrix NMS (below and math M5) keeps the parallelism and fixes the over-suppression.</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="s75yp">
+          <header><h3>Assembling masks from prototypes</h3><span class="eyebrow">Toy prototypes · exact assembly</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Instance</span><div class="seg" id="s75ypI"><button type="button" data-v="0">Left person</button><button type="button" data-v="1">Right person</button><button type="button" data-v="2">Custom</button></div></div>
+              <div class="ctl"><span>People</span><div class="seg" id="s75ypG"><button type="button" data-v="0">Far apart</button><button type="button" data-v="1">Close together</button></div></div>
+              <label class="check"><input type="checkbox" id="s75ypC" checked> Crop to box</label>
+            </div>
+            <div class="controls" id="s75ypSl"></div>
+            <div class="scroll-x"><svg class="diag" id="s75ypSvg" viewBox="0 0 680 250" role="img" aria-label="Four prototype masks with their coefficients, and the assembled instance mask with its box"></svg></div>
+            <div class="results" id="s75ypRes"></div>
+            <p class="figcap">Four hand-made prototypes standing in for learned ones: a left-to-right ramp, a top-to-bottom ramp, a "person-shaped" response that fires on both people (slightly larger than them, as learned prototypes are imprecise), and a constant map acting as a bias. The instance mask is sigmoid(Σ c<sub>k</sub> P<sub>k</sub>), optionally cropped to the detected box (green), and thresholded at 0.5. IoU is measured against the selected person's ground truth (dark dashed outline). The presets are the coefficients that maximize that IoU on a grid of half-steps, with the crop on.</p>
+          </div>
+          <div class="note" id="s75ypNote"><b>What to notice.</b> …</div>
+        </div>
+      </div>
+      <div class="slide">
+        <h3>SOLO and SOLOv2: segmenting objects by locations</h3>
+        <div class="prose">
+          <p><b>SOLO (Wang, Kong, Shen, Jiang and Li, ECCV 2020)</b> replaces boxes with locations. Divide the image into an S × S grid. The cell that contains an object's centre is responsible for it, exactly as in YOLOv1 (lesson 6.5), but it predicts a mask instead of a box.</p>
+          <ul>
+            <li><b>Category branch:</b> S × S × C class scores, one per cell.</li>
+            <li><b>Mask branch:</b> H × W × S² outputs: channel \(k = i \cdot S + j\) is the full-image mask of the object centred in cell (i, j).</li>
+            <li><b>Scales:</b> an FPN with a different grid per level: S = 40, 36, 24, 16 and 12 from P2 to P6, each level handling a range of object sizes, so two objects whose centres share a cell usually differ in size and go to different levels.</li>
+            <li><b>Positives:</b> cells inside a shrunken central region of the object (scale factor 0.2), about three per object. Mask loss: Dice (lesson 7.3) with weight 3; class loss: focal (6.7).</li>
+            <li><b>CoordConv:</b> the mask branch gets normalized x and y coordinates as two extra input channels; a fully convolutional net otherwise struggles to output "the object centred in cell (i, j)". One CoordConv layer raised AP from 32.2 to 35.8.</li>
+          </ul>
+          <p>Results: 37.8 mask AP on COCO test-dev with ResNet-101-FPN. The S² channels are the weak point: 40² + 36² + 24² + 16² + 12² = 3,872 full-resolution mask channels, almost all empty. Decoupled SOLO predicts S "x" maps and S "y" maps per level and multiplies \(x_j \odot y_i\): 256 channels instead of 3,872, and 0.6 AP better.</p>
+          <p><b>SOLOv2 (NeurIPS 2020)</b> replaced the mask channels with <b>dynamic kernels</b>. One shared mask feature map F at 1/4 resolution (fused from P2 to P5, E = 256 channels); for each cell, the kernel branch predicts a 1 × 1 convolution kernel \(G_{i,j}\) of E weights. The mask is \(M_{i,j} = G_{i,j} * F\): a dot product of F's 256 channels with 256 numbers at every pixel. Only cells with a confident class are evaluated. A 1 × 1 kernel matched a 3 × 3 one (37.4 AP both at E = 64; 37.8 at E = 256). COCO test-dev: 38.8 (ResNet-50), 39.7 (ResNet-101), 41.7 (with deformable convolutions). A light version reached 37.1 AP at 31.3 fps on a V100, and on large objects SOLOv2 beat Mask R-CNN by 5.0 AP<sub>L</sub> (57.4 against 52.4, ResNet-101): no 28 × 28 bottleneck.</p>
+          <p><b>Matrix NMS.</b> Masks have no boxes to suppress with, and mask-IoU NMS run sequentially on 500 candidates is slow. SOLOv2 decays each mask's score by its overlap with higher-scored masks, divided by how much those masks are themselves suppressed (math M5), all from one IoU matrix. In the paper's table 3c: hard NMS 36.3 AP in 9 ms, soft-NMS 36.5 in 22 ms, Fast NMS 36.2 and Matrix NMS 36.6, both under 1 ms.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does SOLO need CoordConv, when YOLACT got position from padding?</summary><div class="why-body">
+          <p><b>The output channel is tied to a position.</b> Channel k of SOLO's mask branch must output the object centred in cell (i, j) and nothing else. Two identical people at different positions must appear in different channels. A convolution responds the same way to the same pattern anywhere: it can produce "a person here", but not "a person here only if here is cell (5, 7)". Padding effects give weak positional hints near the border, but not a precise grid position in the middle of the image.</p>
+          <p><b>Two coordinate channels fix it.</b> With normalized x and y as inputs, the network can compute "is this pixel's object centred near x = 0.3?" directly. The ablation measures it: 32.2 AP without, 35.8 with one CoordConv layer.</p>
+          <p><b>YOLACT is different.</b> Its prototypes do not have to be tied to positions; the coefficients and the box crop do that work, so the weak positional signal from padding is enough. CondInst also feeds relative coordinates to its dynamic head, for the same reason as SOLO (next slide).</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <h3>CondInst and YOLO segmentation heads</h3>
+        <div class="prose">
+          <p><b>CondInst (Tian, Shen and Chen, ECCV 2020)</b> puts dynamic filters on FCOS (lesson 6.8). Next to FCOS's class, box and centre-ness heads on P3 to P7, a controller head predicts, at each location, the weights of a tiny mask network for the instance detected there:</p>
+          <ul>
+            <li>A shared mask branch on P3 (stride 8) outputs 8 channels; the relative coordinates from each pixel to the generating location are concatenated (10 channels in).</li>
+            <li>The instance's mask network: three 1 × 1 convolutions with 8, 8 and 1 outputs and ReLU between them: \((10\cdot8 + 8) + (8\cdot8 + 8) + (8 + 1) = 169\) generated parameters per instance.</li>
+            <li>The output at 1/8 resolution is upsampled bilinearly to 1/2 of the input; Dice loss. Boxes are used only for NMS (threshold 0.6, top 100 kept), never to crop features.</li>
+          </ul>
+          <p>COCO test-dev with ResNet-50 (1× schedule): 35.4 mask AP against 34.6 for Mask R-CNN, in about 49 against 65 ms per image on a V100. Removing the relative coordinates dropped AP from 35.7 to 31.4 (val): the generated filters need to know where their instance is.</p>
+          <p><b>YOLO segmentation heads.</b> Ultralytics' segmentation models (YOLOv5-seg, YOLOv8-seg, YOLO11-seg, YOLO26-seg) are YOLACT on a YOLO detector (lesson 6.9). In the current source, the <code>Segment</code> head adds 32 coefficients to every anchor point's class and box outputs, and a <code>Proto</code> module turns the stride-8 feature map into 32 prototypes at stride 4 (a 3 × 3 convolution, a 2× transposed convolution, two more convolutions): 160 × 160 for a 640 × 640 input. After NMS (or YOLO26's one-to-one head), masks are the product of coefficients and prototypes, thresholded at logit 0 (a sigmoid of 0.5) and cropped to the box. YOLO26's <code>Proto26</code> also fuses the stride-16 and stride-32 maps into the prototypes and trains an auxiliary semantic segmentation head that is removed for inference.</p>
+          <p>The documentation's COCO val2017 table for YOLO26-seg (640 px input, end-to-end, no NMS): the nano model 39.6 box and 33.9 mask mAP in 2.1 ms on a T4 with TensorRT, the extra-large 56.5 box and 47.0 mask mAP in 16.4 ms. The box-to-mask gap of about 6 to 10 points is the price of stride-4 prototypes and box crops.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why are dynamic filters more expressive than prototypes?</summary><div class="why-body">
+          <p><b>Prototypes are a linear basis.</b> YOLACT's mask logits for any instance are \(P c\): a linear combination of the same 32 maps. All instances' logit maps lie in one 32-dimensional subspace of the space of images (math M4). Whatever 32 maps the protonet chose, a shape that needs something outside their span cannot be represented.</p>
+          <p><b>SOLOv2's 1 × 1 kernels are the same algebra, larger.</b> \(G_{i,j} * F\) with a 1 × 1 kernel is \(F g\) with F the H·W × 256 feature matrix: a linear combination of 256 maps. A larger basis, still linear.</p>
+          <p><b>CondInst's three layers with ReLU are not linear.</b> The mask is a small nonlinear function of the 10 input channels at each pixel, different for each instance. With relative coordinates as inputs, it can express "pixels with this feature pattern within this distance of my centre", which no fixed linear basis can for every instance. That is how 169 parameters suffice: the shared mask branch does the heavy lifting, and the per-instance network only selects.</p>
+          <p class="tip"><b>In an interview:</b> "YOLACT and SOLOv2 assemble masks as linear combinations of shared maps; CondInst generates a tiny nonlinear network per instance and adds relative coordinates. All three avoid RoIs; they differ in how expressive the per-instance part is and what it costs per instance."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== PANOPTIC ===================== -->
+    <section class="sec" id="panoptic" data-title="Things and stuff">
+      <div class="slide">
+        <h2>Things and stuff before unification</h2>
+        <div class="prose">
+          <p><b>Panoptic segmentation</b> (lesson 7.1) asks for one label per pixel: a stuff class (road, sky) or a thing instance (person 3), with no overlaps, scored by panoptic quality (PQ). Before mask classification unified the tasks (lesson 7.6), the practical answer was an instance model and a semantic model plus rules for merging them.</p>
+          <p><b>Panoptic FPN (Kirillov, Girshick, He and Dollár, CVPR 2019)</b> put both on one backbone. Mask R-CNN keeps its FPN heads. A light semantic branch reads P2 to P5: each level goes through 3 × 3 convolutions with 128 channels, group normalization and ReLU, upsampled 2× per stage until it reaches 1/4 resolution; the four maps are summed, a 1 × 1 convolution gives per-pixel class logits, and a 4× bilinear upsample gives full resolution. The semantic branch predicts stuff classes plus one "other" class for all thing pixels, so it never has to name things.</p>
+          <ul>
+            <li><b>Loss:</b> \(L = \lambda_i (L_{\text{cls}} + L_{\text{box}} + L_{\text{mask}}) + \lambda_s L_{\text{sem}}\). Simply adding the losses hurt one task; the weights were chosen from {0.5, 0.75, 1.0}.</li>
+            <li><b>Results:</b> COCO test-dev PQ 40.9 (things 48.3, stuff 29.7) with ResNet-101; Cityscapes val PQ 58.1 and mIoU 75.7. A single ResNet-50 Panoptic FPN matched two separate FPNs (PQ 39.0 against 39.2) at about half the compute. As a pure semantic model on Cityscapes, the branch reached 77.7 mIoU against 77.8 for DeepLabv3 (lesson 7.4) at about a quarter of the FLOPs.</li>
+            <li><b>Detectron2 today</b> (ResNet-50-FPN, 1× schedule, COCO val): PQ 39.4, box AP 37.6, mask AP 34.7, 0.053 s per image.</li>
+          </ul>
+          <p><b>The merge.</b> The paper names three rules: overlaps between instances are resolved by confidence, overlaps between instances and stuff are resolved in favour of the instance, and stuff regions labelled "other" or smaller than an area threshold are removed. Detectron2's implementation, with its defaults:</p>
+          <ol>
+            <li>Sort the instances by score. Skip those below 0.5.</li>
+            <li>For each in turn, compute the fraction of its mask already claimed by earlier instances. Skip it if the fraction exceeds 0.5; otherwise it claims its unclaimed pixels.</li>
+            <li>For each stuff class of the semantic map, take its pixels that are still unclaimed. Keep the region if it covers at least 4,096 pixels (64 × 64). Everything still unclaimed is void.</li>
+          </ol>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="bench" id="s75pm">
+          <header><h3>Panoptic merge</h3><span class="eyebrow">Toy scene · the Detectron2 rules · PQ computed</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><label for="s75pmS">Score threshold: <output id="s75pmSOut">0.50</output></label><input type="range" id="s75pmS" min="0.3" max="0.95" step="0.01" value="0.5"></div>
+              <div class="ctl"><label for="s75pmO">Overlap threshold: <output id="s75pmOOut">0.50</output></label><input type="range" id="s75pmO" min="0" max="1" step="0.05" value="0.5"></div>
+              <div class="ctl"><span>Stuff area limit</span><div class="seg" id="s75pmA"><button type="button" data-v="0">0 px</button><button type="button" data-v="1024">1,024</button><button type="button" data-v="4096">4,096</button></div></div>
+              <div class="ctl"><span>Paste order</span><div class="seg" id="s75pmD"><button type="button" data-v="0">By score</button><button type="button" data-v="1">Front first (oracle depth)</button></div></div>
+            </div>
+            <div class="s75-tri">
+              <figure><canvas id="s75pmGt" width="240" height="160" role="img" aria-label="Ground-truth panoptic map of the toy scene"></canvas><figcaption>Ground truth</figcaption></figure>
+              <figure><canvas id="s75pmIn" width="240" height="160" role="img" aria-label="Semantic prediction with the predicted instance masks outlined"></canvas><figcaption>Semantic map + instance masks</figcaption></figure>
+              <figure><canvas id="s75pmOut" width="240" height="160" role="img" aria-label="Merged panoptic prediction"></canvas><figcaption>Merged panoptic output</figcaption></figure>
+            </div>
+            <div class="scroll-x"><table class="s75-tab" id="s75pmTab"></table></div>
+            <div class="results" id="s75pmRes"></div>
+            <p class="figcap">A 60 × 40 grid; each cell stands for 8 × 8 pixels of a 480 × 320 image, so the area limits are in image pixels. Person A stands behind person B; the instance model predicted A's full body, including the part hidden behind B, with a higher score than B. The semantic map labels thing pixels "other" (shown hatched) and contains a spurious 768-pixel "water" blob; the ground truth has a small 1,536-pixel fence. PQ is computed against the ground truth as in lesson 7.1: matches at IoU &gt; 0.5 within a class, PQ per class, then the mean over classes.</p>
+          </div>
+          <div class="note" id="s75pmNote"><b>What to notice.</b> …</div>
+        </div>
+        <details class="why"><summary data-k="Why">Where does the merging heuristic fail, and what replaced it?</summary><div class="why-body">
+          <ol>
+            <li><b>Score order is not depth order.</b> Instance masks overlap in occlusions, and the heuristic gives the overlap to the more confident instance. Mask heads often predict the hidden part of an occluded object (the shape prior fills it in), and the occluded object can easily be the more confident one. Then it claims pixels of the object in front. A learned occlusion order fixes this (for example OCFusion, which predicts which of two overlapping instances is in front), and query-based models (7.6) avoid it because each pixel is assigned to exactly one mask by a per-pixel argmax.</li>
+            <li><b>One overlap threshold for two jobs.</b> The same threshold removes duplicates (high overlap, should go) and keeps occluded objects (partial overlap, should stay). A duplicate that overlaps 73% must be removed; an occluded person that overlaps 24% must be kept. Any value between works for these two, but real images have occluded objects at 60% and sloppy duplicates at 40%.</li>
+            <li><b>Two models disagree.</b> If the semantic branch says "grass" where an instance says "dog", the instance wins; if the instance is dropped (low score), its pixels are "other" in the semantic map and become void. Each branch's mistakes reach the output.</li>
+            <li><b>Thresholds tuned for PQ.</b> PQ has no score ranking (lesson 7.1), so it judges one operating point. The score threshold, overlap threshold and area limit are tuned on a validation set, and the best values differ between datasets.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Panoptic FPN merges by score, then overlap, then stuff area. It fails when confidence order differs from depth order, when one overlap threshold must separate duplicates from occlusions, and wherever the two branches disagree. Mask classification models assign each pixel to one segment directly."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <h3>Panoptic-DeepLab: centres and offsets instead of boxes</h3>
+        <div class="prose">
+          <p><b>The bottom-up alternative (Cheng et al., CVPR 2020).</b> No boxes, no RoIs, no instance masks. A shared backbone feeds two branches, each with its own ASPP and decoder (lesson 7.4):</p>
+          <ul>
+            <li><b>Semantic branch:</b> per-pixel classes, things and stuff (bootstrapped cross-entropy; pixels of instances smaller than 64 × 64 weighted 3).</li>
+            <li><b>Instance branch:</b> a class-agnostic <i>centre heatmap</i> (each object's centre as a 2D Gaussian with a standard deviation of 8 pixels, MSE loss, weight 200), and for every thing pixel a 2D <i>offset</i> to its object's centre (L1 loss, weight 0.01).</li>
+          </ul>
+          <p><b>Inference.</b> Keep heatmap peaks: a 7 × 7 max-pool, a confidence threshold of 0.1, at most 200 centres (the CenterNet decoding of lesson 6.8). Each thing pixel adds its offset to its position and joins the nearest centre. Each instance's class is the majority vote of the semantic labels of its pixels. Stuff regions under 2,048 pixels (Cityscapes) or 4,096 (COCO) become void.</p>
+          <p><b>Results.</b> Cityscapes val with Xception-71, single scale: PQ 63.0, mask AP 35.3 and mIoU 80.5 from one model. With ResNet-50: PQ 59.7 in 117 ms per 1025 × 2049 image, against 59.3 in 202 ms for UPSNet, a box-based panoptic model. On COCO test-dev it reached PQ 41.4 with flipping and multi-scale testing.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does grouping by centre offsets avoid the merge problems, and what does it cost?</summary><div class="why-body">
+          <p><b>No overlaps by construction.</b> Each pixel votes for exactly one centre, so instances partition the thing pixels; there is nothing to resolve by score. Classes come from the semantic branch, so the two branches cannot disagree about a pixel's class.</p>
+          <p><b>No box resolution limit.</b> Masks are at the decoder's resolution for every object, large or small. That suits street scenes (Cityscapes), where large cars dominate the pixels.</p>
+          <p><b>What it costs.</b> Two centres that fall within the 7 × 7 max-pool window become one; an object whose pixels point to two different peaks splits into two. Crowds of small, similar, touching objects stress both. The heatmap is class-agnostic, so the method relies on the semantic branch being right at every pixel. And it has no per-object score of the kind AP needs; its AP numbers use a score built from the centre heatmap and the semantic probabilities.</p>
+          <p class="tip"><b>In an interview:</b> "Top-down panoptic (Panoptic FPN) detects boxes, segments them, and merges with rules. Bottom-up (Panoptic-DeepLab) predicts centres and per-pixel offsets, then groups: no overlaps to resolve and no box resolution limit, but centre collisions in crowds."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== CHOOSING ===================== -->
+    <section class="sec" id="choose" data-title="Choosing an instance segmenter">
+      <div class="slide">
+        <h2>Choosing an instance segmenter</h2>
+        <div class="scroll-x">
+          <table class="wrap">
+            <thead><tr><th>Situation</th><th>Reasonable choice</th><th>Why</th></tr></thead>
+            <tbody>
+              <tr><td>Accuracy first, COCO-like data, a GPU server</td><td>A query-based model (Mask2Former family, lesson 7.6); Cascade Mask R-CNN or HTC on a strong backbone if you need a mature two-stage stack</td><td>Query-based models lead the benchmarks; two-stage stacks are mature, easy to extend with extra heads, and fine-tune well from few images.</td></tr>
+              <tr><td>Real time on a GPU or an edge device</td><td>A YOLO segmentation head, or YOLACT-style prototypes</td><td>One pass, no RoI operations, exports to TensorRT and mobile runtimes; masks at stride 4.</td></tr>
+              <tr><td>Large objects where boundaries matter (measurement, matting, robotics)</td><td>PointRend, SOLOv2 or CondInst; or a query-based model at stride 4</td><td>A 28 × 28 mask has 18-pixel cells on a 500-pixel object.</td></tr>
+              <tr><td>Thousands of small, touching, similar objects (cells, nuclei, crowds from above)</td><td>Bottom-up: StarDist, Cellpose, centre-offset models</td><td>Box detectors cap detections and lose touching neighbours in NMS; per-pixel grouping does not.</td></tr>
+              <tr><td>Things and stuff in one map</td><td>A mask classification model (7.6); Panoptic-DeepLab for street scenes</td><td>No hand-tuned merge; one label per pixel by construction.</td></tr>
+              <tr><td>Extra per-object outputs (keypoints, attributes, 3D)</td><td>The Mask R-CNN family</td><td>RoI features make each new head a small add-on (lesson 6.4; keypoints in 14.5).</td></tr>
+              <tr><td>Few labelled masks</td><td>Fine-tune a pretrained Mask R-CNN or a YOLO-seg model; use SAM-assisted labelling (7.7)</td><td>Masks cost far more than boxes to annotate (lesson 7.1).</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== MATH ===================== -->
+    <section class="sec" id="math" data-title="Math deep-dive">
+      <div class="slide">
+        <h2>Math deep-dive</h2>
+        <div class="prose"><p>Five derivations: the multi-task loss and what the per-class sigmoid changes in the gradient; the geometry of targets and pasting; the resolution limit; masks as matrix products; and Matrix NMS.</p></div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M1</span> The multi-task loss and the per-class sigmoid</h3>
+          <ol class="steps">
+            <li><div><p>For each sampled RoI with class label \(u\) (0 = background), the loss is</p>
+              \[ L = L_{\text{cls}} + [u \ge 1]\, L_{\text{box}} + [u \ge 1]\, L_{\text{mask}}. \]
+              <p>The box and mask terms count only for positive RoIs (IoU ≥ 0.5 with a ground-truth box).</p></div></li>
+            <li><div><p>With mask logits \(z^c_{ij}\) for every class c and cell (i, j) of the \(m \times m\) grid, and target \(y_{ij} \in \{0, 1\}\), Mask R-CNN uses only channel \(u\):</p>
+              \[ L_{\text{mask}} = \frac{1}{m^2}\sum_{i,j} \text{BCE}\big(\sigma(z^u_{ij}),\, y_{ij}\big), \]
+              \[ \text{BCE}(p, y) = -y\log p - (1-y)\log(1-p). \]</div></li>
+            <li><div><p>Its gradient touches only channel \(u\):</p>
+              \[ \frac{\partial L_{\text{mask}}}{\partial z^c_{ij}} = \frac{[c = u]}{m^2}\,\big(\sigma(z^u_{ij}) - y_{ij}\big). \]
+              <p>The other \(K - 1\) channels receive nothing from this RoI: no pressure to be low where this object is.</p></div></li>
+            <li><div><p>The softmax alternative: one distribution over \(K + 1\) classes (with background) per pixel, \(p^c_{ij} = e^{z^c_{ij}} / \sum_{c'} e^{z^{c'}_{ij}}\), target class \(u\) on object pixels and 0 elsewhere. Its gradient is</p>
+              \[ \frac{\partial L}{\partial z^c_{ij}} = \frac{1}{m^2}\big(p^c_{ij} - [c = t_{ij}]\big), \]
+              <p>with \(t_{ij}\) the target class of the pixel. Every class's logit is pushed down on every object pixel in proportion to its probability: classes compete for pixels.</p></div></li>
+            <li><div><p>Consequence: with the sigmoid, the mask head's job is binary figure-ground given the class; with the softmax, it must also classify every pixel. Measured: 30.3 against 24.8 mask AP (table 2b). Normalizing by \(m^2\) (an average, not a sum) keeps the mask term's scale independent of the mask resolution, so the three terms can be added with weight 1.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M2</span> Mask targets and pasting back: the geometry</h3>
+          <ol class="steps">
+            <li><div><p>Use continuous coordinates where pixel \(x\) covers \([x, x+1)\) and has its centre at \(x + \tfrac12\) (lesson 6.3). A box \((x_0, y_0, x_1, y_1)\) with width \(w = x_1 - x_0\) is split into \(m\) cells of width \(w/m\). Cell \(j\)'s centre is</p>
+              \[ u_j = x_0 + \big(j + \tfrac12\big)\,\frac{w}{m}. \]</div></li>
+            <li><div><p><b>Target.</b> The target at cell \((i, j)\) is the ground-truth mask sampled at \((u_j, v_i)\), or averaged over the cell, and thresholded at 0.5:</p>
+              \[ y_{ij} = \big[\,\bar G(u_j, v_i) \ge 0.5\,\big]. \]
+              <p>Using the proposal's box (not the ground-truth box) means a target can leave rows of zeros when the proposal is loose.</p></div></li>
+            <li><div><p><b>Pasting.</b> Invert the map. An image pixel \(x\) has centre \(x + \tfrac12\); in mask coordinates</p>
+              \[ j' = \big(x + \tfrac12 - x_0\big)\,\frac{m}{w} - \tfrac12, \]
+              <p>so \(j' = j\) exactly at cell centres. Bilinear interpolation at \((j', i')\), with zero outside \([0, m-1]\), gives the pixel's probability.</p></div></li>
+            <li><div><p>At the box edge \(x + \tfrac12 = x_0\), \(j' = -\tfrac12\): halfway between cell 0 (value \(v\)) and the zero outside, so the probability is \(v/2\). A fully covered edge cell (\(v = 1\)) puts the 0.5 threshold exactly on the box edge; no pixel outside the box can exceed 0.5.</p></div></li>
+            <li><div><p><b>Example.</b> A 280-pixel box and \(m = 28\): cells of 10 pixels. A pixel whose centre is 3 pixels inside the left edge has \(j' = 3 \cdot 0.1 - 0.5 = -0.2\), so it takes \(0.8\,v_0\) of cell 0's value: it is in the mask if \(v_0 > 0.625\). If training had put cell centres at \(x_0 + j\,w/m\) instead (forgetting the half), every pasted mask would be shifted by half a cell, 5 pixels here, and the network could not learn it away, because the shift happens after the network.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M3</span> The resolution limit: pixels per mask cell against object size</h3>
+          <ol class="steps">
+            <li><div><p>An \(m \times m\) mask over a box of side \(S\) has cells of \(S/m\) pixels. The pasted boundary is an interpolation between cell values, so it can follow the true boundary only to within some fraction of a cell. Model the typical boundary displacement as \(\delta = \alpha\,S/m\), with \(\alpha\) a constant below 1 that depends on how the boundary crosses the cells.</p></div></li>
+            <li><div><p>A boundary band of width \(\delta\) along a perimeter \(p\) holds about \(p\,\delta\) misplaced pixels. For an object of area \(A\) (and small errors),</p>
+              \[ 1 - \text{IoU} \approx \frac{p\,\delta}{A}. \]</div></li>
+            <li><div><p><b>Compact object.</b> A disc of radius \(R\) in a box \(S = 2R\): \(p/A = 2/R\), so</p>
+              \[ 1 - \text{IoU} \approx \frac{2}{R}\cdot\frac{2\alpha R}{m} = \frac{4\alpha}{m}. \]
+              <p>Independent of size. A 64-pixel and a 512-pixel disc lose the same fraction, although the second's boundary is off by 8 times more pixels.</p></div></li>
+            <li><div><p><b>Thin structure.</b> A bar of width \(t\) and length \(\ell \gg t\) inside the box: \(p/A \approx 2/t\), so</p>
+              \[ 1 - \text{IoU} \approx \frac{2\alpha S}{m\,t}. \]
+              <p>It grows with \(S/t\): the larger the object relative to its thin parts, the worse. When \(t\) falls below about one cell, \(S/m\), the bar can disappear.</p></div></li>
+            <li><div><p><b>Numbers.</b> A 400-pixel person with 20-pixel arms at \(m = 28\): cells of 14.3 pixels, so the arms are 1.4 cells wide; with \(\alpha = \tfrac12\) the formula gives \(1 - \text{IoU} \approx 0.71\) for the arms: most of each arm is wrong. At PointRend's \(m = 224\), cells of 1.8 pixels: \(1 - \text{IoU} \approx 0.09\). The approximation breaks down when the loss is large, but the order of magnitude is the point: compact shapes tolerate 28 × 28, thin parts need resolution where the boundary is.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M4</span> Masks as matrix products</h3>
+          <ol class="steps">
+            <li><div><p><b>YOLACT.</b> Flatten the prototypes to \(P \in \mathbb{R}^{hw \times k}\) and stack the n detections' coefficients as \(C \in \mathbb{R}^{n \times k}\). All mask logits at once:</p>
+              \[ Z = P\,C^\top \in \mathbb{R}^{hw \times n}, \qquad M = \sigma(Z). \]
+              <p>Cost: \(hw \cdot k \cdot n\) multiply-adds. For \(138^2 \cdot 32 \cdot 100\) that is 61 M, against 53 G for 100 Mask R-CNN mask heads.</p></div></li>
+            <li><div><p><b>The rank constraint.</b> Every column of \(Z\) is a combination of the same \(k\) columns of \(P\): \(\text{rank}(Z) \le k\). All instances' logit maps live in one k-dimensional subspace. With k = 32 that is enough for COCO (AP flat from 32 to 128 prototypes), but no instance can have a logit map outside the span.</p></div></li>
+            <li><div><p><b>SOLOv2.</b> The mask feature \(F \in \mathbb{R}^{hw \times E}\) and a 1 × 1 dynamic kernel \(g_{ij} \in \mathbb{R}^E\) per grid cell:</p>
+              \[ z_{ij} = F\,g_{ij}, \qquad Z = F\,G^\top, \]
+              <p>the same algebra with \(E = 256\) basis maps, and with the basis computed by a heavier branch at 1/4 resolution.</p></div></li>
+            <li><div><p><b>CondInst.</b> For instance n at location \(c_n\), with \(f(x)\) the 8 shared features and \(r(x) = x - c_n\) the relative coordinates,</p>
+              \[ z_n(x) = W^{(3)}_n\,\phi\Big(W^{(2)}_n\,\phi\big(W^{(1)}_n\,[f(x); r(x)] + b^{(1)}_n\big) + b^{(2)}_n\Big) + b^{(3)}_n, \]
+              <p>with \(\phi\) = ReLU and 169 generated numbers. Because of \(\phi\) and the instance-specific \(r(x)\), the logit maps are not confined to a fixed subspace.</p></div></li>
+            <li><div><p><b>Mask R-CNN in the same terms.</b> Its mask is a deep nonlinear function of 14 × 14 × 256 RoI features, computed separately per instance at 0.53 G multiply-adds, but only at 28 × 28. The families trade expressiveness per instance (Mask R-CNN most, YOLACT least) against cost per instance and output resolution (YOLACT, SOLOv2 and CondInst at 1/4 to 1/2 of the image).</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M5</span> Matrix NMS</h3>
+          <ol class="steps">
+            <li><div><p>Sort the masks of one class by score, \(s_1 \ge s_2 \ge \dots\), and compute the mask IoU matrix \(\text{iou}_{i,j}\) for \(i \lt j\). Soft-NMS would decay mask \(j\)'s score by \(f(\text{iou}_{i,j})\) for every higher-scored \(i\), sequentially, after \(i\) has itself been decayed.</p></div></li>
+            <li><div><p>Matrix NMS approximates this in parallel. How suppressed is mask \(i\) itself? Use its largest overlap with any higher-scored mask:</p>
+              \[ \text{iou}_{\cdot,i} = \max_{k \lt i} \text{iou}_{k,i}. \]</div></li>
+            <li><div><p>The decay of mask \(j\) divides each potential suppressor's effect by how suppressed that suppressor is, and takes the strongest:</p>
+              \[ d_j = \min_{i \lt j} \frac{f(\text{iou}_{i,j})}{f(\text{iou}_{\cdot,i})}, \qquad s'_j = s_j\, d_j, \]
+              <p>with \(f(x) = 1 - x\) (linear) or \(f(x) = e^{-x^2/\sigma}\) (Gaussian). If \(i\) is barely suppressed, its full effect counts; if \(i\) is a near-duplicate of something better, its effect on \(j\) is discounted.</p></div></li>
+            <li><div><p><b>Example</b> (Gaussian, \(\sigma = 0.5\)): scores 0.9, 0.8, 0.7; \(\text{iou}_{1,2} = 0.6\), \(\text{iou}_{2,3} = 0.7\), \(\text{iou}_{1,3} = 0\).</p>
+              \[ d_2 = \frac{f(0.6)}{f(0)} = e^{-0.72} = 0.487 \;\Rightarrow\; s'_2 = 0.39. \]
+              \[ d_3 = \min\Big(\frac{f(0)}{f(0)},\; \frac{f(0.7)}{f(0.6)}\Big) = \min(1,\, e^{-0.26}) = 0.771 \;\Rightarrow\; s'_3 = 0.54. \]
+              <p>Mask 3 keeps more of its score than mask 2, because its only suppressor was itself suppressed. Hard NMS at 0.5 would keep masks 1 and 3; Fast NMS would keep only mask 1.</p></div></li>
+            <li><div><p><b>Why it is fast.</b> Every term is an element-wise function of one \(n \times n\) matrix, followed by a column-wise max and a column-wise min: a few GPU kernels, no loop over masks. The paper reports under 1 ms for 500 masks and 36.6 AP against 36.3 for hard NMS. <b>A convention to check:</b> the paper writes \(e^{-x^2/\sigma}\); MMDetection's implementation computes \(e^{-\sigma x^2}\) with default \(\sigma = 2\), the same function as the paper's \(\sigma = 0.5\).</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== DOMAIN ===================== -->
+    <section class="sec" id="domains" data-title="Domain lens">
+      <div class="slide">
+        <h2>Domain lens</h2>
+        <div class="domains">
+          <article class="domain">
+            <span class="code">ROB · Bin picking</span>
+            <h4>Boundaries decide the grasp</h4>
+            <p class="small">A robot picking parts from a cluttered bin needs each part's visible surface to place a suction cup or a gripper. Mask AP at 0.5 says little; what matters is whether the mask's boundary is right within a few millimetres on the part chosen, and whether two touching parts are separated. Two-stage models with refined boundaries (PointRend) or high-resolution masks are common here, and the score that picks the part to grasp should predict mask quality (Mask Scoring R-CNN's idea), not only the class.</p>
+          </article>
+          <article class="domain">
+            <span class="code">BIO · Cells and nuclei</span>
+            <h4>Thousands of touching instances</h4>
+            <p class="small">A microscopy image can hold thousands of similar, touching nuclei. Box detectors suffer: boxes of neighbours overlap heavily, NMS removes true neighbours, and the default cap of 100 detections is far too low. Bottom-up methods that predict per-pixel shape cues and group pixels, such as StarDist (star-convex polygons from each pixel) and Cellpose (flow fields toward cell centres), are the usual choice, in the same spirit as Panoptic-DeepLab's offsets.</p>
+          </article>
+          <article class="domain">
+            <span class="code">AV · Street scenes</span>
+            <h4>Panoptic maps at camera rate</h4>
+            <p class="small">A driving stack needs drivable road (stuff) and every car and pedestrian (things) in one map, with no pixel claimed twice. Cityscapes, the standard benchmark, rewards large objects and fine boundaries. Panoptic-DeepLab's bottom-up design gave PQ 63.0 on Cityscapes val from one model, and its ResNet-50 version ran at 117 ms per 2-megapixel frame. Query-based panoptic models (7.6) are the accuracy reference now; latency budgets decide.</p>
+          </article>
+          <article class="domain">
+            <span class="code">EDGE · Mobile and AR</span>
+            <h4>Masks in milliseconds</h4>
+            <p class="small">Background replacement, product try-on and AR effects need masks at frame rate on a phone or an embedded GPU. Prototype heads fit: one pass, a matrix product per frame, no RoI operations to export. YOLO26n-seg reports 33.9 mask mAP in 2.1 ms on a T4 with TensorRT (Ultralytics documentation). For person-only video, a dedicated matting model usually gives better hair and edges than any instance segmenter.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== SENIOR ===================== -->
+    <section class="sec" id="senior" data-title="Senior discussion">
+      <div class="slide">
+        <h2>Senior discussion points</h2>
+        <div class="senior">
+          <div><h4>Separate detection errors from mask errors</h4><p>In a top-down model a missed or misplaced box cannot be fixed by the mask head. Before touching the mask head, evaluate box AP and recall, then run the mask head on ground-truth boxes ("oracle boxes") and measure mask IoU. If masks are good on oracle boxes, the problem is detection; if not, it is the mask head, its resolution or the labels.</p></div>
+          <div><h4>Resolution where it matters</h4><p>28 × 28 is enough for COCO-style AP on compact objects and wrong for measurement, matting, thin structures and large objects. Know the cell size in pixels for your object sizes, and buy resolution only at the boundary (PointRend) or with stride-4 masks (CondInst, SOLOv2, query-based models).</p></div>
+          <div><h4>The score is part of the output</h4><p>AP ranks by score, and so does any downstream consumer that keeps the top detections. A class confidence is not a mask-quality estimate. A predicted mask IoU (Mask Scoring R-CNN, SAM's IoU head) improves ranking for free and gives a usable quality signal in production.</p></div>
+          <div><h4>Post-processing is part of the model</h4><p>The paste convention, the 0.5 threshold, NMS type and thresholds, the detection cap and the panoptic merge rules all change the metric. A model exported with a different paste or NMS than it was evaluated with will not reproduce its numbers. Pin them, test them, and tune merge thresholds on validation data for the metric you report.</p></div>
+          <div><h4>Annotation is the bottleneck</h4><p>Masks cost far more than boxes to label. Consider box-supervised training, partial labels, or model-assisted labelling with a promptable segmenter (lesson 7.7), and spend the budget on the classes and boundaries the product depends on.</p></div>
+          <div><h4>Crowds, overlaps and deployment</h4><p>Top-down models struggle when one box contains parts of several objects, and NMS removes true neighbours; bottom-up or query-based models handle crowds better. Masks for 100 instances at full resolution are large: return run-length encoded masks or polygons, and paste only what is kept.</p></div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="optional">
+          <span class="eyebrow">Optional practice</span>
+          <p>Fine-tune torchvision's <code>maskrcnn_resnet50_fpn_v2</code> on a small instance dataset (for example Penn-Fudan pedestrians). Then: (1) report mask AP by object size, and AP with the masks pasted from oracle boxes; (2) visualize the 28 × 28 probability maps of a few large objects next to the pasted, thresholded masks; (3) change the paste to a nearest-neighbour resize and to a version with a half-cell shift, and measure mask AP each time; (4) sort detections by the mean mask probability inside the thresholded mask times the class score, and compare AP75 with the class score alone, a poor man's Mask Scoring R-CNN.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== CHEATS ===================== -->
+    <section class="sec" id="cheats" data-title="Cheat sheet">
+      <div class="slide">
+        <h2>Cheat sheet</h2>
+        <p class="muted">Click a card to flip it. Try to answer before flipping.</p>
+        <div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div>
+        <div class="cards" id="cards"></div>
+      </div>
+    </section>
+
+    <!-- ===================== QUIZ ===================== -->
+    <section class="sec" id="quiz" data-title="Check yourself">
+      <div class="slide">
+        <h2>Check yourself</h2>
+        <div class="quiz-summary">
+          <div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div>
+          <div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div>
+          <p class="muted small" style="flex:1 1 240px">Multiple-choice, numeric, code-reading and ordering questions. Every option has an explanation, shown after you check. Results are saved in this browser.</p>
+          <button class="btn sm" type="button" id="qsReset">Reset answers</button>
+        </div>
+      </div>
+      <div class="qlist" id="qlist"></div>
+    </section>
+
+    <!-- ===================== PRACTICE ===================== -->
+    <section class="sec" id="practice" data-title="Interview practice">
+      <div class="slide">
+        <h2>Interview practice</h2>
+        <div class="prose"><p>Answer out loud or in writing first, as you would in an interview. Then reveal the model answer, tick the checklist items your answer covered, and read the follow-up questions an interviewer would ask next.</p></div>
+      </div>
+      <div class="qlist" id="oelist"></div>
+    </section>
+
+    <!-- ===================== NEXT ===================== -->
+    <section class="sec" id="next" data-title="What comes next">
+      <div class="slide">
+        <h2>What comes next</h2>
+        <div class="prose"><p>Every model in this lesson needed a special rule somewhere: a box per mask and NMS (Mask R-CNN), a crop (YOLACT), a grid cell per object (SOLO), a merge heuristic for things and stuff (Panoptic FPN). MaskFormer and Mask2Former remove them: a fixed set of queries, each predicting a class and a mask at stride 4, matched one-to-one to the ground truth as in DETR. Semantic, instance and panoptic segmentation become one task. After that, SAM turns "which mask?" into a prompt.</p></div>
+        <div class="bridge">
+          <a href="#m07-l06"><span class="eyebrow">7.6 · 2021–2023</span><b>Unified mask classification</b><span class="muted small">MaskFormer and Mask2Former</span></a>
+          <a href="#m07-l07"><span class="eyebrow">7.7 · 2023–2025</span><b>Promptable segmentation foundation models</b><span class="muted small">SAM, SAM 2 and SAM 3</span></a>
+          <a href="#m14-l05"><span class="eyebrow">14.5</span><b>Human pose estimation</b><span class="muted small">Mask R-CNN's keypoint head and beyond</span></a>
+        </div>
+      </div>
+    </section>
