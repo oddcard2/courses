@@ -2,6 +2,12 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-12-07 · Claude · branch cv-interview/module-10-wrapup · PR #76
+Done: module 10 rewritten in two parts per lesson by six parallel agents (PRs #70–#75; outlines PR #69); this wrap-up sets catalog lines (version 25), module 10 hours (8 → 12 h), PLAN rows to `review`, the decision with all deviations and your RoPE answer, T-018 done; takes 10.1 and 10.5 off T-039; notes in T-019 and T-020 what module 10 already teaches (registers, NaViT, SoViT, Hiera). The coordinator checked every claim the agents marked unchecked and fixed one sentence in 10.3 (stand-alone self-attention was +0.5 over ResNet-50, not "matched", on PR #73's branch).
+Next: you merge #69, the lesson PRs #70–#75, then this one; then T-042 (review module 10) and T-019 (module 11 outlines).
+Open questions: in T-042 (10.3's lab length and conv-stem size, 10.4's toy teacher); you will check the 10.1 and 10.3 labs on a real phone and the rendered equations.
+Added: T-042 review.
+
 ## 2026-12-07 · Claude · branch cv-interview/module-10-outlines · PR #69
 Done: you approved the module 10 outlines (T-018, now `doing`); recorded in `outlines/module-10.md` with a decision in `PLAN.md` (live labs in 10.1 and 10.3, 10.4's Mixup/CutMix widget retired, Mamba with mechanism in 10.6, registers and NaViT in 10.3, hours as the sum of the lessons in the wrap-up); added empty `cv.css` groups 10.1–10.6 so parallel lesson branches do not conflict.
 Next: six lesson agents, three at a time (branches `cv-interview/rewrite-10-1` … `-10-6`, one pull request each); then the module 10 wrap-up pull request (which also takes 10.1 and 10.5 off T-039).
