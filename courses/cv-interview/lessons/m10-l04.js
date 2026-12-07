@@ -505,7 +505,6 @@ Course.lesson({
   setup() {
     Abl.init(); Kd.init(); Ls.init();
     Course.onTheme(() => { Abl.render(); Kd.render(); Ls.render(); });
-    window.__d4 = { Abl, Kd, Ls };
   },
   cards: CARDS, questions: QS, openEnded: OES
 });
