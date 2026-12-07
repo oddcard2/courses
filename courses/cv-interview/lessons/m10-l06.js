@@ -515,7 +515,6 @@ Course.lesson({
   setup() {
     Rm.init(); Erf.init(); Sel.init(); Tm.init();
     Course.onTheme(() => { Rm.render(); Erf.render(); Sel.render(); Tm.render(); });
-    window.__s106 = { Rm, Erf, Sel, Tm };
   },
   cards: CARDS, questions: QS, openEnded: OES
 });
