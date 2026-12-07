@@ -183,7 +183,7 @@ const Hm = (function () {
     });
     txt(svg, { x: x0 - 18, y: y0 - 6, "text-anchor": "end", "font-size": 10 }, "queries ↓");
     /* statistics over real queries */
-    const pads = mode === 3 ? PADS_L : PADS_R, real = [...Array(N).keys()].filter(i => !pads.includes(i));
+    const pads = mode === 3 ? PADS_L : PADS_R, real = [...Array(N).keys()].filter(i => mode === 2 || !pads.includes(i));
     let padW = 0, nq = 0, sMin = Infinity, sMax = -Infinity, nan = 0, futW = 0;
     R.heads.forEach(hd => real.forEach(i => { const row = hd.A[i]; if (row.some(Number.isNaN)) return; nq++; pads.forEach(j => padW += row[j]); for (let j = i + 1; j < N; j++) futW += row[j]; const s = row.reduce((a, b) => a + b, 0); sMin = Math.min(sMin, s); sMax = Math.max(sMax, s); }));
     R.heads.forEach(hd => hd.A.forEach(row => { if (row.some(Number.isNaN)) nan++; }));
