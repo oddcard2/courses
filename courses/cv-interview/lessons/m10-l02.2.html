@@ -1,0 +1,359 @@
+    <!-- ===================== REPLACING CONVOLUTION ===================== -->
+    <section class="sec" id="replace" data-title="Replacing convolution">
+      <div class="slide">
+        <h2>Replacing convolution with attention</h2>
+        <div class="prose">
+          <p>Part 1's modules were <i>added</i> to a CNN. In 2019 a group of Google researchers asked a bolder question: can attention <i>replace</i> the spatial convolutions?</p>
+          <p><b>Attention-augmented convolution (Bello et al.).</b> A first, cautious step: in each layer, compute a normal convolution with fewer output channels and multi-head self-attention over the whole map, and concatenate the two: \(\text{AAConv}(X) = \text{Concat}[\text{Conv}(X), \text{MHA}(X)]\). The attention uses 8 heads and 2D <b>relative position logits</b>: a learned score for each row offset and each column offset is added to \(q^\top k\). The share of channels given to attention is a hyperparameter; most ResNet experiments used 20% for keys and 20% for values. AA-ResNet-50 reached 77.7% top-1 against 76.4%, with 25.8 M parameters against 25.6 M and 8.3 against 8.2 GFLOPs; RetinaNet on COCO rose from 36.8 to 38.2 mAP. Because global attention maps cost \(O((HW)^2)\) memory per head, the paper added attention to the last three stages only (28×28, 14×14 and 7×7 at 224 px). With all channels given to attention (no convolution left in those layers, the stem and 1×1 convolutions kept), the network fell to 73.9%.</p>
+          <p><b>Stand-alone self-attention (SASA, Ramachandran et al.).</b> To afford attention everywhere, make it <b>local</b>: each pixel attends to its \(k \times k\) neighbourhood (\(k = 7\), 8 heads), like a convolution whose weights are computed from the content, with relative position embeddings (half the channels for the row offset, half for the column offset):</p>
+          \[ y_i = \sum_{j \in \mathcal N_k(i)} \text{softmax}_j\big(q_i^\top k_j + q_i^\top r_{j-i}\big)\, v_j. \]
+          <p>Replacing every 3×3 convolution of ResNet-50 (and later the stem too) gave:</p>
+        </div>
+        <div class="scroll-x"><table>
+          <thead><tr><th>ResNet-50 variant</th><th class="num">FLOPs (B)</th><th class="num">Params (M)</th><th class="num">top-1 %</th></tr></thead>
+          <tbody>
+            <tr><td>Convolutional baseline</td><td class="num">8.2</td><td class="num">25.6</td><td class="num">76.9</td></tr>
+            <tr><td>Conv stem + local attention</td><td class="num">7.0</td><td class="num">18.0</td><td class="num">77.4</td></tr>
+            <tr><td>Full attention (attention stem too)</td><td class="num">7.2</td><td class="num">18.0</td><td class="num">77.6</td></tr>
+          </tbody>
+        </table></div>
+        <p class="figcap">SASA's table 1. The paper counts a multiply-add as two FLOPs, so its 8.2 B is our 4.1 G MACs.</p>
+        <div class="prose">
+          <p>Full attention matched the baseline with 12% fewer FLOPs and 29% fewer parameters. On COCO, a RetinaNet built entirely from attention matched the baseline's 36.5 mAP (36.6) with 34% fewer parameters and 39% fewer FLOPs. But the paper says plainly that the attention models were <b>slower in wall-clock time</b>, for lack of optimized kernels. And the stem was the exception: plain local attention on raw pixels lost to a convolution stem. Their "spatially-aware" value stem (values mixed from position-dependent matrices, which is convolution-like) closed the gap, and in table 1 the convolution stem was better for ResNet-26 and ResNet-38 (by 1.0 and 0.2 points) and 0.2 points worse for ResNet-50.</p>
+          <p>SASA's ablations (a different evaluation setup from table 1, so compare them only with each other) gave three more lessons:</p>
+          <ul>
+            <li><b>Positions matter a lot:</b> no positional encoding 77.6%, absolute 78.2%, relative 80.2%.</li>
+            <li><b>Content matters less than expected:</b> removing the content–content term \(q^\top k\) and keeping only \(q^\top r\) cost 0.5 points (76.9% against 77.4% in table 6). Most of what a local attention layer computes is a learned, query-modulated function of the offset: close to a dynamic convolution.</li>
+            <li><b>Convolution early, attention late:</b> convolution in the first groups and attention in the later ones was best; attention early and convolution late was worse. Spatial extent helped up to about 9×9 (3×3: 76.4%, 7×7: 77.4%, 9×9: 77.7%, 11×11: 77.6%).</li>
+          </ul>
+          <p><b>Axial-DeepLab (Wang et al.).</b> Local windows limit reach; axial attention (part 1) gives global reach in two layers at \(O(N(H+W))\). Axial-DeepLab built stand-alone backbones from <b>position-sensitive axial attention</b>: relative terms for queries, keys and values. On ImageNet, a full axial-attention ResNet-50 reached 78.1% with 12.5 M parameters and 3.3 B multiply-adds, against SASA's full attention 77.6% (18.0 M, 3.6 B) and the convolutional ResNet-50's 76.9% (25.6 M, 4.1 B). Axial-DeepLab-L reached 44.2 PQ on COCO test-dev panoptic segmentation.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Fewer FLOPs, but slower: why did local attention lose to convolution on real hardware?</summary><div class="why-body">
+          <p><b>Arithmetic intensity.</b> Speed on a GPU depends on how many multiply-adds you do per byte read from memory. A 3×3 convolution reuses each weight at every position and each input value in 9 outputs × \(C_\text{out}\) channels: hundreds of MACs per byte, so it runs near peak compute (lesson <a href="#m05-l01">5.1</a> discusses this for depthwise convolutions).</p>
+          <p><b>Local attention gathers.</b> Every query needs its own \(k \times k\) block of keys and values. The scores \(q_i^\top k_j\) use each key once per neighbouring query, and the weights are different for every query, so nothing can be precomputed as a fixed filter. The score and mixing steps do about one MAC per value read (M4): they are memory-bound.</p>
+          <p><b>No kernels.</b> In 2019, convolutions had cuDNN, Winograd and tensor-core implementations tuned for years. Local attention was implemented with "unfold" (copying each neighbourhood out, multiplying memory by \(k^2 = 49\)) or custom kernels. Swin's later trick, non-overlapping windows that turn attention into dense batched matrix multiplies, is lesson <a href="#m10-l05">10.5</a>'s subject.</p>
+          <div class="eg"><p><b>Example (M4).</b> At \(C = 128\) channels, \(k = 7\): a 7×7 convolution needs \(49 \cdot 128^2 = 803\) K MACs per position, and a 3×3 convolution 147 K; local attention needs \(3 \cdot 128^2 = 49\) K for the projections plus \(2 \cdot 49 \cdot 128 = 12.5\) K for scores and mixing. Fewer MACs than the 3×3, but the 12.5 K are memory-bound and the 3×3's 147 K are not.</p></div>
+          <p class="tip"><b>In an interview:</b> "Local attention has fewer FLOPs but each query gathers its own neighbourhood and gets its own weights, so it's memory-bound and had no tuned kernels; convolution reuses weights and inputs and runs near peak. FLOPs are not latency."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why did the stem stay convolutional?</summary><div class="why-body">
+          <p><b>Pixels are poor tokens.</b> At the input, each position is three numbers (RGB). A dot product between two RGB vectors measures colour similarity, not structure, so content-based attention has nothing useful to compare. Edges and textures appear only after the first filters combine neighbouring pixels with fixed, position-dependent weights, which is exactly what a convolution is.</p>
+          <p><b>Cost.</b> The stem works at stride 2, where \(N\) is largest (12,544 positions at 224 px). Even local attention there is expensive relative to a 7×7 convolution on 3 channels.</p>
+          <p><b>The evidence.</b> SASA's plain attention stem lost to the convolution stem; its fix (values computed with position-dependent matrices) makes the stem behave like a convolution. ViT (lesson 10.3) faces the same question at its patch embedding, which is a convolution with stride 16, and "Early convolutions help transformers see better" (also 10.3) found that a few convolutions before the transformer improve its optimization.</p>
+          <p class="tip"><b>In an interview:</b> "At the stem the features are raw colours, so content-based weights have nothing to work with and the map is largest; a convolution's fixed spatial filters are what you need there. Every successful hybrid keeps a convolutional stem."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why did relative positions beat absolute ones by 2 points?</summary><div class="why-body">
+          <p><b>Translation equivariance.</b> With relative embeddings, the score between \(i\) and \(j\) depends on their content and on the offset \(j - i\), never on where they are in the image. Shift the image by 5 pixels and the outputs shift by 5 pixels: the same property that makes convolutions share weights and generalize across positions. Absolute embeddings break it: the layer must learn the same pattern separately at every location.</p>
+          <p><b>Variable input sizes.</b> Detection and segmentation use different input sizes; a table of absolute positions learned at 224 px does not cover a 1,024 px map without interpolation. Relative offsets inside a 7×7 window are the same 13 × 13 possibilities at any size.</p>
+          <p><b>No encoding at all</b> makes the layer permutation-invariant inside its window: it cannot tell a vertical edge from a horizontal one when both have the same set of pixel values. In SASA's ablation: none 77.6%, absolute 78.2%, relative 80.2%. AA-convolution saw the same: relative logits added 2.8 points to its fully attentional ResNet-50.</p>
+          <p class="tip"><b>In an interview:</b> "Relative positions make attention translation-equivariant like a convolution and size-independent; without them a local window is a bag of pixels. SASA measured 80.2% relative against 78.2% absolute and 77.6% none."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== HYBRIDS ===================== -->
+    <section class="sec" id="hybrids" data-title="Hybrids: BoTNet and CoAtNet">
+      <div class="slide">
+        <h2>Hybrids: attention where it is cheap and useful</h2>
+        <div class="prose">
+          <p><b>BoTNet (Srinivas et al.).</b> The simplest hybrid: take ResNet-50 and replace the 3×3 convolutions of the <b>last three bottleneck blocks</b> (c5) with global multi-head self-attention (4 heads, relative position logits \(qk^\top + qr^\top\)). Everything else stays convolutional. Global attention is not strided, so the first c5 block uses a 2×2 average pooling with stride 2 after the attention. The paper chose c5 because global attention costs \(O(n^2 d)\) memory and compute, and c5 is the smallest map: 7×7 at 224 px for classification, 32×32 at 1,024 px for detection.</p>
+          <ul>
+            <li><b>Detection and instance segmentation gained:</b> Mask R-CNN at 1,024×1,024, 36 epochs: ResNet-50 42.1 box AP and 37.7 mask AP; BoT50 43.6 and 38.9. Relative positions gave +1.5 box AP, absolute only +0.4. The best model, BoT200 at 1,280 px trained for 72 epochs, reached 49.7 box AP and 44.4 mask AP on COCO val.</li>
+            <li><b>ImageNet classification barely gained:</b> in the standard training setting BoT50 reached 77.0% against ResNet-50's 76.8%. The paper states this itself. With stride 1 in c5 (a 14×14 map, 4.27 G MACs against 3.86 G) it reached 77.7%.</li>
+            <li><b>Scaled up,</b> with a longer recipe and higher resolution, BoTNet-T7 reached 84.7% top-1, matching EfficientNet-B7 with RandAugment, and the paper reports up to 1.64× faster compute time on TPU-v3.</li>
+          </ul>
+          <p><b>CoAtNet (Dai et al.).</b> CoAtNet asked how to combine the two operators in one layer and in one network.</p>
+          <ul>
+            <li><b>In one layer:</b> a depthwise convolution is \(y_i = \sum_{j \in \mathcal L(i)} w_{i-j} x_j\), a static kernel that depends only on the offset; attention is \(y_i = \sum_j \text{softmax}_j(x_i^\top x_j) x_j\), input-adaptive and global. CoAtNet's <b>relative attention</b> adds the kernel inside the softmax: \(y_i = \sum_j \text{softmax}_j\big(x_i^\top x_j + w_{i-j}\big) x_j\) ("pre-normalization", chosen over adding \(w_{i-j}\) after the softmax). It is attention with a translation-equivariant bias.</li>
+            <li><b>In one network:</b> a convolutional stem (S0), then four stages at strides 4, 8, 16 and 32 (S1–S4), each either C (MBConv blocks with SE) or T (relative-attention transformer blocks). S1 is always C because the map is too large for global attention, and convolution stages come before transformer stages. Comparing C-C-C-C, C-C-C-T, C-C-T-T, C-T-T-T and an all-transformer ViT<sub>REL</sub>: for generalization on ImageNet-1K, C-C-C-C ≈ C-C-C-T ≥ C-C-T-T &gt; C-T-T-T ≫ ViT<sub>REL</sub>; for capacity on JFT, C-C-T-T ≈ C-T-T-T &gt; ViT<sub>REL</sub> &gt; C-C-C-T &gt; C-C-C-C. In a transfer test with equal JFT pre-training, C-C-T-T beat C-T-T-T on ImageNet-1K (82.39% against 81.78% at 224 px). So: <b>C-C-T-T</b>.</li>
+            <li><b>Results:</b> CoAtNet-0 (25 M parameters, 4.2 G FLOPs) reached 81.6% on ImageNet-1K alone at 224 px; CoAtNet-3 at 512 px 86.0%; with ImageNet-21K pre-training CoAtNet-4 reached 88.56%, and with JFT-3B CoAtNet-7 reached 90.88% (both at 512 px).</li>
+          </ul>
+        </div>
+        <details class="why"><summary data-k="Why">Why convolution early and attention late? Four reasons</summary><div class="why-body">
+          <ol>
+            <li><b>Cost.</b> Attention's pairwise term is \(O(N^2)\); early stages have the most positions. At 224 px, stride 4 has 3,136 positions and stride 32 has 49: 4,096 times fewer pairs.</li>
+            <li><b>What early features need.</b> Early layers detect edges and textures: local, translation-equivariant patterns. A convolution's static kernel \(w_{i-j}\) is exactly that, with strong weight sharing that generalizes from little data. Content-adaptive global weights add little there (SASA's stem result).</li>
+            <li><b>What late features need.</b> Late features are object parts and objects; relating them across the image ("this wheel belongs to that car") is the long-range, content-dependent reasoning attention is good at, and the map is small enough to afford it.</li>
+            <li><b>Generalization against capacity.</b> CoAtNet's study separates the two: more convolution stages generalize better on ImageNet-1K-sized data, more attention stages fit large data better. C-C-T-T is the compromise that transferred best.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> At 224 px, replacing the 3×3 convolutions of ResNet-50's res5 with global 4-head attention <i>lowers</i> the MACs of those blocks (the planner below: 4.09 → 3.87 G for the whole network) because the attention is cheap at 49 positions and its projections (3 × 512²) cost less than a 3×3 convolution (9 × 512²). Doing the same from res3 (stage 2) at 512 px raises the network from 21.4 G to 36.7 G MACs, and the attention weights to store for training reach 589 MB per image.</p></div>
+          <p class="tip"><b>In an interview:</b> "Convolution where maps are large and features are local, because it's cheap and its weight sharing generalizes; attention where maps are small and features are semantic, because global content-based mixing pays off there. CoAtNet's layout study found C-C-T-T best for transfer."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why did BoTNet help COCO by 1.5 AP but ImageNet by only 0.2 points?</summary><div class="why-body">
+          <p><b>Resolution.</b> At 224 px, c5 is 7×7. Every position of a 7×7 map already sees almost the whole image through its 3×3 convolutions and the depth of the network: global attention adds little reach. At 1,024 px, c5 is 32×32 = 1,024 positions; a 3×3 convolution there sees 3% of the map's width, and global attention adds real context.</p>
+          <p><b>Task.</b> Instance segmentation must separate touching objects and reason about whole objects at once; classification only needs one label for the image, which global average pooling already provides.</p>
+          <p><b>The paper's own evidence:</b> stride 1 in c5 (a 14×14 map at 224 px) raised BoT50's ImageNet gain from +0.2 to +0.9 points: more positions, more for attention to do.</p>
+          <p class="tip"><b>In an interview:</b> "Global attention on a 7×7 map adds little reach; on the 32×32 c5 map of a 1,024 px detector it does. BoTNet's own numbers: +0.2 on ImageNet at 224, +1.5 box AP on COCO at 1,024."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="hyb">
+          <header><h3>Hybrid layout planner</h3><span class="eyebrow">Exact arithmetic</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Attention from</span><div class="seg" id="hybF"><button type="button" data-v="0">none</button><button type="button" data-v="4">stage 4</button><button type="button" data-v="3">stage 3</button><button type="button" data-v="2">stage 2</button><button type="button" data-v="1">stage 1</button></div></div>
+              <div class="ctl"><span>Attention</span><div class="seg" id="hybK"><button type="button" data-v="0">global</button><button type="button" data-v="1">local 7×7</button></div></div>
+            </div>
+            <div class="scroll-x"><svg class="diag nlb-svg" id="svgHyb" viewBox="0 0 680 250" role="img" aria-label="Multiply-adds per stage at 224 and 512 pixels, split into convolution and attention"></svg></div>
+            <div class="scroll-x"><table class="wrap" id="hybTab"></table></div>
+            <div class="results" id="hybRes"></div>
+            <p class="figcap">A ResNet-50 (stem, then stages 1–4 = res2–res5 at strides 4, 8, 16, 32 with 3, 4, 6, 3 bottleneck blocks). In every block of an attention stage, the 3×3 convolution on the bottleneck width w = C/4 is replaced by 4-head self-attention on w channels: projections 3Nw² plus 2·N·(keys per query)·w for scores and mixing, as in BoTNet. A stage's first block pools by 2 before attending, as CoAtNet does, so attention runs at the stage's own resolution. Relative position logits are left out of the count (their efficient form adds about N(2H + 2W)·w/4 per head, small next to the rest). Memory: attention weights of all attention blocks, 4 heads, FP16, one image; training must keep them for the backward pass, times the batch size.</p>
+          </div>
+        </div>
+        <div class="note" id="hybNote"><b>What to notice.</b> NOTE_HYB</div>
+      </div>
+    </section>
+
+    <!-- ===================== MOBILE HYBRIDS ===================== -->
+    <section class="sec" id="mobile" data-title="Mobile hybrids">
+      <div class="slide">
+        <h2>Mobile hybrids: a map, and "FLOPs are not latency"</h2>
+        <div class="prose">
+          <p>After ViT, attention reached phones as hybrids. This is a map, not a full treatment: the efficient-CNN background is module 5, and deployment is lesson <a href="#m05-l05">5.5</a>. All four keep convolutions at high resolution and use attention only on small maps, or make attention itself cheaper.</p>
+        </div>
+        <div class="scroll-x"><table class="wrap">
+          <thead><tr><th>Model</th><th>Where attention is, and how it is made cheap</th><th>Reported result (hardware)</th></tr></thead>
+          <tbody>
+            <tr><td><b>MobileViT</b><br><span class="small muted">Mehta &amp; Rastegari, ICLR 2022</span></td><td>MobileNetV2 blocks, with MobileViT blocks at 32×32, 16×16 and 8×8 (256 px input). A MobileViT block convolves locally, unfolds the map into 2×2 patches, runs a transformer across patches among pixels at the same position within the patch, folds back and fuses with a convolution.</td><td>MobileViT-S: 78.4% top-1 with 5.6 M parameters. But slower than MobileNetV2 on an iPhone 12: 7.28 ms against 0.92 ms on the Neural Engine, which the paper attributes to missing optimized transformer operations.</td></tr>
+            <tr><td><b>EfficientFormer</b><br><span class="small muted">Li et al., NeurIPS 2022</span></td><td>Designed from latency measurements on an iPhone 12: a convolutional stem, 4D (convolution and pooling) blocks in early stages, attention blocks only in the last stages, BN instead of LayerNorm where possible, few reshapes.</td><td>EfficientFormer-L1: 79.2% top-1 at 1.6 ms (iPhone 12 NPU), as fast as MobileNetV2×1.4 (74.7%). L3: 82.4% at 3.0 ms; L7: 83.3% at 7.0 ms.</td></tr>
+            <tr><td><b>FastViT</b><br><span class="small muted">Vasu et al., ICCV 2023</span></td><td>RepMixer: a depthwise-convolution token mixer whose skip connection is merged into it at inference (structural re-parametrization, lesson <a href="#m03-l01">3.1</a>'s RepVGG idea). 7×7 depthwise convolutions in the FFNs and patch embeddings; self-attention only in the last stage in the SA variants.</td><td>FastViT-SA12: 80.6% at 1.6 ms; SA24: 82.6% at 2.6 ms; MA36: 83.9% at 4.5 ms (iPhone 12 Pro). The paper reports 3.5× faster than the hybrid CMT at the same accuracy.</td></tr>
+            <tr><td><b>EfficientViT</b> (MIT)<br><span class="small muted">Cai et al., ICCV 2023</span></td><td>Attention in stages 3 and 4 only; softmax replaced by <b>ReLU linear attention</b>, computed as \(\text{ReLU}(Q)\,[\text{ReLU}(K)^\top V]\) with a matching normalizer, linear in \(N\) (lesson <a href="#m10-l06">10.6</a> covers linear attention); small depthwise convolutions aggregate nearby tokens to recover the local detail linear attention lacks.</td><td>ReLU linear attention ran 3.3–4.5× faster than softmax attention at similar compute on a Snapdragon 855 CPU. Its encoder is the basis of EfficientViT-SAM (lesson <a href="#m07-l07">7.7</a>).</td></tr>
+          </tbody>
+        </table></div>
+        <p class="figcap">A name clash to know: Microsoft's "EfficientViT: Memory Efficient Vision Transformer with Cascaded Group Attention" (Liu et al., CVPR 2023) is a different model. Say which one you mean.</p>
+        <details class="why"><summary data-k="Why">Why is a softmax attention block slow on a phone even when its FLOPs are small?</summary><div class="why-body">
+          <p><b>Operators that do little arithmetic per byte.</b> Softmax, LayerNorm and reshapes/transposes read and write whole tensors for a few operations per element. On a mobile NPU tuned for convolutions, these are memory-bound and sometimes fall back to the CPU. EfficientFormer's measurements found reshapes costly, LayerNorm slower than a BN that can be folded into the preceding convolution, and large-stride patch embeddings slow.</p>
+          <p><b>The \(N \times N\) matrix.</b> Even at moderate \(N\), the attention matrix must be written and read once more for the softmax, unless the runtime fuses the whole block (FlashAttention-style kernels, lesson 10.1, are common on GPUs but were not on phone NPUs).</p>
+          <p><b>Support.</b> Convolution, BN and ReLU have hand-tuned kernels in every mobile runtime; new attention variants do not. MobileViT's paper reports this directly: fewer parameters than MobileNetV2-class models at higher accuracy, yet several times slower on the iPhone's Neural Engine.</p>
+          <div class="eg"><p><b>The numbers side by side.</b> MobileViT-XS: 0.7 GMACs, 74.8%, 7.2 ms on the iPhone 12 NPU (EfficientFormer's table). EfficientFormer-L1: 1.3 GMACs, 79.2%, 1.6 ms. Almost twice the MACs, four and a half times faster: designing for the operators the hardware runs well beat counting MACs.</p></div>
+          <p class="tip"><b>In an interview:</b> "On mobile, softmax, LayerNorm and reshapes are memory-bound and poorly supported; MobileViT had fewer MACs than EfficientFormer-L1 and was 4.5× slower. Measure latency on the target device, and design around the operators it runs well."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== PLACEMENT ===================== -->
+    <section class="sec" id="placement" data-title="Where to put attention">
+      <div class="slide">
+        <h2>Where to put attention in a CNN</h2>
+        <div class="prose">
+          <p>The lesson's results combine into a procedure an interviewer will recognize.</p>
+          <ol>
+            <li><b>Count the positions first.</b> \(N = \lceil H/s\rceil \cdot \lceil W/s\rceil\) at each stride \(s\) for your real input size. Global attention is cheap when \(N\) is a few hundred, costly at a few thousand, and impossible at tens of thousands (a 1,024×2,048 Cityscapes image at stride 8 has 32,768 positions: \(1.1\times10^9\) pairs).</li>
+            <li><b>Ask what the task needs.</b> Categorical context ("there is road here") is served by a GC block or OCR-style region tokens at almost no cost. Long-range correspondence (video, repeated parts, separating touching instances) needs query-dependent attention.</li>
+            <li><b>Choose the pattern by stage.</b> Stride 32: global attention (BoTNet). Stride 16: global if \(N\) is about 1,000 or less, otherwise windows, pooled keys or axial. Stride 8: criss-cross, axial, OCR or a GC block. Stride 4 and the stem: convolution.</li>
+            <li><b>Insert safely.</b> Zero-initialize the new residual branch (BN γ = 0, or α = 0 as in DANet), use relative positions, and fine-tune with a lower learning rate for the pretrained layers (lesson <a href="#m04-l05">4.5</a>).</li>
+            <li><b>Check that it is used.</b> Measure the query dependence of the maps (GCNet's cosine distance); if it is near zero, replace the block with a GC block.</li>
+            <li><b>Measure latency on the target.</b> FLOPs, parameters and even GPU throughput do not predict phone or edge latency (MobileViT, EfficientFormer).</li>
+          </ol>
+        </div>
+        <details class="why"><summary data-k="Example">A worked placement: a 1,024×2,048 segmentation model with a 40 ms budget</summary><div class="why-body">
+          <p><b>Positions.</b> Stride 8: 128 × 256 = 32,768 positions, \(1.07\times10^9\) pairs; one head's attention matrix in FP16 is 2.1 GB. Stride 16: 8,192 positions, 67 M pairs, 134 MB. Stride 32: 2,048 positions, 4.2 M pairs, 8.4 MB.</p>
+          <p><b>Options at stride 8.</b> Global attention: out. Two criss-cross passes: \(2 \cdot 32{,}768 \cdot (128 + 256 - 1) = 25\) M pairs, 43 times fewer than global. OCR with 19 classes: 623 K pairs. A GC block: 32,768 scores.</p>
+          <p><b>A reasonable design.</b> Convolutional backbone; an OCR head or criss-cross attention at stride 8 for context; optionally global attention blocks at stride 32 if the backbone is a hybrid. Then profile: if the context module costs more than its accuracy is worth, try a GC block first.</p>
+          <p class="tip"><b>In an interview:</b> count positions and pairs at each stride out loud before proposing a module; it shows you know where the cost is.</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== MATH ===================== -->
+    <section class="sec" id="math" data-title="Math deep-dive">
+      <div class="slide">
+        <h2>Math deep-dive</h2>
+        <div class="prose"><p>Five derivations: the non-local family and its link to self-attention; GCNet's simplification and its cost; criss-cross and axial reach; local attention against convolution; and the cost of a non-local block at each stage.</p></div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M1</span> The non-local family; the embedded Gaussian is softmax self-attention</h3>
+          <ol class="steps">
+            <li><div><p>Generic form, for all positions \(j\):</p>
+              \[ y_i = \frac{1}{\mathcal C(x)} \sum_j f(x_i, x_j)\, g(x_j), \]
+              \[ g(x_j) = W_g x_j. \]</div></li>
+            <li><div><p>Embedded Gaussian: \(f = \exp(\theta(x_i)^\top \phi(x_j))\) with \(\theta(x) = W_\theta x\), \(\phi(x) = W_\phi x\), and \(\mathcal C_i = \sum_j f(x_i, x_j)\). Then the weight on \(j\) is</p>
+              \[ a_{ij} = \frac{e^{\theta(x_i)^\top \phi(x_j)}}{\sum_{j'} e^{\theta(x_i)^\top \phi(x_{j'})}} = \text{softmax}_j\big(\theta(x_i)^\top\phi(x_j)\big). \]</div></li>
+            <li><div><p>Stack positions as rows: \(Q = XW_\theta^\top\), \(K = XW_\phi^\top\), \(V = XW_g^\top\). Then</p>
+              \[ Y = \text{softmax}_{\text{row}}(QK^\top)\, V, \]
+              <p>which is scaled dot-product attention with the scale \(1/\sqrt d\) replaced by 1 and a single head.</p></div></li>
+            <li><div><p>The other members change only the weights: Gaussian (\(\theta, \phi\) = identity), dot product (\(a_{ij} = \theta_i^\top \phi_j / N\)), concatenation (\(a_{ij} = \text{ReLU}(w^\top[\theta_i; \phi_j])/N\)). The dot-product weights can be negative and do not sum to 1.</p></div></li>
+            <li><div><p>Block: \(z_i = \text{BN}_\gamma(W_z y_i) + x_i\) with \(\gamma = 0\) at initialization, so \(z = x\): the pretrained network is unchanged until \(\gamma\) grows.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M2</span> GCNet's simplification and its cost</h3>
+          <ol class="steps">
+            <li><div><p>Assume the map does not depend on the query: \(a_{ij} = \alpha_j\) for every \(i\). Then</p>
+              \[ y_i = \sum_j \alpha_j\, W_g x_j = W_g \sum_j \alpha_j x_j = W_g\, c, \]
+              <p>the same vector \(W_g c\) for every \(i\), with context \(c = \sum_j \alpha_j x_j\). Moving \(W_g\) outside the sum is what makes it cheap: one \(C \times C\) product instead of \(N\).</p></div></li>
+            <li><div><p>Score each position with one vector: \(\alpha_j = \text{softmax}_j(w_k^\top x_j)\). Cost: \(NC\) for the scores, \(NC\) for the weighted sum.</p></div></li>
+            <li><div><p>GC block: replace \(W_g\) (and \(W_z\)) by SE's bottleneck with LayerNorm (lesson <a href="#m03-l07">3.7</a>, M1, counts its \(2C^2/r\) weights):</p>
+              \[ \Delta = W_{v2}\,\text{ReLU}(\text{LN}(W_{v1} c)), \]
+              \[ z_i = x_i + \Delta. \]</div></li>
+            <li><div><p>Total multiply-adds:</p>
+              \[ \underbrace{2NC}_{\text{scores, pooling}} + \underbrace{2C^2/r}_{\text{transform}} \]
+              <p>plus \(NC\) additions. The non-local block costs \(2NC^2 + N^2C\). At res4 for a 224 px input (\(N = 196\), \(C = 1{,}024\), \(r = 16\)): GC \(0.40 + 0.13 = 0.53\) M MACs; non-local 450 M. About 850 times cheaper.</p></div></li>
+            <li><div><p>Special cases: with \(\alpha_j = 1/N\), \(c\) is global average pooling; with fusion \(z_i = x_i \odot \sigma(\Delta)\) instead of addition, the GC block becomes an SE block. GCNet's ablation measured both changes (part 1).</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M3</span> Criss-cross and axial attention: full reach in two layers at \(O(N(H+W))\)</h3>
+          <ol class="steps">
+            <li><div><p>On an \(H \times W\) map, criss-cross attention lets \(i = (r_i, c_i)\) attend to \(\mathcal X(i) = \{(r_i, c)\} \cup \{(r, c_i)\}\), which has \(H + W - 1\) positions. Pairs per layer:</p>
+              \[ N(H + W - 1), \quad N = HW. \]</div></li>
+            <li><div><p>Reach in two layers. Take any \(u = (r_u, c_u)\). The position \(k = (r_u, c_i)\) is in \(u\)'s row, so \(u \in \mathcal X(k)\): layer 1 moves \(u\)'s information into \(k\). \(k\) is in \(i\)'s column, so \(k \in \mathcal X(i)\): layer 2 moves it into \(i\). The same holds through \(k' = (r_i, c_u)\). So every \(u\) reaches every \(i\), through exactly two intermediate positions when \(u\) is off \(i\)'s cross.</p></div></li>
+            <li><div><p>Axial attention: layer 1 attends along the row (\(W\) keys), layer 2 along the column (\(H\) keys). \(u\) reaches \(i\) only through \(k = (r_u, c_i)\): one route. Pairs for the two layers:</p>
+              \[ NW + NH = N(H + W). \]</div></li>
+            <li><div><p>Compare with global attention, \(N^2 = N \cdot HW\) pairs. For a square map of side \(s\): ratio</p>
+              \[ \frac{N^2}{N \cdot 2s} = \frac{s^2}{2s} = \frac{s}{2}. \]
+              <p>At \(s = 97\) (a 769 px crop at stride 8): 48.5 times fewer pairs for two axial layers, and \(9{,}409 / (2 \cdot 193) = 24.4\) times fewer for two criss-cross passes.</p></div></li>
+            <li><div><p>Check against CCNet's table. With 512 channels entering the module and queries and keys of 64 channels, the non-local block costs \(N\cdot512\cdot(64+64+512) + N^2(64 + 512)\) MACs = 54.1 G MACs = 108.2 GFLOPs; two criss-cross passes cost \(2\,[N\cdot512\cdot640 + N\cdot193\cdot576]\) = 8.26 G MACs = 16.5 GFLOPs. The paper reports 108 and 16.5 GFLOPs: these settings (our reconstruction) reproduce both.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M4</span> Local attention against convolution: parameters, MACs and memory traffic</h3>
+          <ol class="steps">
+            <li><div><p>A \(k \times k\) convolution, \(C\) channels in and out, on \(N\) positions:</p>
+              \[ \text{params} = k^2C^2, \quad \text{MACs} = Nk^2C^2. \]</div></li>
+            <li><div><p>Local \(k \times k\) attention (SASA): projections \(W_q, W_k, W_v\) (\(3C^2\)) and relative embeddings (\(k\) row and \(k\) column offsets of \(C/2\) values each, \(kC\) in total):</p>
+              \[ \text{params} = 3C^2 + kC, \]
+              \[ \text{MACs} = 3NC^2 + \underbrace{Nk^2C}_{q^\top k} + \underbrace{Nk^2C}_{\text{mix } v}. \]
+              <p>(The \(q^\top r\) term adds \(N \cdot 2k \cdot C/2\) when computed per offset.)</p></div></li>
+            <li><div><p>Example, \(C = 128\), \(k = 7\), per position: convolution 7×7 \(49 \cdot 16{,}384 = 803\) K MACs (3×3: 147 K); attention \(49{,}152 + 12{,}544 = 61.7\) K. Parameters: 803 K against 50 K. Attention's MACs do not grow with \(k^2 C^2\), only with \(k^2 C\).</p></div></li>
+            <li><div><p>Memory traffic for the window part. Each query reads \(k^2\) keys and \(k^2\) values of \(C\) numbers and does \(2k^2C\) MACs: about <b>1 MAC per value read</b>, and the weights differ for every query, so there is no reuse to exploit. A convolution reads each input value once per tile and reuses it for \(k^2 C_\text{out}\) MACs, and its weights are shared by all positions: hundreds of MACs per value read.</p></div></li>
+            <li><div><p>Consequence: the attention layer is bounded by memory bandwidth, the convolution by compute. With a GPU that does about 100 MACs in the time it reads one value from memory, the 12.5 K window MACs of attention take as long as about 1 M compute-bound MACs. This is SASA's "fewer FLOPs, slower" and the reason Swin (lesson <a href="#m10-l05">10.5</a>) groups positions into non-overlapping windows that share keys and values, so the window part becomes a dense batched matrix multiply.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M5</span> Cost of a non-local block per stage</h3>
+          <ol class="steps">
+            <li><div><p>Embedding \(d = C/2\). Projections \(\theta, \phi, g\): \(3 \cdot NCd\); output \(W_z\): \(NdC\). Scores \(QK^\top\): \(N^2 d\); weighted sum: \(N^2 d\). Total:</p>
+              \[ \text{NL} = 4NCd + 2N^2 d = 2NC^2 + N^2 C. \]</div></li>
+            <li><div><p>Bottleneck block (1×1 to \(C/4\), 3×3, 1×1 back to \(C\)):</p>
+              \[ N\Big(\frac{C^2}{4} + \frac{9C^2}{16} + \frac{C^2}{4}\Big) = \frac{17}{16}NC^2 \approx 1.06\,NC^2. \]</div></li>
+            <li><div><p>Ratio:</p>
+              \[ \frac{\text{NL}}{\text{block}} = \frac{16}{17}\Big(2 + \frac{N}{C}\Big). \]
+              <p>The pairwise term exceeds the projections when \(N \gt 2C\).</p></div></li>
+            <li><div><p>At 224 px: res2 \(N/C = 3{,}136/256 = 12.25\) → 13.4 blocks; res3 \(784/512\) → 3.3; res4 \(196/1{,}024\) → 2.1; res5 \(49/2{,}048\) → 1.9. Doubling the input side multiplies \(N\) by 4, so \(N/C\) by 4: res4 at 448 px has \(N/C = 0.77\) (2.6 blocks), at 896 px 3.1 (4.8 blocks).</p></div></li>
+            <li><div><p>Memory: the \(N \times N\) weights per head, kept for the backward pass. In FP16: res2 at 224 px, \(3{,}136^2 \cdot 2\) B = 19.7 MB per image and head; at 800 px (\(N = 40{,}000\)), 3.2 GB. Memory, not FLOPs, is what rules out early-stage global attention at detection sizes.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== DOMAIN ===================== -->
+    <section class="sec" id="domains" data-title="Domain lens">
+      <div class="slide">
+        <h2>Domain lens</h2>
+        <div class="domains">
+          <article class="domain">
+            <span class="code">VID · Action recognition</span>
+            <h4>Space–time relations first</h4>
+            <p class="small">Non-local blocks were introduced on video: five blocks on a 2D ResNet-101 beat 3D convolutions on Kinetics (75.1% against 74.1%) at a third of the extra FLOPs, and improved Charades by 2.3 points mAP on the test set. The positions that matter move between frames; one block relates them directly. Video models in full are lessons 14.2 and 14.3.</p>
+          </article>
+          <article class="domain">
+            <span class="code">AD · Driving scene parsing</span>
+            <h4>Context at stride 8</h4>
+            <p class="small">Cityscapes images are 1,024×2,048; at stride 8 that is 32,768 positions. DANet, CCNet and OCRNet were all built for this: criss-cross passes, region tokens or a GC block give context (the far car, the road layout) at a cost a car's computer can carry. Pick by the latency budget, and measure.</p>
+          </article>
+          <article class="domain">
+            <span class="code">MOB · Mobile and edge</span>
+            <h4>Attention late, measured on the device</h4>
+            <p class="small">MobileViT, EfficientFormer and FastViT keep convolutions at high resolution and attention on small maps. MobileViT had fewer MACs than EfficientFormer-L1 but ran 4.5 times slower on an iPhone 12: choose by measured latency on the target runtime, not by FLOPs.</p>
+          </article>
+          <article class="domain">
+            <span class="code">MED · Pathology and radiology</span>
+            <h4>Relating distant tissue</h4>
+            <p class="small">A whole-slide image has tens of thousands of patches; CNN features per patch followed by attention over patches relates regions millimetres apart. In 3D CT, axial attention along each axis gives global reach where full attention over a volume is unaffordable.</p>
+          </article>
+          <article class="domain">
+            <span class="code">DOC · Documents and retail shelves</span>
+            <h4>Repeated structure</h4>
+            <p class="small">Table rows, form fields and shelf facings repeat across the image. A query-dependent block can match one cell with its row and column; criss-cross and axial patterns fit that grid structure naturally. A GC block will not: it gives every position the same context.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== SENIOR ===================== -->
+    <section class="sec" id="senior" data-title="Senior discussion">
+      <div class="slide">
+        <h2>Senior discussion points</h2>
+        <div class="senior">
+          <div><h4>Count positions before proposing attention</h4><p>State N and N² at the stride you plan to use, at the real input size. The pairwise term grows 16 times when the input side doubles, and memory for the backward pass is usually the first wall.</p></div>
+          <div><h4>Gate, pool or mix</h4><p>Choose the cheapest mechanism that gives what the task needs: a gate rescales (SE), a GC block adds one shared context, region tokens give object context, criss-cross or axial give per-pixel global reach, full attention gives joint per-pair weights.</p></div>
+          <div><h4>Check that attention is query-dependent</h4><p>GCNet measured 0.02 cosine distance between query maps of trained non-local blocks. Measure it on your task before paying for N².</p></div>
+          <div><h4>FLOPs are not latency</h4><p>Local attention had fewer FLOPs and ran slower; MobileViT had fewer MACs and ran 4.5 times slower than EfficientFormer-L1. Name the operator properties (memory-bound, reshapes, kernel support) and measure on the target.</p></div>
+          <div><h4>Insert safely into pretrained networks</h4><p>Zero-initialize the branch, use relative positions, keep the stem convolutional, and fine-tune the old layers with a lower learning rate.</p></div>
+          <div><h4>Hybrids are a legitimate answer</h4><p>For many products, a CNN with a few attention blocks at stride 16–32, or a C-C-T-T layout, beats both pure designs on accuracy per millisecond. Today, check also whether a pretrained hierarchical transformer or ConvNeXt (10.5, 10.6) fits better.</p></div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="optional">
+          <span class="eyebrow">Optional practice</span>
+          <p>Add a zero-initialized non-local block to res4 of a pretrained ResNet-50 and fine-tune it on a small dataset. Save the attention maps of 50 random queries on 100 validation images and compute their average pairwise cosine distance. Then replace the block with a GC block and compare accuracy, multiply-adds and measured latency at your deployment resolution.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== CHEATS ===================== -->
+    <section class="sec" id="cheats" data-title="Cheat sheet">
+      <div class="slide">
+        <h2>Cheat sheet</h2>
+        <p class="muted">Click a card to flip it. Try to answer before flipping.</p>
+        <div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div>
+        <div class="cards" id="cards"></div>
+      </div>
+    </section>
+
+    <!-- ===================== QUIZ ===================== -->
+    <section class="sec" id="quiz" data-title="Check yourself">
+      <div class="slide">
+        <h2>Check yourself</h2>
+        <div class="quiz-summary">
+          <div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div>
+          <div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div>
+          <p class="muted small" style="flex:1 1 240px">Multiple-choice, numeric, code-reading and ordering questions. Every option has an explanation, shown after you check. Results are saved in this browser.</p>
+          <button class="btn sm" type="button" id="qsReset">Reset answers</button>
+        </div>
+      </div>
+      <div class="qlist" id="qlist"></div>
+    </section>
+
+    <!-- ===================== PRACTICE ===================== -->
+    <section class="sec" id="practice" data-title="Interview practice">
+      <div class="slide">
+        <h2>Interview practice</h2>
+        <div class="prose"><p>Answer out loud or in writing first, as you would in an interview. Then reveal the model answer, tick the checklist items your answer covered, and read the follow-up questions an interviewer would ask next.</p></div>
+      </div>
+      <div class="qlist" id="oelist"></div>
+    </section>
+
+    <!-- ===================== NEXT ===================== -->
+    <section class="sec" id="next" data-title="What comes next">
+      <div class="slide">
+        <h2>What comes next</h2>
+        <div class="prose">
+          <p>On the module's two threads: this lesson moved a token's reach in one layer from a 3×3 neighbourhood to global context at stride 32 (BoTNet) and, with criss-cross, axial or region tokens, to global reach at stride 8 for a linear price. The inductive bias still came from the architecture: convolutions everywhere the map is large, attention only where it is small. The Vision Transformer asked the opposite question: what if the image is cut into 16×16 patches at the start and everything after that is attention, with the bias learned from data? Hierarchical transformers then brought back what this lesson's hybrids kept: stages, strides and local windows. Video models extend non-local blocks to space-time attention at scale.</p>
+        </div>
+        <div class="bridge">
+          <a href="#m10-l03"><span class="eyebrow">10.3 · 2020</span><b>Vision Transformer</b><span class="muted small">Patches, class token and what data buys</span></a>
+          <a href="#m10-l05"><span class="eyebrow">10.5 · 2021</span><b>Hierarchical transformers</b><span class="muted small">Windows, shifted windows and pyramids</span></a>
+          <a href="#m14-l02"><span class="eyebrow">14.2–14.3</span><b>Action recognition and video transformers</b><span class="muted small">Space–time modeling from non-local blocks onward</span></a>
+        </div>
+      </div>
+    </section>
