@@ -1,0 +1,371 @@
+    <!-- ===================== SCALING ===================== -->
+    <section class="sec" id="scaling" data-title="Scaling">
+      <div class="slide">
+        <h2>Scaling ViTs</h2>
+        <div class="prose">
+          <p><b>Scaling Vision Transformers (Zhai, Kolesnikov, Houlsby and Beyer, 2021).</b> The ViT paper suggested that larger ViTs on more data keep improving. Zhai et al. tested it systematically: models from ViT-Ti up to a new ViT-G/14 with 1.8 billion parameters, pretrained on subsets of JFT-3B (an expanded JFT of about 3 billion images), with compute varied over orders of magnitude.</p>
+          <ul>
+            <li><b>Bigger models need more data, and use it better.</b> With small data, large models stall (as in the ViT paper's ImageNet column); with enough data, the error falls steadily as compute grows, until it flattens towards a floor. Larger models are also more sample-efficient: they reach a given accuracy after seeing fewer images.</li>
+            <li><b>ViT-G/14</b> (width 1,664, depth 48, MLP 8,192, 16 heads, 1,843 M parameters, 965 GFLOPs at 224 px by the paper's count) reached 90.45% top-1 on ImageNet after fine-tuning, and 84.86% with only 10 labelled examples per class (a linear classifier on frozen features).</li>
+            <li><b>Changes to make it fit.</b> No [CLS] token: a multi-head attention pooling head over the patch tokens. Different weight decay for the head (3.0) and the body (0.03). Memory-saving optimizer changes (Adam's first moment in half precision; a modified Adafactor) so that the 1.8 B model trains on the available TPUs.</li>
+          </ul>
+        </div>
+        <details class="why"><summary data-k="Why">Why would a bigger model need fewer examples to reach the same accuracy?</summary><div class="why-body">
+          <p>It sounds backwards, since bigger models overfit small data. Two different situations are being compared. In the overfitting regime (ViT-L on ImageNet-1k, repeated for hundreds of epochs), the same small set is seen again and again and capacity is spent on memorizing it. In the scaling study the data are huge and each image is seen a few times; there, each gradient step of a larger model extracts more from each example, because it has more features that can usefully change. Measured per example seen, the larger model's loss falls faster.</p>
+          <p class="tip"><b>In an interview:</b> "Large models are sample-efficient when data are plentiful and not repeated; they overfit when a small dataset is repeated many times. The scaling studies say: grow model, data and compute together."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>ViT-22B (Dehghani et al., 2023).</b> Width 6,144, depth 48, MLP 24,576, 48 heads of 128, patches of 14: about 21.7 billion parameters, trained on an extended JFT of about 4 billion images. Three changes made this scale trainable and efficient:</p>
+          <ul>
+            <li><b>QK normalization.</b> Around 8 B parameters, training diverged after a few thousand steps. The attention logits \(q\cdot k\) grew very large, so the softmax became almost one-hot (attention entropy near zero) and the gradients through it vanished or became unstable. The fix applies LayerNorm to the queries and to the keys before their dot product, which bounds the logits' scale. QK-norm has since become common in large transformers. (Lesson <a href="#m10-l01">10.1</a> covers logit growth and entropy collapse in general.)</li>
+            <li><b>Parallel blocks.</b> Instead of attention then MLP in sequence, both read the same normalized input and are added together: \(y = x + \text{MLP}(\text{LN}(x)) + \text{Attn}(\text{LN}(x))\). The two input projections can be fused into one matrix multiplication. This idea came from GPT-J and PaLM, where it gave about 15% faster training.</li>
+            <li><b>No biases</b> in the QKV projections and no bias or centering in the LayerNorms: about 3% better accelerator use, with no loss of quality.</li>
+          </ul>
+          <p>A frozen ViT-22B with a linear classifier reaches 89.5% on ImageNet at 224 px. On the cue-conflict test of Geirhos et al. (lesson <a href="#m09-l03">9.3</a>) it makes 87% of its decisions by shape, against 96% for humans and about 20–30% for typical models.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why do attention logits blow up in very large models, and why does normalizing q and k fix it?</summary><div class="why-body">
+          <ol>
+            <li>The logit is \(q\cdot k/\sqrt{d_h}\). Its size is set by the norms of \(q = W_Q\,\text{LN}(x)\) and \(k = W_K\,\text{LN}(x)\). The LayerNorm before the block fixes the input scale, but nothing bounds \(W_Q\) and \(W_K\): if they grow during training, the logits grow with the product of their norms.</li>
+            <li>Large logits make the softmax nearly one-hot. Its Jacobian \(\text{diag}(p) - pp^\top\) (lesson 10.1) then becomes nearly zero: the head stops learning, and small changes in the logits can switch which token wins, giving loss spikes.</li>
+            <li>With many layers and heads, the chance that some head drifts into this regime grows with model size; at 8 B parameters it happened reliably.</li>
+            <li>LayerNorm on \(q\) and \(k\) fixes their norms (up to a learned gain), so the logit can no longer grow just because the weights grew. The model can still sharpen attention by learning larger gains, but slowly and controllably.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> With \(d_h = 128\) and \(q\), \(k\) each of norm \(\sqrt{128} \approx 11.3\) (as after a LayerNorm with unit gain), the logit \(q\cdot k/\sqrt{128}\) is at most 11.3, and for typical directions much smaller. Without the norm, weights that grow by a factor of 3 each multiply that bound by 9: logits of 100 put essentially all softmax weight on one key.</p></div>
+          <p class="tip"><b>In an interview:</b> "QK-norm bounds the attention logits by normalizing queries and keys; it prevents the entropy collapse that made ViT-22B diverge, at almost no cost."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Shape matters as much as size: SoViT (Alabdulmohsin et al., 2023).</b> Earlier scaling grew width, depth and MLP size together along fixed recipes. "Getting ViT in Shape" fitted separate scaling laws for each shape dimension and found the compute-optimal shape for a given budget. SoViT-400m/14 (width 1,152, depth 27, MLP 4,304; 428 M parameters) reached 90.3% fine-tuned ImageNet top-1, slightly above ViT-g/14 (90.2%, 1.0 B parameters) under the same settings, at less than half the inference cost. SoViT-400m later became a common encoder in vision–language models (SigLIP; lessons <a href="#m12-l02">12.2</a> and <a href="#m12-l04">12.4</a>).</p>
+        </div>
+        <div class="scroll-x">
+          <table>
+            <thead><tr><th>Model</th><th class="num">Width</th><th class="num">Depth</th><th class="num">MLP</th><th class="num">Heads</th><th class="num">Params</th><th>Source</th></tr></thead>
+            <tbody>
+              <tr><td>ViT-H/14</td><td class="num">1,280</td><td class="num">32</td><td class="num">5,120</td><td class="num">16</td><td class="num">632 M</td><td>ViT, Table 1</td></tr>
+              <tr><td>SoViT-400m/14</td><td class="num">1,152</td><td class="num">27</td><td class="num">4,304</td><td class="num">–</td><td class="num">428 M</td><td>SoViT, Table 1</td></tr>
+              <tr><td>ViT-g/14</td><td class="num">1,408</td><td class="num">40</td><td class="num">6,144</td><td class="num">16</td><td class="num">1,011 M</td><td>Zhai et al., Table 2</td></tr>
+              <tr><td>ViT-G/14</td><td class="num">1,664</td><td class="num">48</td><td class="num">8,192</td><td class="num">16</td><td class="num">1,843 M</td><td>Zhai et al., Table 2</td></tr>
+              <tr><td>ViT-22B</td><td class="num">6,144</td><td class="num">48</td><td class="num">24,576</td><td class="num">48</td><td class="num">21,743 M</td><td>Dehghani et al., Table 1</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="figcap">Note the MLP ratios: 4 for H and 22B, 4.36 for g, 4.92 for G, 3.74 for SoViT-400m. Shape-optimal models are not simply uniformly scaled ones.</p>
+      </div>
+    </section>
+
+    <!-- ===================== VARIANTS ===================== -->
+    <section class="sec" id="variants" data-title="Practical variants">
+      <div class="slide">
+        <h2>Practical variants</h2>
+        <div class="prose">
+          <p>The ViT you meet in a codebase today differs from the 2020 paper in small, well-tested ways. Each has a reason.</p>
+          <ul>
+            <li><b>GAP or [CLS].</b> Equal accuracy once the learning rate is tuned for each (part 1). Beyer, Zhai and Kolesnikov's "Better plain ViT baselines for ImageNet-1k" (2022) uses global average pooling and gets ViT-S/16 to 76.5% top-1 in 90 epochs, 78.5% in 150 and 80.0% in 300, with batch size 1,024, a little RandAugment and Mixup, and no dropout or stochastic depth.</li>
+            <li><b>Fixed 2-D sin-cos position embeddings instead of learned ones.</b> The same paper uses them. Each position gets sines and cosines of its row and its column at several frequencies (the encoding of lesson <a href="#m10-l01">10.1</a>, applied to each axis and concatenated). Accuracy is about the same as learned embeddings, and they can be computed for any grid, so nothing has to be interpolated at a new resolution.</li>
+            <li><b>Convolutional stems</b> (Xiao et al., 2021). Replace the 16×16 stride-16 patchify convolution by a few 3×3 stride-2 convolutions with BatchNorm and ReLU, then a 1×1 convolution to width \(d\), and drop one transformer block to keep the FLOPs equal. Results on ImageNet: about 1 to 2 points better top-1; the gap between AdamW and SGD shrinks from up to about 10 points to under 0.2; less sensitivity to learning rate and weight decay; faster convergence. Your lab showed the data-efficiency side of the same change.</li>
+          </ul>
+        </div>
+        <details class="why"><summary data-k="Why">Why would a patchify stem make optimization fragile?</summary><div class="why-body">
+          <p>Xiao et al. argue from what the first layer has to do. A 16×16 stride-16 convolution is a very large, non-overlapping kernel applied once per patch: it must map 768 raw pixel values to useful features in a single linear step, with each input pixel seen by exactly one patch. Its gradients come from a short path through attention and are dominated by whatever the attention layers currently do. Standard CNN design (VGG, ResNet stems) instead uses small, overlapping kernels with stride 2, which have far fewer weights per output and receive gradients from many overlapping positions. The authors present this as an empirical finding with a design argument, not a proof: replacing the stem, and nothing else, made training much less sensitive to the optimizer and hyperparameters.</p>
+          <p class="tip"><b>In an interview:</b> "A conv stem gives ViT a CNN-like early visual processing with small overlapping kernels; empirically it makes training more stable and less hyperparameter-sensitive, for about the cost of one transformer block."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>FlexiViT (Beyer et al., 2023): one model for all patch sizes.</b> Patch size sets the compute: a /8 model costs about four times a /16 model. Normally each patch size is a separate model. FlexiViT trains one ViT at 240 px and, at every step, samples a patch size uniformly from 48 down to 8 (all sizes that tile 240). The learnable weights are a 32×32 patch-embedding kernel and a 7×7 grid of position embeddings, resized on the fly to the sampled patch size and grid. At deployment you choose the patch size, and so the compute, without retraining. One FlexiViT-B matched ViT-B/16 and ViT-B/30 at their own patch sizes and was much better than either at other sizes.</p>
+          <p><b>Why the patch-embedding kernel cannot simply be resized bilinearly.</b> If you resize a 16×16 patch and the 16×16 kernel by the same factor, the dot product between them changes: a 32×32 patch has four times as many pixels, so the token's magnitude roughly quadruples, and the rest of the network sees inputs on a different scale. FlexiViT's <b>PI-resize</b> instead chooses new kernel weights so that the tokens stay the same: with the resize written as a matrix \(B\), the new kernel is \((B^\top)^{+} w\), the pseudo-inverse solution. When the patch size grows, the tokens are reproduced exactly.</p>
+        </div>
+        <details class="why"><summary data-k="Why">PI-resize in three lines: why the pseudo-inverse keeps tokens unchanged</summary><div class="why-body">
+          <p>Flatten a patch to \(x \in \mathbb{R}^{p^2}\) and a kernel to \(w\). The token is \(\langle x, w\rangle\). Resizing the patch to a new size is linear: \(x' = Bx\) for some matrix \(B\) (bilinear upsampling, for example). We want a new kernel \(w'\) with</p>
+          \[ \langle Bx, w'\rangle = \langle x, w\rangle \text{ for all } x, \]
+          \[ \text{i.e. } B^\top w' = w. \]
+          <p>When upsampling, \(B\) has more rows than columns and full column rank, so \(B^\top w' = w\) has solutions; the minimum-norm one is \(w' = (B^\top)^{+} w\). When downsampling no exact solution exists, and the pseudo-inverse gives the least-squares one (optimal when patch pixels are independent standard normal, as the paper notes). Plain resizing \(w' = Bw\) would instead give \(\langle Bx, Bw\rangle\), which for upsampling by 2 is about 4 times \(\langle x, w\rangle\).</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>NaViT (Dehghani et al., 2023): any resolution and aspect ratio in one batch.</b> Standard ViT training resizes every image to a fixed square, which distorts aspect ratios and wastes tokens on padding or on upsampled small images. NaViT ("Patch n' Pack") keeps each image's own aspect ratio and a sampled resolution, patchifies it, and <b>packs</b> the tokens of several images into one fixed-length sequence:</p>
+          <ul>
+            <li><b>Masked self-attention</b> so that tokens of one image cannot attend to tokens of another, and <b>masked pooling</b> to get one vector per image. A greedy packer fills sequences with under 2% padding.</li>
+            <li><b>Factorized position embeddings:</b> separate learned embeddings for the x and y coordinate, added together, so any grid shape is covered; a fractional variant indexes positions as a fraction of the image side.</li>
+            <li><b>Token dropping per image:</b> randomly dropping a fraction of each image's tokens (a cheap regularizer and speed-up), with the rate allowed to vary per image.</li>
+          </ul>
+          <p>With these, NaViT matched the best ViT baseline with about 4 times less training compute. The same packing and any-resolution ideas are central to vision encoders for language models (lesson <a href="#m12-l04">12.4</a>).</p>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Registers (Darcet, Oquab, Mairal and Bojanowski, 2024).</b> Attention maps of large, well-trained ViTs (DINOv2, OpenCLIP, DeiT III) show bright spots on background patches that have nothing to do with the object. Darcet et al. found what they are:</p>
+          <ul>
+            <li><b>High-norm tokens.</b> About 2% of the output tokens (2.4% in DINOv2 ViT-g) have roughly 10 times the norm of the others. They sit on low-information, uniform background patches, often near the image border.</li>
+            <li><b>When they appear.</b> Only in large models (ViT-L and up for DINOv2; also B and L in OpenCLIP and DeiT III), only after about a third of training, and from the middle layers on (around layer 15 of 40 in ViT-g).</li>
+            <li><b>What they hold.</b> Little local information (a linear probe recovers their position and pixels worse than for normal tokens) but more global information (a linear classifier on them alone does better than on normal patches). The model has learned to recycle redundant patches as scratch space for global computation.</li>
+            <li><b>The fix.</b> Add a few extra learned tokens ("registers") to the input sequence and discard their outputs. With registers the model stores its global information there, and the artifacts disappear. The paper used 4; one already removed the artifacts. Cost: negligible parameters, under 2% more FLOPs. Unsupervised object discovery (LOST) on DINOv2 improved from 35.3 to 55.4 CorLoc on VOC 2007.</li>
+          </ul>
+        </div>
+        <details class="why"><summary data-k="Why">Why would a ViT hijack background patches, and why do registers stop it?</summary><div class="why-body">
+          <ol>
+            <li>Every layer's output must have one token per input token; there is no spare memory. The [CLS] token is one slot, but computing global properties may need more.</li>
+            <li>A patch of uniform sky carries almost no information that its neighbours do not also carry. Overwriting its token loses little for the training objective.</li>
+            <li>So a large model, given enough training, learns to use such tokens as storage: their norm grows (they hold different, larger features) and other tokens attend to them to read global information. That is the bright spot in the attention map.</li>
+            <li>Small models or short training do not develop this, consistent with it being a learned use of spare capacity.</li>
+            <li>Registers provide dedicated slots that no output depends on. The model uses them instead, and the patch tokens keep their local content, which is what dense tasks and attention-based visualizations need.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "If DINOv2 attention or feature maps show isolated high-norm tokens in the background, use the 'with registers' checkpoints. The artifacts are tokens repurposed for global computation; registers give that computation its own slots."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== WHAT IT LEARNS ===================== -->
+    <section class="sec" id="learns" data-title="What ViTs learn">
+      <div class="slide">
+        <h2>What ViTs learn</h2>
+        <div class="prose">
+          <p><b>Shape more than texture.</b> ImageNet CNNs classify mostly by texture: in Geirhos et al.'s cue-conflict images (a cat shape with elephant skin; lesson <a href="#m09-l03">9.3</a>) they usually answer with the texture. ViTs tend to be less texture-biased, and the bias moves towards shape as models and data grow: ViT-22B decides by shape in 87% of conflicting cases. Two reasons are usually given: global attention lets distant parts of an outline interact in early layers, and the large, diverse pretraining sets reward features that generalize, which shape is. Training recipe and augmentation affect the number at least as much as the architecture.</p>
+          <p><b>Robustness to occlusion.</b> Naseer et al. (2021) dropped random patches from the input and found that ViTs kept up to about 60% top-1 on ImageNet with 80% of the image occluded, while CNNs collapsed much earlier. A ViT can simply ignore missing tokens: attention renormalizes over the tokens that remain, while a CNN's convolutions mix the missing regions into every nearby feature. The same property makes token dropping cheap (NaViT) and masked-image pretraining natural (MAE, lesson <a href="#m11-l04">11.4</a>).</p>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Attention rollout (brief; explanations are lesson <a href="#m09-l01">9.1</a>).</b> A single layer's attention map shows which tokens one layer mixed, not which input patches the final [CLS] output depends on, because each layer mixes already-mixed tokens. Abnar and Zuidema (2020) proposed <b>attention rollout</b>: average the heads of each layer into one matrix \(A_\ell\), add the identity to account for the residual connection and renormalize, then multiply through the layers:</p>
+          \[ \hat A_\ell = \tfrac12 A_\ell + \tfrac12 I, \]
+          \[ R = \hat A_L \hat A_{L-1} \cdots \hat A_1 . \]
+          <p>The row of \(R\) for [CLS] (or the average row, with GAP) is an estimate of how much each input patch flows into the output. It ignores the MLPs, the values' magnitudes and the sign of each contribution, so it is a heuristic, not an explanation with guarantees; gradient-weighted variants and the methods of lesson 9.1 address some of that.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why "½ A + ½ I", and why multiply?</summary><div class="why-body">
+          <p>A pre-LN block computes \(x + \text{Attn}(x)\): the output is the input plus a mixture of the tokens. If we model the mixing as a matrix \(A\) (rows sum to 1), the token-to-token flow through the block is roughly \(I + A\); dividing by 2 keeps rows summing to 1, so that \(\hat A\) is again a mixing matrix. Two layers in sequence compose: the share of input token \(j\) in output token \(i\) after two layers is \(\sum_k \hat A_2[i,k]\,\hat A_1[k,j]\), a matrix product. Rollout chains that over all layers.</p>
+          <div class="eg"><p><b>Example.</b> Two tokens; layer 1 sends all of token 1's attention to token 2: \(A_1 = \begin{pmatrix}0&amp;1\\0&amp;1\end{pmatrix}\), so \(\hat A_1 = \begin{pmatrix}0.5&amp;0.5\\0&amp;1\end{pmatrix}\). Layer 2 is uniform: \(\hat A_2 = \begin{pmatrix}0.75&amp;0.25\\0.25&amp;0.75\end{pmatrix}\). Then \(R = \hat A_2 \hat A_1 = \begin{pmatrix}0.375&amp;0.625\\0.125&amp;0.875\end{pmatrix}\): token 1's output depends 62.5% on input token 2, which layer 2's map alone would not show.</p></div>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== BACKBONE ===================== -->
+    <section class="sec" id="backbone" data-title="The universal backbone">
+      <div class="slide">
+        <h2>ViT as the universal backbone</h2>
+        <div class="prose">
+          <p>The plain ViT won not because it is the best classifier at every budget but because one simple, uniform architecture can be pretrained once, at enormous scale, with many objectives, and reused everywhere.</p>
+          <ul>
+            <li><b>Image–text pretraining.</b> CLIP's best image encoders are ViTs (lesson <a href="#m12-l01">12.1</a>); SigLIP's popular encoder is SoViT-400m (lesson <a href="#m12-l02">12.2</a>).</li>
+            <li><b>Self-supervised pretraining.</b> MAE (lesson <a href="#m11-l04">11.4</a>) masks most patches and reconstructs them, which only makes sense with a token-based encoder. DINO and DINOv2 (lesson <a href="#m11-l05">11.5</a>) train ViTs from ViT-S to ViT-g whose patch features are strong enough for frozen segmentation and depth. RF-DETR uses a DINOv2 ViT as its detector backbone (lesson <a href="#m06-l10">6.10</a>).</li>
+            <li><b>Segmentation foundation models.</b> SAM's image encoder is an MAE-pretrained ViT-H with windowed attention (lesson <a href="#m07-l07">7.7</a>).</li>
+            <li><b>Language models with vision.</b> Most multimodal LLMs feed ViT patch tokens through a projector into the language model (lesson <a href="#m12-l04">12.4</a>).</li>
+          </ul>
+          <p><b>The weak spot: dense prediction.</b> A plain ViT produces one feature map at stride 16, while detectors and segmenters want stride 4 to 32 (lesson <a href="#m06-l06">6.6</a>), and global attention at detection resolutions is expensive (a 1,024 px image at /16 has 4,096 tokens; math M5). Two answers: build a simple pyramid from the last ViT map with deconvolutions and pooling and use windowed attention with a few global blocks (ViTDet; the pyramid is in lesson <a href="#m06-l06">6.6</a>, the backbone in <a href="#m10-l05">10.5</a>), or build the hierarchy into the backbone (Swin and friends, lesson <a href="#m10-l05">10.5</a>).</p>
+          <p><b>Fine-tuning them.</b> Layer-wise learning-rate decay, LoRA and visual prompt tuning are covered in lesson <a href="#m04-l05">4.5</a>; ViTs' heavy training recipes in lessons <a href="#m10-l04">10.4</a> and <a href="#m04-l06">4.6</a>.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why did the uniform architecture matter more than a few points of accuracy?</summary><div class="why-body">
+          <ul>
+            <li><b>One shape for all modalities.</b> Text, image patches, audio frames and video tubelets all become token sequences, so one model can attend across them, and one engineering stack (kernels, sharding, FlashAttention) serves all.</li>
+            <li><b>Objectives that need tokens.</b> Masking tokens (MAE), dropping tokens (NaViT, occlusion), packing variable-size inputs and prompting with extra tokens (VPT, registers) are trivial with a token sequence and awkward with a convolutional feature map.</li>
+            <li><b>Scaling knowledge transfers.</b> Width, depth, MLP ratio, learning-rate schedules and stability fixes such as QK-norm came from language models and applied directly.</li>
+          </ul>
+          <p class="tip"><b>In an interview:</b> "At equal data and compute a modern CNN is competitive (lesson 10.6). ViT became the default because tokens make pretraining objectives, multimodal fusion and scaling uniform, and because the largest pretrained checkpoints are ViTs."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== MATH ===================== -->
+    <section class="sec" id="math" data-title="Math deep-dive">
+      <div class="slide">
+        <h2>Math deep-dive</h2>
+        <div class="prose"><p>The ViT equations, exact counts for ViT-B/16, the position-embedding resize, Cordonnier et al.'s construction of a convolution from attention, and the token count at which attention dominates.</p></div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M1</span> The model</h3>
+          <ol class="steps">
+            <li><div><p>Cut the image \(x \in \mathbb{R}^{H\times W\times 3}\) into \(N_p = HW/P^2\) patches, flattened to \(x_p^i \in \mathbb{R}^{3P^2}\). Embed each with \(E \in \mathbb{R}^{3P^2\times d}\), prepend the [CLS] vector and add the position table \(E_{pos} \in \mathbb{R}^{(N_p+1)\times d}\):</p>
+              \[ z_0 = [x_{cls};\, x_p^1 E;\, \dots;\, x_p^{N_p} E] + E_{pos}. \]</div></li>
+            <li><div><p>Each of the \(L\) pre-LN blocks adds attention, then an MLP, to the residual stream:</p>
+              \[ z'_\ell = z_{\ell-1} + \text{MSA}(\text{LN}(z_{\ell-1})), \]
+              \[ z_\ell = z'_\ell + \text{MLP}(\text{LN}(z'_\ell)). \]
+              <p>The MLP is \(W_2\,\text{GELU}(W_1 u + b_1) + b_2\) with \(W_1 \in \mathbb{R}^{4d\times d}\), applied to every token separately.</p></div></li>
+            <li><div><p>The image representation is the normalized final [CLS] state, or with GAP the mean of the patch tokens:</p>
+              \[ y = \text{LN}(z_L^0) \quad\text{or}\quad y = \text{LN}\Big(\tfrac{1}{N_p}\textstyle\sum_{i\ge1} z_L^i\Big). \]
+              <p>A linear layer maps \(y\) to class logits.</p></div></li>
+            <li><div><p>The only image-specific steps are the patch cut (step 1) and the 2-D resize of \(E_{pos}\) at a new resolution (M3). Everything else is the language Transformer's encoder.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M2</span> Counting ViT-B/16 at 224 and 384 px</h3>
+          <ol class="steps">
+            <li><div><p><b>Tokens.</b> At 224 px: \(N_p = (224/16)^2 = 196\), \(N = 197\). At 384 px: \(N_p = 24^2 = 576\), \(N = 577\).</p></div></li>
+            <li><div><p><b>One block</b> with \(d = 768\), MLP width \(4d = 3{,}072\):</p>
+              \[ \underbrace{4d^2 + 4d}_{Q,K,V,O} + \underbrace{8d^2 + 5d}_{\text{MLP}} + \underbrace{4d}_{\text{2 LN}} = 12d^2 + 13d \]
+              \[ = 7{,}077{,}888 + 9{,}984 = 7{,}087{,}872. \]
+              <p>Twelve blocks: 85,054,464.</p></div></li>
+            <li><div><p><b>The rest.</b> Patch embedding \(3\cdot16^2\cdot768 + 768 = 590{,}592\); [CLS] 768; positions \(197\cdot768 = 151{,}296\); final LayerNorm 1,536; head \(768\cdot1{,}000 + 1{,}000 = 769{,}000\). Total: <b>86,567,656 ≈ 86.6 M</b>. At 384 px only the position table changes, to \(577\cdot 768 = 443{,}136\): total 86,859,496.</p></div></li>
+            <li><div><p><b>Multiply-adds per block:</b> projections \(4Nd^2\), MLP \(8Nd^2\), attention scores \(QK^\top\) and mixing \(AV\) each \(N^2 d\):</p>
+              \[ 12Nd^2 + 2N^2 d. \]
+              <p>At \(N = 197\): \(1.394\,\text{G} + 0.060\,\text{G}\) per block. Twelve blocks, plus the patch embedding (\(196\cdot768\cdot768 = 0.116\) G) and the head: <b>17.56 GMACs</b>; attention is 4.1%.</p></div></li>
+            <li><div><p><b>At 384 px</b> (\(N = 577\)): per block \(4.084\,\text{G} + 0.511\,\text{G}\); total <b>55.48 GMACs</b> (3.16 times more), attention 11.1%. The linear part grew with \(N\) (2.93×), attention with \(N^2\) (8.6×).</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M3</span> Interpolating position embeddings</h3>
+          <ol class="steps">
+            <li><div><p>Treat the learned patch positions as samples of a smooth function \(E_{pos}(r, c)\) at the centres of a \(g_0\times g_0\) grid, cell \((r, c)\) with \(r, c \in \{0, \dots, g_0-1\}\). Keep the [CLS] entry aside.</p></div></li>
+            <li><div><p>A new grid \(g_1\times g_1\) covers the same image. New cell \(r'\)'s centre, \((r' + \tfrac12)/g_1\) of the way across, sits at old coordinate</p>
+              \[ r = \frac{(r' + \tfrac12)\, g_0}{g_1} - \tfrac12, \]
+              <p>and the same for columns ("half-pixel centres", the convention of <code>align_corners=False</code>).</p></div></li>
+            <li><div><p>Bilinear interpolation with \(r_0 = \lfloor r\rfloor\), \(\alpha = r - r_0\) and likewise \(c_0\), \(\beta\):</p>
+              \[ E'(r', c') = (1-\alpha)(1-\beta)E(r_0, c_0) + (1-\alpha)\beta\, E(r_0, c_0{+}1) \]
+              \[ + \alpha(1-\beta)E(r_0{+}1, c_0) + \alpha\beta\, E(r_0{+}1, c_0{+}1), \]
+              <p>clamping at the borders. Bicubic uses a 4×4 neighbourhood instead.</p></div></li>
+            <li><div><p><b>Example</b>, 14 → 24 (224 → 384 px): new row 0 maps to \(r = 0.5\cdot14/24 - 0.5 = -0.21\), clamped to 0; new row 12 maps to \(12.5\cdot14/24 - 0.5 = 6.79\), between old rows 6 and 7 with \(\alpha = 0.79\). Flatten the 24×24 result to 576 vectors, prepend the [CLS] vector, then fine-tune.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M4</span> Attention can express a convolution (Cordonnier et al.)</h3>
+          <ol class="steps">
+            <li><div><p><b>The claim</b> (their Theorem 1): a multi-head self-attention layer with \(N_h\) heads of dimension \(D_h\), output dimension \(D_{out}\) and a relative position encoding of dimension at least 3 can express any convolution with a \(\sqrt{N_h}\times\sqrt{N_h}\) kernel and \(\min(D_h, D_{out})\) output channels. Nine heads give a 3×3 convolution.</p></div></li>
+            <li><div><p><b>A head that looks at one fixed offset.</b> Let head \(h\)'s score between query pixel \(q\) and key pixel \(k\) depend only on their offset \(\delta = k - q\):</p>
+              \[ s_h(q, k) = -\alpha\,\big(\|\delta\|^2 - 2\,\Delta_h^\top \delta\big) = -\alpha\|\delta - \Delta_h\|^2 + \alpha\|\Delta_h\|^2. \]
+              <p>This is a dot product between a relative encoding \(r_\delta = (\|\delta\|^2, \delta_1, \delta_2)\) (dimension 3) and a learned vector \(v_h = -\alpha\,(1, -2\Delta_{h,1}, -2\Delta_{h,2})\).</p></div></li>
+            <li><div><p><b>Make it sharp.</b> The softmax over \(k\) of \(-\alpha\|\delta - \Delta_h\|^2\) puts the most weight on \(\delta = \Delta_h\), and as \(\alpha \to \infty\) all of it. Head \(h\) then outputs the value of exactly one pixel, \(v_{q+\Delta_h} = x_{q+\Delta_h} W_V^{(h)}\).</p></div></li>
+            <li><div><p><b>Combine the heads.</b> Give the 9 heads the 9 offsets \(\Delta \in \{-1,0,1\}^2\). The output projection \(W_O\) has one block per head, so</p>
+              \[ y_q = \sum_{h} x_{q+\Delta_h}\, W_V^{(h)} W_O^{(h)} + b. \]
+              <p>With \(W^{(\Delta_h)} = W_V^{(h)}W_O^{(h)}\) this is a 3×3 convolution with kernel weights \(W^{(\Delta)}\).</p></div></li>
+            <li><div><p><b>What it means.</b> Attention's hypothesis space contains convolutions, so ViT is at least as expressive. It does not mean ViT finds them: the construction needs relative positions and a very sharp softmax, and the prior that the convolution gets for free must be learned. Cordonnier et al. observed that trained attention layers on CIFAR-10 partly do learn such offset-attending heads in early layers, alongside content-dependent ones.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M5</span> When attention dominates: above \(N = 6d\) tokens</h3>
+          <ol class="steps">
+            <li><div><p>Per block, the token-wise linear layers cost \(12Nd^2\) multiply-adds (\(4Nd^2\) for Q, K, V and O; \(8Nd^2\) for the MLP with ratio 4). The two \(N\times N\) products cost \(2N^2d\), whatever the number of heads, because the heads split \(d\).</p></div></li>
+            <li><div><p>They are equal when</p>
+              \[ 2N^2 d = 12 N d^2 \iff N = 6d. \]
+              <p>Attention's share of a block is \(2N/(12d + 2N) = N/(6d + N)\).</p></div></li>
+            <li><div><p><b>ViT-B</b> (\(d = 768\)): \(6d = 4{,}608\) tokens, which at patch size 16 is a square image of about \(16\sqrt{4{,}608} \approx 1{,}086\) px. At 224 px (\(N = 197\)): share \(197/(4{,}608 + 197) = 4.1\%\). At 1,024 px (\(N = 4{,}097\)): 47%.</p></div></li>
+            <li><div><p><b>Smaller models cross earlier</b>: ViT-Ti (\(d = 192\)) at \(6d = 1{,}152\) tokens, so attention is already 14% of its compute at 224 px. Larger models cross later: ViT-H at 7,680 tokens.</p></div></li>
+            <li><div><p><b>Memory is different.</b> A plain implementation stores \(L\cdot h\cdot N^2\) attention probabilities for the backward pass: \(12\cdot12\cdot197^2\) FP16 values = 11 MB per 224 px image, but 4.8 GB at 1,024 px. FlashAttention (lesson <a href="#m10-l01">10.1</a>) avoids storing them, which is why long sequences became trainable before their FLOPs became the bottleneck. Above \(6d\) tokens, compute itself grows quadratically, and windowed or hierarchical attention (lesson <a href="#m10-l05">10.5</a>) becomes the answer.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== DOMAIN ===================== -->
+    <section class="sec" id="domains" data-title="Domain lens">
+      <div class="slide">
+        <h2>Domain lens</h2>
+        <div class="domains">
+          <article class="domain">
+            <span class="code">MED · Pathology</span>
+            <h4>Patches of patches</h4>
+            <p class="small">A whole-slide image can be 100,000 px wide: at 16 px patches, tens of millions of tokens. Pipelines tile the slide into, say, 224 px tiles, embed each tile with a pretrained ViT (often self-supervised on pathology data), and aggregate the tile embeddings with a second, small attention model for slide-level labels. The data hunger of ViTs is met by self-supervised pretraining on unlabelled slides, which are plentiful while labels are not.</p>
+          </article>
+          <article class="domain">
+            <span class="code">REM · Remote sensing</span>
+            <h4>Many channels, varying resolutions</h4>
+            <p class="small">The patch embedding extends to multispectral input by changing \(3P^2\) to \(C\cdot P^2\). Ground sampling distance varies between sensors, so a fixed patch covers different areas; FlexiViT-style patch-size flexibility and position embeddings that encode scale help. Large uniform areas (water, fields) are where register-free large ViTs park their high-norm artifact tokens.</p>
+          </article>
+          <article class="domain">
+            <span class="code">DOC · Documents</span>
+            <h4>Small text, big pages</h4>
+            <p class="small">A 1,600×1,200 page at /16 is 7,500 tokens, above ViT-B's \(6d = 4{,}608\): attention dominates the cost. Downscaling to 224 px makes text unreadable. Document models use higher resolution with windowed attention, or NaViT-style native aspect ratios with token budgets; vision–language models tile pages (lesson <a href="#m12-l04">12.4</a>).</p>
+          </article>
+          <article class="domain">
+            <span class="code">EDGE · Mobile</span>
+            <h4>Tokens are latency</h4>
+            <p class="small">On a phone, a ViT-S/16 at 224 px (4.6 GMACs) competes with efficient CNNs that cost well under 1 GMAC (module 5). Attention and LayerNorm are also less well supported by mobile runtimes than convolutions. Options: hybrids with convolutional early stages (lesson <a href="#m10-l02">10.2</a>), fewer tokens (larger patches, token merging), or distillation into a CNN (lesson <a href="#m10-l04">10.4</a>).</p>
+          </article>
+          <article class="domain">
+            <span class="code">AV · Driving</span>
+            <h4>Wide images, dense outputs</h4>
+            <p class="small">Camera images of 1,920×1,080 at /16 give 8,040 tokens; detection needs multiple strides. Perception stacks use hierarchical or windowed backbones, or a plain ViT with ViTDet's simple pyramid (lessons <a href="#m06-l06">6.6</a>, <a href="#m10-l05">10.5</a>), often pretrained with MAE on unlabelled driving video.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== SENIOR ===================== -->
+    <section class="sec" id="senior" data-title="Senior discussion">
+      <div class="slide">
+        <h2>Senior discussion points</h2>
+        <div class="senior">
+          <div><h4>Pretrained weights decide more than the architecture</h4><p>A ViT trained from scratch on 100 k images will usually lose to a CNN, as the lab shows in miniature. A ViT fine-tuned from good pretrained weights (DINOv2, CLIP or SigLIP, MAE, ImageNet-21k) usually wins. Choose the checkpoint by its pretraining data and objective, then the architecture follows.</p></div>
+          <div><h4>Budget by tokens</h4><p>Parameters say little about a ViT's cost; tokens do. Patch size and resolution set \(N\); below \(6d\) cost is roughly linear in \(N\), above it quadratic. Token merging or dropping and windowed attention are the levers when \(N\) is large.</p></div>
+          <div><h4>Resolution changes are a known failure point</h4><p>Interpolate position embeddings in 2-D, fine-tune at the target resolution, evaluate where you fine-tuned. Or use sin-cos embeddings or a FlexiViT/NaViT model designed for varying input.</p></div>
+          <div><h4>Plain ViTs and dense tasks</h4><p>Single-scale stride-16 features need a simple pyramid and windowed attention (ViTDet) or a hierarchical backbone. Decide by available pretrained weights and by runtime support on your hardware.</p></div>
+          <div><h4>Stability at scale</h4><p>Large ViTs diverge for specific reasons: growing attention logits (QK-norm), patchify-stem fragility (convolutional stems), learning-rate warm-up (lesson <a href="#m04-l02">4.2</a>). Know the fixes and the symptoms (loss spikes, one-hot attention, artifact tokens).</p></div>
+          <div><h4>Compare fairly</h4><p>Before claiming ViT beats a CNN (or the reverse), fix data, recipe, compute and resolution. Many published gaps were recipe gaps (lessons <a href="#m04-l06">4.6</a>, <a href="#m10-l06">10.6</a>).</p></div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="optional">
+          <span class="eyebrow">Optional practice</span>
+          <p>Implement ViT-Ti/16 in PyTorch from scratch: a <code>Conv2d</code> patch embedding, [CLS], learned positions, pre-LN blocks. Load the weights of a public ViT-Ti checkpoint (for example from timm) into it and check that the logits match to within float tolerance. Then count its parameters with the formula of M2 (expect about 5.7 M), resize its position embeddings to 384 px in 2-D and in 1-D, and compare ImageNet validation accuracy of the two without any fine-tuning. Finally, train it and a ResNet-18 from scratch on a 10% subset of a small dataset and on the full set, and plot test accuracy against data size, as in the lab.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== CHEATS ===================== -->
+    <section class="sec" id="cheats" data-title="Cheat sheet">
+      <div class="slide">
+        <h2>Cheat sheet</h2>
+        <p class="muted">Click a card to flip it. Try to answer before flipping.</p>
+        <div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div>
+        <div class="cards" id="cards"></div>
+      </div>
+    </section>
+
+    <!-- ===================== QUIZ ===================== -->
+    <section class="sec" id="quiz" data-title="Check yourself">
+      <div class="slide">
+        <h2>Check yourself</h2>
+        <div class="quiz-summary">
+          <div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div>
+          <div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div>
+          <p class="muted small" style="flex:1 1 240px">Multiple-choice, numeric, code-reading and ordering questions. Every option has an explanation, shown after you check. Results are saved in this browser.</p>
+          <button class="btn sm" type="button" id="qsReset">Reset answers</button>
+        </div>
+      </div>
+      <div class="qlist" id="qlist"></div>
+    </section>
+
+    <!-- ===================== PRACTICE ===================== -->
+    <section class="sec" id="practice" data-title="Interview practice">
+      <div class="slide">
+        <h2>Interview practice</h2>
+        <div class="prose"><p>Answer out loud or in writing first, as you would in an interview. Then reveal the model answer, tick the checklist items your answer covered, and read the follow-up questions an interviewer would ask next.</p></div>
+      </div>
+      <div class="qlist" id="oelist"></div>
+    </section>
+
+    <!-- ===================== NEXT ===================== -->
+    <section class="sec" id="next" data-title="What comes next">
+      <div class="slide">
+        <h2>What comes next</h2>
+        <div class="prose">
+          <p>On the module's two threads, ViT sits at one end of each. <b>What one layer lets a token see:</b> everything, at stride 16, at a cost quadratic in the token count. <b>Where the inductive bias comes from:</b> not the architecture, but data, hundreds of millions of labelled images in the original paper.</p>
+          <p>Each of the next lessons attacks one of those. Lesson 10.4 asks whether the data can be replaced by a recipe and a teacher: DeiT trained ViT on ImageNet-1k alone, distilling the inductive bias from a CNN. Lesson 10.5 changes what a layer sees: windows and reduced keys make attention linear in the image size and give the multi-scale features that detection and segmentation need. And lesson 11.4 replaces labels altogether: masked image modeling pretrains ViTs by reconstructing hidden patches, the objective that made ViT-H the encoder of SAM.</p>
+        </div>
+        <div class="bridge">
+          <a href="#m10-l04"><span class="eyebrow">10.4 · 2020–2022</span><b>Data-efficient ViTs</b><span class="muted small">DeiT's recipe and distillation token, CaiT, DeiT III</span></a>
+          <a href="#m10-l05"><span class="eyebrow">10.5 · 2021–2023</span><b>Hierarchical transformers</b><span class="muted small">PVT, Swin and shifted windows, MViT, Hiera, ViTDet's backbone</span></a>
+          <a href="#m11-l04"><span class="eyebrow">11.4 · 2021–2022</span><b>Masked image modeling</b><span class="muted small">BEiT, MAE, SimMIM: pretraining ViTs without labels</span></a>
+        </div>
+      </div>
+    </section>
