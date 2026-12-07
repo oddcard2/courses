@@ -208,8 +208,37 @@ const Pi = (function () {
 })();
 
 /* ================= lab core: data, tiny ViT, ViT with conv stem, tiny CNN; hand-written forward and backward passes ================= */
+/* deterministic elementary functions built from + − × ÷ and sqrt only, so every JavaScript engine gives bit-identical results */
+const DM = (function () {
+  const LN2_HI = 0.6931471803691238, LN2_LO = 1.9082149292705877e-10, INV_LN2 = 1.4426950408889634;
+  const buf = new DataView(new ArrayBuffer(8));
+  const EC = [1]; for (let i = 1; i <= 13; i++) EC.push(EC[i - 1] / i); /* 1/i! */
+  const pow2 = (k) => { buf.setUint32(0, (k + 1023) << 20); buf.setUint32(4, 0); return buf.getFloat64(0); };
+  function exp(x) {
+    if (x > 700) x = 700; if (x < -700) return 0;
+    const k = Math.round(x * INV_LN2), r = (x - k * LN2_HI) - k * LN2_LO;
+    let s = EC[13]; for (let i = 12; i >= 0; i--) s = s * r + EC[i];
+    return k > 1000 || k < -1000 ? s * pow2(k >> 1) * pow2(k - (k >> 1)) : s * pow2(k);
+  }
+  function log(x) {
+    buf.setFloat64(0, x); const hi = buf.getUint32(0), e = ((hi >>> 20) & 0x7ff) - 1023;
+    buf.setUint32(0, (hi & 0x800fffff) | (1023 << 20)); let m = buf.getFloat64(0), k = e;
+    if (m > 1.4142135623730951) { m /= 2; k += 1; }
+    const s = (m - 1) / (m + 1), s2 = s * s; let t = s, sum = 0;
+    for (let i = 1; i <= 41; i += 2) { sum += t / i; t *= s2; }
+    return 2 * sum + k * LN2_HI + k * LN2_LO;
+  }
+  const TWO_PI = 6.283185307179586, PI = 3.141592653589793;
+  function sinr(x) { const x2 = x * x; let t = x, s = x; for (let i = 1; i <= 13; i++) { t = -t * x2 / ((2 * i) * (2 * i + 1)); s += t; } return s; }
+  function cosr(x) { const x2 = x * x; let t = 1, s = 1; for (let i = 1; i <= 13; i++) { t = -t * x2 / ((2 * i - 1) * (2 * i)); s += t; } return s; }
+  const red = (x) => { x = x - TWO_PI * Math.floor(x / TWO_PI); return x > PI ? x - TWO_PI : x; };
+  const sin = (x) => sinr(red(x)), cos = (x) => cosr(red(x));
+  function tanh(x) { const a = x < 0 ? -x : x; if (a > 19) return x < 0 ? -1 : 1; const t = exp(-2 * a), v = (1 - t) / (1 + t); return x < 0 ? -v : v; }
+  return { exp, log, sin, cos, tanh };
+})();
+
 function rngU(seed) { let a = seed >>> 0; return () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
-function gauss(u) { let s = null; return () => { if (s !== null) { const v = s; s = null; return v; } let x = 0; while (x === 0) x = u(); const y = u(), r = Math.sqrt(-2 * Math.log(x)); s = r * Math.sin(2 * Math.PI * y); return r * Math.cos(2 * Math.PI * y); }; }
+function gauss(u) { let s = null; return () => { if (s !== null) { const v = s; s = null; return v; } let x = 0; while (x === 0) x = u(); const y = u(), r = Math.sqrt(-2 * DM.log(x)); s = r * DM.sin(2 * Math.PI * y); return r * DM.cos(2 * Math.PI * y); }; }
 
 const IMG = 12, PS = 4, G = IMG / PS, T = G * G, NC = 4;
 const NOISE = 0.1;
@@ -269,8 +298,8 @@ function linB(dY, X, W, gW, gb, Tn, i, o, dX) { if (dX) dX.fill(0); else dX = ne
 function lnF(X, gm, bt, Tn, d, c) { c = c || { Y: new Float64Array(Tn * d), xh: new Float64Array(Tn * d), rs: new Float64Array(Tn) }; const Y = c.Y, xh = c.xh, rs = c.rs; for (let t = 0; t < Tn; t++) { const o = t * d; let mu = 0; for (let k = 0; k < d; k++) mu += X[o + k]; mu /= d; let v = 0; for (let k = 0; k < d; k++) { const z = X[o + k] - mu; v += z * z; } v /= d; const r = 1 / Math.sqrt(v + 1e-5); rs[t] = r; for (let k = 0; k < d; k++) { const h = (X[o + k] - mu) * r; xh[o + k] = h; Y[o + k] = h * gm[k] + bt[k]; } } return c; }
 function lnB(dY, c, gm, gg, gb, Tn, d, dX) { dX = dX || new Float64Array(Tn * d); for (let t = 0; t < Tn; t++) { const o = t * d; let s1 = 0, s2 = 0; for (let k = 0; k < d; k++) { const dh = dY[o + k] * gm[k]; gg[k] += dY[o + k] * c.xh[o + k]; gb[k] += dY[o + k]; s1 += dh; s2 += dh * c.xh[o + k]; } for (let k = 0; k < d; k++) { const dh = dY[o + k] * gm[k]; dX[o + k] = c.rs[t] * (dh - s1 / d - c.xh[o + k] * s2 / d); } } return dX; }
 const GC = Math.sqrt(2 / Math.PI);
-function gelu(x) { return 0.5 * x * (1 + Math.tanh(GC * (x + 0.044715 * x * x * x))); }
-function geluD(x) { const u = GC * (x + 0.044715 * x * x * x), th = Math.tanh(u); return 0.5 * (1 + th) + 0.5 * x * (1 - th * th) * GC * (1 + 3 * 0.044715 * x * x); }
+function gelu(x) { return 0.5 * x * (1 + DM.tanh(GC * (x + 0.044715 * x * x * x))); }
+function geluD(x, th) { return 0.5 * (1 + th) + 0.5 * x * (1 - th * th) * GC * (1 + 3 * 0.044715 * x * x); }
 
 /* conv: input C x H x W, kernel 3x3, stride s, pad 1 */
 /* 3x3 convolution, padding 1, stride s, via im2col. X: C x H x Wd. cols (P x C*9) is kept for the backward pass. */
@@ -308,7 +337,7 @@ function vitWS(net) {
   const ln = () => ({ Y: F(T * d), xh: F(T * d), rs: F(T) });
   const w = { pt: F(T * PS * PS), z0: F(T * d), blocks: [], lf: ln(), pool: F(d), lo: F(NC),
     dpool: F(d), dlf: F(T * d), dz: F(T * d), dgu: F(T * m), du: F(T * m), dl2: F(T * d), dz1b: F(T * d), dz1: F(T * d), dO: F(T * d), dqkv: F(T * 3 * d), dA: F(T), dl1: F(T * d), dz0b: F(T * d), tmp: F(T * d) };
-  for (let l = 0; l < cfg.depth; l++) w.blocks.push({ l1: ln(), qkv: F(T * 3 * d), A: F(H * T * T), o: F(T * d), ao: F(T * d), z1: F(T * d), l2: ln(), u: F(T * m), gu: F(T * m), f: F(T * d), z2: F(T * d) });
+  for (let l = 0; l < cfg.depth; l++) w.blocks.push({ l1: ln(), qkv: F(T * 3 * d), A: F(H * T * T), o: F(T * d), ao: F(T * d), z1: F(T * d), l2: ln(), u: F(T * m), th: F(T * m), gu: F(T * m), f: F(T * d), z2: F(T * d) });
   if (cfg.stem === "conv") { w.dY = F(d * T); }
   return w;
 }
@@ -336,7 +365,7 @@ function vitF(net, img) {
     for (let h = 0; h < H; h++) { const hq = h * dh, hk = d + h * dh, hv = 2 * d + h * dh; for (let i = 0; i < T; i++) {
       let mx = -1e30; const ao = (h * T + i) * T, qo = i * d3 + hq;
       for (let j = 0; j < T; j++) { let s = 0; const ko = j * d3 + hk; for (let k = 0; k < dh; k++) s += qkv[qo + k] * qkv[ko + k]; s *= sc; A[ao + j] = s; if (s > mx) mx = s; }
-      let sum = 0; for (let j = 0; j < T; j++) { const e = Math.exp(A[ao + j] - mx); A[ao + j] = e; sum += e; }
+      let sum = 0; for (let j = 0; j < T; j++) { const e = DM.exp(A[ao + j] - mx); A[ao + j] = e; sum += e; }
       const inv = 1 / sum; for (let j = 0; j < T; j++) A[ao + j] *= inv;
       const oo = i * d + hq; for (let k = 0; k < dh; k++) o[oo + k] = 0;
       for (let j = 0; j < T; j++) { const a = A[ao + j], vo = j * d3 + hv; for (let k = 0; k < dh; k++) o[oo + k] += a * qkv[vo + k]; }
@@ -344,8 +373,8 @@ function vitF(net, img) {
     const ao = linF(o, B.wo.w, B.bo.w, T, d, d, bc.ao);
     const z1 = bc.z1; for (let i = 0; i < T * d; i++) z1[i] = z[i] + ao[i];
     lnF(z1, B.g2.w, B.b2.w, T, d, bc.l2);
-    const u = linF(bc.l2.Y, B.w1.w, B.bb1.w, T, d, m, bc.u), gu = bc.gu;
-    for (let i = 0; i < T * m; i++) gu[i] = gelu(u[i]);
+    const u = linF(bc.l2.Y, B.w1.w, B.bb1.w, T, d, m, bc.u), gu = bc.gu, th = bc.th;
+    for (let i = 0; i < T * m; i++) { const x = u[i]; th[i] = DM.tanh(GC * (x + 0.044715 * x * x * x)); gu[i] = 0.5 * x * (1 + th[i]); }
     const f = linF(gu, B.w2.w, B.bb2.w, T, m, d, bc.f);
     const z2 = bc.z2; for (let i = 0; i < T * d; i++) z2[i] = z1[i] + f[i];
     z = z2;
@@ -363,7 +392,7 @@ function vitB(net, c, dlo) {
   for (let l = net.blocks.length - 1; l >= 0; l--) {
     const B = net.blocks[l], bc = c.blocks[l];
     const dgu = linB(dz, bc.gu, B.w2.w, B.w2.g, B.bb2.g, T, m, d, c.dgu);
-    const du = c.du; for (let i = 0; i < T * m; i++) du[i] = dgu[i] * geluD(bc.u[i]);
+    const du = c.du; for (let i = 0; i < T * m; i++) du[i] = dgu[i] * geluD(bc.u[i], bc.th[i]);
     const dl2 = linB(du, bc.l2.Y, B.w1.w, B.w1.g, B.bb1.g, T, d, m, c.dl2);
     const dz1b = lnB(dl2, bc.l2, B.g2.w, B.g2.g, B.b2.g, T, d, c.dz1b);
     const dz1 = c.dz1; for (let i = 0; i < T * d; i++) dz1[i] = dz[i] + dz1b[i];
@@ -432,8 +461,10 @@ function cnnB(net, c, dlo) {
 /* ---------- training ---------- */
 function fwd(net, img) { return net.kind === "vit" ? vitF(net, img) : cnnF(net, img); }
 function bwd(net, c, dlo) { return net.kind === "vit" ? vitB(net, c, dlo) : cnnB(net, c, dlo); }
-function lossGrad(lo, y) { let mx = -1e30; for (const v of lo) if (v > mx) mx = v; let s = 0; const p = new Float64Array(NC); for (let k = 0; k < NC; k++) { p[k] = Math.exp(lo[k] - mx); s += p[k]; } for (let k = 0; k < NC; k++) p[k] /= s; const loss = -Math.log(p[y] + 1e-12); p[y] -= 1; return { loss, d: p }; }
-function adam(net, lr, t, wd) { const b1 = 0.9, b2 = 0.999, c1 = 1 - b1 ** t, c2 = 1 - b2 ** t; for (const p of net.params) { const w = p.w, g = p.g, m = p.m, v = p.v; const dec = (wd && w.length > 64) ? lr * wd : 0; for (let j = 0; j < w.length; j++) { m[j] = b1 * m[j] + (1 - b1) * g[j]; v[j] = b2 * v[j] + (1 - b2) * g[j] * g[j]; w[j] -= lr * (m[j] / c1) / (Math.sqrt(v[j] / c2) + 1e-8) + dec * w[j]; g[j] = 0; } } }
+function lossGrad(lo, y) { let mx = -1e30; for (const v of lo) if (v > mx) mx = v; let s = 0; const p = new Float64Array(NC); for (let k = 0; k < NC; k++) { p[k] = DM.exp(lo[k] - mx); s += p[k]; } for (let k = 0; k < NC; k++) p[k] /= s; const loss = -DM.log(p[y] + 1e-12); p[y] -= 1; return { loss, d: p }; }
+function adam(net, lr, t, wd) { const b1 = 0.9, b2 = 0.999; if (t === 1) { net.p1 = 1; net.p2 = 1; } net.p1 *= b1; net.p2 *= b2; const c1 = 1 - net.p1, c2 = 1 - net.p2; for (const p of net.params) { const w = p.w, g = p.g, m = p.m, v = p.v; const dec = (wd && w.length > 64) ? lr * wd : 0; for (let j = 0; j < w.length; j++) { m[j] = b1 * m[j] + (1 - b1) * g[j]; v[j] = b2 * v[j] + (1 - b2) * g[j] * g[j]; w[j] -= lr * (m[j] / c1) / (Math.sqrt(v[j] / c2) + 1e-8) + dec * w[j]; g[j] = 0; } } }
+/* learning rate: linear warm-up over the first 5% of steps, then cosine decay */
+function lrAt(s, ST, LR) { return LR * (s < ST * 0.05 ? s / (ST * 0.05) : 0.5 * (1 + DM.cos(Math.PI * (s - ST * 0.05) / (ST * 0.95)))); }
 function img(D, i) { return D.X.subarray(i * IMG * IMG, (i + 1) * IMG * IMG); }
 function accuracy(net, D, nmax) { let ok = 0; const n = Math.min(D.n, nmax || D.n); for (let i = 0; i < n; i++) { const lo = fwd(net, img(D, i)).lo; let b = 0; for (let k = 1; k < NC; k++) if (lo[k] > lo[b]) b = k; if (b === D.Y[i]) ok++; } return ok / n; }
 
@@ -449,8 +480,8 @@ const argmax = (lo) => { let b = 0; for (let k = 1; k < lo.length; k++) if (lo[k
 const Lab = (function () {
   const SIZES = [100, 300, 1000, 3000], BS = 16, LR = 0.01, NAMES = ["ViT", "ViT + conv stem", "CNN"], VARS = ["--accent", "--good", "--hot"];
   /* ranges over seeds 1–5 measured in Node with this exact code */
-  const BANDS = { 900: { 100: [[25.3, 34.8], [27.4, 38.6], [55.6, 66.8]], 300: [[31.7, 73.0], [60.4, 92.8], [95.4, 98.9]], 1000: [[70.9, 90.0], [92.2, 98.7], [98.3, 99.9]], 3000: [[80.1, 95.9], [92.3, 98.4], [99.6, 100.0]] },
-                  3600: { 3000: [[96.6, 99.2], [98.9, 99.9], [99.6, 100.0]] } };
+  const BANDS = { 900: { 100: [[25.3, 34.8], [29.1, 42.4], [55.6, 66.8]], 300: [[34.5, 68.3], [62.1, 91.4], [95.4, 98.9]], 1000: [[60.8, 91.0], [91.1, 97.7], [98.3, 99.9]], 3000: [[81.8, 95.9], [85.7, 98.4], [99.6, 100.0]] },
+                  3600: { 3000: [[95.8, 99.2], [98.9, 99.9], [99.6, 100.0]] } };
   let seed = 1, steps = 900, size = 3000, job = null, queue = [], raf = 0;
   const results = {};
   const api = { last: null };
@@ -463,7 +494,7 @@ const Lab = (function () {
     j.s++;
     const s = j.s, ST = j.steps, idx = [];
     for (let b = 0; b < BS; b++) idx.push(Math.floor(j.u() * j.n));
-    const lr = LR * (s < ST * 0.05 ? s / (ST * 0.05) : 0.5 * (1 + Math.cos(Math.PI * (s - ST * 0.05) / (ST * 0.95))));
+    const lr = lrAt(s, ST, LR);
     for (const net of j.nets) {
       for (const i of idx) { const c = fwd(net, img(j.D, i)); const g = lossGrad(c.lo, j.D.Y[i]); for (let k = 0; k < g.d.length; k++) g.d[k] /= BS; bwd(net, c, g.d); }
       adam(net, lr, s, 0);
@@ -686,7 +717,7 @@ const QS = [
       ["Bicubic should be used instead of linear", "A minor choice; with the 1-D layout, any kernel gives the same scrambled rows."],
       ["Position embeddings should be frozen during fine-tuning", "Unrelated; freezing a wrong table would not fix it."]
     ], correct: [1],
-    explain: "<p>The resize widget measures it: fidelity 0.99 for 2-D interpolation against about 0.57 for the 1-D version at 384 px. The code runs without error, so the bug shows only as poor accuracy.</p>" },
+    explain: "<p>The resize widget measures it: fidelity 0.99 for 2-D interpolation against 0.59 for the 1-D version at 384 px. The code runs without error, so the bug shows only as poor accuracy.</p>" },
   { id: "bias", type: "multi", diff: 2,
     stem: "<p>Which statements about ViT's inductive bias are correct? Select all that apply.</p>",
     options: [
@@ -698,20 +729,20 @@ const QS = [
     ], correct: [0, 1, 3],
     explain: "<p>ViT keeps the patch cut, the per-token MLP and the position-embedding resize. Everything else about images must be learned, which costs data.</p>" },
   { id: "lab", type: "single", diff: 2,
-    stem: "<p>In the lab at 3,000 images and 900 steps, seed 1, the plain ViT reaches 90.8% test and 95% training accuracy; with 3,600 steps it reaches about 99%. What does that tell you about the 900-step run?</p>",
+    stem: "<p>In the lab at 3,000 images and 900 steps, seed 1, the plain ViT reaches 90.6% test and about 95% training accuracy; with 3,600 steps it reaches about 99%. What does that tell you about the 900-step run?</p>",
     options: [
       ["The ViT was overfitting the 3,000 images", "Overfitting means training accuracy well above test accuracy, typically near 100%. Here training accuracy is only 95%."],
       ["The ViT was still underfitting: the run was limited by compute, not by data", "Correct. Training accuracy below 100% and a large gain from longer training mean the model had not finished learning."],
-      ["The CNN's advantage is permanent at this size", "Longer training brings the ViT to 96.6–99.2% over five seeds, close to the CNN."],
+      ["The CNN's advantage is permanent at this size", "Longer training brings the ViT to 95.8–99.2% over five seeds, close to the CNN."],
       ["The conv-stem variant has too many parameters", "Unrelated; the question is about the plain ViT."]
     ], correct: [1],
     explain: "<p>At 100 images all models reach 100% training accuracy and the ViT's test accuracy is low: that is the overfitting regime. At 3,000 images the limit is compute. The ViT paper's Figure 5 makes the same point at scale: ViT needs data and compute.</p>" },
   { id: "mad", type: "single", diff: 3,
-    stem: "<p>On the lab's trained ViT, every head's mean attention distance is within a few tenths of a pixel of the uniform-attention value (5.81 px), yet the heads attend to only 2 to 4 effective tokens. How is that possible?</p>",
+    stem: "<p>On the lab's trained ViT, every head's mean attention distance is within a few tenths of a pixel of the uniform-attention value (5.81 px), yet its first-layer heads attend to only about 2 effective tokens. How is that possible?</p>",
     options: [
       ["The measurement is wrong: sharp heads must have small distances", "Sharp only means few tokens; those tokens can be far away."],
       ["The heads attend to the tokens containing the shape, whose position is random and independent of the query, so averaged over images the distance equals that between two random cells", "Correct. Content-based attention to a randomly placed object has the same average distance as uniform attention."],
-      ["The model failed to train", "It reaches about 91% test accuracy and puts most attention on the shape tokens."],
+      ["The model failed to train", "It reaches about 91% test accuracy and its first-layer heads put 78–91% of their attention on the shape tokens."],
       ["With 9 tokens all distances are equal", "Distances between cell centres range from 0 to 11.3 px."]
     ], correct: [1],
     explain: "<p>Mean attention distance measures where attention goes relative to the query, not how focused it is. The ViT paper's local early heads reflect natural images, where neighbouring patches are informative; the toy task has one informative location.</p>" },
