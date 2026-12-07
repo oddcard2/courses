@@ -2,24 +2,29 @@
     <section class="sec" id="intro" data-title="Overview">
       <div class="slide hero">
         <div class="eyebrow">Module 10 · Attention and Transformers in Vision</div>
-        <h1>Attention from Scratch: Queries, Keys, Values and Positions</h1>
-        <p class="lede">Attention lets every element of a sequence or image gather information from every other element, with weights computed from the content itself. It started as a way for translation models to look back at the source sentence, became the only mixing operation in the Transformer, and now underlies vision transformers, detection transformers, vision–language models and diffusion models. This lesson builds scaled dot-product attention from first principles: why the √d scaling, what multiple heads add, why attention needs positional information, what it costs, and how the Transformer block wraps it.</p>
+        <h1>Attention from Scratch</h1>
+        <p class="lede">Attention began in 2014 as a patch for translation models that had to squeeze a whole sentence into one vector. Three years later it was the only operation in the Transformer that moves information between positions, and today it runs every vision transformer, every DETR-style detector and every vision–language model. Lesson <a href="#m06-l10">6.10</a> gave a 15-minute primer: queries, keys and values, the √d scaling, multi-head attention and sine encodings. This lesson goes underneath it. What an attention layer computes, seen as a kernel smoother. What each head can and cannot represent. How masks work and how they break. Why the feed-forward network holds two thirds of a block's weights. Why the position of LayerNorm decides whether a deep transformer needs warmup. How rotary embeddings turn absolute positions into relative scores, and how far they really extrapolate (you will train three encodings in your browser and measure it). And how FlashAttention computes exact attention without ever storing the N × N matrix.</p>
         <div class="meta">
-          <span class="pill">Core · foundation for the rest of the course</span>
-          <span class="pill">≈ 60 min</span>
-          <span class="pill">Builds on <a href="#m03-l07">3.7</a>, <a href="#m06-l10">6.10</a></span>
-          <span class="pill">Leads to <a href="#m10-l02">10.2</a>, <a href="#m10-l03">10.3</a></span>
+          <span class="pill core">Core · the operation behind modules 10 to 13</span>
+          <span class="pill">≈ 115 min · two parts</span>
+          <span class="pill">Builds on <a href="#m06-l10">6.10</a>, <a href="#m04-l03">4.3</a></span>
+          <span class="pill">Leads to <a href="#m10-l02">10.2</a>, <a href="#m10-l03">10.3</a>, <a href="#m10-l05">10.5</a></span>
         </div>
       </div>
       <div class="slide">
         <h3>After this lesson you can</h3>
         <ul class="objectives">
-          <li><span>write scaled dot-product and multi-head attention, with shapes, and count their parameters and FLOPs;</span></li>
-          <li><span>derive why scores are divided by √d<sub>k</sub> and what saturation does to gradients;</span></li>
-          <li><span>prove that self-attention is permutation-equivariant and compare absolute, relative and rotary position encodings;</span></li>
-          <li><span>assemble a pre-norm Transformer block and explain masking and cross-attention;</span></li>
-          <li><span>reason about O(N²) cost and how FlashAttention changes memory but not FLOPs.</span></li>
+          <li><span>explain attention as a kernel smoother, compare additive and dot-product scoring, and say what problem each historical step solved;</span></li>
+          <li><span>write multi-head attention with every shape, show that a head is a bilinear form of rank at most d/h, and count a block's parameters (12d²) and multiply-adds;</span></li>
+          <li><span>apply padding and causal masks correctly, and explain the two classic mask bugs (masking after the softmax, fully masked rows);</span></li>
+          <li><span>derive why post-LN transformers need warmup and pre-LN ones mostly do not, with the gradient-scale argument of Xiong et al.;</span></li>
+          <li><span>compare learned, sinusoidal, relative-bias, rotary and ALiBi position encodings, derive RoPE's relative property, and say what happens beyond the training length;</span></li>
+          <li><span>prove that the online softmax is exact, explain FlashAttention's tiling and recomputation, and place every efficient-attention family on one map.</span></li>
         </ul>
+        <details class="why"><summary data-k="How to use">How the "Why?" blocks in this lesson work</summary><div class="why-body">
+          <p>The main text gives every claim with a short reason. Blocks like this one hold the full explanation: the step-by-step argument, a worked example with numbers, and what to say in an interview. They are optional. Skip them on a first read if the short reason is enough, and open them when you could not defend the claim to an interviewer who keeps asking "why?". The buttons in the overview open or close all of them at once.</p>
+        </div></details>
+        <div class="note"><b>Two threads through module 10.</b> <b>What one layer lets a token see, and at what cost:</b> this lesson is the reference point, global attention over all N tokens at O(N²) cost; later lessons restrict it (windows in <a href="#m10-l05">10.5</a>) or replace it (<a href="#m10-l06">10.6</a>). <b>Where the inductive bias comes from:</b> plain attention has almost none. It cannot even tell order apart, so every bit of spatial structure must come from a position encoding, from data, or from the architecture around it.</div>
       </div>
     </section>
 
@@ -28,18 +33,42 @@
       <div class="slide">
         <h2>Where this comes from</h2>
         <div class="prose">
-          <p>Bahdanau, Cho and Bengio (2014) let a translation decoder compute a weighted average of encoder states at every step, with weights from a small network (additive attention); Luong et al. (2015) simplified the score to a dot product. Xu et al.'s "Show, Attend and Tell" (2015) applied soft and hard attention over CNN feature maps to caption images, with attention maps that could be visualized. Vaswani et al.'s "Attention Is All You Need" (2017) removed recurrence entirely: scaled dot-product attention, multiple heads, sinusoidal position encodings, residual connections and layer normalization, trained far faster than recurrent models.</p>
-          <p>Vision adopted the operation in steps. Non-local networks (2018) added self-attention blocks to CNNs for video; relative position representations (2018) and later rotary embeddings (2021) changed how order is encoded; DETR (2020) used cross-attention between object queries and image features; the Vision Transformer (2020) applied a plain Transformer to image patches. FlashAttention (2022) made exact attention much faster by reorganizing memory traffic, which matters for long token sequences from high-resolution images and video.</p>
+          <p><b>The bottleneck.</b> In 2014 neural translation used an encoder–decoder pair of recurrent networks. The encoder read the source sentence word by word and ended in one fixed-length vector; the decoder produced the translation from that vector alone. A 50-word sentence and a 5-word sentence had to fit into the same 1,000 numbers. Bahdanau, Cho and Bengio named this fixed-length vector as the likely bottleneck and showed it: the plain encoder–decoder's BLEU score fell sharply as sentences grew longer.</p>
+          <p><b>The fix: look back at every source word.</b> Their model kept one encoder state \(h_j\) per source word. At each output step \(i\), a small network scored every source state against the decoder's previous state \(s_{i-1}\),</p>
+          \[ e_{ij} = v_a^\top \tanh(W_a s_{i-1} + U_a h_j), \]
+          <p>a softmax turned the scores into weights, and the decoder read the weighted average of the \(h_j\). This is <b>additive attention</b>: query and key are added inside a one-hidden-layer network (1,000 hidden units in the paper). On English–French, the 50-word-trained model went from 17.82 BLEU (plain encoder–decoder) to 26.75 on all test sentences, and the weights, plotted as a source × target matrix, showed soft word alignments without anyone labelling alignments.</p>
         </div>
+        <details class="why"><summary data-k="Why">Why does a fixed vector hurt long sentences, and why does attention fix it?</summary><div class="why-body">
+          <p><b>Capacity.</b> A vector of 1,000 numbers produced by a recurrent network after the last word must carry everything the decoder will need: every word, its role, its order. Information from early words has passed through many recurrent updates, each of which can overwrite it. The longer the sentence, the more must fit and the more is lost.</p>
+          <p><b>Gradient path.</b> To learn that output word 30 depends on input word 2, the gradient has to travel back through the decoder's recurrence, the fixed vector and then about 48 encoder steps. Long chains of multiplications are where gradients vanish (lesson <a href="#m03-l03">3.3</a>).</p>
+          <p><b>What attention changes.</b> Every source word keeps its own state, so capacity grows with the sentence. And every output step reads every source state directly through the weighted average, so the gradient from output word 30 reaches source word 2 in one step. The paper's results by sentence length show exactly this: the attention model held its score on long sentences where the plain model collapsed.</p>
+          <p class="tip"><b>In an interview:</b> "The encoder–decoder had a capacity bottleneck and a long gradient path. Attention keeps one state per source position and lets each output step read all of them with learned, input-dependent weights: memory that grows with the input, and a one-step path to every position."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Luong: cheaper scores.</b> Luong, Pham and Manning (2015) compared three score functions between decoder state \(h_t\) and source state \(\bar h_s\): <i>dot</i> \(h_t^\top \bar h_s\), <i>general</i> \(h_t^\top W_a \bar h_s\) and <i>concat</i> (Bahdanau's additive form). Dot and general are <b>multiplicative</b>: one matrix product scores all pairs at once. They also tried "local" attention over a window of 2D + 1 source words (D = 10) around a predicted position, an early version of the windowed attention that returns in <a href="#m10-l05">10.5</a>.</p>
+          <p><b>Show, Attend and Tell: attention over an image.</b> Xu et al. (2015) captioned images with the same machinery. The "source sentence" was a CNN feature map: VGG's 14 × 14 × 512 conv features, flattened into 196 vectors of 512 numbers. At each word, the decoder computed weights over the 196 positions. <b>Soft</b> attention took the weighted average, which is differentiable and trains with backpropagation. <b>Hard</b> attention sampled one position from the weights and was trained with a sampling-based (REINFORCE-like) gradient estimate. The attention maps showed the model looking at the frisbee when it wrote "frisbee": the first widely seen attention maps in vision.</p>
+          <p><b>The Transformer (2017).</b> Vaswani et al. removed recurrence altogether. Self-attention let every position of a sentence attend to every other; the scores were scaled dot products; several heads ran in parallel; sine waves encoded order; residual connections and LayerNorm wrapped every sublayer. The base model (6 layers, \(d = 512\), 8 heads) trained in 12 hours on 8 P100 GPUs and beat recurrent systems on translation. Everything in this lesson starts from that design and asks why each piece is there.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Soft against hard attention: why did soft attention win?</summary><div class="why-body">
+          <p><b>Hard attention</b> picks one position \(s\) by sampling from the weights \(\alpha\). The output then depends on a discrete random choice, so there is no ordinary gradient with respect to \(\alpha\). Xu et al. maximized a lower bound on the log-likelihood and estimated its gradient by sampling, with a moving-average baseline and an entropy bonus to reduce variance: the REINFORCE recipe from reinforcement learning. Such estimators are noisy, so training is slower and less stable.</p>
+          <p><b>Soft attention</b> uses the expectation \(\sum_i \alpha_i a_i\) instead of a sample. It is smooth in every weight, so backpropagation gives exact gradients at the cost of reading every position.</p>
+          <p><b>The outcome.</b> In that paper hard attention scored slightly higher BLEU on the caption benchmarks, but soft attention was simpler and became the standard; every attention layer in this course is soft. Hard selection returned in other forms where reading everything is too expensive: top-k routing, and sampling a few points, as in deformable attention (lesson <a href="#m06-l10">6.10</a>, part 2), which keeps the gradient by making the sampled positions continuous and interpolating.</p>
+          <p class="tip"><b>In an interview:</b> "Soft attention is an expectation, so it is differentiable; hard attention is a sample and needs high-variance REINFORCE-style gradients. Soft won on simplicity; sparse variants pick a few positions but keep differentiability through interpolation."</p>
+        </div></details>
       </div>
       <div class="slide">
         <ol class="timeline" aria-label="Milestones">
-          <li><span class="yr">2014</span><span class="ev">Additive attention for neural machine translation</span></li>
-          <li><span class="yr">2015</span><span class="ev">Show, Attend and Tell; multiplicative attention</span></li>
-          <li class="now"><span class="yr">2017</span><span class="ev">The Transformer: scaled dot-product, multi-head, positional encodings</span></li>
-          <li><span class="yr">2018</span><span class="ev">Non-local networks; relative position representations</span></li>
-          <li><span class="yr">2020</span><span class="ev">DETR; Vision Transformer</span></li>
-          <li><span class="yr">2021–22</span><span class="ev">Rotary embeddings; FlashAttention</span></li>
+          <li><span class="yr">1964</span><span class="ev">Nadaraya–Watson kernel regression: a weighted average with similarity weights</span></li>
+          <li><span class="yr">2014</span><span class="ev">Bahdanau, Cho &amp; Bengio: additive attention for translation</span></li>
+          <li><span class="yr">2015</span><span class="ev">Luong et al.: multiplicative scores; Show, Attend and Tell: attention over a CNN grid</span></li>
+          <li class="now"><span class="yr">2017</span><span class="ev">Transformer: scaled dot-product, multi-head, sine positions, post-LN</span></li>
+          <li><span class="yr">2018</span><span class="ev">Shaw et al.: relative position representations</span></li>
+          <li><span class="yr">2019</span><span class="ev">Michel et al.: most heads can be pruned; T5's bucketed relative bias</span></li>
+          <li><span class="yr">2020</span><span class="ev">Xiong et al.: why post-LN needs warmup; ViT and DETR bring transformers to vision</span></li>
+          <li><span class="yr">2021</span><span class="ev">RoPE (RoFormer); ALiBi</span></li>
+          <li><span class="yr">2022–24</span><span class="ev">FlashAttention 1, 2 and 3; 2D RoPE for ViTs</span></li>
         </ol>
       </div>
       <div class="slide">
@@ -49,244 +78,283 @@
             <span class="tag">Milestone</span>
             <h4><a href="https://arxiv.org/abs/1706.03762" target="_blank" rel="noopener">Attention Is All You Need</a></h4>
             <span class="cite">Vaswani, Shazeer, Parmar, Uszkoreit, Jones, Gomez, Kaiser &amp; Polosukhin · NeurIPS · 2017</span>
-            <p class="read"><b>Read:</b> section 3 (scaled dot-product attention, multi-head attention, positional encoding) and the complexity table.</p>
+            <p class="read"><b>Read:</b> section 3 (the whole model), footnote 4 (the variance argument) and table 3 (heads, key size, learned against sine positions).</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Origin</span>
+            <h4><a href="https://arxiv.org/abs/1409.0473" target="_blank" rel="noopener">Neural Machine Translation by Jointly Learning to Align and Translate</a></h4>
+            <span class="cite">Bahdanau, Cho &amp; Bengio · ICLR · 2015 (arXiv 2014)</span>
+            <p class="read"><b>Read:</b> section 3.1 (the alignment model), figure 2 (score against sentence length) and figure 3 (alignments).</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Vision</span>
+            <h4><a href="https://arxiv.org/abs/1502.03044" target="_blank" rel="noopener">Show, Attend and Tell</a></h4>
+            <span class="cite">Xu, Ba, Kiros, Cho, Courville, Salakhutdinov, Zemel &amp; Bengio · ICML · 2015</span>
+            <p class="read"><b>Read:</b> section 4 (hard and soft attention) and the attention-map figures.</p>
           </article>
           <article class="paper">
             <span class="tag">Core</span>
-            <h4><a href="https://arxiv.org/abs/1409.0473" target="_blank" rel="noopener">Neural Machine Translation by Jointly Learning to Align and Translate</a></h4>
-            <span class="cite">Bahdanau, Cho &amp; Bengio · ICLR · 2015</span>
-            <p class="read"><b>Read:</b> section 3.1 (the alignment model) and the alignment visualizations.</p>
+            <h4><a href="https://arxiv.org/abs/2002.04745" target="_blank" rel="noopener">On Layer Normalization in the Transformer Architecture</a></h4>
+            <span class="cite">Xiong, Yang, He, Zheng, Zheng, Xing, Zhang, Lan, Wang &amp; Liu · ICML · 2020</span>
+            <p class="read"><b>Read:</b> section 3 (warmup experiments), theorem 1 and lemma 2 (gradient and activation scale at initialization).</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Core</span>
+            <h4><a href="https://arxiv.org/abs/2104.09864" target="_blank" rel="noopener">RoFormer: Enhanced Transformer with Rotary Position Embedding</a></h4>
+            <span class="cite">Su, Lu, Pan, Murtadha, Wen &amp; Liu · 2021 (Neurocomputing 2024)</span>
+            <p class="read"><b>Read:</b> section 3.2–3.4: the rotation, the relative property (equation 16) and the efficient form.</p>
           </article>
           <article class="paper">
             <span class="tag">Core</span>
             <h4><a href="https://arxiv.org/abs/2205.14135" target="_blank" rel="noopener">FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness</a></h4>
             <span class="cite">Dao, Fu, Ermon, Rudra &amp; Ré · NeurIPS · 2022</span>
-            <p class="read"><b>Read:</b> the tiling algorithm with online softmax and the IO-complexity argument.</p>
+            <p class="read"><b>Read:</b> section 2.2 (standard attention's memory traffic), section 3.1 (tiling and recomputation), theorem 2 (IO complexity) and figure 2.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Senior depth</span>
+            <h4><a href="https://arxiv.org/abs/1905.10650" target="_blank" rel="noopener">Are Sixteen Heads Really Better than One?</a></h4>
+            <span class="cite">Michel, Levy &amp; Neubig · NeurIPS · 2019</span>
+            <p class="read"><b>Read:</b> sections 3 and 4: ablating heads one at a time, and greedy pruning by importance.</p>
           </article>
           <article class="paper">
             <span class="tag">Context</span>
-            <h4><a href="https://arxiv.org/abs/2104.09864" target="_blank" rel="noopener">RoFormer: Enhanced Transformer with Rotary Position Embedding</a></h4>
-            <span class="cite">Su, Lu, Pan, Murtadha, Wen &amp; Liu · 2021</span>
-            <p class="read"><b>Read:</b> the derivation showing that rotated queries and keys give relative-position scores.</p>
+            <h4><a href="https://arxiv.org/abs/2108.12409" target="_blank" rel="noopener">Train Short, Test Long: Attention with Linear Biases Enables Input Length Extrapolation</a></h4>
+            <span class="cite">Press, Smith &amp; Lewis · ICLR · 2022</span>
+            <p class="read"><b>Read:</b> section 2 (how sine, rotary and T5 bias extrapolate) and section 3 (ALiBi).</p>
           </article>
         </div>
       </div>
     </section>
 
-    <!-- ===================== ATTENTION ===================== -->
-    <section class="sec" id="attn" data-title="Scaled dot-product attention">
+    <!-- ===================== KERNEL ===================== -->
+    <section class="sec" id="kernel" data-title="Attention as a kernel smoother">
       <div class="slide">
-        <h2>Scaled dot-product and multi-head attention</h2>
+        <h2>Attention as a kernel smoother</h2>
         <div class="prose">
-          <ul>
-            <li><b>Queries, keys, values:</b> from tokens \(X \in \mathbb{R}^{N \times d}\), compute \(Q = XW_Q\), \(K = XW_K\), \(V = XW_V\). Each query scores every key, the scores become weights by a softmax over keys, and the output for that query is the weighted average of the values. The weights depend on the content, unlike convolution weights.</li>
-            <li><b>Scaling:</b> divide scores by \(\sqrt{d_k}\). Otherwise their spread grows with the dimension, the softmax concentrates on one key and gradients to the scores vanish.</li>
-            <li><b>Multi-head:</b> split the width into \(h\) heads of size \(d/h\), attend in parallel, concatenate, project with \(W_O\). Same cost as one wide head, but several attention patterns per layer.</li>
-            <li><b>Self, cross and masked attention:</b> self-attention within one set; cross-attention from queries of one set to keys and values of another (DETR object queries, text conditioning in diffusion); masks add −∞ to disallowed scores (padding, causal decoding, shifted windows).</li>
-            <li><b>Cost:</b> projections cost \(O(Nd^2)\); scores and mixing \(O(N^2 d)\), and the \(N \times N\) matrix per head dominates memory for long sequences.</li>
-          </ul>
+          <p><b>Recap of the primer.</b> Lesson <a href="#m06-l10">6.10</a> (part 1, "Attention primer") built the layer: every token is projected to a query, a key and a value; each query is scored against every key by \(q\cdot k/\sqrt d\); a softmax turns a row of scores into weights; the output is the weighted average of the values. It also showed why the \(\sqrt d\) is there, that self- and cross-attention differ only in where keys and values come from, that heads run in parallel at no extra cost, that the layer is permutation-equivariant, and that its cost grows with \(N^2\). Here we take each of those pieces further.</p>
+          <p><b>An old idea with a new kernel.</b> In 1964 Nadaraya and Watson independently proposed a way to predict \(y\) at a new point \(x\) from examples \((x_i, y_i)\): average the \(y_i\), weighting each by how similar \(x_i\) is to \(x\),</p>
+          \[ \hat f(x) = \sum_i \frac{K(x, x_i)}{\sum_j K(x, x_j)}\, y_i . \]
+          <p>Read \(x\) as the query, the \(x_i\) as keys and the \(y_i\) as values: this is attention. The Transformer's kernel is \(K(q, k) = \exp(q\cdot k/\sqrt d)\), and the normalization by the sum is the softmax. Two things are new compared with 1964. The kernel acts on <i>learned projections</i> (\(W_Q x\), \(W_K x\)), so the network learns what "similar" means. And the queries, keys and values are all computed from the data being processed, so the "training set" of the smoother is the current image's own tokens.</p>
         </div>
+        <details class="why"><summary data-k="Why">Why is softmax attention a Gaussian-kernel smoother when keys have equal norms?</summary><div class="why-body">
+          <p>Take the Gaussian kernel with bandwidth \(\sigma\): \(K(q, k) = \exp(-\lVert q - k\rVert^2 / 2\sigma^2)\). Expand the square:</p>
+          \[ -\tfrac{\lVert q-k\rVert^2}{2\sigma^2} = \tfrac{q\cdot k}{\sigma^2} - \tfrac{\lVert q\rVert^2}{2\sigma^2} - \tfrac{\lVert k\rVert^2}{2\sigma^2}. \]
+          <ol>
+            <li>The term in \(\lVert q\rVert^2\) is the same for every key of one query. It multiplies every weight by the same factor, which the normalization removes.</li>
+            <li>If all keys have the same norm, the term in \(\lVert k\rVert^2\) is also a common factor and disappears.</li>
+            <li>What remains is \(\exp(q\cdot k/\sigma^2)\): dot-product attention with \(\sigma^2 = \sqrt d\).</li>
+          </ol>
+          <p>So scaled dot-product attention is a Gaussian kernel smoother up to the key norms; a key with a larger norm gets a bonus \(\lVert k\rVert^2/2\sigma^2\), so dot-product attention also prefers "loud" keys. That is one reason normalizing queries and keys (QK-norm, lesson <a href="#m10-l03">10.3</a>) changes behaviour: it makes the two views coincide. Tsai et al. (2019) wrote attention in exactly this kernel form and tried other kernels; an RBF (Gaussian) kernel did slightly better than the exponential one on their translation task (34.26 against 33.98 BLEU).</p>
+          <div class="eg"><p><b>Example.</b> Query \(q = (1, 0)\), keys \(k_1 = (1, 0)\), \(k_2 = (0, 1)\), both of norm 1, \(\sigma^2 = 1\). Dot-product weights: \(e^1 : e^0 = 0.731 : 0.269\). Gaussian weights: \(e^{0} : e^{-1} = 0.731 : 0.269\), the same. Now lengthen \(k_2\) to \((0, 2)\): the dot product is still 0, so the dot-product weights do not change, but the Gaussian weight of \(k_2\) falls to \(e^{-2.5}\) and the weights become 0.924 : 0.076. With unequal norms the two smoothers differ.</p></div>
+          <p class="tip"><b>In an interview:</b> "Attention is a Nadaraya–Watson kernel smoother over the current tokens, with a learned exponential kernel on projected features. With equal key norms it is exactly a Gaussian-kernel smoother."</p>
+        </div></details>
       </div>
       <div class="slide">
-        <div class="bench" id="at">
+        <div class="prose">
+          <p><b>Additive against dot-product scoring.</b> Bahdanau's score \(v^\top\tanh(W q + U k)\) and the scaled dot product \(q\cdot k/\sqrt d\) do the same job. The Transformer paper notes that they are similar in theoretical cost, but the dot product is much faster and needs less memory in practice: the scores for all pairs are one matrix product \(QK^\top\), the operation GPUs are built for. The additive score needs a separate \(\tanh\) of a vector for every (query, key) pair, an \(N \times N \times d_a\) tensor of intermediate values. The same paper reports that without scaling, additive attention beat dot-product attention for large key dimensions, and suspected the reason was saturation; the \(1/\sqrt d\) factor removed the gap.</p>
+          <p><b>What the softmax does to gradients.</b> The primer showed that the scaling keeps scores near unit variance at initialization. The deeper reason it matters is the softmax's Jacobian, \(\partial p/\partial z = \operatorname{diag}(p) - pp^\top\). Its size is at most \(1 - \sum_i p_i^2\) (M2), which goes to zero as one weight approaches 1. Saturated attention passes almost no gradient back to the queries and keys, so it stops learning where to look. The widget measures this.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why is additive attention expensive even though its FLOPs look similar?</summary><div class="why-body">
+          <ol>
+            <li><b>Precompute what you can.</b> \(Wq\) for every query and \(Uk\) for every key cost \(O(N d\, d_a)\), once.</li>
+            <li><b>The pairwise part.</b> For every pair you must add two \(d_a\)-vectors, apply \(\tanh\) elementwise and dot with \(v\): \(O(N^2 d_a)\) work, the same order as \(QK^\top\)'s \(O(N^2 d)\).</li>
+            <li><b>But not a matrix product.</b> The pairwise sum cannot be written as one GEMM, because \(\tanh\) sits between the addition and the dot with \(v\). It becomes elementwise work over an \(N \times N \times d_a\) tensor: memory traffic, not tensor-core arithmetic. On an A100, the FlashAttention-2 paper quotes 312 TFLOPs/s for FP16 matrix products against 19.5 TFLOPs/s for other FP32 operations, a factor of 16.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> \(N = 1{,}024\) tokens, \(d_a = 64\): the intermediate tensor has \(1{,}024^2 \cdot 64 = 67\) million values per head, 134 MB in FP16, materialized or recomputed in a fused kernel. The dot-product scores are 1 million values.</p></div>
+          <p class="tip"><b>In an interview:</b> "Same order of FLOPs, but dot-product scores are one matrix multiply, while additive scores need a nonlinearity per pair, which is elementwise and memory-bound. Scaling by √d gave dot-product attention additive attention's quality at matmul speed."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="a1at">
           <header><h3>Why the scores are divided by √d</h3><span class="eyebrow">Random vectors · real computation</span></header>
           <div class="bench-body">
             <div class="controls">
-              <div class="ctl"><label for="atD">Key dimension d: <output id="atDOut">128</output></label><input type="range" id="atD" min="0" max="9" step="1" value="6"></div>
-              <div class="ctl"><span>Scores</span><div class="seg" id="atS"><button type="button" data-v="0">q·k</button><button type="button" data-v="1">q·k / √d</button></div></div>
+              <label class="ctl"><span>Key dimension d: <output id="a1atDOut">128</output></span><input type="range" id="a1atD" min="0" max="9" step="1" value="6"></label>
+              <div class="ctl"><span>Scores</span><div class="seg" id="a1atS"><button type="button" data-v="0">q·k</button><button type="button" data-v="1">q·k / √d</button></div></div>
             </div>
-            <div class="scroll-x"><svg class="diag" id="svgAt" viewBox="0 0 680 260" role="img" aria-label="Attention weights for one query and mean largest weight against dimension"></svg></div>
-            <div class="results" id="atRes"></div>
-            <p class="figcap">Queries and keys have independent standard normal components, as at initialization. Left: the softmax weights of one query over 16 keys at the chosen d. Right: the largest weight averaged over 400 random queries, for every d from 2 to 1,024, with and without scaling. The results also report the average entropy of the weights and the Frobenius norm of the softmax Jacobian diag(p) − ppᵀ, which scales every gradient that reaches the scores.</p>
+            <div class="scroll-x"><svg class="diag" id="a1atSvg" viewBox="0 0 680 260" role="img" aria-label="Attention weights for one query, and the mean largest weight against the key dimension"></svg></div>
+            <div class="results" id="a1atRes"></div>
+            <p class="figcap">Queries and keys have independent standard normal components, as at initialization. Left: the softmax weights of one query over 16 keys at the chosen d. Right: the largest weight averaged over 400 random queries, for every d from 2 to 1,024, with and without scaling. The results also report the mean entropy of the weights and the mean spectral norm of the softmax Jacobian diag(p) − ppᵀ, which scales every gradient that reaches the scores (M2).</p>
           </div>
+          <div class="note" id="a1atNote"><b>What to notice.</b> At d = 128 without scaling, the scores have a standard deviation of about 11, the largest of 16 weights averages 0.88 and the entropy is only 10% of its maximum: attention is nearly one-hot before any learning. The Jacobian's norm is 0.08, against 0.21 with scaling, and it keeps falling as d grows (0.03 at d = 1,024). With the √d scaling the statistics do not depend on d: largest weight about 0.24, entropy about 85%, Jacobian about 0.21 at every d. Trained queries and keys are not random, but training starts here, and saturated attention would barely learn.</div>
         </div>
-        <div class="note"><b>What to notice.</b> At d = 128 without scaling, the scores have a standard deviation of about 11, the largest of 16 weights averages 0.88, and the entropy is only 10% of its maximum: attention is already nearly one-hot before any learning. The softmax Jacobian falls to 0.14, and to 0.045 at d = 1,024. With the √d scaling the statistics do not depend on d at all: largest weight about 0.24, entropy about 85%, Jacobian about 0.30. Trained queries and keys are not random, but training starts here, and saturated attention would barely learn.</div>
       </div>
     </section>
 
-    <!-- ===================== POSITION ===================== -->
-    <section class="sec" id="pos" data-title="Position and the block">
+    <!-- ===================== HEADS ===================== -->
+    <section class="sec" id="heads" data-title="Multi-head attention in depth">
       <div class="slide">
-        <h2>Positional information and the Transformer block</h2>
+        <h2>Multi-head attention in depth</h2>
         <div class="prose">
-          <ul>
-            <li><b>Attention sees a set:</b> permuting the input tokens permutes the outputs in the same way. Without position information, an image is a bag of patches.</li>
-            <li><b>Absolute encodings:</b> fixed sinusoids at geometrically spaced frequencies, or learned vectors per position (ViT), added to the token embeddings. Learned tables must be interpolated when the resolution changes.</li>
-            <li><b>Relative encodings:</b> a learned bias per relative offset added to the scores (Swin, T5-style), or rotary embeddings that rotate q and k by position-dependent angles so their dot product depends only on the offset. They generalize better across sequence lengths and image sizes.</li>
-            <li><b>The block:</b> pre-norm residual layout, x + MHSA(LN(x)) then x + MLP(LN(x)), with an MLP of width 4d and GELU. About 12d² parameters per block; dropout or stochastic depth for regularization; LayerScale and QK-normalization for stability at depth.</li>
-          </ul>
+          <p><b>One head is a bilinear form.</b> Write the score between tokens \(x_i\) and \(x_j\) without the intermediate names:</p>
+          \[ s_{ij} = \tfrac{1}{\sqrt{d_k}}\, x_i^\top W_Q W_K^\top x_j = \tfrac{1}{\sqrt{d_k}}\, x_i^\top M\, x_j . \]
+          <p>\(M = W_Q W_K^\top\) is a \(d \times d\) matrix, but it is built from two \(d \times d_k\) factors, so its rank is at most \(d_k = d/h\). In ViT-B (\(d = 768\), 12 heads) each head compares tokens through a rank-64 matrix: it can only look at a 64-dimensional "view" of each token. That is the price of splitting the width, and the reason one head cannot replace many.</p>
+          <p><b>One softmax gives one convex combination.</b> A head's output for token \(i\) is \(\sum_j a_{ij} v_j\) with weights that are positive and sum to 1: a single point inside the convex hull of the values. If a patch on a car needs both "the wheel below me" and "the road to my left", one head must average them into one vector, and a sharp weight on one means a small weight on the other. With \(h\) heads, the token gets \(h\) independent averages. This is what the Transformer paper means when it says averaging inhibits attending to several subspaces at once with a single head.</p>
+          <p><b>\(W_O\) mixes the heads.</b> The \(h\) outputs (each \(d/h\) wide) are concatenated and multiplied by \(W_O\) (\(d \times d\)). Splitting \(W_O\) into \(h\) row blocks shows that this is a sum: \(\text{MHA}(X)_i = \sum_{\text{heads } t} \text{head}_t(X)_i\, W_O^{(t)}\). Each head writes its own contribution into the full \(d\)-dimensional output, and the next layer sees the sum.</p>
         </div>
+        <details class="why"><summary data-k="Why">Why is the rank of a head's score matrix at most d/h, and why does it matter?</summary><div class="why-body">
+          <ol>
+            <li>\(W_Q^{(t)}\) and \(W_K^{(t)}\) are \(d \times d_k\). The rank of a product is at most the smallest inner dimension, so \(\operatorname{rank}(W_Q^{(t)} W_K^{(t)\top}) \le d_k\).</li>
+            <li>The whole score matrix for one head is \(S = X M X^\top/\sqrt{d_k}\) for \(N\) tokens, so it also has rank at most \(d_k\), whatever \(N\) is. For ViT-B at 224 px, \(S\) is 197 × 197 but of rank at most 64.</li>
+            <li><b>Why it matters.</b> A head cannot express an arbitrary pattern of preferences: two tokens whose 64-dimensional query projections are equal must get identical score rows. Bhojanapalli et al. (2020) called this the low-rank bottleneck: if heads are added at a fixed width, each head gets smaller and can express less. Models therefore add heads by adding width and keep the head size roughly fixed: ViT-B, ViT-L and ViT-H use heads of 64, 64 and 80 dimensions.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> \(d = 16\), \(h = 4\): each head's \(M\) is 16 × 16 of rank at most 4. The widget below computes the rank numerically for 1, 2 and 4 heads: 16, 8 and 4.</p></div>
+          <p class="tip"><b>In an interview:</b> "Each head scores pairs with a bilinear form \(x_i^\top W_Q W_K^\top x_j\) of rank \(d/h\). More heads give more independent weighted averages but each is a lower-rank comparison, so head size, not head count, is usually kept fixed."</p>
+        </div></details>
       </div>
       <div class="slide">
-        <div class="bench" id="pe">
-          <header><h3>Sinusoidal encodings and permutation equivariance</h3><span class="eyebrow">Exact formulas · real computation</span></header>
+        <div class="prose">
+          <p><b>How many heads are needed?</b> Two kinds of evidence.</p>
+          <ul>
+            <li><b>Changing the head count at fixed width.</b> In the Transformer paper's table 3 (development set, \(d = 512\)), one head of size 512 gave 24.9 BLEU, 4 heads 25.5, 8 heads (the base model) 25.8, 16 heads 25.8 and 32 heads of size 16 25.4. One head is clearly worse; too many tiny heads also lose.</li>
+            <li><b>Removing heads after training.</b> Michel, Levy and Neubig (2019) masked heads in trained models. For most layers, keeping a single head at test time did not significantly change the result (all of BERT's layers, half of the translation model's). Pruned greedily by an importance score, about 20% of the translation model's heads and 40% of BERT's could go with no noticeable loss. The exception: the translation model's last encoder–decoder (cross-attention) layer lost at least 13.5 BLEU when reduced to one head.</li>
+          </ul>
+          <p>So heads are redundant at test time, but having many during training still helps. A common reading is that many heads make optimization easier: several heads start in different places, and the useful ones are found and kept. Pruning 50% of BERT's heads sped up inference by about 17.5% at batch sizes 16 and 64, but under 3% at batch size 1 or 4, because small batches are limited by other costs.</p>
+        </div>
+        <details class="why"><summary data-k="How">How do you decide which heads to prune?</summary><div class="why-body">
+          <p><b>A mask variable per head.</b> Multiply each head's output by \(\xi_t\), equal to 1 in the trained model. Setting \(\xi_t = 0\) removes the head.</p>
+          <p><b>Importance by a first-order estimate.</b> Michel et al. score head \(t\) by \(I_t = \mathbb{E}_x\,\lvert \partial L(x)/\partial \xi_t \rvert\): how much the loss would change, to first order, if the head were switched off, averaged over data. The absolute value matters: without it, positive and negative contributions on different examples cancel and an important head can look useless. Scores are normalized within each layer, then the lowest-scoring heads are removed step by step while the metric is monitored.</p>
+          <p><b>What it says about attention.</b> A head that can be removed was either redundant (another head computes nearly the same pattern) or unused. For vision models the same analysis applies, and it is an inexpensive way to shrink a ViT before trying distillation (lesson <a href="#m05-l04">5.4</a>).</p>
+          <p class="tip"><b>In an interview:</b> "Head importance is the expected absolute gradient of the loss with respect to a head mask; greedily removing the least important heads lost little until 20 to 40% were gone. But speed gains are real only when attention dominates the run time."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== MASKS ===================== -->
+    <section class="sec" id="masks" data-title="Masks">
+      <div class="slide">
+        <h2>Masks</h2>
+        <div class="prose">
+          <p><b>What a mask is.</b> A mask says which keys a query may use. It is applied by adding a matrix \(B\) to the scores before the softmax: 0 where attention is allowed and \(-\infty\) where it is not. Since \(e^{-\infty} = 0\), a masked key gets weight exactly 0 and the remaining weights still sum to 1. Three masks cover most uses:</p>
+          <ul>
+            <li><b>Padding mask.</b> A batch must be a rectangle, so short sequences are padded with dummy tokens (images of different sizes produce different token counts too, as in DETR's batches). Keys at padded positions are masked; queries at padded positions produce outputs that are simply ignored.</li>
+            <li><b>Causal mask.</b> In generation, token \(i\) must not see tokens after it, so \(B_{ij} = -\infty\) for \(j > i\). Vision encoders do not need it; autoregressive image and text decoders do (lessons <a href="#m12-l04">12.4</a>, <a href="#m13-l01">13.1</a>).</li>
+            <li><b>Structural masks.</b> Any pattern that limits who may see whom: Swin's shifted windows mask tokens that wrapped around the image (<a href="#m10-l05">10.5</a>), and Mask2Former's masked attention lets each object query read only the pixels inside its current mask prediction (lesson <a href="#m07-l06">7.6</a>, part 2).</li>
+          </ul>
+          <p><b>Additive bias is a general tool.</b> The same \(B\) can hold finite values instead of 0 and \(-\infty\): a learned bias per relative offset (part 2), or ALiBi's linear distance penalty. A mask is the special case where the bias is infinite.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why must the mask be added before the softmax, not multiplied after it?</summary><div class="why-body">
+          <p>A tempting implementation computes the softmax over all keys and then multiplies the weights of padded keys by 0. Two things go wrong:</p>
+          <ol>
+            <li><b>The weights no longer sum to 1.</b> If padded keys had taken 30% of the weight, the real keys now sum to 0.7, so the output is shrunk by 30%, by a different amount for every sequence length. The next layers see activations whose scale depends on how much padding the batch had.</li>
+            <li><b>Padding still competed.</b> The padded keys were in the softmax's denominator, so they lowered every real weight. Even after renormalizing, the gradient flowing into the padded scores is not zero: the model is still trained through them.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> Scores \((2, 1, 0)\) where the last key is padding. Correct: softmax of \((2, 1)\) = (0.731, 0.269). Masked after the softmax: softmax of \((2, 1, 0)\) = (0.665, 0.245, 0.090), then zero the last: (0.665, 0.245), sum 0.910. Every real weight is 9% too small.</p></div>
+          <p class="tip"><b>In an interview:</b> "Masks are additive −∞ on the logits before the softmax, so masked keys get exactly zero weight and the rest renormalize. Zeroing after the softmax leaves the rows unnormalized and still trains through padding."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why does a fully masked row give NaN, and what do libraries do about it?</summary><div class="why-body">
+          <p>If every key of a query is masked, all its scores are \(-\infty\). The stable softmax subtracts the row maximum, which is \(-\infty\), and \(-\infty - (-\infty)\) is NaN in IEEE floating point. Even without the subtraction, the row would be \(0/0\). The NaN then spreads through the output, the loss and every gradient.</p>
+          <p><b>When it happens.</b> Left-padded sequences under a causal mask (the first rows are padding and see only padding), a structural mask that leaves a query with an empty region, or an object query whose predicted mask is empty in Mask2Former (that paper handles it by letting such a query attend everywhere).</p>
+          <p><b>Fixes.</b> Use a large finite negative number instead of \(-\infty\) (the row then becomes uniform over its masked keys, harmless if its output is ignored); or detect fully masked rows and set their output to zero; or design masks so it cannot happen. The finite number must fit the dtype: \(-10^9\) overflows FP16, whose largest magnitude is 65,504, so code written for FP32 can turn into \(-\infty\) under mixed precision.</p>
+          <p class="tip"><b>In an interview:</b> "All-masked rows give −∞ − (−∞) = NaN. Use a dtype-aware large negative, or zero those rows explicitly, and remember −1e9 does not fit in FP16."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="a1hm">
+          <header><h3>Heads and masks</h3><span class="eyebrow">Random weights · exact computation</span></header>
           <div class="bench-body">
             <div class="controls">
-              <div class="ctl"><span>Model width d</span><div class="seg" id="peD"><button type="button" data-v="16">16</button><button type="button" data-v="64">64</button><button type="button" data-v="128">128</button></div></div>
-              <div class="ctl"><label for="peP">Reference position p: <output id="pePOut">20</output></label><input type="range" id="peP" min="0" max="63" step="1" value="20"></div>
-              <div class="ctl"><span>Permutation test</span><div class="seg" id="peU"><button type="button" data-v="0">No position encoding</button><button type="button" data-v="1">Encoding added</button></div></div>
+              <div class="ctl"><span>Heads h</span><div class="seg" id="a1hmH"><button type="button" data-v="1">1</button><button type="button" data-v="2">2</button><button type="button" data-v="4">4</button></div></div>
+              <div class="ctl"><span>Mask</span><div class="seg a1-wrap" id="a1hmM"><button type="button" data-v="0">None</button><button type="button" data-v="1">Padding</button><button type="button" data-v="2">Causal</button><button type="button" data-v="3">Causal + left padding</button></div></div>
+              <div class="ctl"><span>Apply the mask</span><div class="seg" id="a1hmA"><button type="button" data-v="0">−∞ before softmax</button><button type="button" data-v="1">×0 after softmax (bug)</button></div></div>
             </div>
-            <div class="scroll-x"><svg class="diag" id="svgPe" viewBox="0 0 680 260" role="img" aria-label="Sinusoidal encoding matrix and similarity against offset"></svg></div>
-            <div class="results" id="peRes"></div>
-            <p class="figcap">PE(p)<sub>2i</sub> = sin(p / 10000<sup>2i/d</sup>), PE(p)<sub>2i+1</sub> = cos(p / 10000<sup>2i/d</sup>). Left: the matrix for 64 positions (red positive, blue negative), with the reference row outlined. Right: the dot product between the reference position and every other position, plotted against the offset, with the curve from position 0 for comparison. The permutation test runs one attention layer (random weights) over 8 random tokens, then over the same tokens in shuffled order, and compares the outputs after undoing the shuffle.</p>
+            <div class="scroll-x"><svg class="diag" id="a1hmSvg" viewBox="0 0 680 250" role="img" aria-label="Attention weight matrices of each head, queries as rows and keys as columns"></svg></div>
+            <div class="results" id="a1hmRes"></div>
+            <p class="figcap">Eight tokens of width d = 16 with random embeddings and random projections (fixed seed); h heads of width 16/h. Each grid is one head's 8 × 8 weight matrix: row = query, column = key, darker = larger weight; hatched cells are masked, red cells are NaN. With "Padding" the last two tokens are padding; with "Causal + left padding" the first two are. "Rank of W_Q W_Kᵀ" is computed numerically per head.</p>
           </div>
+          <div class="note" id="a1hmNote"><b>What to notice.</b> With one head and no mask, the real queries put 21% of their weight on the two padding tokens. Choose "Padding": that weight drops to exactly 0 and every row still sums to 1. Switch to "×0 after softmax": the rows of real queries now sum to as little as 0.42, and the output differs from the correct one by up to 0.81 (in units of the output's largest entry). "Causal + left padding" with −∞ makes rows 0 and 1 NaN: they can see only themselves and the other pad. Step through 1, 2 and 4 heads: each head's score matrix has rank 16, 8 and 4, and the four heads' patterns differ visibly, four separate weighted averages from the same tokens.</div>
         </div>
-        <div class="note"><b>What to notice.</b> Every position has the same norm (PE·PE = d/2), and the similarity to other positions depends only on the offset: the curve from any reference position lies exactly on the curve from position 0, up to rounding error. The closest other position is always a neighbor. In the permutation test without encodings, the outputs for a shuffled sequence are exactly the shuffled outputs (differences around 10<sup>−16</sup>): the layer cannot see order. With encodings added, the differences are as large as the outputs themselves.</div>
       </div>
     </section>
 
-    <!-- ===================== MATH ===================== -->
-    <section class="sec" id="math" data-title="Math deep-dive">
+    <!-- ===================== BLOCK ===================== -->
+    <section class="sec" id="block" data-title="The block as a residual stream">
       <div class="slide">
-        <h2>Math deep-dive</h2>
-        <div class="prose"><p>The attention formula with shapes, the variance argument, the softmax Jacobian, permutation equivariance, rotary embeddings and the online softmax.</p></div>
-      </div>
-
-      <div class="slide">
-        <div class="deriv">
-          <h3><span class="eyebrow">M1</span> Attention with shapes</h3>
-          <p>For \(N\) tokens, width \(d\), \(h\) heads of size \(d_k = d/h\):</p>
-          \[ \text{head}_i = \text{softmax}\Big(\frac{Q_i K_i^\top}{\sqrt{d_k}}\Big) V_i \in \mathbb{R}^{N \times d_k}, \]
-          \[ \text{MHSA}(X) = [\text{head}_1, \dots, \text{head}_h]\, W_O. \]
-          <p>Parameters: \(W_Q, W_K, W_V, W_O\), each \(d \times d\): \(4d^2\). Multiply-adds: \(4Nd^2\) for projections, \(2N^2 d\) for scores and mixing. With an MLP of width \(4d\) (\(8Nd^2\)), a block costs about \(12Nd^2 + 2N^2 d\).</p>
+        <h2>The block as a residual stream</h2>
+        <div class="prose">
+          <p><b>The block.</b> A ViT block (pre-LN form, next section) is two residual updates:</p>
+          \[ x \leftarrow x + \text{MHA}(\text{LN}(x)), \]
+          \[ x \leftarrow x + \text{FFN}(\text{LN}(x)), \]
+          <p>with \(\text{FFN}(u) = W_2\,\text{GELU}(W_1 u + b_1) + b_2\), widening from \(d\) to \(4d\) and back. Attention is the only step in which tokens exchange information; LayerNorm and the FFN act on each token separately.</p>
+          <p><b>The residual stream view.</b> Read the \(x\) that flows through the network as a shared memory of width \(d\) per token. Each sublayer reads from it (through LayerNorm) and <i>adds</i> its result back; nothing overwrites. After \(L\) blocks, a token's vector is its embedding plus the sum of \(2L\) updates. This view explains three facts used later: why a block can be skipped at random during training with little damage (stochastic depth, lesson <a href="#m03-l06">3.6</a>), why scaling each update by a small learned factor helps very deep models (LayerScale, <a href="#m10-l04">10.4</a>), and why the stream's norm grows with depth in pre-LN models (next section).</p>
+          <p><b>Division of labour.</b> Attention moves information between tokens: "what is around me?". The FFN transforms each token on its own: "given what I now know, what features do I compute?". A useful mental model: attention routes, the FFN computes.</p>
         </div>
+        <details class="why"><summary data-k="Why">Why GELU and not ReLU?</summary><div class="why-body">
+          <p><b>Definition.</b> \(\text{GELU}(x) = x\,\Phi(x)\), where \(\Phi\) is the standard normal CDF. Hendrycks and Gimpel (2016) motivated it as the expectation of a random gate: multiply \(x\) by a mask \(m \sim \text{Bernoulli}(\Phi(x))\), so smaller inputs are more likely to be dropped; the expected output is \(x\,\Phi(x)\). Common approximations: \(0.5x(1 + \tanh[\sqrt{2/\pi}(x + 0.044715x^3)])\) and \(x\,\sigma(1.702x)\).</p>
+          <p><b>How it differs from ReLU.</b> It is smooth at 0, its derivative is never exactly 0 for negative inputs near 0 (no "dead" units there), and it dips slightly below zero (minimum about −0.17 near \(x = -0.75\)). For large \(|x|\) it behaves like ReLU.</p>
+          <div class="eg"><p><b>Example.</b> \(x = -0.5\): ReLU gives 0 and gradient 0. GELU gives \(-0.5 \cdot \Phi(-0.5) = -0.5 \cdot 0.309 = -0.154\), with gradient \(\Phi(-0.5) + (-0.5)\varphi(-0.5) = 0.309 - 0.176 = 0.133\). The unit still learns.</p></div>
+          <p><b>Honest status.</b> The original Transformer used ReLU in its FFN. BERT, GPT and ViT switched to GELU, and it became the default for transformers. The measured gains are small and recipe-dependent; nobody has shown that a transformer fails with ReLU.</p>
+          <p class="tip"><b>In an interview:</b> "GELU is x times the Gaussian CDF, the expectation of a stochastic input-dependent gate. It is smooth and does not zero the gradient for small negative inputs. It is the default in ViTs, but ReLU works too; the difference is small."</p>
+        </div></details>
       </div>
-
       <div class="slide">
-        <div class="deriv" data-steps>
-          <h3><span class="eyebrow">M2</span> Scaling and saturation</h3>
-          <ol class="steps">
-            <li><div><p>If \(q_i, k_i\) are independent with mean 0 and variance 1, each product \(q_i k_i\) has mean 0 and variance 1, so</p>
-              \[ \text{Var}(q^\top k) = d_k. \]</div></li>
-            <li><div><p>Softmax Jacobian: \(\partial p_i / \partial z_j = p_i(\delta_{ij} - p_j)\), i.e.</p>
-              \[ J = \text{diag}(p) - pp^\top. \]</div></li>
-            <li><div><p>When one score is much larger than the others, \(p\) is nearly one-hot, every \(p_i(1 - p_i)\) and \(p_i p_j\) is near zero, and \(J \approx 0\): almost no gradient reaches \(W_Q\) and \(W_K\). Dividing by \(\sqrt{d_k}\) restores unit variance whatever the dimension.</p></div></li>
+        <div class="prose">
+          <p><b>Counting a block.</b> With width \(d\) and an FFN ratio of 4:</p>
+          <ul>
+            <li>Attention: \(W_Q, W_K, W_V, W_O\), each \(d \times d\): \(4d^2\) weights (plus \(4d\) biases).</li>
+            <li>FFN: \(d \times 4d\) and \(4d \times d\): \(8d^2\) weights (plus \(5d\) biases).</li>
+            <li>Two LayerNorms: \(4d\).</li>
+          </ul>
+          <p>Total \(12d^2 + 13d\). For ViT-B (\(d = 768\)): 7,087,872 parameters per block, of which the FFN holds two thirds (66.6%). Twelve blocks give 85.1 M of ViT-B's 86.6 M parameters (lesson <a href="#m10-l03">10.3</a> counts the rest).</p>
+          <p><b>Multiply-adds per block for \(N\) tokens</b> (forward pass): projections \(4Nd^2\), FFN \(8Nd^2\), scores \(QK^\top\) \(N^2 d\) and the weighted sum \(N^2 d\). So \(12Nd^2 + 2N^2 d\): the quadratic term wins when \(N > 6d\), which is 4,608 tokens for ViT-B.</p>
+        </div>
+        <div class="scroll-x">
+          <table class="wrap">
+            <thead><tr><th>ViT-B block, d = 768</th><th class="num">Tokens N</th><th class="num">Projections 4Nd²</th><th class="num">FFN 8Nd²</th><th class="num">Scores + mixing 2N²d</th><th class="num">Quadratic share</th></tr></thead>
+            <tbody>
+              <tr><td>224 px, patch 16 (+ class token)</td><td class="num">197</td><td class="num">0.46 G</td><td class="num">0.93 G</td><td class="num">0.06 G</td><td class="num">4.1%</td></tr>
+              <tr><td>384 px, patch 16</td><td class="num">577</td><td class="num">1.36 G</td><td class="num">2.72 G</td><td class="num">0.51 G</td><td class="num">11.1%</td></tr>
+              <tr><td>1,024 px, patch 16 (detection)</td><td class="num">4,096</td><td class="num">9.66 G</td><td class="num">19.33 G</td><td class="num">25.77 G</td><td class="num">47.1%</td></tr>
+              <tr><td>2,048 px, patch 16</td><td class="num">16,384</td><td class="num">38.66 G</td><td class="num">77.31 G</td><td class="num">412.32 G</td><td class="num">78.0%</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="figcap">Multiply-adds per block and image, our arithmetic (scratch script); softmax, LayerNorm and GELU are not counted. The 1,024 px and 2,048 px rows have no class token.</p>
+        <div class="prose">
+          <p><b>What the table says.</b> At classification sizes, attention's \(N^2\) part is a rounding error and the FFN is the main cost: making attention "linear" would save 4%. At detection and segmentation sizes the quadratic part takes over, which is why ViTDet uses windowed attention in most blocks (<a href="#m10-l05">10.5</a>) and why the efficient-attention map at the end of this lesson exists.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does the FFN have so many parameters, and what does it store?</summary><div class="why-body">
+          <p><b>The width ratio.</b> The FFN widens to \(4d\) so that each token passes through a large nonlinear layer: \(8d^2\) weights against attention's \(4d^2\). The factor 4 is a convention from the original paper (\(d = 512\), \(d_{ff} = 2{,}048\)); ViT kept it.</p>
+          <p><b>Why spend parameters there.</b> Attention's weights depend on the input but its parameters only define projections; the mixing itself is an average, linear in the values. The FFN is where per-token nonlinear computation happens. A useful reading, from Geva et al.'s probing of language models ("Transformer Feed-Forward Layers Are Key-Value Memories", 2021), treats the FFN as a key–value memory: the rows of \(W_1\) are patterns that a token's vector is matched against, and the matching columns of \(W_2\) are what gets added to the stream when a pattern fires.</p>
+          <p><b>Why it matters in practice.</b> Two thirds of the weights and, at classification sizes, about two thirds of the FLOPs are in the FFN. Compressing a ViT (pruning, low-rank factorization, quantization) therefore starts there, and mixture-of-experts models replace the FFN with several FFNs and route each token to one or two of them.</p>
+          <p class="tip"><b>In an interview:</b> "Per block: 4d² attention, 8d² FFN, so 12d². The FFN holds two thirds of the parameters and, below about 6d tokens, most of the FLOPs. Attention routes information; the FFN computes on each token."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== NORM ===================== -->
+    <section class="sec" id="norm" data-title="Pre-LN against post-LN">
+      <div class="slide">
+        <h2>Pre-LN against post-LN</h2>
+        <div class="prose">
+          <p>Lesson <a href="#m04-l03">4.3</a> explained why transformers use LayerNorm and how RMSNorm differs, and promised the details of where the normalization goes. Here they are.</p>
+          <ul>
+            <li><b>Post-LN</b> (the 2017 Transformer): \(x_{l+1} = \text{LN}\big(x_l + F_l(x_l)\big)\). The sum of the stream and the update is normalized after every sublayer.</li>
+            <li><b>Pre-LN</b> (GPT-2, ViT and most models since): \(x_{l+1} = x_l + F_l\big(\text{LN}(x_l)\big)\), with one final LayerNorm before the head. Only the input of each branch is normalized; the stream itself is never rescaled.</li>
+          </ul>
+          <p><b>What goes wrong with post-LN.</b> The original Transformer used a learning-rate warmup of 4,000 steps, and post-LN models are known to fail without it. Xiong et al. (2020) measured this on IWSLT14 German–English translation: with Adam and no warmup, post-LN reached only 8.45 BLEU; with a 500-step warmup, 31.16 at a peak learning rate of \(5\cdot10^{-4}\) but 2.77 at \(10^{-3}\); with 4,000 steps, about 34. Pre-LN without any warmup matched post-LN with warmup and converged faster on IWSLT, WMT and BERT pre-training.</p>
+          <p><b>Their explanation: gradient scale at initialization.</b> For post-LN, the gradient of the last layer's FFN weights is bounded by \(O(d\sqrt{\ln d})\), independent of depth \(L\). For pre-LN the bound is \(O(d\sqrt{\ln d / L})\): it shrinks as the network gets deeper. So at the start of training, a post-LN model has large gradients near the output; with a full learning rate, Adam takes large steps there and training becomes unstable. Warmup keeps the steps small until the parameters move to a region where the gradients are smaller.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does the pre-LN stream grow with depth, and why does that make gradients small?</summary><div class="why-body">
+          <ol>
+            <li><b>Each block adds a roughly independent update.</b> At initialization the branch outputs are nearly uncorrelated with the stream, so squared norms add: \(\mathbb{E}\lVert x_{l+1}\rVert^2 \approx \mathbb{E}\lVert x_l\rVert^2 + \mathbb{E}\lVert F_l\rVert^2\). Xiong et al.'s lemma 2 gives \((1 + l/2)\,d \le \mathbb{E}\lVert x_l^{\text{pre}}\rVert^2 \le (1 + 3l/2)\,d\): linear growth.</li>
+            <li><b>In post-LN the stream is renormalized every time,</b> so its scale stays constant with depth (the lemma gives \(\tfrac32 d\) before each LayerNorm).</li>
+            <li><b>LayerNorm divides by the norm of its input.</b> Its Jacobian is roughly \(\tfrac{\sqrt d}{\lVert x\rVert}\) times a projection. In pre-LN, the gradient reaching the last block passes through the final LayerNorm, whose input has norm about \(\sqrt{L d/2}\) or more, so it is shrunk by a factor of order \(1/\sqrt L\). In post-LN the last LayerNorm sees an input of fixed size, and nothing shrinks.</li>
+            <li><b>Each block's own contribution is small in pre-LN.</b> Block \(l\) adds an update of size about \(\sqrt d\) to a stream of size about \(\sqrt{ld}\), so it changes the output by a relative amount of order \(1/\sqrt l\). Deep pre-LN models change gently when any one layer's weights move.</li>
           </ol>
-          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+          <div class="eg"><p><b>Example.</b> A 12-block pre-LN ViT has 24 sublayers. By the lemma's lower bound the stream's squared norm before the final LayerNorm is at least \((1 + 24/2)d = 13d\), so its norm is at least \(\sqrt{13} \approx 3.6\) times that of a normalized vector. The gradient into the last sublayers is divided by roughly that factor; a post-LN model of the same depth has no such factor.</p></div>
+          <p class="tip"><b>In an interview:</b> "In pre-LN the identity path is never normalized, so the stream grows like the number of layers and each block makes a small relative change; the last layers' gradients scale like 1/√L. In post-LN every sum is renormalized, the gradients near the output are large regardless of depth, and a full learning rate at step 0 blows up: hence warmup."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>A second explanation: amplification.</b> Liu et al. (2020, "Understanding the Difficulty of Training Transformers") argued that unbalanced gradients are not the root cause, since Adam rescales gradients per parameter anyway. Their account: each post-LN layer depends heavily on its residual branch, so small changes in the parameters are amplified into large changes of the output, and an early large step can push the model into a bad region. Their fix, Admin, initializes the residual weights so that early training behaves like pre-LN while keeping post-LN's form. Both accounts agree on the practical rule: post-LN needs warmup and care; pre-LN is forgiving.</p>
+          <p><b>The price of pre-LN.</b> Because each block makes a small relative change to a growing stream, a pre-LN layer relies only loosely on its own branch, and Liu et al. argue that this limits what the model reaches. Their measurements agree: in a 6-layer encoder and decoder that both variants could train, post-LN scored 27.80 BLEU against pre-LN's 27.27 on WMT'14 English–German and 41.29 against 40.74 on English–French; at 12 and 18 layers post-LN failed to train at all. Later designs try to get both: LayerScale multiplies each update by a small learned factor (<a href="#m10-l04">10.4</a>); Swin V2 normalizes the branch output before adding it back ("res-post-norm", <a href="#m10-l05">10.5</a>); and normalizing queries and keys (QK-norm, <a href="#m10-l03">10.3</a>) bounds the attention logits directly.</p>
+          <p><b>What to use.</b> Pre-LN with warmup anyway (lesson <a href="#m04-l02">4.2</a>): warmup is cheap, and Adam's second-moment estimates are unreliable in the first steps regardless of the architecture.</p>
         </div>
-      </div>
-
-      <div class="slide">
-        <div class="deriv">
-          <h3><span class="eyebrow">M3</span> Permutation equivariance</h3>
-          <p>For a permutation matrix \(P\), the scores become \(P\, QK^\top P^\top\), and a row-wise softmax commutes with permuting rows and columns together, so</p>
-          \[ \text{Attn}(PX) = P\, A P^\top P V = P\, \text{Attn}(X), \]
-          <p>using \(P^\top P = I\). Token-wise MLPs and LayerNorm are also equivariant, so a whole Transformer without position information is equivariant, and with mean pooling or a class token its output is permutation-invariant.</p>
-        </div>
-      </div>
-
-      <div class="slide">
-        <div class="deriv">
-          <h3><span class="eyebrow">M4</span> Sinusoids and rotary embeddings</h3>
-          <p>For one frequency \(\omega\), the pair \((\sin \omega p, \cos \omega p)\) at position \(p + k\) is a rotation of the pair at \(p\) by angle \(\omega k\). Hence</p>
-          \[ \text{PE}(p)^\top \text{PE}(p + k) = \sum_i \cos(\omega_i k), \]
-          <p>independent of \(p\). RoPE applies the rotation \(R_p\) to queries and keys instead of adding vectors: \((R_p q)^\top (R_{p'} k) = q^\top R_{p' - p} k\), so scores depend only on relative position. For images, 2D variants rotate half the dimensions by the row and half by the column.</p>
-        </div>
-      </div>
-
-      <div class="slide">
-        <div class="deriv">
-          <h3><span class="eyebrow">M5</span> Online softmax (FlashAttention)</h3>
-          <p>Process keys in blocks. Keep for each query a running maximum \(m\), normalizer \(\ell\) and unnormalized output \(o\). For a new block with scores \(s_j\):</p>
-          \[ m' = \max(m, \max_j s_j), \]
-          \[ \ell' = e^{m - m'} \ell + \sum_j e^{s_j - m'}, \]
-          \[ o' = e^{m - m'} o + \sum_j e^{s_j - m'} v_j. \]
-          <p>After the last block, the output is \(o / \ell\), exactly the softmax-weighted sum. The \(N \times N\) matrix is never stored; the backward pass recomputes blocks, trading a little compute for far less memory traffic.</p>
-        </div>
-      </div>
-    </section>
-
-    <!-- ===================== DOMAIN ===================== -->
-    <section class="sec" id="domains" data-title="Domain lens">
-      <div class="slide">
-        <h2>Domain lens</h2>
-        <div class="domains">
-          <article class="domain">
-            <span class="code">DET · Detection</span>
-            <h4>Object queries</h4>
-            <p class="small">DETR-style detectors use cross-attention from a fixed set of learned queries to image features; each query becomes one detection.</p>
-          </article>
-          <article class="domain">
-            <span class="code">VLM · Multimodal</span>
-            <h4>Text and image tokens</h4>
-            <p class="small">Vision–language models feed image tokens into a language model's attention; diffusion models cross-attend to text embeddings.</p>
-          </article>
-          <article class="domain">
-            <span class="code">VID · Video</span>
-            <h4>Space–time attention</h4>
-            <p class="small">Token counts multiply by frames, so video models factorize attention over space and time or restrict it to local windows.</p>
-          </article>
-          <article class="domain">
-            <span class="code">3D · Point clouds</span>
-            <h4>Sets of points</h4>
-            <p class="small">Permutation equivariance is a feature for point clouds, which are unordered sets; positions enter through coordinates.</p>
-          </article>
-        </div>
-      </div>
-    </section>
-
-    <!-- ===================== SENIOR ===================== -->
-    <section class="sec" id="senior" data-title="Senior discussion">
-      <div class="slide">
-        <h2>Senior discussion points</h2>
-        <div class="senior">
-          <div><h4>Know the shapes cold</h4><p>Interviewers often ask for attention with batch and head dimensions, masks and cost; write it without a library and check it against one.</p></div>
-          <div><h4>Quadratic is not always the bottleneck</h4><p>For a few hundred tokens the MLP and projections dominate FLOPs; attention matters at high resolution, in video and in long contexts.</p></div>
-          <div><h4>Numerics</h4><p>Compute softmax in FP32, subtract the row maximum, handle fully masked rows, and watch attention logit growth in large models (QK-norm).</p></div>
-          <div><h4>Position encodings shape transfer</h4><p>Absolute learned tables tie a model to its training resolution; relative or rotary encodings make resizing easier.</p></div>
-          <div><h4>Use fused kernels</h4><p>FlashAttention-style kernels are standard; custom attention variants that cannot use them pay a large speed and memory cost.</p></div>
-        </div>
-      </div>
-      <div class="slide">
-        <div class="optional">
-          <span class="eyebrow">Optional practice</span>
-          <p>Implement multi-head attention in NumPy with batch, head and mask dimensions; check it against PyTorch's built-in scaled dot-product attention. Then implement the online softmax over key blocks and confirm the outputs match to floating-point precision while never forming the full score matrix.</p>
-        </div>
-      </div>
-    </section>
-
-    <!-- ===================== CHEATS ===================== -->
-    <section class="sec" id="cheats" data-title="Cheat sheet">
-      <div class="slide">
-        <h2>Cheat sheet</h2>
-        <p class="muted">Click a card to flip it. Try to answer before flipping.</p>
-        <div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div>
-        <div class="cards" id="cards"></div>
-      </div>
-    </section>
-
-    <!-- ===================== QUIZ ===================== -->
-    <section class="sec" id="quiz" data-title="Check yourself">
-      <div class="slide">
-        <h2>Check yourself</h2>
-        <div class="quiz-summary">
-          <div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div>
-          <div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div>
-          <p class="muted small" style="flex:1 1 240px">Multiple-choice, numeric, code-reading and ordering questions. Every option has an explanation, shown after you check. Results are saved in this browser.</p>
-          <button class="btn sm" type="button" id="qsReset">Reset answers</button>
-        </div>
-      </div>
-      <div class="qlist" id="qlist"></div>
-    </section>
-
-    <!-- ===================== PRACTICE ===================== -->
-    <section class="sec" id="practice" data-title="Interview practice">
-      <div class="slide">
-        <h2>Interview practice</h2>
-        <div class="prose"><p>Answer out loud or in writing first, as you would in an interview. Then reveal the model answer, tick the checklist items your answer covered, and read the follow-up questions an interviewer would ask next.</p></div>
-      </div>
-      <div class="qlist" id="oelist"></div>
-    </section>
-
-    <!-- ===================== NEXT ===================== -->
-    <section class="sec" id="next" data-title="What comes next">
-      <div class="slide">
-        <h2>What comes next</h2>
-        <div class="prose"><p>Before vision models became pure transformers, attention entered CNNs as an add-on: non-local blocks for long-range relations, then local self-attention layers that replaced convolutions outright.</p></div>
-        <div class="bridge">
-          <a href="#m10-l02"><span class="eyebrow">10.2</span><b>Attention inside CNNs</b><span class="muted small">Non-local blocks, stand-alone self-attention, BoTNet</span></a>
-          <a href="#m10-l03"><span class="eyebrow">10.3</span><b>Vision Transformer</b><span class="muted small">Images as sequences of patches</span></a>
-          <a href="#m12-l01"><span class="eyebrow">12.1</span><b>Contrastive image–text pretraining</b><span class="muted small">Transformers for both modalities</span></a>
-        </div>
+        <details class="why"><summary data-k="Why">Why does warmup help Adam even in pre-LN models?</summary><div class="why-body">
+          <p>Adam divides each step by \(\sqrt{\hat v}\), the running root-mean-square of past gradients. After one step, \(\hat v\) is estimated from a single gradient; after ten, from ten. Early estimates are noisy, and where a gradient happens to be small, the step \(\eta\, g/\sqrt{\hat v}\) is about \(\eta\) in size whatever the scale of the problem. Liu et al. (2019, RAdam) argued that this variance is the main reason warmup helps. Warmup keeps \(\eta\) small while \(\hat v\) settles. This applies to any model trained with Adam; the post-LN gradient structure makes the problem much worse, which is why post-LN fails without warmup and pre-LN merely benefits from it.</p>
+          <p class="tip"><b>In an interview:</b> "Two reasons for warmup: post-LN's large output-side gradients at initialization, and Adam's unreliable second-moment estimate in the first steps. Pre-LN removes the first; the second is why everyone still warms up."</p>
+        </div></details>
       </div>
     </section>
