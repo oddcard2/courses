@@ -60,3 +60,14 @@ Approved by you in chat on 2026-12-07 (T-018). Each lesson is rewritten in the s
 - **Widgets:** From ResNet-50 to ConvNeXt-T (kept; add GFLOPs and a reason per step, numbers checked against the paper); Token mixers: cost and constraints (kept; add SSMs and linear attention, reach in one layer, the fixed-resolution constraint). New: effective receptive field explorer (stacked 3×3, one large kernel, global attention; computed). New: selective scan toy (fixed against input-dependent decay on a 1-D sequence: which one remembers a marked token).
 - **Math:** M1 the ConvNeXt block against the Swin block: parameters and FLOPs. M2 the Mixer layer. M3 linear attention: cost, and rank at most the feature dimension. M4 the selective state-space layer: discretization, recurrence, scan cost. M5 the effective receptive field of stacked convolutions grows like √L (kept).
 - **Boundaries:** recipes are 4.6; RepVGG is 3.1; GRN is 3.7; FCMAE and MAE are 11.4; efficient CNNs and NAS are 5.1–5.3; mobile hybrids are 10.2; model selection is 16.3.
+
+## Changes during writing (2026-12-07)
+
+The lessons follow the outlines above, with these deviations reported by the writing agents (see also `PLAN.md` → Decisions, 2026-12-07):
+
+- 10.1: the heads-and-masks view is a separate widget in the masks section, not a mode of the √d widget; the live lab (copy the previous token) adds sinusoidal encodings as a fourth model; M3 follows Xiong et al.'s lemma and theorem instead of a simulation. Decided in chat: RoPE's partial extrapolation is taught as measured.
+- 10.2: none (SAGAN is only named).
+- 10.3: the live lab uses 12×12 images (9 tokens) to fit the time budget, and its conv-stem ViT has 17% more parameters than the other two models; on the lab's toy task the mean attention distance stays near its uniform value, and the lesson explains why instead of claiming the ViT paper's trend. Catalogued at 120 min.
+- 10.4: Beyer et al. has no ViT experiments, so the ViT side of patient distillation uses DeiT's 300- against 1,000-epoch results and TinyViT; the LayerScale widget adds a choice of initialization (under DeiT's std 0.02 init the stack already starts near the identity).
+- 10.5: none.
+- 10.6: "ConvNets match ViTs at scale" sits in the confounded-comparisons section and the token-mixer widget in "Choosing an architecture"; no P open-ended question.

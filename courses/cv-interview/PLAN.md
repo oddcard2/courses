@@ -6,7 +6,7 @@ Prepare engineers for senior computer vision engineer interviews of any kind: ap
 ## Status
 Statuses: `planned` → `draft` → `review` → `done`; `rework` = published in the old, shorter style and must be rewritten to match lesson 3.2.
 
-**Totals:** 115 lessons in 18 modules, target about 220 study hours (raised 2026-12-05; new-style lessons run about 2 hours each). 7 done, 24 review, 30 rework, 54 planned.
+**Totals:** 115 lessons in 18 modules, target about 220 study hours (raised 2026-12-05; new-style lessons run about 2 hours each). 7 done, 30 review, 24 rework, 54 planned.
 
 ### Module 0 · From Dense Networks to Images (1960s–1980s · Core · 5 h)
 
@@ -117,16 +117,16 @@ Statuses: `planned` → `draft` → `review` → `done`; `rework` = published in
 | m09-l03 | 9.3 Shortcut learning and texture bias | rework | Old, shorter style |
 | m09-l04 | 9.4 Distribution shift and label noise | rework | Old, shorter style |
 
-### Module 10 · Attention and Transformers in Vision (2015–2022 · Core · 8 h)
+### Module 10 · Attention and Transformers in Vision (2015–2022 · Core · 12 h)
 
 | Id | Lesson | Status | Notes |
 |---|---|---|---|
-| m10-l01 | 10.1 Attention from scratch | rework | Old, shorter style |
-| m10-l02 | 10.2 Attention inside CNNs | rework | Old, shorter style |
-| m10-l03 | 10.3 Vision Transformer | rework | Old, shorter style |
-| m10-l04 | 10.4 Data-efficient ViTs | rework | Old, shorter style |
-| m10-l05 | 10.5 Hierarchical transformers | rework | Old, shorter style |
-| m10-l06 | 10.6 CNNs strike back, and beyond attention | rework | Old, shorter style |
+| m10-l01 | 10.1 Attention from scratch | review | Rewritten 2026-12-07 in the new style (two parts), awaiting module review |
+| m10-l02 | 10.2 Attention inside CNNs | review | Rewritten 2026-12-07 in the new style (two parts), awaiting module review |
+| m10-l03 | 10.3 Vision Transformer | review | Rewritten 2026-12-07 in the new style (two parts), awaiting module review |
+| m10-l04 | 10.4 Data-efficient ViTs | review | Rewritten 2026-12-07 in the new style (two parts), awaiting module review |
+| m10-l05 | 10.5 Hierarchical transformers | review | Rewritten 2026-12-07 in the new style (two parts), awaiting module review |
+| m10-l06 | 10.6 CNNs strike back, and beyond attention | review | Rewritten 2026-12-07 in the new style (two parts), awaiting module review |
 
 ### Module 11 · Self-Supervised Representation Learning (2019–2025 · Important · 7 h)
 
@@ -246,3 +246,4 @@ Statuses: `planned` → `draft` → `review` → `done`; `rework` = published in
 - 2026-12-06: module 7 outlines approved (T-017), recorded in `outlines/module-07.md`. Two live training labs (7.3 segmentation losses on a foreground of about 1% of pixels; 7.4 a label that depends on context far away, plain against dilated against global-pooling nets); SAM 3's mechanism is taught in full in 7.7, and 12.6 will link back to it; post-2018 semantic segmentation (HRNet, OCRNet, BiSeNet, SegFormer's decoder) is covered at map level in 7.4 although its backbones come in 10.5. Module 7 links back to modules 0, 3, 4 and 6 instead of re-teaching (RoIAlign 6.3, FPN 6.6, focal loss 6.7, DETR and Hungarian matching 6.10). The seven lessons are written by parallel agents following `PARALLEL.md`, three at a time; in the wrap-up, module 7's hours become the sum of its lessons.
 - 2026-12-06: module 7 rewritten by seven parallel agents (PRs #56–#58, #61–#63, #67) and wrapped up; module hours 9 → 14 h (catalog `min` is the whole lesson, both parts, as in modules 4 and 6). Deviations from the outlines, all reported by the agents: 7.1 also shows the empty-mask problem per image in the aggregation widget; 7.3's lab adds a best-threshold Dice view and a reliability diagram, and the lesson notes that focal Tversky's exponent, as the paper sets it, de-emphasizes hard examples rather than focusing on them; 7.4's lab uses 1-D strips (not images) to stay fast on phones, skews training gaps toward short ones, and adds a two-cue setting because one cue flatters global pooling; 7.5 works Fast NMS and Matrix NMS by hand instead of in a widget; 7.6's point-loss toy samples at pixel centres so the uniform estimate is exactly unbiased, and 7.6 teaches DETR's panoptic head (6.10 does not). 7.7 follows its outline.
 - 2026-12-07: module 10 outlines approved (T-018), recorded in `outlines/module-10.md`. Two live training labs (10.1 position encodings on a toy that needs relative position, tested on longer sequences; 10.3 a tiny ViT, a ViT with a convolutional stem and a tiny CNN at equal parameters across training-set sizes); in 10.4 the old Mixup/CutMix widget is retired (4.4 has one) and the distillation widget is refocused on DeiT's hard distillation and distillation token; Mamba's selective scan is taught with its mechanism in 10.6, and registers, QK-norm, FlexiViT and NaViT in 10.3 (11.5 and 12.4 link back). Module 10 links back to 3.1, 3.6, 3.7, modules 4 and 5, 6.6, 6.10 (attention primer, deformable attention), 7.4, 7.6 and 7.7 instead of re-teaching, and stops at modules 11 and 12 (MAE, DINO, CLIP). The six lessons are written by parallel agents following `PARALLEL.md`, three at a time; in the wrap-up, module 10's hours become the sum of its lessons.
+- 2026-12-07: module 10 rewritten by six parallel agents (PRs #70–#75) and wrapped up; module hours 8 → 12 h (catalog `min` is the whole lesson, both parts). Decided in chat: 10.1 teaches RoPE's partial extrapolation as its lab measured it (RoPE stays well above learned absolute embeddings at twice and four times the trained length, but does not reach 100%; its errors come from attention peaks at offsets never seen in training). Deviations from the outlines, all reported by the agents: 10.1's heads-and-masks panel is a separate widget, its lab adds sinusoidal encodings as a fourth model, and M3 (pre-LN against post-LN) follows Xiong et al.'s lemma instead of a simulation; 10.3's lab uses 12×12 images (9 tokens) to fit the time budget and its conv-stem ViT has 17% more parameters than the other two models; on the lab's toy task every head's mean attention distance stays near the uniform value, so 10.3 explains why instead of claiming the ViT paper's trend; 10.4 covers patient distillation for ViTs with DeiT's own 300- against 1,000-epoch results and TinyViT (Beyer et al. has no ViT experiments), and its LayerScale widget adds a choice of initialization; 10.6 places "ConvNets match ViTs at scale" in the confounded-comparisons section and the token-mixer widget in "Choosing an architecture", and has no P open-ended question. 10.2 and 10.5 follow their outlines.
