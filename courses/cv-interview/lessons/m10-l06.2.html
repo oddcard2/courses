@@ -1,0 +1,367 @@
+    <!-- ===================== METAFORMER AND MIXER ===================== -->
+    <section class="sec" id="mixers" data-title="MetaFormer and MLP-Mixer">
+      <div class="slide">
+        <h2>The MetaFormer view: the block, not the mixer</h2>
+        <div class="prose">
+          <p><b>A token mixer</b> is the part of a block that moves information between positions (tokens); the <b>channel MLP</b> moves information between channels at each position. A transformer block is norm → token mixer (attention) → residual → norm → channel MLP → residual. Yu et al. called this skeleton, with the mixer left open, a <b>MetaFormer</b>:</p>
+          \[ Y = X + \text{Mixer}(\text{Norm}(X)), \qquad Z = Y + \text{MLP}(\text{Norm}(Y)). \]
+          <p><b>PoolFormer</b> tests the claim with the weakest mixer they could think of: 3×3 average pooling, with the input subtracted, \(\text{Mixer}(X) = \text{AvgPool}_{3\times3}(X) - X\), because the residual adds \(X\) back. No parameters, no content dependence. In a four-stage hierarchy, PoolFormer-M36 reached 82.1% (56 M parameters, 8.8 G multiply-adds), beating DeiT-B by 0.3 points with 35% fewer parameters and 50% fewer multiply-adds, and ResMLP-B24 by 1.1 points. PoolFormer-S12 reached 77.2% with 12 M parameters.</p>
+          <p><b>What it shows.</b> Much of a transformer's strength comes from the skeleton: residual branches, normalization, a wide channel MLP, a hierarchy and a modern recipe. ConvNeXt is a MetaFormer with a 7×7 depthwise convolution as the mixer, merged into one residual branch. The mixer still matters at the margin (the MetaFormer paper's own follow-ups put attention in the last stages for the best accuracy), but it is not the whole story.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why can a parameter-free pooling layer be a good enough mixer?</summary><div class="why-body">
+          <p><b>The MLP does the learning.</b> In a MetaFormer block the channel MLP holds almost all the parameters (\(8C^2\) per block with a 4× expansion). The mixer only has to move information between neighbours so the next MLP can combine it. A fixed 3×3 average does that: after one block each position has seen its 3×3 neighbourhood, after \(L\) blocks a \((2L+1)\)-wide one, and the hierarchy's downsampling multiplies the reach further.</p>
+          <p><b>What pooling cannot do</b> is weight neighbours by content (attention) or by learned position (convolution). The MLP can partly compensate by preparing channels so that averaging them is useful. That is why PoolFormer is competitive at equal size but not the best model: it is a baseline that isolates the skeleton.</p>
+          <div class="eg"><p><b>Numbers.</b> In stage 3 of a 224-pixel input (14 × 14 tokens, C = 384), the pooling mixer costs \(9 \cdot 196 \cdot 384 \approx 0.68\) M additions; the block's MLP costs \(8 \cdot 384^2 \cdot 196 \approx 231\) M multiply-adds. The mixer is 0.3% of the block.</p></div>
+          <p class="tip"><b>In an interview:</b> "PoolFormer shows that the transformer skeleton, residual plus norm plus a big channel MLP, carries most of the accuracy; the mixer only has to spread information, and even pooling does that."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <h2>MLP-Mixer, ResMLP and gMLP</h2>
+        <div class="prose">
+          <p><b>MLP-Mixer</b> (Tolstikhin et al., 2021) cuts the image into \(S\) patches like ViT and alternates two MLPs. The <b>token-mixing MLP</b> acts on each channel separately, across the \(S\) patches: its weight matrices have shape \(D_S \times S\), shared by all channels. The <b>channel-mixing MLP</b> acts on each patch across its \(C\) channels. No attention, no convolution (apart from the patch embedding), no position embeddings: the token MLP's weights are tied to positions, so it knows where each patch is. Mixer-B/16 has \(S = 196\), \(C = 768\), \(D_S = 384\), \(D_C = 3{,}072\), 12 layers and 59 M parameters.</p>
+          <p><b>Results.</b> Mixer-H/14 reached 87.94% on ImageNet after JFT-300M pretraining, against 88.55% for ViT-H/14, at 2.7× its throughput (40 against 15 images per second per TPU core). Trained on ImageNet-1k alone with extra regularization, Mixer-B/16 reached 76.44% against ViT-B/16's 79.67%. Less built-in structure means more data needed.</p>
+          <p><b>The fixed token count.</b> The token MLP's weight matrix has \(S\) columns, so the layer accepts exactly \(S\) patches. A 384-pixel input has 576 patches of 16 pixels instead of 196: the weights no longer fit, and there is no principled way to resize them as ViT's position embeddings are interpolated (<a href="#m10-l03">10.3</a>). Detection and segmentation, which run at varying sizes, are out of reach for the plain design.</p>
+          <p><b>Relatives.</b> <b>ResMLP</b> (Touvron et al., 2021) uses a single linear layer across patches and a two-layer MLP across channels, trained with DeiT's heavy augmentation and optionally distillation (<a href="#m10-l04">10.4</a>). <b>gMLP</b> (Liu et al., 2021) adds a <i>spatial gating unit</i>: half the channels are projected across tokens and multiply the other half, a multiplicative interaction that partly imitates attention's content dependence.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why is a token-mixing MLP "global but static", and why does that matter?</summary><div class="why-body">
+          <p><b>Global:</b> every output patch is a weighted sum over all \(S\) input patches, so one layer reaches the whole image, like attention. <b>Static:</b> the weights are learned parameters, the same for every image. Attention computes its weights from the content; a token MLP applies one fixed mixing pattern per position pair.</p>
+          <p><b>Consequences.</b> A static pattern can learn "patch 37 usually relates to patch 38" but not "relate this dog's head to its tail, wherever they are". It also has \(S \cdot D_S\) weights per matrix that must each be learned, which is one reason Mixer needs so much data. A convolution is static too, but it shares one small kernel over all positions, which is translation equivariance; a token MLP shares nothing across positions.</p>
+          <p class="tip"><b>In an interview:</b> "A token MLP is a global, position-specific, input-independent mixer: global like attention, static like convolution, but without convolution's weight sharing. That makes it data-hungry and locks the input size."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== LINEAR ATTENTION ===================== -->
+    <section class="sec" id="linattn" data-title="Linear attention">
+      <div class="slide">
+        <h2>Linear attention: reorder the product</h2>
+        <div class="prose">
+          <p><b>The cost of softmax attention.</b> For \(N\) tokens and head width \(d\), \(\text{softmax}(QK^\top/\sqrt d)\,V\) builds an \(N \times N\) matrix: \(2N^2 d\) multiply-adds and \(N^2\) memory per head (<a href="#m10-l01">lesson 10.1</a> has the derivation and FlashAttention's way around the memory).</p>
+          <p><b>The trick</b> (Katharopoulos, Vyas, Pappas and Fleuret, 2020). Replace the similarity \(\exp(q^\top k)\) by a product of feature maps \(\phi(q)^\top \phi(k)\), with \(\phi(x) = \text{elu}(x) + 1\) to keep it positive. Then the numerator of output \(i\) is \(\phi(q_i)^\top \sum_j \phi(k_j) v_j^\top\): the sum over \(j\) is one \(d \times d\) matrix shared by every query. Compute it once in \(N d^2\), apply it to each query in \(N d^2\), and the cost is linear in \(N\). Matrix products are associative: \((\phi(Q)\phi(K)^\top)V = \phi(Q)(\phi(K)^\top V)\), and only the right-hand order avoids the \(N \times N\) matrix (M3).</p>
+          <p><b>The Performer</b> (Choromanski et al., 2020) chooses \(\phi\) as positive random features whose inner product estimates \(\exp(q^\top k)\) without bias (FAVOR+), so it approximates softmax attention instead of replacing it.</p>
+          <p><b>Why it trails softmax attention in vision.</b> The implicit attention matrix \(\phi(Q)\phi(K)^\top\) has rank at most the feature dimension, so it cannot represent the sharp, nearly one-hot patterns softmax produces when a query should look at a few specific tokens. The weights are also smoother, since there is no exponential to amplify differences. At ImageNet resolution the gain is small anyway: with 196 tokens and \(d = 64\), the attention products are only 3× more expensive than the linear version's, and the Q, K, V and output projections, which both versions share, dominate. Vision designs that use linear attention, such as EfficientViT (<a href="#m10-l02">10.2</a>), add depthwise convolutions to bring back sharp local mixing.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why is causal linear attention a recurrent network?</summary><div class="why-body">
+          <p><b>Causal attention</b> lets token \(i\) see only tokens \(j \le i\). The shared matrix becomes a running sum:</p>
+          \[ S_i = S_{i-1} + \phi(k_i)\, v_i^\top, \qquad z_i = z_{i-1} + \phi(k_i), \]
+          \[ y_i = \frac{S_i^\top \phi(q_i)}{z_i^\top \phi(q_i)}. \]
+          <p>That is an RNN with a \(d \times d\) matrix state: constant memory and constant time per new token, which is where the paper's "up to 4,000× faster" autoregressive generation comes from.</p>
+          <p><b>The link to state-space models.</b> The state only ever adds; nothing is forgotten. A state-space model has the same shape with a decay, \(h_t = \bar A h_{t-1} + \bar B x_t\), and Mamba makes the decay depend on the input. Seen this way, linear attention, S4 and Mamba are one family of linear recurrences, differing in how the state is written and forgotten.</p>
+          <p class="tip"><b>In an interview:</b> "Causal linear attention is an RNN whose state is \(\sum \phi(k)v^\top\); add a decay and you are close to a state-space model; make the decay input-dependent and you have Mamba's selection."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">When does linear attention actually pay off?</summary><div class="why-body">
+          <p><b>Compare the terms per head.</b> Softmax: \(2N^2 d\). Linear: \(2N d^2\). The ratio is \(N/d\). With \(d = 64\): 196 tokens (ImageNet, stride 16) give 3.1×; a 56 × 56 stage-1 map (3,136 tokens) 49×; 4,096 tokens (a 1,024-pixel image at stride 16) 64×.</p>
+          <p><b>But count the projections.</b> Both versions pay \(4NC^2\) for Q, K, V and output. At 196 tokens and \(C = 384\) that is 116 M multiply-adds, against 29.5 M for the softmax products. Linear attention saves at most 20% of the layer there. At high resolution the \(N^2\) term dominates and the saving becomes decisive.</p>
+          <p class="tip"><b>In an interview:</b> "Linear attention wins when \(N\) is well above \(d\) and the \(N^2\) term dominates the projections: high-resolution maps, long videos. At 224 pixels and stride 16 it barely matters."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== STATE-SPACE MODELS ===================== -->
+    <section class="sec" id="ssm" data-title="State-space models and Mamba">
+      <div class="slide">
+        <h2>State-space models: from S4 to Mamba</h2>
+        <div class="prose">
+          <p><b>A state-space model</b> (SSM) maps an input signal \(x(t)\) to an output \(y(t)\) through a hidden state \(h(t) \in \mathbb{R}^n\): \(h'(t) = A h(t) + B x(t)\), \(y(t) = C h(t)\). To run it on a sequence of tokens, it is <b>discretized</b> with a step size \(\Delta\): \(h_t = \bar A h_{t-1} + \bar B x_t\), \(y_t = C h_t\), where the zero-order hold gives \(\bar A = \exp(\Delta A)\) and \(\bar B = (\Delta A)^{-1}(\exp(\Delta A) - I)\,\Delta B\) (M4 derives them). Each channel of the input runs its own small SSM. \(\Delta\) acts as a clock: a small \(\Delta\) keeps the state (\(\bar A \approx I\)) and barely reads the input; a large \(\Delta\) forgets the state and reads the input.</p>
+          <p><b>S4</b> (Gu, Goel and Ré, 2021) kept \(A\), \(B\), \(C\) and \(\Delta\) fixed: a <i>linear time-invariant</i> system. Then the output is a convolution of the input with the kernel \(\bar K = (C\bar B, C\bar A\bar B, C\bar A^2\bar B, \dots)\), computed for the whole sequence at once with an FFT during training and run as a recurrence at generation time. With a structured \(A\) designed to remember long histories, S4 solved the Long Range Arena's Path-X task (sequences of 16k) that all earlier models failed, and reached 91% on sequential CIFAR-10, where the image is fed one pixel at a time.</p>
+          <p><b>The weakness of time invariance.</b> The same kernel applies to every input, so an LTI model cannot decide, based on content, to remember one token and ignore the next. On Mamba's "selective copying" task, which asks the model to remember a few marked tokens among noise, S4 scored 18.3% and its selective version 97.0%.</p>
+          <p><b>Mamba's selection</b> (Gu and Dao, 2023). Make \(\Delta\), \(B\) and \(C\) functions of the current token: \(B_t = \text{Linear}_n(x_t)\), \(C_t = \text{Linear}_n(x_t)\), \(\Delta_t = \text{softplus}(\text{parameter} + \text{Linear}(x_t))\). \(A\) stays a fixed diagonal matrix with negative entries. Now each token sets its own clock: a large \(\Delta_t\) resets the state to this token, a small \(\Delta_t\) lets it pass unread. With one state dimension the recurrence becomes exactly an RNN gate, \(h_t = (1-g_t) h_{t-1} + g_t x_t\) with \(g_t = \sigma(\text{Linear}(x_t))\) (the paper's theorem 1; M4).</p>
+          <p><b>The price.</b> A time-varying system has no single convolution kernel, so the FFT trick is gone; the model must run the recurrence. Mamba does it with a <b>hardware-aware scan</b>: it loads \(\Delta\), \(A\), \(B\), \(C\) into fast on-chip memory (SRAM), discretizes and runs the recurrence there, and writes back only the outputs, never the full \((\text{batch}, L, D, n)\) state; in the backward pass it recomputes the states instead of storing them. The paper reports this scan up to 20–40× faster than a plain PyTorch implementation, and Mamba language models with 5× the inference throughput of transformers.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does a time-invariant model fail at selective copying?</summary><div class="why-body">
+          <p><b>Unroll the recurrence.</b> For an LTI system, \(y_T = \sum_t C \bar A^{T-t} \bar B\, x_t\): the weight of token \(t\) depends only on its distance \(T - t\), not on what it is. If the task is "output the token that was marked", the marked token's weight is the same as an unmarked one's at that distance.</p>
+          <p><b>The dilemma.</b> To remember something 40 steps back, \(\bar A^{40}\) must stay large, so the decay must be slow. But then every token in between is remembered too, with nearly the same weight, and the marked one drowns in the others. A fast decay forgets the mark. No fixed choice works for marks at random positions.</p>
+          <div class="eg"><p><b>Measured in the toy below.</b> 48 tokens with random values, one marked at a random position, target = its value. Over 1,000 sequences, the best fixed \(\Delta\) gives a mean error of 0.48–0.51 (5 seeds), no better than always answering 0 (0.49–0.51). The selective version (\(\Delta\) large at the mark, tiny elsewhere) gives 0.028–0.030.</p></div>
+          <p class="tip"><b>In an interview:</b> "In an LTI model a token's influence depends only on its distance, not its content, so it cannot pick out a marked token. Making \(\Delta\), \(B\), \(C\) input-dependent lets the model choose what to write and what to keep."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why can a recurrence be computed in parallel at all?</summary><div class="why-body">
+          <p><b>The step is an affine map.</b> \(h_t = a_t h_{t-1} + b_t\) (elementwise, with \(a_t = \bar A_t\) diagonal and \(b_t = \bar B_t x_t\)). Two consecutive steps compose into another affine map: apply \((a_1, b_1)\) then \((a_2, b_2)\) and you get \((a_2 a_1,\; a_2 b_1 + b_2)\).</p>
+          <p><b>That composition is associative,</b> so a prefix scan (as in parallel prefix sums) can combine pairs, then pairs of pairs, in \(\log_2 L\) rounds with \(O(L)\) total work. For \(L = 4{,}096\) tokens that is 12 rounds instead of 4,096 sequential steps.</p>
+          <p class="tip"><b>In an interview:</b> "Each step is an affine map of the state; composing affine maps is associative, so a parallel prefix scan computes all states in \(O(L)\) work and \(O(\log L)\) depth."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="s106sel">
+          <header><h3>Selective scan toy: which state remembers the marked token?</h3><span class="eyebrow">Computed · one state per channel, A = −1, B = C = 1</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Step size</span><div class="seg" id="s106SelM"><button type="button" data-v="0">Fixed Δ (time-invariant, S4-like)</button><button type="button" data-v="1">Input-dependent Δ (selective, Mamba-like)</button></div></div>
+              <div class="ctl"><label for="s106SelD">Fixed Δ: <output id="s106SelDOut">0.10</output></label><input type="range" id="s106SelD" min="0" max="100" step="1" value="40"></div>
+              <div class="ctl"><label for="s106SelS">Selectivity s: <output id="s106SelSOut">12</output></label><input type="range" id="s106SelS" min="0" max="12" step="0.5" value="12"></div>
+              <div class="ctl"><label for="s106SelP">Marked token at position: <output id="s106SelPOut">10</output></label><input type="range" id="s106SelP" min="0" max="47" step="1" value="10"></div>
+              <button class="btn sm" type="button" id="s106SelNew">New sequence</button>
+            </div>
+            <div class="scroll-x"><svg class="diag s106-wide" id="s106SelSvg" viewBox="0 0 680 300" role="img" aria-label="Token values, the step size each token gets, and how much each token contributes to the final state"></svg></div>
+            <div class="results" id="s106SelRes"></div>
+            <p class="figcap">48 tokens with values drawn uniformly from −1 to 1; one is marked, and the task is to output its value after the last token. Recurrence \(h_t = e^{-\Delta_t} h_{t-1} + (1 - e^{-\Delta_t})\,x_t\), the zero-order hold for \(A = -1\), \(B = 1\), and \(y = h_{48}\). Fixed mode: \(\Delta_t = \Delta\) for every token. Selective mode: \(\Delta_t = \text{softplus}(s \cdot m_t - 6)\), where \(m_t = 1\) for the marked token and 0 otherwise, so ordinary tokens get \(\Delta = 0.0025\) and, at s = 12, the mark gets \(\Delta = 6.0\). The bottom panel shows each token's weight in \(h_{48}\). The mean error is over the same 1,000 random sequences (seed 1) for every setting.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> In fixed mode, the weights are the same exponential curve whatever the tokens say: try Δ from 0.01 to 2 and the marked token's weight stays small (at Δ = 0.1 and position 10 it is 0.002, while the last token gets 0.095); the mean error never drops below 0.50, the error of always answering 0, and at large Δ it rises to 0.63, because the output just copies the last token. Switch to selective: the marked token's weight jumps to 0.91 at position 10 and the mean error falls to 0.030. Move the mark to position 47: weight 0.998; to position 0: 0.888, because 47 later tokens each leak in 0.25%. Lower the selectivity s to 0 and the selective model becomes time-invariant again, with the same failure.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <h2>Mamba for images: Vision Mamba, VMamba and MambaOut</h2>
+        <div class="prose">
+          <p><b>The scan order problem.</b> A recurrence is causal: token \(t\) sees only tokens before it in the sequence. An image has no natural order, and a flattened raster scan puts a pixel's upper neighbour \(W\) steps away while its left neighbour is adjacent, and hides everything after it.</p>
+          <p><b>Vision Mamba (Vim; Zhu et al., 2024)</b> keeps ViT's recipe, patches with position embeddings and a class token placed in the middle of the sequence, and replaces attention with <b>bidirectional</b> Mamba blocks: one scan forward, one backward, so every token sees both halves. Vim-S reached 80.5% (26 M parameters) against DeiT-S's 79.8%, and at 1,248 × 1,248 pixels it ran 2.8× faster than DeiT and used 86.8% less GPU memory for batch feature extraction, where DeiT's attention is quadratic.</p>
+          <p><b>VMamba (Liu et al., 2024)</b> builds a four-stage hierarchy like Swin and uses a <b>2D selective scan (SS2D)</b>: the map is flattened along four routes (row by row and column by column, each forwards and backwards), each route runs its own selective scan, and the four outputs are merged. Every position then receives information from all four directions. VMamba-T reached 82.6% at 4.9 GFLOPs and, on COCO with Mask R-CNN (1× schedule), 47.3 AP<sup>box</sup> against Swin-T's 42.7, by the numbers in its repository.</p>
+          <p><b>MambaOut (Yu and Wang, 2024)</b> asked which tasks need the SSM. Mamba suits tasks that are <i>long-sequence</i> and <i>autoregressive</i> (causal). Classification at 224 pixels is neither: it has 196 tokens at stride 16, and it sees the whole image at once, so causal mixing only throws information away (turning ViT's attention causal cost ViT-S 0.9 points, 79.8% → 78.9%). They removed the SSM from the Mamba block, leaving a <i>gated CNN</i> block with a depthwise convolution, and called the networks MambaOut. MambaOut-T reached 82.7% at 4.5 GFLOPs, ahead of every visual Mamba model of its size. On COCO and ADE20K, which have about 4,000 tokens at stride 16 and so count as long-sequence, MambaOut-T trailed the best visual Mamba models (45.1 against 46.5 AP<sup>box</sup> for the VMamba-T version in their table). Their verdict: no SSM needed for classification; worth exploring for detection and segmentation.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does VMamba scan in four directions?</summary><div class="why-body">
+          <p><b>One causal scan sees a quarter-plane at best.</b> A row-major forward scan lets pixel \((i, j)\) see all earlier rows and the left part of its own row. Its right neighbour and everything below are invisible. A backward scan sees the rest. Row-major scans keep horizontal neighbours adjacent in the sequence but put vertical ones \(W\) steps apart, where the state has decayed; column-major scans do the opposite.</p>
+          <p><b>Four routes</b> (rows forwards and backwards, columns forwards and backwards) give every pixel a short path to each of its four neighbours and a long-range view in every direction. The cost is four scans per layer, still linear in the number of tokens.</p>
+          <div class="eg"><p><b>Numbers.</b> On a 56 × 56 map, a pixel's lower neighbour is 56 steps away in row order. With a per-token decay of \(e^{-\Delta}\) at \(\Delta = 0.05\), it keeps \(e^{-2.8} \approx 6\%\) of its weight along that route, but it is the very next step in the column-major route.</p></div>
+          <p class="tip"><b>In an interview:</b> "A scan is causal and one-dimensional; an image is neither. Vim scans forwards and backwards; VMamba scans rows and columns in both directions and merges them, so every position sees all four sides with short paths to its neighbours."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">How does MambaOut decide that a task is "long-sequence"?</summary><div class="why-body">
+          <p><b>Compare attention's two FLOP terms.</b> A transformer block with width \(D\) on \(L\) tokens costs about \(24D^2L\) FLOPs in its linear layers and \(4DL^2\) in attention (FLOPs here count multiplications and additions separately). The ratio is \(4DL^2 / 24D^2L = L/(6D)\). When \(L > 6D\), attention's quadratic term dominates and a linear-time mixer pays off.</p>
+          <div class="eg"><p><b>Numbers.</b> ViT-S (\(D = 384\)): threshold 2,304 tokens; ViT-B (\(D = 768\)): 4,608. ImageNet at 224 pixels and patch 16: 196 tokens, far below. COCO at 800 × 1,280: \(50 \cdot 80 = 4{,}000\) tokens; ADE20K at 512 × 2,048: 4,096. Both are above ViT-S's threshold and near ViT-B's. (10.3's M5 reaches the same \(6d\) rule from multiply-adds.)</p></div>
+          <p class="tip"><b>In an interview:</b> "Quadratic attention dominates when the token count exceeds about six times the width. ImageNet classification is far below that, so a linear-time mixer buys nothing there; dense prediction at detection resolution is above it."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== CHOOSING ===================== -->
+    <section class="sec" id="choose" data-title="Choosing an architecture">
+      <div class="slide">
+        <div class="bench" id="s106tm">
+          <header><h3>Token mixers: cost and constraints</h3><span class="eyebrow">Exact counts · SSM rows follow Mamba's layout</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Stage</span><div class="seg" id="s106TmS"><button type="button" data-v="0">1 (stride 4)</button><button type="button" data-v="1">2</button><button type="button" data-v="2">3</button><button type="button" data-v="3">4 (stride 32)</button></div></div>
+              <div class="ctl"><label for="s106TmR">Resolution: <output id="s106TmROut">224</output> px</label><input type="range" id="s106TmR" min="224" max="1024" step="32" value="224"></div>
+            </div>
+            <div class="scroll-x"><svg class="diag s106-wide" id="s106TmSvg" viewBox="0 0 680 300" role="img" aria-label="Multiply-adds, parameters, one-layer reach and input-size constraint of nine token mixers"></svg></div>
+            <div class="results" id="s106TmRes"></div>
+            <p class="figcap">One token-mixing layer at the chosen stage of a Swin-T/ConvNeXt-T-sized model (C = 96, 192, 384, 768). Attention rows include their Q, K, V and output projections; linear attention uses head width 32. The SSM rows count a whole Mamba block (input projection to 2 × 2C, a 4-tap causal convolution, the projections that produce Δ, B and C with state size 16, the scan, the gate and the output projection); in Vim and Mamba this block replaces both attention and the MLP, so it is not directly comparable with the mixer-only rows. "4 scans" repeats the Δ/B/C projections and the scan four times as in VMamba's SS2D. The Mixer token MLP uses a hidden size of 2N. "Reach" is how far one layer lets a token see, in tokens.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> At 224 px in stage 3 (196 tokens, C = 384): global attention costs 145 M multiply-adds and a 7×7 depthwise convolution 3.7 M, 39 times less; window and linear attention barely help (123 M and 120 M), because the 116 M of projections dominate. Move to 1,024 px in stage 1 (65,536 tokens): global attention reaches 827 G, while window and linear attention stay near 3 G, a one-direction scan at 6.1 G and the 7×7 depthwise at 0.31 G. A 31×31 depthwise kernel (6.05 G) costs as much as the scan there. The Mixer token MLP would need 17 billion parameters for that map and accepts only one input size. Pooling is the cheapest row everywhere and the only one with no parameters.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <h2>Choosing an architecture today</h2>
+        <div class="prose">
+          <p>No family wins everywhere. A senior answer names the criteria, in roughly this order:</p>
+          <ol>
+            <li><b>Available pretrained weights for your data.</b> The best checkpoint often beats the best architecture. CLIP, DINOv2 and SAM encoders are ViTs (<a href="#m10-l03">10.3</a>); ConvNeXt has ImageNet-22k and CLIP-trained versions; most visual Mamba models were released with ImageNet weights only. Pretraining quality usually matters more than the mixer (module 11).</li>
+            <li><b>Latency and memory on the target hardware,</b> measured, not FLOPs (<a href="#m05-l05">5.5</a>). Depthwise and large kernels are memory-bound; attention needs fused kernels; selective scans need custom kernels that many runtimes (TensorRT, Core ML, mobile NPUs) do not provide. Mobile hybrids such as MobileViT, EfficientFormer, FastViT and EfficientViT are designed for this trade-off (<a href="#m10-l02">10.2</a>).</li>
+            <li><b>Dense tasks and resolution.</b> Detection and segmentation want multi-scale features (a hierarchy, <a href="#m10-l05">10.5</a>, or ViTDet's simple pyramid, <a href="#m06-l06">6.6</a>) and context at high resolution, where large kernels and linear-time mixers have their strongest case.</li>
+            <li><b>Input sizes.</b> Fixed-size models (Mixer) are out for variable sizes; windows need padding to multiples of the window; convolutions and scans take any size.</li>
+            <li><b>Runtime and team support:</b> export to ONNX, quantization behaviour, and how well the deployment stack handles each operation.</li>
+          </ol>
+          <p>Lesson <a href="#m16-l03">16.3</a> turns this into a model-selection process for products.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why is ConvNeXt the fair baseline for any new backbone?</summary><div class="why-body">
+          <p><b>It removes the confounders.</b> It is a ConvNet trained with a transformer-era recipe and modern macro design. If a new mixer cannot beat ConvNeXt at the same FLOPs, data and recipe, its claimed advantage over "CNNs" was probably the recipe or the skeleton, not the mixer.</p>
+          <p><b>Examples.</b> Swin-T: 81.3% against ConvNeXt-T 82.1% at 4.5 G. PoolFormer-M36: 82.1% at 8.8 G, nearly twice ConvNeXt-T's budget. VMamba-T: 82.6% at 4.9 G. MambaOut-T, with no SSM at all: 82.7% at 4.5 G. SLaK-T: 82.5% at 5.0 G. The spread between families at about 4.5 GFLOPs is under a point and a half.</p>
+          <p class="tip"><b>In an interview:</b> "Compare any new backbone against ConvNeXt at equal FLOPs, data and recipe. Most 'beyond CNN' gains at ImageNet scale fit in about a point."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why do pretrained weights often decide the choice?</summary><div class="why-body">
+          <p><b>Pretraining moves accuracy more than architecture.</b> ConvNeXt-T gains 0.8 points from ImageNet-22k pretraining (82.1% → 82.9% at 224 px) and ConvNeXt V2-T 0.9 points over V1-T from FCMAE pretraining plus GRN; the architecture spread above is of the same size. For small target datasets, the gap between a strong and a weak pretrained backbone is usually much larger, since the backbone supplies most of the features.</p>
+          <p><b>Training your own large-scale pretraining</b> costs far more than fine-tuning. Whatever family has the best open weights for your domain (natural images, documents, medical, remote sensing) starts ahead.</p>
+          <p class="tip"><b>In an interview:</b> "I start from the strongest pretrained checkpoint that fits my deployment, then compare architectures at that level; I would not pick a family whose only weights are ImageNet-1k for a small-data product."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== MATH ===================== -->
+    <section class="sec" id="math" data-title="Math deep-dive">
+      <div class="slide">
+        <h2>Math deep-dive</h2>
+        <div class="prose"><p>Five derivations: the ConvNeXt and Swin blocks counted, the Mixer layer, linear attention, the selective state-space layer, and the effective receptive field of stacked convolutions. Multiply-adds (MACs) count one multiplication plus one addition as one operation, as the papers' "FLOPs" do.</p></div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M1</span> The ConvNeXt block against the Swin block</h3>
+          <ol class="steps">
+            <li><div><p><b>ConvNeXt block, width \(C\).</b> Depthwise 7×7 with bias: \(49C + C\). LayerNorm: \(2C\). Linear \(C \to 4C\): \(4C^2 + 4C\). Linear \(4C \to C\): \(4C^2 + C\). LayerScale: \(C\). Total parameters:</p>
+              \[ P_{\text{CNX}} = 8C^2 + 58C. \]
+              <p>MACs per position: \(49C + 8C^2\).</p></div></li>
+            <li><div><p><b>Swin block, width \(C\), window \(M = 7\), \(h\) heads.</b> Two LayerNorms \(4C\); Q, K, V: \(3C^2 + 3C\); output: \(C^2 + C\); relative position bias table \((2M-1)^2 h = 169h\); MLP \(8C^2 + 5C\):</p>
+              \[ P_{\text{Swin}} = 12C^2 + 13C + 169h. \]
+              <p>MACs per token: \(12C^2\) for the linear layers plus \(2M^2C\) for \(QK^\top\) and the weighted sum of values inside its window.</p></div></li>
+            <li><div><p><b>Stage 1 of the tiny models</b> (\(C = 96\), 56 × 56 = 3,136 positions, \(h = 3\)):</p>
+              \[ \text{ConvNeXt: } 79{,}296 \text{ params}, \; 246.0\text{ M MACs}; \]
+              \[ \text{Swin: } 112{,}347 \text{ params}, \; 376.3\text{ M MACs}. \]
+              <p>Swin's MACs split into 115.6 M of projections, 231.2 M of MLP and 29.5 M of window attention.</p></div></li>
+            <li><div><p><b>Why the totals match.</b> ConvNeXt-T has (3, 3, 9, 3) blocks, Swin-T (2, 2, 6, 2). The dominant terms per stage are \(3 \cdot 8C^2 = 24C^2\) against \(2 \cdot 12C^2 = 24C^2\) (stage 3: \(9 \cdot 8 = 6 \cdot 12 = 72\)). Stage 1: \(3 \cdot 246.0 = 737.9\) M against \(2 \cdot 376.3 = 752.6\) M MACs.</p></div></li>
+            <li><div><p><b>Whole networks</b> (adding stems, downsampling layers and the 1,000-class head): ConvNeXt-T 28,589,128 parameters and 4.46 G MACs; Swin-T 28,288,354 parameters and 4.49 G MACs at 224 px. ConvNeXt reached Swin's budget with 50% more blocks, each a third cheaper.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M2</span> The Mixer layer</h3>
+          <ol class="steps">
+            <li><div><p>Tokens \(X \in \mathbb{R}^{S \times C}\) (S patches, C channels). Token mixing acts on columns (one channel across all patches), channel mixing on rows:</p>
+              \[ U_{:,c} = X_{:,c} + W_2\, \sigma\big(W_1\, \text{LN}(X)_{:,c}\big), \]
+              \[ Y_{s,:} = U_{s,:} + W_4\, \sigma\big(W_3\, \text{LN}(U)_{s,:}\big), \]
+              <p>with \(W_1 \in \mathbb{R}^{D_S \times S}\), \(W_2 \in \mathbb{R}^{S \times D_S}\), \(W_3 \in \mathbb{R}^{D_C \times C}\), \(W_4 \in \mathbb{R}^{C \times D_C}\), and \(\sigma\) = GELU.</p></div></li>
+            <li><div><p><b>Parameters per layer</b> (with biases): token MLP \(2SD_S + D_S + S\), channel MLP \(2CD_C + D_C + C\), two LayerNorms \(4C\). For Mixer-B/16 (\(S = 196\), \(D_S = 384\), \(C = 768\), \(D_C = 3{,}072\)):</p>
+              \[ 151{,}108 + 4{,}722{,}432 + 3{,}072 = 4{,}876{,}612. \]
+              <p>Twelve layers plus the patch embedding and head: 59.88 M, the paper's 59 M.</p></div></li>
+            <li><div><p><b>MACs per layer:</b> token MLP \(2 S D_S C = 115.6\) M; channel MLP \(2 S C D_C = 924.8\) M. The token MLP is 3% of the parameters but 11% of the compute; in parameter terms, Mixer is almost all channel MLP.</p></div></li>
+            <li><div><p><b>The fixed size.</b> \(W_1\) has \(S\) columns. At 384 px with 16-pixel patches, \(S = 576\) and the token MLP would need \(2 \cdot 576 \cdot 384 + 384 + 576 = 443{,}328\) parameters per layer: different shapes, new weights. With \(D_S\) proportional to \(S\), as in the widget, the parameters grow like \(S^2\) and the MACs like \(S^2 C\), quadratic like attention but without its content dependence.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M3</span> Linear attention: cost and rank</h3>
+          <ol class="steps">
+            <li><div><p>Softmax attention for query \(i\) is \(y_i = \sum_j w_{ij} v_j\) with \(w_{ij} = \text{sim}(q_i, k_j) / \sum_l \text{sim}(q_i, k_l)\) and \(\text{sim}(q, k) = \exp(q^\top k/\sqrt d)\). Replace the similarity with a kernel \(\text{sim}(q, k) = \phi(q)^\top \phi(k)\), \(\phi: \mathbb{R}^d \to \mathbb{R}^{m}_{+}\):</p>
+              \[ y_i = \frac{\sum_j \phi(q_i)^\top \phi(k_j)\, v_j}{\sum_l \phi(q_i)^\top \phi(k_l)}. \]</div></li>
+            <li><div><p>\(\phi(q_i)\) does not depend on \(j\), so it moves out of the sums:</p>
+              \[ y_i = \frac{\phi(q_i)^\top \big(\sum_j \phi(k_j) v_j^\top\big)}{\phi(q_i)^\top \big(\sum_l \phi(k_l)\big)} \]
+              \[ \quad = \frac{\phi(q_i)^\top S}{\phi(q_i)^\top z}. \]
+              <p>\(S \in \mathbb{R}^{m \times d}\) and \(z \in \mathbb{R}^m\) are shared by all queries.</p></div></li>
+            <li><div><p><b>Cost.</b> Building \(S\): \(N m d\). Applying it to all queries: \(N m d\). Total \(2Nmd\), linear in \(N\), against \(2N^2 d\) for softmax. With \(\phi = \text{elu} + 1\), \(m = d\): the ratio is \(N/d\). For \(d = 64\): 3.1× at \(N = 196\), 49× at 3,136, 256× at 16,384.</p></div></li>
+            <li><div><p><b>Rank.</b> The implicit attention matrix (before row normalization) is \(\Phi_Q \Phi_K^\top\) with \(\Phi_Q, \Phi_K \in \mathbb{R}^{N \times m}\). Its rank is at most \(m\). Row normalization multiplies by a diagonal matrix, which does not raise the rank. So for \(N = 3{,}136\) tokens and \(m = 64\), the \(3{,}136 \times 3{,}136\) weight matrix has rank at most 64. Softmax attention's \(\exp(QK^\top)\) is generally full rank: the elementwise exponential breaks the low-rank structure of \(QK^\top\).</p></div></li>
+            <li><div><p><b>Consequence.</b> A rank-\(m\) matrix cannot give \(N\) different queries \(N\) different sharp focus patterns once \(N \gg m\). Softmax can, which is why it handles "find the one matching token" better. Performer's random features approximate the exponential kernel instead, needing a larger \(m\) for accuracy.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M4</span> The selective state-space layer</h3>
+          <ol class="steps">
+            <li><div><p><b>Continuous model</b> for one channel, state \(h \in \mathbb{R}^n\): \(h'(t) = A h(t) + B x(t)\), \(y(t) = C h(t)\). Mamba uses a diagonal \(A = \text{diag}(-a_1, \dots, -a_n)\), \(a_k > 0\), stored as \(\log a_k\) so it stays negative and the state decays.</p></div></li>
+            <li><div><p><b>Discretize with a zero-order hold:</b> assume \(x\) is constant, \(x_t\), over an interval of length \(\Delta\). The solution of the linear ODE over that interval is</p>
+              \[ h(t_0 + \Delta) = e^{\Delta A} h(t_0) \]
+              \[ \quad +\, \int_0^{\Delta} e^{(\Delta - \tau) A}\, d\tau \; B x_t. \]
+              <p>The integral is \(A^{-1}(e^{\Delta A} - I)\), so</p>
+              \[ \bar A = e^{\Delta A}, \]
+              \[ \bar B = (\Delta A)^{-1}(e^{\Delta A} - I)\, \Delta B. \]
+              <p>For diagonal \(A\) both are elementwise: \(\bar A_k = e^{-\Delta a_k}\), \(\bar B_k = \frac{1 - e^{-\Delta a_k}}{a_k} B_k\). For small \(\Delta\), \(\bar B \approx \Delta B\), the simpler form Mamba's reference code uses.</p></div></li>
+            <li><div><p><b>Recurrence and selection.</b> \(h_t = \bar A_t h_{t-1} + \bar B_t x_t\), \(y_t = C_t h_t + D x_t\), where in Mamba \(\Delta_t = \text{softplus}(b + w^\top x_t)\) (through a low-rank projection), \(B_t = W_B x_t\) and \(C_t = W_C x_t\) depend on the token, so \(\bar A_t\) and \(\bar B_t\) do too.</p></div></li>
+            <li><div><p><b>The gate (theorem 1).</b> Take \(n = 1\), \(A = -1\), \(B = C = 1\): \(\bar A_t = e^{-\Delta_t}\), \(\bar B_t = 1 - e^{-\Delta_t}\). Set \(g_t = 1 - e^{-\Delta_t}\). With \(\Delta_t = \text{softplus}(z_t) = \log(1 + e^{z_t})\):</p>
+              \[ g_t = 1 - \frac{1}{1 + e^{z_t}} = \sigma(z_t), \]
+              \[ h_t = (1 - g_t)\, h_{t-1} + g_t\, x_t. \]
+              <p>A sigmoid gate: \(g \approx 1\) overwrites the state with the token, \(g \approx 0\) keeps the state and ignores it. The toy above is exactly this model.</p></div></li>
+            <li><div><p><b>Unrolled, and why no convolution.</b> \(y_T = \sum_t C_T \big(\prod_{s=t+1}^{T} \bar A_s\big) \bar B_t\, x_t\). With fixed parameters the weight depends only on \(T - t\): a convolution kernel, computable by FFT (S4). With selection it depends on every token in between: no shared kernel, so the model must scan.</p></div></li>
+            <li><div><p><b>Scan cost.</b> With \(D\) channels, state size \(n\) and \(L\) tokens: \(O(LDn)\) work, sequential depth \(L\), or \(\log_2 L\) with a parallel scan over the associative pairs \((a, b) \circ (a', b') = (a'a,\; a'b + b')\). Memory: the states \((L, D, n)\) would be \(n = 16\) times the activations; Mamba keeps them in SRAM and recomputes them in the backward pass, so only \((L, D)\) tensors reach GPU memory. Attention needs \(O(L^2 D)\) work; the scan's \(O(LDn)\) is linear in \(L\).</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M5</span> The effective receptive field of stacked convolutions grows like \(\sqrt{L}\)</h3>
+          <ol class="steps">
+            <li><div><p>Consider a linear network of \(L\) layers, each a convolution with the same 1-D kernel \(w\) (taps \(w_{-r}, \dots, w_r \ge 0\), summing to 1). The gradient of the central output with respect to input position \(u\) is the \(L\)-fold convolution \(w * w * \dots * w\) evaluated at \(u\).</p></div></li>
+            <li><div><p>Read \(w\) as the distribution of a random step \(S\) on \(\{-r, \dots, r\}\). Then the \(L\)-fold convolution is the distribution of the sum \(S_1 + \dots + S_L\) of independent steps. Its mean is 0 and its variance is \(L\,\text{Var}(S)\).</p></div></li>
+            <li><div><p>By the central limit theorem the sum is approximately Gaussian with standard deviation</p>
+              \[ \sigma_L = \sqrt{L}\,\sigma_1. \]
+              <p>The theoretical half-width is \(Lr\), so \(\sigma_L / (Lr) = \sigma_1 / (r\sqrt L) \to 0\): the effective field fills a shrinking fraction of the theoretical one.</p></div></li>
+            <li><div><p><b>Uniform 3×3</b> (\(r = 1\), each tap \(\tfrac13\) per dimension): \(\text{Var}(S) = \tfrac{r(r+1)}{3} = \tfrac23\). At \(L = 8\): \(\sigma = \sqrt{16/3} = 2.31\) cells against a theoretical half-width of 8; at \(L = 32\): \(\sigma = 4.62\) against 32. Four times the depth doubles the effective width.</p></div></li>
+            <li><div><p><b>Residual connections</b> (\(\tfrac12(\delta + w)\) per layer) make each step zero with probability \(\tfrac12\), halving the variance: \(\sigma_L = \sqrt{L/2}\,\sigma_1\). <b>One large kernel</b> of size \(k = 2r+1\) has \(\sigma = \sqrt{r(r+1)/3}\): 8.94 cells for \(k = 31\), which a 3×3 stack would need \(L = 3 \cdot 80/2 = 120\) layers to match. Real networks are not linear and their weights are not uniform, but Luo et al. measured the same Gaussian shape in trained networks, and RepLKNet's ERF measurements show the large-kernel effect.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== DOMAIN ===================== -->
+    <section class="sec" id="domains" data-title="Domain lens">
+      <div class="slide">
+        <h2>Domain lens</h2>
+        <div class="domains">
+          <article class="domain">
+            <span class="code">EDGE · Mobile and embedded</span>
+            <h4>Convolutions remain the safe choice</h4>
+            <p class="small">Mobile runtimes and NPUs have their best kernels for convolutions; attention and especially selective scans may fall back to slow paths. ConvNeXt-style blocks, efficient CNNs (module 5) and the mobile hybrids of 10.2 are common on device. Check that 7×7 depthwise, LayerNorm and GELU are fast on the target before choosing ConvNeXt; swap them for 3×3, BatchNorm and ReLU if not.</p>
+          </article>
+          <article class="domain">
+            <span class="code">MED · 3D imaging</span>
+            <h4>Large kernels in volumes</h4>
+            <p class="small">CT and MRI volumes multiply every cost by depth: a 128³ volume at stride 4 has 32,768 tokens, where global attention is out of reach. ConvNeXt-style and large-kernel 3D networks give wide context at convolution cost, and patch-based training keeps memory bounded. Linear-time mixers are being explored for the same reason.</p>
+          </article>
+          <article class="domain">
+            <span class="code">GEO · Remote sensing and documents</span>
+            <h4>Very large images</h4>
+            <p class="small">Satellite tiles and scanned pages run at thousands of pixels per side, far above the \(L = 6D\) point where attention's quadratic term dominates. Options: windowed attention, large kernels, linear-time mixers, or tiling with overlap (7.3). Fixed-size mixers such as MLP-Mixer do not apply.</p>
+          </article>
+          <article class="domain">
+            <span class="code">AV · Driving and video</span>
+            <h4>Long sequences, fixed budgets</h4>
+            <p class="small">Multi-camera, multi-frame inputs make sequences long and latency budgets hard. Recurrent and scan-style mixers carry a fixed-size state across frames, which suits streaming. Production stacks still favour convolutional and windowed backbones with mature compilers; video transformers are 14.3.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== SENIOR ===================== -->
+    <section class="sec" id="senior" data-title="Senior discussion">
+      <div class="slide">
+        <h2>Senior discussion points</h2>
+        <div class="senior">
+          <div><h4>Control for the recipe</h4><p>When a paper claims a new architecture wins, ask whether the baselines got the same data, epochs, augmentation and tuning. ResNet-50 spans 75.3% to 80.4% across recipes; most architecture gains are smaller than that.</p></div>
+          <div><h4>Scale changes conclusions</h4><p>Inductive bias is worth data. A ranking at ImageNet-1k scale can flip with 100× more data, and at large scale compute and data set the ceiling for ConvNets and ViTs alike.</p></div>
+          <div><h4>Mixers are interchangeable parts</h4><p>The MetaFormer view makes the mixer a per-stage choice: pooling or convolution early where maps are large, attention late where tokens are few. Many strong hybrids do exactly this.</p></div>
+          <div><h4>Linear-time is a resolution argument</h4><p>Linear attention and SSMs pay off only when tokens exceed about six times the width. Below that, projections dominate and the quadratic term is a rounding error.</p></div>
+          <div><h4>Hardware decides ties</h4><p>When accuracy is within a point, measured latency, memory, export reliability and quantization behaviour decide. Selective scans and large depthwise kernels need custom kernels; check the runtime first.</p></div>
+          <div><h4>Weights decide more than families</h4><p>The best available pretrained checkpoint for your domain usually matters more than the architecture family; plan for swappable backbones.</p></div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="optional">
+          <span class="eyebrow">Optional practice</span>
+          <p>With timm, take ConvNeXt-T, Swin-T and a ResNet-50 trained with the RSB A1 recipe. Fine-tune each on a 100-class subset of ImageNet or on your own dataset with the same schedule and three seeds, then retrain ResNet-50 from torchvision's weights. Compare the gap between architectures with the gap between recipes. Measure throughput at batch 1 and 64 on a GPU and on a CPU, and export each to ONNX to see which operations your runtime supports.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== CHEATS ===================== -->
+    <section class="sec" id="cheats" data-title="Cheat sheet">
+      <div class="slide">
+        <h2>Cheat sheet</h2>
+        <p class="muted">Click a card to flip it. Try to answer before flipping.</p>
+        <div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div>
+        <div class="cards" id="cards"></div>
+      </div>
+    </section>
+
+    <!-- ===================== QUIZ ===================== -->
+    <section class="sec" id="quiz" data-title="Check yourself">
+      <div class="slide">
+        <h2>Check yourself</h2>
+        <div class="quiz-summary">
+          <div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div>
+          <div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div>
+          <p class="muted small" style="flex:1 1 240px">Multiple-choice, numeric, code-reading and ordering questions. Every option has an explanation, shown after you check. Results are saved in this browser.</p>
+          <button class="btn sm" type="button" id="qsReset">Reset answers</button>
+        </div>
+      </div>
+      <div class="qlist" id="qlist"></div>
+    </section>
+
+    <!-- ===================== PRACTICE ===================== -->
+    <section class="sec" id="practice" data-title="Interview practice">
+      <div class="slide">
+        <h2>Interview practice</h2>
+        <div class="prose"><p>Answer out loud or in writing first, as you would in an interview. Then reveal the model answer, tick the checklist items your answer covered, and read the follow-up questions an interviewer would ask next.</p></div>
+      </div>
+      <div class="qlist" id="oelist"></div>
+    </section>
+
+    <!-- ===================== NEXT ===================== -->
+    <section class="sec" id="next" data-title="What comes next">
+      <div class="slide">
+        <h2>What comes next</h2>
+        <div class="prose">
+          <p>This lesson closes the architecture module with a sobering result: at equal data, compute and recipe, convolution, windowed attention, global attention and even scans end up within about a point of each other on ImageNet. What moved the numbers was how the networks were trained and on what. Module 11 takes that seriously: how backbones learn from unlabeled images, from contrastive learning to masked image modeling, where ConvNeXt V2's FCMAE sits beside MAE (<a href="#m11-l04">11.4</a>). Lesson <a href="#m16-l03">16.3</a> turns this lesson's criteria into a selection process for products. If you want the attention side again, <a href="#m10-l05">10.5</a> covers the hierarchical transformers ConvNeXt was measured against.</p>
+        </div>
+        <div class="bridge">
+          <a href="#m11-l01"><span class="eyebrow">11.1</span><b>Why self-supervision</b><span class="muted small">Learning from unlabeled images</span></a>
+          <a href="#m11-l04"><span class="eyebrow">11.4</span><b>Masked image modeling</b><span class="muted small">MAE, SimMIM and ConvNeXt V2's FCMAE</span></a>
+          <a href="#m16-l03"><span class="eyebrow">16.3</span><b>Model selection</b><span class="muted small">Choosing backbones for products</span></a>
+        </div>
+      </div>
+    </section>
