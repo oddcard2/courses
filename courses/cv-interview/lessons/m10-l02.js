@@ -41,7 +41,7 @@ const Nl = (function () {
   const S = 24, N = S * S;
   /* objects: [type, row0, col0, size]; type 0 = red, 1 = blue */
   const OBJ = [[0, 2, 2, 3], [0, 17, 19, 3], [0, 3, 18, 3], [1, 15, 3, 4], [1, 9, 11, 3]];
-  const U = [1.2, 1.2, -0.6]; /* fixed key-only scorer: favours object pixels */
+  const U = [1.5, 0.5, -0.5]; /* fixed key-only scorer: a salience that favours red objects, then blue, then background */
   const PRESETS = [3 * S + 3, 2 * S + 2, 10 * S + 12, 21 * S + 10];
   const FIXED = [16 * S + 4, 21 * S + 10, 18 * S + 20]; /* queries 2-4: blue object, background, second red object */
   const NAMES = ["red object", "blue object", "background"];
