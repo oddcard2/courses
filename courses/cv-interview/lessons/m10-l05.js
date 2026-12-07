@@ -528,7 +528,7 @@ const QS = [
     ], correct: [1],
     explain: "<p>Without the mask the top of the image attends to the bottom and the left edge to the right edge inside the wrapped windows: 15 of the 64 windows at 56 × 56. The mask depends only on the map size and is computed once per stage.</p>" },
   { id: "flip", type: "code", diff: 3,
-    stem: "<p>You port Swin to a new framework and load the official ImageNet weights. Top-1 drops from 81.3% to well below it before any fine-tuning. Training the port from scratch reaches the paper's accuracy. The index code:</p><pre><code>rel = coords[:, None, :] - coords[:, :, None]   # key - query\nrel[..., 0] += M - 1; rel[..., 1] += M - 1\nidx = rel[..., 0] * (2*M - 1) + rel[..., 1]</code></pre><p>What is the most likely cause?</p>",
+    stem: "<p>You port Swin to a new framework and load the official ImageNet weights. Top-1 drops from 81.3% to well below it before any fine-tuning. Training the port from scratch reaches the paper's accuracy. The index code:</p><pre><code>rel = (coords[:, None, :] - coords[:, :, None]).permute(1, 2, 0)   # key - query\nrel[..., 0] += M - 1; rel[..., 1] += M - 1\nidx = rel[..., 0] * (2*M - 1) + rel[..., 1]</code></pre><p>What is the most likely cause?</p>",
     options: [
       ["The table needs bicubic interpolation", "Interpolation is only for a different window size; M is unchanged."],
       ["The offsets are key − query instead of query − key, so every pair reads the entry learned for the opposite direction; from scratch it does not matter because the table simply learns mirrored", "Correct. The index is still a valid bijection, which is why training from scratch works and the bug only shows with pretrained weights."],
@@ -646,7 +646,6 @@ Course.lesson({
   id: "m10-l05",
   setup() {
     Win.init(); Rb.init(); Cx.init(); Sp.init();
-    window.__h105 = { Win, Rb, Cx, Sp };
     Course.onTheme(() => { Win.render(); Rb.render(); Cx.render(); Sp.render(); });
   },
   cards: CARDS, questions: QS, openEnded: OES
