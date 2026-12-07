@@ -92,13 +92,13 @@ const Vc = (function () {
   function renderCurve(name) {
     const svg = $("#svgVcCurve"); svg.innerHTML = "";
     const mu = css("--muted"), line = css("--line"), ink = css("--ink"), good = css("--good"), hot = css("--hot");
-    const x0 = 64, x1 = 640, y0 = 26, y1 = 190, r0 = 224, r1 = 1024;
+    const x0 = 64, x1 = 640, y0 = 26, y1 = 190, r0 = 224, r1 = 1280;
     const pts = []; for (let r = r0; r <= r1; r += 16) { const R = compute(name, P, r); pts.push([r, R.linAll / 1e9, R.attnAll / 1e9]); }
     const top = Math.max(...pts.map(p => p[1] + p[2])) * 1.05;
     const X = (r) => x0 + (r - r0) / (r1 - r0) * (x1 - x0), Y = (v) => y1 - v / top * (y1 - y0);
     txt(svg, { x: 4, y: 14, "font-size": 12, fill: ink }, `ViT-${name}/${P}: GMACs per image against resolution`);
     [0, 0.25, 0.5, 0.75, 1].forEach(f => { const v = top * f; svgEl("line", { x1: x0, x2: x1, y1: Y(v), y2: Y(v), stroke: line, "stroke-width": 0.5 }, svg); txt(svg, { x: x0 - 6, y: Y(v) + 4, "text-anchor": "end", "font-size": 11, fill: mu }, v >= 100 ? v.toFixed(0) : v.toFixed(1)); });
-    [224, 384, 512, 768, 1024].forEach(r => txt(svg, { x: X(r), y: y1 + 16, "text-anchor": "middle", "font-size": 11, fill: mu }, r));
+    [224, 384, 512, 768, 1024, 1280].forEach(r => txt(svg, { x: X(r), y: y1 + 16, "text-anchor": "middle", "font-size": 11, fill: mu }, r));
     txt(svg, { x: x1, y: y1 + 32, "text-anchor": "end", "font-size": 11, fill: mu }, "resolution (px)");
     let dl = "M" + X(r0) + " " + Y(0), da = "";
     pts.forEach(p => dl += "L" + X(p[0]).toFixed(1) + " " + Y(p[1]).toFixed(1));
@@ -169,7 +169,7 @@ const Pi = (function () {
       txt(svg, { x: X1, y: 20, "font-size": 12, fill: mu }, `resized for ${res}: ${G1}×${G1}, cell (${q1[0]}, ${q1[1]})`);
     } else {
       mosaic(svg, X0, Y0, S, table, G0, dm); mosaic(svg, X1, Y0, S, R.T, G1, dm);
-      txt(svg, { x: X0, y: 20, "font-size": 12, fill: mu }, "trained at 224: every 2nd cell's map");
+      txt(svg, { x: X0, y: 20, "font-size": 12, fill: mu }, "trained (224): every 2nd cell");
       txt(svg, { x: X1, y: 20, "font-size": 12, fill: mu }, `resized for ${res}: ${G1}×${G1}`);
     }
     [X0, X1].forEach(ox => svgEl("rect", { x: ox, y: Y0, width: S, height: S, fill: "none", stroke: line }, svg));
@@ -178,7 +178,7 @@ const Pi = (function () {
     svgEl("rect", { x: BX, y: 54, width: BW, height: 14, fill: "none", stroke: line }, svg);
     svgEl("rect", { x: BX, y: 54, width: BW * Math.max(0, R.fid), height: 14, fill: R.fid > 0.8 ? css("--good") : css("--bad"), opacity: 0.85 }, svg);
     txt(svg, { x: BX, y: 90, "font-size": 13, fill: ink, "font-weight": 700 }, R.fid.toFixed(3));
-    ["mean cosine similarity", "to the true 2-D encoding", "at each new position"].forEach((s, i) => txt(svg, { x: BX, y: 110 + 14 * i, "font-size": 11, fill: mu }, s));
+    ["mean cosine similarity", "to the true 2-D", "encoding, per cell"].forEach((s, i) => txt(svg, { x: BX, y: 110 + 14 * i, "font-size": 11, fill: mu }, s));
     const pos = rgbOf("--hot"), neg = rgbOf("--accent");
     svgEl("image", { x: BX, y: 170, width: BW, height: 10, href: imgFrom(40, 1, (x) => dm(x / 19.5 - 1)), preserveAspectRatio: "none" }, svg);
     txt(svg, { x: BX, y: 194, "font-size": 11, fill: mu }, "−1"); txt(svg, { x: BX + BW / 2, y: 194, "text-anchor": "middle", "font-size": 11, fill: mu }, "0"); txt(svg, { x: BX + BW, y: 194, "text-anchor": "end", "font-size": 11, fill: mu }, "+1");
@@ -552,7 +552,7 @@ const Lab = (function () {
     const svg = $("#svgVlData"); if (!svg) return; svg.innerHTML = "";
     const mu = css("--muted"), ink = css("--ink"), surf = css("--surface");
     const bg = rgbOf("--sunk"), fg = rgbOf("--ink"), T0 = testSet(1);
-    txt(svg, { x: 4, y: 13, "font-size": 12, fill: ink }, "test images, one per shape, with the 4×4 patch grid");
+    txt(svg, { x: 4, y: 13, "font-size": 12, fill: ink }, "one test image per shape, with the token grid");
     const S = 150, pos = [[14, 30], [194, 30], [14, 222 - 30 - S + 30], [194, 222 - 30 - S + 30]];
     const found = [];
     for (let i = 0; i < T0.n && found.length < 4; i++) if (!found.some(f => T0.Y[f] === T0.Y[i]) && T0.Y[i] === found.length) found.push(i);
