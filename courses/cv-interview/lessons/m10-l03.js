@@ -618,7 +618,7 @@ const Vad = (function () {
       const yr = yb - (ref - lo) / (hi2 - lo) * h; svgEl("line", { x1: x0 - 4, x2: x0 + 4 * (bw + gap) - gap + 4, y1: yr, y2: yr, stroke: mu, "stroke-dasharray": "4 3" }, svg);
     });
     labs.forEach((l, k) => txt(svg, { x: x0 + k * (bw + gap) + bw / 2, y: 240, "text-anchor": "middle", "font-size": 11, fill: mu }, l));
-    txt(svg, { x: 4, y: 14, "font-size": 11, fill: mu }, `dashed: uniform attention (${UNI.toFixed(2)} px; ${Math.round(100 * S.base)}% on the shape; 9 tokens)`);
+    txt(svg, { x: 4, y: 14, "font-size": 11, fill: mu }, `dashed: uniform attention (${UNI.toFixed(2)} px · ${Math.round(100 * S.base)}% · 9)`);
     /* attention map */
     svg = $("#svgVadMap"); svg.innerHTML = "";
     const s = imgI % D.n, c = fwd(net, img(D, s)), A = c.blocks[Math.floor(hi / 2)].A, h = hi % 2, im = img(D, s);
