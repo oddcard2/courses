@@ -167,8 +167,6 @@ const Win = (function () {
       }));
       svgEl("rect", { x: mx, y: Y0 + R.selIdx * ms, width: 192, height: ms, fill: "none", stroke: P.b, "stroke-width": 2 }, svg);
       svgEl("rect", { x: mx, y: Y0, width: 192, height: 192, fill: "none", stroke: P.ink, "stroke-width": 1.5 }, svg);
-      txt(svg, { x: mx, y: Y0 + 192 + 16, fs: 11, fill: P.mu }, "rows: queries · columns: keys");
-      txt(svg, { x: mx, y: Y0 + 192 + 30, fs: 11, fill: P.mu }, "coloured: 0 (allowed) · grey: −100");
       /* legend */
       const lx = 474;
       txt(svg, { x: lx, y: 20, fs: 12, fill: P.mu }, "regions in this window");
@@ -178,10 +176,8 @@ const Win = (function () {
         txt(svg, { x: lx + 24, y: 47 + k * 24, fs: 12, fill: P.ink }, `region ${rg}: ${n0} tokens`);
       });
       const ly = 34 + R.regs.length * 24 + 16;
-      txt(svg, { x: lx, y: ly, fs: 11.5, fill: P.mu }, "dashed red: seam where rows and");
-      txt(svg, { x: lx, y: ly + 15, fs: 11.5, fill: P.mu }, "columns wrapped by the roll meet");
-      txt(svg, { x: lx, y: ly + 34, fs: 11.5, fill: P.mu }, "m: window that needs a mask");
-      txt(svg, { x: 14, y: Y0 + S + 22, fs: 11.5, fill: P.mu }, "red outline: the selected token after the roll; its window is coloured by original region");
+      ["mask: rows are queries,", "columns keys; coloured 0,", "grey −100", "dashed red: the seam where", "wrapped rows and columns", "meet · m: window with a mask"].forEach((t, i) => txt(svg, { x: lx, y: ly + 15 * i, fs: 11.5, fill: P.mu }, t));
+      txt(svg, { x: 14, y: Y0 + S + 22, fs: 11.5, fill: P.mu }, "red outline: selected token after the roll");
     }
     $("#h105WinRes").innerHTML = view === 0 ? resHTML([
       ["Tokens attended in layer ℓ", String(R.inW.length), `its ${M}×${M} window`],
@@ -387,7 +383,7 @@ const Cx = (function () {
         ["ViTDet (8 window + 4 global)", G3(R.mix.macs), `attention ${(100 * R.mix.att / R.mix.macs).toFixed(0)}% · global blocks ${MB(R.h ** 4 * 2)} per head`],
         ["All window", G3(R.window.macs), `attention ${(100 * R.window.att / R.window.macs).toFixed(0)}% · ${MB(R.window.score * 2)} per head per block`]
       ]);
-      $("#h105CxCap").textContent = "ViT-B (C = 768, 12 blocks, patch 16) as a detection backbone at the chosen square input: patch embedding, projections, attention and MLPs; neck and head not included. ViTDet's layout: global attention in blocks 2, 5, 8 and 11, 14×14 windows elsewhere (the Detectron2 configuration). Score memory: one head, FP16.";
+      $("#h105CxCap").textContent = "ViT-B (C = 768, 12 blocks, patch 16) as a detection backbone at the chosen square input: patch embedding, projections, attention and MLPs; neck and head not included. ViTDet's layout: global attention in blocks 2, 5, 8 and 11, 14×14 windows elsewhere (the Detectron2 configuration). The steps in the window curves come from padding the map to a multiple of 14: just above 224 pixels a 15 × 15 map is padded to 28 × 28, and windows then cost more than global attention. Score memory: one head, FP16.";
     }
     $("#h105CxSc").hidden = view !== 0; $("#h105CxMc").hidden = view !== 0;
     return R;
