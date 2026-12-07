@@ -87,7 +87,7 @@ const Nl = (function () {
     const P = 8, X0 = 8, Y0 = 24;
     svgEl("image", { x: X0, y: Y0, width: S * P, height: S * P, href: imgURL(S, S, (c, r) => { const t = typ[r * S + c]; return t === 0 ? cRed : t === 1 ? cBlue : cBg; }), style: "image-rendering:pixelated", preserveAspectRatio: "none" }, svg);
     svgEl("rect", { x: X0, y: Y0, width: S * P, height: S * P, fill: "none", stroke: line }, svg);
-    txt(svg, { x: X0, y: 15 }, "feature map: click to move query 1", mu, 11);
+    txt(svg, { x: X0, y: 15 }, "click a pixel: query 1", mu, 11);
     qs.forEach((q, k) => { const r = Math.floor(q / S), c = q % S;
       svgEl("rect", { x: X0 + c * P, y: Y0 + r * P, width: P, height: P, fill: "none", stroke: ink, "stroke-width": k ? 1.5 : 2.5 }, svg);
       txt(svg, { x: X0 + c * P + P / 2, y: Y0 + r * P - 2, "text-anchor": "middle" }, String(k + 1), ink, 10); });
@@ -172,15 +172,14 @@ const Rch = (function () {
     const mu = css("--muted"), line = css("--line"), ink = css("--ink");
     const cS = rgbOf("--sunk"), cSoft = rgbOf("--accent-soft"), cA = rgbOf("--accent");
     const G = 280, P = G / S, X0 = 10, Y0 = 10;
-    const lmx = Math.log(R.mx + 1);
-    svgEl("image", { x: X0, y: Y0, width: G, height: G, href: imgURL(S, S, (c, r) => { const v = R.routes[r * S + c]; if (!v) return cS; if (layers === 1) return cA; return mix(cSoft, cA, R.mx > 1 ? 0.25 + 0.75 * Math.log(v + 1) / lmx : 1); }), style: "image-rendering:pixelated", preserveAspectRatio: "none" }, svg);
+        svgEl("image", { x: X0, y: Y0, width: G, height: G, href: imgURL(S, S, (c, r) => { const v = R.routes[r * S + c]; if (!v) return cS; if (layers === 1) return cA; return mix(cSoft, cA, 0.2 + 0.8 * Math.log(v) / Math.log(R.N)); }), style: "image-rendering:pixelated", preserveAspectRatio: "none" }, svg);
     if (S <= 28) for (let i = 1; i < S; i++) { svgEl("line", { x1: X0 + i * P, x2: X0 + i * P, y1: Y0, y2: Y0 + G, stroke: css("--surface"), "stroke-width": 0.5 }, svg); svgEl("line", { y1: Y0 + i * P, y2: Y0 + i * P, x1: X0, x2: X0 + G, stroke: css("--surface"), "stroke-width": 0.5 }, svg); }
     svgEl("rect", { x: X0, y: Y0, width: G, height: G, fill: "none", stroke: line }, svg);
     const qr = Math.floor(q / S), qc = q % S;
     svgEl("rect", { x: X0 + qc * P - 1, y: Y0 + qr * P - 1, width: P + 2, height: P + 2, fill: "none", stroke: ink, "stroke-width": 2 }, svg);
     const LX = 315; let y = 26;
     txt(svg, { x: LX, y }, `${NAMES[pat]}, ${layers} layer${layers > 1 ? "s" : ""}, ${S}×${S} map`, ink, 12); y += 26;
-    const key = layers === 1 ? [[cA, "reached in one layer"], [cS, "not reached"]] : [[cA, "reached by many routes"], [mix(cSoft, cA, 0.25), "reached by one route"], [cS, "not reached"]];
+    const key = layers === 1 ? [[cA, "reached in one layer"], [cS, "not reached"]] : [[cA, "reached by N routes (darker = more)"], [mix(cSoft, cA, 0.2), "reached by one route"], [cS, "not reached"]];
     key.forEach(([c, l]) => { svgEl("rect", { x: LX, y: y - 10, width: 12, height: 12, fill: rgbStr(c), stroke: line }, svg); txt(svg, { x: LX + 20, y }, l, mu, 11); y += 20; });
     svgEl("rect", { x: LX, y: y - 10, width: 12, height: 12, fill: "none", stroke: ink, "stroke-width": 2 }, svg); txt(svg, { x: LX + 20, y }, "query (click a cell to move it)", mu, 11); y += 30;
     const lines = layers === 1 ? [`reaches ${comma(R.reached)} of ${comma(R.N)} positions`] :
@@ -212,8 +211,8 @@ const STAGES = [["res2", 4, 256, 3], ["res3", 8, 512, 4], ["res4", 16, 1024, 6],
 const Ec = (function () {
   let st = 2;
   const VARS = [
-    ["block", "bottleneck block", "--muted"], ["nl", "non-local", "--bad"], ["nlPool", "non-local, pooled keys", "--hot"],
-    ["cc", "criss-cross ×2", "--accent"], ["ax", "axial (row + column)", "--good"], ["loc", "local k×k", "--ink"], ["gc", "GC block", "--line"]
+    ["block", "bottleneck block", "--muted"], ["nl", "non-local", "--bad"], ["nlPool", "NL, pooled keys", "--hot"],
+    ["cc", "criss-cross ×2", "--accent"], ["ax", "axial row + col", "--good"], ["loc", "local k×k", "--ink"], ["gc", "GC block", "--line"]
   ];
   function compute(res, s, k) {
     const [name, stride, C] = STAGES[s], side = Math.ceil(res / stride), N = side * side, d = C / 2, proj = 4 * N * C * d;
@@ -506,7 +505,7 @@ const OES = [
     nice: ["Mobile hybrid examples with numbers", "OCR or GC for context"],
     senior: ["Operator-level latency reasoning", "Fallback plan if attention is slow on the NPU"],
     flags: ["Global attention at stride 4–8 on a phone", "Uses FLOPs as the latency estimate"],
-    follow: ["MobileViT has fewer MACs than EfficientFormer-L1; why is it slower?", "How would you test whether context helps the wall/ceiling confusion?", "What if the NPU lacks a softmax kernel?"] },
+    follow: ["MobileViT-XS has fewer MACs than EfficientFormer-L1; why is it slower?", "How would you test whether context helps the wall/ceiling confusion?", "What if the NPU lacks a softmax kernel?"] },
   { id: "paper", code: "P", label: "Paper discussion", diff: 3,
     prompt: "GCNet argues that non-local blocks learn query-independent attention, so a global context block suffices. Discuss what the evidence shows, what it does not, and how you would test it on your own task.",
     model: `<ul>
@@ -531,5 +530,4 @@ Course.lesson({
   },
   cards: CARDS, questions: QS, openEnded: OES
 });
-window.__m10l02 = { Nl, Rch, Ec, Hyb };
 })();
