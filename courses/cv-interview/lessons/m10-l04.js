@@ -85,7 +85,7 @@ const Abl = (function () {
 /* ================= label against teacher under crops and CutMix ================= */
 const Kd = (function () {
   const CL = ["cat", "dog", "fox", "couch", "car"];
-  const CAT = { cx: 0.66, cy: 0.47, rx: 0.2, ry: 0.16 }, COUCH = { x0: 0.04, x1: 0.96, y0: 0.56, y1: 0.92 }, DOG = { cx: 0.42, cy: 0.52, rx: 0.24, ry: 0.18 };
+  const CAT = { cx: 0.75, cy: 0.40, rx: 0.12, ry: 0.10 }, COUCH = { x0: 0.04, x1: 0.96, y0: 0.48, y1: 0.9 }, DOG = { cx: 0.42, cy: 0.52, rx: 0.24, ry: 0.18 };
   const inCat = (x, y) => ((x - CAT.cx) / CAT.rx) ** 2 + ((y - CAT.cy) / CAT.ry) ** 2 <= 1;
   const inCouch = (x, y) => x >= COUCH.x0 && x <= COUCH.x1 && y >= COUCH.y0 && y <= COUCH.y1;
   const inDog = (x, y) => ((x - DOG.cx) / DOG.rx) ** 2 + ((y - DOG.cy) / DOG.ry) ** 2 <= 1;
@@ -101,7 +101,7 @@ const Kd = (function () {
   function analyze(view, box) {
     const n = 36, cnt = { 0: 0, 1: 0, 3: 0 };
     for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) { const k = at(view[0] + view[2] * (i + 0.5) / n, view[1] + view[3] * (j + 0.5) / n, box); if (cnt[k] !== undefined) cnt[k]++; }
-    const s = k => cnt[k] / (n * n), e = k => Math.min(1, s(k) / 0.15);
+    const s = k => cnt[k] / (n * n), e = k => Math.min(1, s(k) / 0.06);
     const ec = e(0), ed = e(1), eh = e(3);
     const z = [7.0 * ec + 0.8 * ed, 1.5 * ec + 7.0 * ed, 3.0 * ec + 2.5 * ed, 3.0 * eh, 0.5];
     const pts = catPoints(); let vis = 0;
@@ -140,9 +140,9 @@ const Kd = (function () {
     svgEl("rect", { x: X(COUCH.x0), y: X(COUCH.y0), width: S * (COUCH.x1 - COUCH.x0), height: S * (COUCH.y1 - COUCH.y0), rx: 10, fill: couch, opacity: 0.55 }, svg);
     svgEl("ellipse", { cx: X(CAT.cx), cy: X(CAT.cy), rx: S * CAT.rx, ry: S * CAT.ry, fill: cat, opacity: 0.9 }, svg);
     /* cat ears and the words, so the scene reads without colour */
-    svgEl("path", { d: `M ${X(CAT.cx - 0.12)} ${X(CAT.cy - 0.12)} l 10 -26 l 14 22 z M ${X(CAT.cx + 0.12)} ${X(CAT.cy - 0.12)} l -10 -26 l -14 22 z`, fill: cat, opacity: 0.9 }, svg);
+    svgEl("path", { d: `M ${X(CAT.cx - 0.085)} ${X(CAT.cy - 0.06)} l 6 -22 l 14 14 z M ${X(CAT.cx + 0.085)} ${X(CAT.cy - 0.06)} l -6 -22 l -14 14 z`, fill: cat, opacity: 0.9 }, svg);
     txt(svg, { x: X(CAT.cx), y: X(CAT.cy) + 5, "text-anchor": "middle", "font-size": 15 }, "cat", `fill:${bg};font-weight:600`);
-    txt(svg, { x: X(0.2), y: X(0.78) + 5, "text-anchor": "middle", "font-size": 14 }, "couch", `fill:${ink}`);
+    txt(svg, { x: X(0.22), y: X(0.72) + 5, "text-anchor": "middle", "font-size": 14 }, "couch", `fill:${ink}`);
     if (cur.box) {
       const b = cur.box, id = "d4kClip";
       const defs = svgEl("defs", {}, svg), cp = svgEl("clipPath", { id }, defs); svgEl("rect", { x: X(b[0]), y: X(b[1]), width: S * (b[2] - b[0]), height: S * (b[3] - b[1]) }, cp);
@@ -255,12 +255,12 @@ const Ls = (function () {
     const X0 = 52, W = 290, Y0 = 26, Hh = 156;
     const pts = series.flatMap(s => s.data.filter(d => d.l <= depth && isFinite(getter(d))).map(getter));
     let lo, hi, ty;
-    if (opts.log) { const mn = Math.max(1e-9, Math.min(...pts, 1)); lo = Math.floor(Math.log10(mn)); hi = 0; ty = v => Y0 + Hh * (hi - Math.log10(Math.max(v, 1e-12))) / (hi - lo); }
+    if (opts.log) { const mn = Math.max(1e-9, Math.min(...pts, 1)); lo = Math.min(-1, Math.floor(Math.log10(mn))); hi = 0; ty = v => Y0 + Hh * (hi - Math.log10(Math.max(v, 1e-12))) / (hi - lo); }
     else { lo = 0; hi = Math.max(1.5, ...pts) * 1.08; ty = v => Y0 + Hh * (hi - v) / (hi - lo); }
     const tx = l => X0 + W * l / depth;
     svgEl("rect", { x: X0, y: Y0, width: W, height: Hh, fill: "none", stroke: line }, svg);
     txt(svg, { x: X0, y: 15, "font-size": 12.5 }, opts.title, `fill:${ink};font-weight:600`);
-    const ticks = opts.log ? Array.from({ length: Math.floor((hi - lo) / 2) + 1 }, (_, i) => Math.pow(10, hi - 2 * i)) : (() => { const st = hi > 12 ? 5 : hi > 4 ? 1 : 0.25; const a = []; for (let v = 0; v <= hi; v += st) a.push(v); return a; })();
+    const ticks = opts.log ? (() => { const st = hi - lo > 4 ? 2 : 1; const a = []; for (let e = hi; e >= lo; e -= st) a.push(Math.pow(10, e)); return a; })() : (() => { const st = hi > 12 ? 5 : hi > 4 ? 1 : 0.25; const a = []; for (let v = 0; v <= hi; v += st) a.push(v); return a; })();
     ticks.forEach(v => { const y = ty(v); svgEl("line", { x1: X0, x2: X0 + W, y1: y, y2: y, stroke: line, "stroke-dasharray": "2 3" }, svg);
       txt(svg, { x: X0 - 5, y: y + 4, "text-anchor": "end", "font-size": 11 }, opts.log ? (v === 1 ? "1" : "1e" + Math.round(Math.log10(v))) : (Number.isInteger(v) ? String(v) : v.toFixed(2)), `fill:${mu}`); });
     [0, depth / 2, depth].forEach(l => txt(svg, { x: tx(l), y: Y0 + Hh + 15, "text-anchor": "middle", "font-size": 11 }, String(l), `fill:${mu}`));
@@ -292,7 +292,7 @@ const Ls = (function () {
     Course.onCleanup(() => { if (timer) clearTimeout(timer); timer = null; });
     start();
   }
-  return { init: init_, render, cache, isDone() { return Object.values(cache).every(j => j.done); } };
+  return { init: init_, render, cache, isDone() { return [key(init, 0), key(init, ei)].every(k => cache[k] && cache[k].done); } };
 })();
 
 /* ================= cheat sheet ================= */
