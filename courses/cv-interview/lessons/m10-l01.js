@@ -455,7 +455,7 @@ const Lab = (function () {
     /* accuracy chart */
     svg = $("#a1labAcc"); svg.innerHTML = "";
     const ay = v => y1 - v * (y1 - y0);
-    txt(svg, { x: 4, y: 14, class: "rs-t" }, "test accuracy by sequence length");
+    txt(svg, { x: 4, y: 14, class: "rs-t" }, "test accuracy");
     [0, 0.25, 0.5, 0.75, 1].forEach(v => { svgEl("line", { x1: x0, y1: ay(v), x2: x1, y2: ay(v), stroke: line, "stroke-width": 0.5 }, svg); txt(svg, { x: x0 - 5, y: ay(v) + 4, "text-anchor": "end", class: "rs-n" }, Math.round(v * 100) + "%"); });
     const gw = (x1 - x0) / 3;
     PL.CFG.TESTL.forEach((L, g) => {
@@ -463,7 +463,7 @@ const Lab = (function () {
       if (ev) ev.forEach((e, i) => { const a = e[g].acc, bx = x0 + g * gw + 8 + i * (gw - 16) / 4; svgEl("rect", { x: bx + 1, y: ay(a), width: (gw - 16) / 4 - 2, height: y1 - ay(a), fill: cols[i] }, svg); });
     });
     svgEl("line", { x1: x0, y1: ay(1 / 6), x2: x1, y2: ay(1 / 6), stroke: css("--ink"), "stroke-dasharray": "4 3" }, svg);
-    txt(svg, { x: x1, y: ay(1 / 6) - 4, "text-anchor": "end", class: "rs-n" }, "chance 1/6");
+    txt(svg, { x: x1, y: 14, "text-anchor": "end", class: "rs-n" }, "dashed: chance 1/6");
     if (!ev) txt(svg, { x: (x0 + x1) / 2, y: (y0 + y1) / 2, "text-anchor": "middle", class: "rs-n" }, s ? "evaluated after training" : "press Train");
     /* attention profile */
     svg = $("#a1labProf"); svg.innerHTML = "";
@@ -557,7 +557,7 @@ const Fl = (function () {
     const std = n => 2 * n * n, fl = n => 8 * n;
     svgEl("path", { d: pathOf(NS.map((n, i) => [X(i), Y(std(n))])), fill: "none", stroke: hot, "stroke-width": 2.2 }, svg);
     svgEl("path", { d: pathOf(NS.map((n, i) => [X(i), Y(fl(n))])), fill: "none", stroke: acc, "stroke-width": 2.2 }, svg);
-    txt(svg, { x: X(1), y: Y(std(NS[1])) - 8, class: "rs-n", fill: hot }, "N × N weights, FP16");
+    txt(svg, { x: X(0) + 4, y: Y(std(NS[2])) - 22, class: "rs-n", fill: hot }, "N × N weights, FP16");
     txt(svg, { x: X(4), y: Y(fl(NS[4])) + 16, class: "rs-n", fill: acc }, "FlashAttention: m and ℓ, FP32");
     [std(N), fl(N)].forEach((b, k) => svgEl("circle", { cx: X(ni), cy: Y(b), r: 4.5, fill: k ? acc : hot }, svg));
     const ioStd = N * DH + N * N, ioFl = N * N * DH * DH / M;
