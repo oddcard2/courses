@@ -66,7 +66,7 @@ const Rm = (function () {
     txt(svg, { x: X0 + 6, y: A0 + 13, "font-size": 11, fill: mu }, "ImageNet-1k top-1");
     txt(svg, { x: X0 + 6, y: F0 + 13, "font-size": 11, fill: mu }, "GFLOPs");
     svgEl("line", { x1: X0, x2: X1, y1: sy(81.3), y2: sy(81.3), stroke: hot, "stroke-width": 1.5, "stroke-dasharray": "6 4" }, svg);
-    txt(svg, { x: X1 - 6, y: sy(81.3) - 5, "text-anchor": "end", "font-size": 11, fill: hot }, "Swin-T 81.3%");
+    txt(svg, { x: X0 + 150, y: sy(81.3) - 5, "font-size": 11, fill: hot }, "Swin-T 81.3%");
     svgEl("line", { x1: X0, x2: X1, y1: fy(4.5), y2: fy(4.5), stroke: hot, "stroke-width": 1.5, "stroke-dasharray": "6 4" }, svg);
     txt(svg, { x: X1 - 6, y: fy(4.5) - 4, "text-anchor": "end", "font-size": 11, fill: hot }, "Swin-T 4.5 G");
     const bw = (X1 - X0 - 32) / (n - 1) * 0.55;
@@ -128,8 +128,8 @@ const Erf = (function () {
     return { sd: Math.sqrt(v / s), h95: h };
   }
   function compute() {
-    let L = +$("#s106ErfL").value; const k = +$("#s106ErfK").value, res = $("#s106ErfRes").checked, rep = $("#s106ErfRep").checked;
-    $("#s106ErfK").disabled = mode !== 2; $("#s106ErfRep").disabled = mode !== 2; $("#s106ErfL").disabled = mode === 3; $("#s106ErfRes").disabled = mode === 3;
+    let L = +$("#s106ErfL").value; const k = +$("#s106ErfK").value, res = $("#s106ErfResid").checked, rep = $("#s106ErfRep").checked;
+    $("#s106ErfK").disabled = mode !== 2; $("#s106ErfRep").disabled = mode !== 2; $("#s106ErfL").disabled = mode === 3; $("#s106ErfResid").disabled = mode === 3;
     if (mode === 3) { const p = new Float64Array(G * G).fill(1 / (G * G)); return { p, L: 1, Lreq: 1, trf: C0, label: "global attention, one layer" }; }
     const kk = mode === 0 ? 3 : mode === 1 ? 7 : k, r = (kk - 1) / 2;
     const Lmax = Math.max(1, Math.floor(C0 / r)), Lreq = L; L = Math.min(L, Lmax);
@@ -177,7 +177,7 @@ const Erf = (function () {
   function init() {
     segInit("s106ErfM", mode, v => { mode = v; const L = $("#s106ErfL"); L.value = mode === 0 ? 8 : mode === 1 ? 9 : 1; render(); });
     ["#s106ErfL", "#s106ErfK"].forEach(id => $(id).addEventListener("input", render));
-    ["#s106ErfRes", "#s106ErfRep"].forEach(id => $(id).addEventListener("change", render));
+    ["#s106ErfResid", "#s106ErfRep"].forEach(id => $(id).addEventListener("change", render));
     render();
   }
   return { init, render };
