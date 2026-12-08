@@ -2,7 +2,7 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
-## 2026-12-08 · ChatGPT · branch databases/convert-isolation-levels
+## 2026-12-08 · ChatGPT · branch databases/convert-isolation-levels · PR #77
 Done: converted III.2 to shared HTML/JS; preserved recorded PostgreSQL traces, six anomaly diagrams, matrix, 12 cards, nine quiz questions, five interview answers, seven common wrong answers; rebuilt lab for both isolation levels; catalog bumped and legacy page removed.
 Checked: source preservation and quiz/trace data, syntax, widget render states and event handlers in a stub DOM. Real browser viewport/theme and overflow checks remain outstanding (T-007, T-008, T-004); Docker lab not rerun.
 Next: browser verification of T-007 and T-008, then T-009. Learner review T-003 remains open.
