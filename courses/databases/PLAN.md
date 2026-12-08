@@ -41,7 +41,7 @@ ACID with mechanisms, isolation levels, MVCC, locks and the races they prevent.
 | Id | Lesson | Status | Notes |
 |---|---|---|---|
 | III.1 | ACID, letter by letter | planned |  |
-| III.2 | Isolation levels and anomalies | review | `m03-l02`; still the old page `lessons/03-02-isolation-levels.html` (T-008) |
+| III.2 | Isolation levels and anomalies | review | `m03-l02`; migrated to shared lesson files in T-008; visual verification pending |
 | III.3 | MVCC in PostgreSQL and InnoDB | planned |  |
 | III.4 | Locks and deadlocks | planned |  |
 | III.5 | Concurrency bugs in application code | planned |  |
@@ -114,3 +114,5 @@ Rehearse the four formats a database topic takes in a real loop.
 - 2026-11-29: labs use the shared lab component (T-006): numbered steps, where to run each, Copy button, "You should see". Lesson I.1's lab was rebuilt with it (same commands, split into 6 steps).
 
 - 2026-12-03: I.1 converted to the shared engine; its recorded traces, lab, quiz order and existing content are preserved. Review status unchanged; browser verification remains outstanding.
+
+- 2026-12-08: III.2 converted to shared lesson files, including recorded simulator, matrix, practice and two-terminal lab. Review status unchanged; browser verification remains outstanding.

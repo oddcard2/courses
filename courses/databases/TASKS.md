@@ -23,6 +23,7 @@ Done when: each is `done` in `PLAN.md` or has feedback entries.
 Status: todo · Lesson: III.2 · Owner: agent · From: —
 What: at 390 px wide the page is wider than the screen (found by the import check). Find the element that overflows and make it wrap or scroll inside its own box.
 Done when: no sideways page scroll at 390 px, light and dark mode.
+Progress (2026-12-08): responsive constraints added in T-008; confirm in a real browser before closing.
 
 ## T-007 · Convert lesson I.1 (storage and WAL) to the shared format
 Status: doing · Lesson: I.1 → m01-l01 · Owner: agent · From: T-001
@@ -31,9 +32,10 @@ Done when: side-by-side check against the old page shows nothing lost, quiz and 
 Progress (2026-12-03): conversion implemented; source-level preservation, JavaScript data checks and stub-DOM widget rendering (34 write-path states, 12 checkpoint configurations, 18 matrix cells) passed. Browser checks at both widths/themes and end-to-end widget interactions remain required before marking done.
 
 ## T-008 · Convert lesson III.2 (isolation levels) to the shared format
-Status: todo · Lesson: III.2 → m03-l02 · Owner: agent · From: T-001
+Status: doing · Lesson: III.2 → m03-l02 · Owner: agent · From: T-001
 What: as T-007. The PostgreSQL anomaly simulator becomes a lesson widget. Rebuild the lab with the shared lab steps, one step per terminal turn (A, then B, …), so each `lab-where` says which terminal. This also fixes T-004 (sideways scroll on phones) if the new page has no overflow.
 Done when: as T-007, and T-004 closed.
+Progress (2026-12-08): shared lesson migration implemented; recorded traces, diagrams, cards, quiz order, interview answers and common mistakes preserved. Shared lab now includes explicit terminal turns for Repeatable Read and Serializable. Scoped responsive styles constrain wide tables and simulator grids. Browser checks at 390/1280 px in both themes, full interactions and overflow verification still required; T-004 stays open.
 
 ## T-009 · Delete the old engine once both lessons are converted
 Status: todo · Owner: agent · From: T-005

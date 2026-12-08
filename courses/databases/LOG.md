@@ -2,6 +2,11 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-12-08 · ChatGPT · branch databases/convert-isolation-levels · PR #77
+Done: converted III.2 to shared HTML/JS; preserved recorded PostgreSQL traces, six anomaly diagrams, matrix, 12 cards, nine quiz questions, five interview answers, seven common wrong answers; rebuilt lab for both isolation levels; catalog bumped and legacy page removed.
+Checked: source preservation and quiz/trace data, syntax, widget render states and event handlers in a stub DOM. Real browser viewport/theme and overflow checks remain outstanding (T-007, T-008, T-004); Docker lab not rerun.
+Next: browser verification of T-007 and T-008, then T-009. Learner review T-003 remains open.
+
 ## 2026-12-03 · ChatGPT · branch databases/convert-storage-wal · PR #30
 Done: converted I.1 into shared lesson HTML/JS, preserved the six-step lab and trace data, migrated 14 cards, 10 quiz questions (same order and correct-option positions), five interview answers and eight common mistakes; catalog version bumped, old page removed.
 Checked: source-level lab and SVG preservation, unique IDs, script syntax, question and answer counts, per-option explanations and quiz timeline. Executed widget render functions against stub DOM: all 34 write-path states, 12 checkpoint settings and 18 matrix cells; resize/theme hooks and cleanup passed. Localized SVG arrow markers for slide mode and retargeted the legacy catalog entry. Real browser viewport/theme and interaction checks could not run in the connector environment; T-007 stays doing until verified.
