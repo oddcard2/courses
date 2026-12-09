@@ -9,17 +9,34 @@ Status: todo · Lessons: 0.1 … 6.2 · Owner: you · From: —
 What: 13 lessons were published before the move. Mark the ones you're happy with (tell an agent, or edit `PLAN.md`), and put anything to change in `FEEDBACK.md`.
 Done when: each is `done` in `PLAN.md` or has feedback entries.
 
-## T-003 · Build lesson 7.1: Network effects and cluster randomization
-Status: todo · Lesson: 7.1 · Owner: agent · From: —
-What: next lesson in order, following `AGENTS.md` and the reference lesson 4.1, reading the notes in `PLAN.md` first (1.1 and 2.1 point here).
-Done when: published per `AGENTS.md`, 6.2's footer links to it, `PLAN.md` notes added, status `review`.
-
 ## T-005 · Offer the "Σ Notation" drawer to shared/
 Status: todo · Owner: agent · From: decision 2026-11-29
 What: a floating button that opens a drawer listing every symbol in the lesson, grouped. Other math-heavy courses could use it. Rebuild it as a shared component in `shared/engine`, documented in `shared/COMPONENTS.md`, without the off-screen overflow bug (T-004), and without changing this course. Low priority: do it when another course asks for it.
 Done when: documented shared component, no sideways scroll at 390 px, `tools/screens.py` shows no change in the CV course.
 
+## T-006 · Review lesson 7.1
+Status: todo · Lesson: 7.1 · Owner: you · From: T-003
+What: read lesson 7.1 (network effects and cluster randomization), try its widgets on a phone, and check the rendered equations.
+Done when: 7.1 is `done` in `PLAN.md` or has entries in `FEEDBACK.md`.
+
+## T-007 · One letter, two meanings: k in lessons 2.1 and 2.2
+Status: todo · Lessons: 2.1, 2.2 · Owner: agent · From: T-003
+What: 2.1 uses k for cluster size (design effect 1+(k−1)ρ_ICC); 2.2 uses k for the number of treatment arms. The course rule is one meaning per letter. 7.1 avoided both and uses k̄ for average cluster size. Propose which lesson changes its symbol, and change it everywhere in that lesson, its notation drawer and the `PLAN.md` notes.
+Done when: each meaning has its own symbol, drawers match, no other lesson's notation is affected.
+
+## T-008 · Qualify the LinkedIn "2.6 times" figure in lesson 1.1
+Status: todo · Lesson: 1.1 · Owner: agent · From: T-003
+What: 1.1 (§ on SUTVA, "Positive spillover") says that in a LinkedIn experiment the cluster-randomized estimate was about 2.6 times the user-randomized one, with no mention of significance. In Saveski et al. (2017), Table 4, the post-treatment comparisons were not significant (p = 0.15 and 0.26); only a change-from-previous-period outcome was. Check which comparison 2.6× is and say whether it was significant, as 7.1 §1 now does.
+Done when: 1.1's sentence matches the paper and links its source.
+
 ## Done
+
+## T-003 · Build lesson 7.1: Network effects and cluster randomization
+Status: done (2026-12-10, PR #78) · Lesson: 7.1 · Owner: agent · From: —
+What: next lesson in order, following `AGENTS.md` and the reference lesson 4.1, reading the notes in `PLAN.md` first (1.1 and 2.1 point here).
+Done when: published per `AGENTS.md`, 6.2's footer links to it, `PLAN.md` notes added, status `review`.
+Result: built by a builder agent, checked by an independent reviewer (1 blocker, 2 major, 6 minor, 5 nit), all real findings fixed; review status `review`.
+
 
 ## T-004 · Fix sideways scrolling on phones (notation drawer)
 Status: done (2026-12-01, PR #24) · Lessons: 0.1 … 6.2 · Owner: agent · From: —
