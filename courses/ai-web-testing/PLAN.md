@@ -64,6 +64,8 @@ Statuses are `planned`, `draft`, `review`, `done`, and `rework`. A person approv
 
 ## Decisions
 
+- 2026-12-11 · Use the [lesson-writing guide](LESSON_WRITING.md) for authoring and reviewing explanations, lab steps and evidence checks.
+
 - 2026-12-11 · In lessons 1.3 and 4.2, group setup steps by working location and introduce the assertion through a concrete bug the learner can reason about.
 
 - 2026-12-06 · Allow 66–88 core hours for product-change review, accessibility, three-case skill evaluation, SQL and CI diagnosis. The elective is additional. Verify the learner setup and live tool paths separately from content rendering.
