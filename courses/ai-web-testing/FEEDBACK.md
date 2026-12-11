@@ -109,3 +109,11 @@ Resolution: Split setup by working location and use the catalog heading test to 
 Status: done (PR #80)
 
 Resolution: Explain which log fields help the coding assistant, why the learner keeps the edited line and what to find in the local README after pulling main.
+
+## F-013 · 2026-12-11 · course owner · m01-l03
+
+> "Ask it to edit `README.md` so another tester can start the shop. " - it's not clear what to do here.
+
+Status: done (PR #80)
+
+Resolution: Name the conversation, supply a prompt for each platform, and show how to inspect the actual edit.

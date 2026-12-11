@@ -42,9 +42,9 @@ Done when: Compare the submitted learner evidence with the rubric on a new featu
 ## Done
 
 ### T-012 · Clarify the log exercise and post-merge README check
-Status: done (2026-12-11, PR #80) · Lesson: m01-l03 · Owner: agent · From: F-012
+Status: done (2026-12-11, PR #80) · Lesson: m01-l03 · Owner: agent · From: F-012, F-013
 
-What: Explain the audience and purpose of log redaction and identify the expected local README change after the merge.
+What: Explain the audience and purpose of log redaction and guide the README edit with platform-specific prompts and identify the expected local README change after the merge.
 
 Done when: Lesson 1.3 names the assistant already introduced, explains the evidence to save and gives a checkable README result for both platforms.
 
