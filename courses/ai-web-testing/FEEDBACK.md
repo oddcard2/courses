@@ -100,3 +100,12 @@ Resolution: Add lesson 4.4 on creating and invoking a Playwright review skill in
 Status: done (PR #79)
 
 Resolution: Split setup by working location and use the catalog heading test to explore what a passing assertion proves.
+
+## F-012 · 2026-12-11 · course owner · m01-l03
+
+> "Before sharing it with your tutor" - what tutor? There was no information before about any tutor.
+> "Can you find the reviewed setup command?" - I don't understand
+
+Status: done (PR #80)
+
+Resolution: Explain which log fields help the coding assistant, why the learner keeps the edited line and what to find in the local README after pulling main.
