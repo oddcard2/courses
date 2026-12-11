@@ -6,6 +6,10 @@ Newest entry first.
 Done: Audited lesson 4.2 against the five lesson-writing rules. Added platform-specific runs, editor and terminal cues, a tutor prompt, and a teammate-facing evidence check.
 Next: Owner previews the revised lab.
 
+## 2026-12-11 · Codex · branch ai-web-testing/qa-023-writing-guide · PR #81
+Done: Added a lesson-writing guide with five before-and-after examples from the course owner’s review. Linked it from the course instructions.
+Next: Use the guide when drafting and reviewing lesson changes.
+
 ## 2026-12-11 · Codex · branch ai-web-testing/qa-021-lesson-readability · PR #79
 Done: Revised lessons 1.3 and 4.2 in response to F-011. Bumped the catalog version.
 Next: Course owner reviews the rewritten lessons in the PR.
