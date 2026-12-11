@@ -82,3 +82,10 @@ Status: done (2026-12-05, PR #45) · Lesson: m05-l01 · Owner: agent · From: [Q
 What: Use the practice shop and learner harness for a manual API request, a Python API check, and a checkout browser regression.
 
 Done when: The local lesson runs from reset state, includes evidence of the expected failing and passing regression, and provides a quiz and shop self-check.
+
+### T-014 · Apply the lesson-writing guide to the heading test
+Status: done (2026-12-11, course PR pending) · Lesson: m04-l02 · Owner: agent · From: QA-024
+
+What: Retain the prediction and worked example, clarify the lab steps and verify the failure interpretation.
+
+Done when: The learner has tool and folder cues, a tutor prompt and observable evidence for the three runs.
