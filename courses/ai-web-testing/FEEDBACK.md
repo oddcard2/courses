@@ -100,3 +100,11 @@ Resolution: Add lesson 4.4 on creating and invoking a Playwright review skill in
 Status: done (PR #79)
 
 Resolution: Split setup by working location and use the catalog heading test to explore what a passing assertion proves.
+
+## F-014 · 2026-12-11 · course owner · course
+
+> Ok, maybe we should create a file with general rules about lessons content with examples (how bad and how good) based on my review?
+
+Status: accepted (T-013)
+
+Resolution: Added the lesson-writing guide and linked it from the course instructions.
