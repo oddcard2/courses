@@ -98,7 +98,7 @@ What: Retain the prediction and worked example, clarify the lab steps and verify
 Done when: The learner has tool and folder cues, a tutor prompt and observable evidence for the three runs.
 
 ### T-015 · Review the tutor handoff
-Status: done (2026-12-11, course PR pending) · Lesson: m01-l04 · Owner: agent · From: QA-025
+Status: done (2026-12-11, PR #83) · Lesson: m01-l04 · Owner: agent · From: QA-025
 
 What: Apply the five writing rules to the first tutor exercise, including the fallback and evidence handoff.
 

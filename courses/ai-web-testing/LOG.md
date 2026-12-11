@@ -2,7 +2,7 @@
 
 Newest entry first.
 
-## 2026-12-11 · Codex · branch ai-web-testing/qa-025-review-1-4
+## 2026-12-11 · Codex · branch ai-web-testing/qa-025-review-1-4 · PR #83
 Done: Reviewed the tutor exercise and its prerequisites. Verified the fee comparison reveal, quiz feedback, reset and responsive layout in both themes.
 Next: Owner previews lesson 1.4 and reviews the tutor handoff.
 
