@@ -89,3 +89,10 @@ Status: done (2026-12-11, PR #81) · Lesson: course · Owner: agent · From: F-0
 What: Capture the owner's editorial feedback in a linked guide for lesson authors.
 
 Done when: Each principle has a learner-facing before-and-after example.
+
+### T-014 · Apply the lesson-writing guide to the heading test
+Status: done (2026-12-11, PR #82) · Lesson: m04-l02 · Owner: agent · From: QA-024
+
+What: Retain the prediction and worked example, clarify the lab steps and verify the failure interpretation.
+
+Done when: The learner has tool and folder cues, a tutor prompt and observable evidence for the three runs.

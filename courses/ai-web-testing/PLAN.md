@@ -36,7 +36,7 @@ Statuses are `planned`, `draft`, `review`, `done`, and `rework`. A person approv
 | ID | Lesson | Status | Notes |
 | --- | --- | --- | --- |
 | m04-l01 | Set up pytest, reset, and traces | review | Create test dependencies, pytest configuration, and fixtures for shop startup, reset, and Playwright. Diagnose a setup error. |
-| m04-l02 | Read and run a Python Playwright test | review | Trace the heading assertion and predict, run, break and restore the catalog test. |
+| m04-l02 | Read and run a Python Playwright test | review | Trace the heading assertion and predict, run, break and restore the catalog test. Review the failure with a tutor and explain the evidence to a teammate. |
 | m04-l03 | Draft and review a browser regression with AI | review | Give the coding assistant a test file path and the relevant section of the spec. Run the same assertion with the defect present and corrected. |
 | m04-l04 | Use an agent skill to review a Playwright test | review | Turn the review prompt into a repository skill, invoke it in a fresh chat, and score a weak test, a sound test and a case with missing requirements. |
 
