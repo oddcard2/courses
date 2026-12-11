@@ -84,7 +84,7 @@ What: Use the practice shop and learner harness for a manual API request, a Pyth
 Done when: The local lesson runs from reset state, includes evidence of the expected failing and passing regression, and provides a quiz and shop self-check.
 
 ### T-014 · Apply the lesson-writing guide to the heading test
-Status: done (2026-12-11, course PR pending) · Lesson: m04-l02 · Owner: agent · From: QA-024
+Status: done (2026-12-11, PR #82) · Lesson: m04-l02 · Owner: agent · From: QA-024
 
 What: Retain the prediction and worked example, clarify the lab steps and verify the failure interpretation.
 
