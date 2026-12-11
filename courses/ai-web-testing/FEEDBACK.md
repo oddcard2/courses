@@ -92,3 +92,11 @@ Resolution: Ask for review in a fresh chat and guide learners through checking e
 Status: done (PR #59)
 
 Resolution: Add lesson 4.4 on creating and invoking a Playwright review skill in Codex or Claude Code.
+
+## F-011 · 2026-12-11 · course owner · m01-l03, m04-l02
+
+> I started reading the course text and it's too difficult to read it. The style is boring with too short explanation.
+
+Status: done (PR #79)
+
+Resolution: Split setup by working location and use the catalog heading test to explore what a passing assertion proves.

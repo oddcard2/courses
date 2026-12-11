@@ -41,6 +41,13 @@ Done when: Compare the submitted learner evidence with the rubric on a new featu
 
 ## Done
 
+### T-011 · Make the first setup and automation labs easier to follow
+Status: done (2026-12-11, PR #79) · Lessons: m01-l03, m04-l02 · Owner: agent · From: F-011
+
+What: Break up setup at tool changes and teach the heading assertion with a prediction and an intentional failure.
+
+Done when: Both quizzes and the prediction reveal work in the course preview, and the example produces the expected pass, fail and restored pass.
+
 ### T-003 · Build the tutor onboarding exercise
 Status: done (2026-12-06, PR #64) · Lesson: m01-l04 · Owner: agent · From: [QA-012](https://github.com/oddcard2/qa_course/blob/main/tasks/QA-012-tutor-onboarding.md)
 

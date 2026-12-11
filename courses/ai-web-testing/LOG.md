@@ -2,6 +2,10 @@
 
 Newest entry first.
 
+## 2026-12-11 · Codex · branch ai-web-testing/qa-021-lesson-readability · PR #79
+Done: Revised lessons 1.3 and 4.2 in response to F-011. Bumped the catalog version.
+Next: Course owner reviews the rewritten lessons in the PR.
+
 ## 2026-12-06 · Codex · branch ai-web-testing/qa-014-capstone
 Done: Corrected the reload sequence, added a fresh-session review prompt and clarified failed-check evidence.
 Pilot: The planted restore failed on the displayed amounts and the corrected build passed. The private learner PR records the rubric assessment.

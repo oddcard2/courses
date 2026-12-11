@@ -14,7 +14,7 @@ Statuses are `planned`, `draft`, `review`, `done`, and `rework`. A person approv
 | --- | --- | --- | --- |
 | m01-l01 | Start here | review | Tour the course and try a scenario self-check. |
 | m01-l02 | Use self-checks to decide when to continue | review | Use answer explanations, lab evidence, and worked solutions. |
-| m01-l03 | Set up your QA repository and open your first pull request | review | Codex pilot verified the starter files, README edit and staged diff. Verified the reviewed README on local main after the learner PR merged. |
+| m01-l03 | Set up your QA repository and open your first pull request | review | Setup now has location cues, a starter tree and a catalog checkpoint. Codex pilot verified the starter files, README edit and staged diff. Verified the reviewed README on local main after the learner PR merged. |
 | m01-l04 | Ask your AI tutor about a lesson | review | Check two shipping fees against the cited rule and carry a verified answer into a fresh chat. |
 
 ### Module 2 · AI-assisted test design
@@ -36,7 +36,7 @@ Statuses are `planned`, `draft`, `review`, `done`, and `rework`. A person approv
 | ID | Lesson | Status | Notes |
 | --- | --- | --- | --- |
 | m04-l01 | Set up pytest, reset, and traces | review | Create test dependencies, pytest configuration, and fixtures for shop startup, reset, and Playwright. Diagnose a setup error. |
-| m04-l02 | Read and run a Python Playwright test | review | Introduce Python syntax, fixtures, locators, and assertions in context. |
+| m04-l02 | Read and run a Python Playwright test | review | Trace the heading assertion and predict, run, break and restore the catalog test. |
 | m04-l03 | Draft and review a browser regression with AI | review | Give the coding assistant a test file path and the relevant section of the spec. Run the same assertion with the defect present and corrected. |
 | m04-l04 | Use an agent skill to review a Playwright test | review | Turn the review prompt into a repository skill, invoke it in a fresh chat, and score a weak test, a sound test and a case with missing requirements. |
 
@@ -63,6 +63,8 @@ Statuses are `planned`, `draft`, `review`, `done`, and `rework`. A person approv
 | m07-l03 | Optional: evaluate a shop support assistant | review | Add 2–3 elective hours. Grade repeated answers against reference facts and review grader disagreements. |
 
 ## Decisions
+
+- 2026-12-11 · In lessons 1.3 and 4.2, group setup steps by working location and introduce the assertion through a concrete bug the learner can reason about.
 
 - 2026-12-06 · Allow 66–88 core hours for product-change review, accessibility, three-case skill evaluation, SQL and CI diagnosis. The elective is additional. Verify the learner setup and live tool paths separately from content rendering.
 
