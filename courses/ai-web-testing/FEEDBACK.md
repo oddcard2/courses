@@ -105,6 +105,6 @@ Resolution: Split setup by working location and use the catalog heading test to 
 
 > Ok, maybe we should create a file with general rules about lessons content with examples (how bad and how good) based on my review?
 
-Status: accepted (T-013)
+Status: done (PR #81)
 
 Resolution: Added the lesson-writing guide and linked it from the course instructions.
