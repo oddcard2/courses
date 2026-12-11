@@ -2,6 +2,10 @@
 
 Newest entry first.
 
+## 2026-12-11 · Codex · branch ai-web-testing/qa-025-review-1-4
+Done: Reviewed the tutor exercise and its prerequisites. Verified the fee comparison reveal, quiz feedback, reset and responsive layout in both themes.
+Next: Owner previews lesson 1.4 and reviews the tutor handoff.
+
 ## 2026-12-11 · Codex · branch ai-web-testing/qa-024-review-4-2 · PR #82
 Done: Audited lesson 4.2 against the five lesson-writing rules. Added platform-specific runs, editor and terminal cues, a tutor prompt, and a teammate-facing evidence check.
 Next: Owner previews the revised lab.
