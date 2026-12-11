@@ -2,7 +2,7 @@
 
 Newest entry first.
 
-## 2026-12-11 · Codex · branch ai-web-testing/qa-022-setup-checks
+## 2026-12-11 · Codex · branch ai-web-testing/qa-022-setup-checks · PR #80
 Done: Clarified the fictional checkout log exercise and the local README check after merging in lesson 1.3.
 Next: Owner reviews the two passages in the local preview.
 

@@ -106,6 +106,6 @@ Resolution: Split setup by working location and use the catalog heading test to 
 > "Before sharing it with your tutor" - what tutor? There was no information before about any tutor.
 > "Can you find the reviewed setup command?" - I don't understand
 
-Status: accepted (T-012)
+Status: done (PR #80)
 
 Resolution: Explain which log fields help the coding assistant, why the learner keeps the edited line and what to find in the local README after pulling main.
