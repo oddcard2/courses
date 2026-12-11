@@ -42,7 +42,7 @@ Done when: Compare the submitted learner evidence with the rubric on a new featu
 ## Done
 
 ### T-011 · Make the first setup and automation labs easier to follow
-Status: done (2026-12-11, PR pending) · Lessons: m01-l03, m04-l02 · Owner: agent · From: F-011
+Status: done (2026-12-11, PR #79) · Lessons: m01-l03, m04-l02 · Owner: agent · From: F-011
 
 What: Break up setup at tool changes and teach the heading assertion with a prediction and an intentional failure.
 

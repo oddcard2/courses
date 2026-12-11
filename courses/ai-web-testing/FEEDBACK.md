@@ -97,6 +97,6 @@ Resolution: Add lesson 4.4 on creating and invoking a Playwright review skill in
 
 > I started reading the course text and it's too difficult to read it. The style is boring with too short explanation.
 
-Status: done (PR pending)
+Status: done (PR #79)
 
 Resolution: Split setup by working location and use the catalog heading test to explore what a passing assertion proves.
