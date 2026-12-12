@@ -2,6 +2,10 @@
 
 Newest entry first.
 
+## 2026-12-12 · Codex · branch ai-web-testing/qa-025-review-1-4 · PR #83
+Done: Corrected the learner’s source-check link to open the rendered checkout lesson on GitHub Pages. Clicked it from the local preview and verified the heading and fee rule in the new tab.
+Next: Owner reviews the revised link.
+
 ## 2026-12-11 · Codex · branch ai-web-testing/qa-025-review-1-4 · PR #83
 Done: Reviewed the tutor exercise and its prerequisites. Verified the fee comparison reveal, quiz feedback, reset and responsive layout in both themes.
 Next: Owner previews lesson 1.4 and reviews the tutor handoff.
