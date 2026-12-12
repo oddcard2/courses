@@ -12,14 +12,14 @@ Course.lesson({
           "Both assistants can repeat the same assumption."
         ],
         [
-          "The threshold wording and an exact-boundary example",
-          "The written rule includes $50.00 itself."
+          "Read the shipping rule and check what it says about a cart at exactly $50.00",
+          "The rule says “at $50.00 or above,” so shipping is free at exactly $50.00."
         ]
       ],
       "correct": [
         1
       ],
-      "explain": "<p>The written rule includes $50.00 itself.</p>"
+      "explain": "<p>The rule says “at $50.00 or above,” so shipping is free at exactly $50.00.</p>"
     }
   ]
 });

@@ -3,6 +3,10 @@
 Newest entry first.
 
 ## 2026-12-12 · Codex · branch ai-web-testing/qa-025-review-1-4 · PR #83
+Done: Replaced “threshold wording” in the quiz with a check at exactly $50.00. The exercise names both subtotals and the feedback quotes the shipping rule.
+Next: Owner reviews the quiz.
+
+## 2026-12-12 · Codex · branch ai-web-testing/qa-025-review-1-4 · PR #83
 Done: Corrected the learner’s source-check link to open the rendered checkout lesson on GitHub Pages. Clicked it from the local preview and verified the heading and fee rule in the new tab.
 Next: Owner reviews the revised link.
 
