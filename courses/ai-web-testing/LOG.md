@@ -3,6 +3,10 @@
 Newest entry first.
 
 ## 2026-12-12 · Codex · branch ai-web-testing/qa-025-review-1-4 · PR #83
+Done: Added a one-sentence request for the current tutor to draft a handoff. Learners compare it with their source notes before using it in a fresh chat and checking the new answer.
+Next: Owner reviews the handoff exercise.
+
+## 2026-12-12 · Codex · branch ai-web-testing/qa-025-review-1-4 · PR #83
 Done: Replaced “threshold wording” in the quiz with a check at exactly $50.00. The exercise names both subtotals and the feedback quotes the shipping rule.
 Next: Owner reviews the quiz.
 
