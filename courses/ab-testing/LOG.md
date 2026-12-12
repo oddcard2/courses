@@ -2,6 +2,13 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-12-10 · Claude · branch ab-testing/lesson-7-1 · PR #78
+Done: T-003. Lesson 7.1 (network effects and cluster randomization) built by a builder agent, checked by an independent reviewer, real findings fixed (blocker: §6 note contradicted its widget; Monte Carlo A/A first view, exposure slider cap, explorer SEs, notation, source wording, phone table). Published: hub live, 6.2 footer links to it, `PLAN.md` notes. Status `review`.
+Checks: offline render at 390/1280 px, both themes, no errors or overflow; `tools/check_ab_overflow.py` passes on all 14 lessons with MathJax and fonts served from npm copies (no CDN in the sandbox).
+Added: T-006 (your review of 7.1), T-007 (k means two things in 2.1 and 2.2), T-008 (1.1's LinkedIn 2.6× wording).
+Next: 7.2 (marketplaces, switchbacks, budget-split) has no task yet; yours: T-001, T-006.
+Open questions: the repo rule to bump `assets/catalog.js` doesn't apply to this course (no catalog file).
+
 ## 2026-12-01 · Claude · branch ab-testing/verify-overflow · PR #24
 Done: T-004 closed. The PR #12 fix holds: `tools/check_ab_overflow.py` passes all 52 runs (13 lessons, 390/1280 px, light/dark), and a stricter 390 px pass (whole page scrolled, all flashcards flipped) shows no sideways scroll and no console errors. No lesson files changed.
 Found: without network the script failed 11 lessons at 390 px, but only because unrendered TeX is wider than MathJax output. The script now waits for MathJax and refuses to report when it is missing. In a sandbox without CDN access, serve MathJax 3.2.2 and the fonts from npm copies (how: PR #24).
