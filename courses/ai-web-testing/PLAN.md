@@ -21,7 +21,7 @@ Statuses are `planned`, `draft`, `review`, `done`, and `rework`. A person approv
 
 | ID | Lesson | Status | Notes |
 | --- | --- | --- | --- |
-| m02-l01 | Read the checkout requirements | review | Derive expected results from the spec. |
+| m02-l01 | Read the checkout requirements | review | Derive expected results from the spec and verify a tutor’s additional pricing case. |
 | m02-l02 | Review and prioritize AI-drafted test cases | review | Check assumptions and prioritize boundary and negative cases. |
 
 ### Module 3 · Exploratory testing and documentation

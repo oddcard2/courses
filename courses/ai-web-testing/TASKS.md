@@ -103,3 +103,10 @@ Status: done (2026-12-11, PR #83) · Lesson: m01-l04 · Owner: agent · From: QA
 What: Apply the five writing rules to the first tutor exercise, including the fallback and evidence handoff.
 
 Done when: The learner can check both fees against the source and reuse the verified answer in a fresh chat. The quiz and worked answer function in both themes at phone and desktop widths.
+
+### T-016 · Review the checkout requirements exercise
+Status: done (2026-12-13, course PR pending) · Lesson: m02-l01 · Owner: agent · From: QA-026
+
+What: Pilot the table review in both tutors and check the quiz, reveal and navigation.
+
+Done when: A reviewer can reconstruct the charges and verify the additional case against the pricing rules.

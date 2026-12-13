@@ -2,6 +2,10 @@
 
 Newest entry first.
 
+## 2026-12-13 · Codex · branch ai-web-testing/qa-026-review-2-1
+Done: Piloted the pricing prompt in ChatGPT and Claude. Added checks for conflicting cart descriptions and unsupported uniqueness claims. Exercised the quiz, reveal and map link in four browser configurations.
+Next: Owner reviews the four predictions and tutor exercise.
+
 ## 2026-12-13 · Codex · branch ai-web-testing/qa-025-review-1-4 · PR #83
 Done: Revised the fresh-chat handoff to ask for two discounted subtotals and source-backed fees. The learner checks the draft for leaked answers before sending it.
 Next: Owner reviews the two-cart exercise.
