@@ -2,6 +2,10 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-12-13 · Claude · branch repo/owner-approvals · PR #84
+Done: recorded your approval of the 13 published lessons (0.1 … 6.2): all `done` in `PLAN.md`; T-001 done.
+Next: merge PR #78 (lesson 7.1), then review it (T-006 in that PR).
+
 ## 2026-12-01 · Claude · branch ab-testing/verify-overflow · PR #24
 Done: T-004 closed. The PR #12 fix holds: `tools/check_ab_overflow.py` passes all 52 runs (13 lessons, 390/1280 px, light/dark), and a stricter 390 px pass (whole page scrolled, all flashcards flipped) shows no sideways scroll and no console errors. No lesson files changed.
 Found: without network the script failed 11 lessons at 390 px, but only because unrendered TeX is wider than MathJax output. The script now waits for MathJax and refuses to report when it is missing. In a sandbox without CDN access, serve MathJax 3.2.2 and the fonts from npm copies (how: PR #24).

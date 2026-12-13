@@ -2,6 +2,10 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-12-13 · Claude · branch repo/owner-approvals · PR #84
+Done: recorded your approval of the 10 published lessons (Modules 0–2): all `done` in `PLAN.md`; T-001 done.
+Next: T-005 onward (move onto the shared engine) before Module 3.
+
 ## 2026-11-29 · Claude · branch repo/engine-decisions · PR #10
 Decided with you: the course moves onto the shared engine before Module 3, after the Databases lab component exists. Wrote the plan as T-002 (umbrella) with steps T-005 to T-008, including migrating the learner's saved IPs, domains and progress.
 Next: T-001 (your review); T-005 once Databases T-006 is done.

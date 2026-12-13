@@ -12,14 +12,14 @@ The course goes from qubits (2 dimensions) to wavefunctions (infinite dimensions
 
 | # | Lesson | Quantum idea | Linear algebra refresher | Main lab | Status |
 |---|---|---|---|---|---|
-| 1 | Why quantum needs vectors | Superposition, interference | Complex numbers, vector spaces over ℂ | Double slit one particle at a time; Stern–Gerlach chain builder | review |
-| 2 | States as vectors | Kets, bras, normalization, Bloch sphere | Complex inner product, conjugate transpose, orthonormal bases | Draggable Bloch sphere; amplitude editor | review |
-| 3 | Measurement | Born rule, collapse, measuring in different bases | Projections, change of basis | Measurement shot simulator | review |
-| 4 | Observables | Hermitian operators, expectation values, uncertainty | Eigendecomposition, spectral theorem, commutators | Hermitian matrix explorer | review |
-| 5 | Time evolution | Schrödinger equation, Hamiltonians, precession | Unitary matrices, matrix exponential via diagonalization | Spin precession and Rabi oscillations | review |
-| 6 | Infinite dimensions | Wavefunctions, particle in a box, harmonic oscillator | Function spaces, inner product as an integral, discretization | Wave packet in a box plus a discretized eigen-solver | review |
-| 7 | Two particles | Tensor products, entanglement, Bell states | Kronecker product, SVD and rank | Entanglement detector; Bell-pair correlation game | review |
-| 8 | Capstone: quantum circuits | Gates, circuits, teleportation | Matrix products of unitaries | Drag-and-drop circuit simulator (up to 3 qubits) | review |
+| 1 | Why quantum needs vectors | Superposition, interference | Complex numbers, vector spaces over ℂ | Double slit one particle at a time; Stern–Gerlach chain builder | done |
+| 2 | States as vectors | Kets, bras, normalization, Bloch sphere | Complex inner product, conjugate transpose, orthonormal bases | Draggable Bloch sphere; amplitude editor | done |
+| 3 | Measurement | Born rule, collapse, measuring in different bases | Projections, change of basis | Measurement shot simulator | done |
+| 4 | Observables | Hermitian operators, expectation values, uncertainty | Eigendecomposition, spectral theorem, commutators | Hermitian matrix explorer | done |
+| 5 | Time evolution | Schrödinger equation, Hamiltonians, precession | Unitary matrices, matrix exponential via diagonalization | Spin precession and Rabi oscillations | done |
+| 6 | Infinite dimensions | Wavefunctions, particle in a box, harmonic oscillator | Function spaces, inner product as an integral, discretization | Wave packet in a box plus a discretized eigen-solver | done |
+| 7 | Two particles | Tensor products, entanglement, Bell states | Kronecker product, SVD and rank | Entanglement detector; Bell-pair correlation game | done |
+| 8 | Capstone: quantum circuits | Gates, circuits, teleportation | Matrix products of unitaries | Drag-and-drop circuit simulator (up to 3 qubits) | done |
 | — | Reference: cheat sheet and notation | | Every refresher from every lesson | | review |
 
 ### Lessons 5–6 implementation and plans for lessons 7–8

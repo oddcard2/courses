@@ -4,11 +4,6 @@ Format and statuses: see `/AGENTS.md` → "Tracking file formats".
 
 ## Open
 
-## T-001 · Review the published lessons (Modules 0–2)
-Status: todo · Lessons: m0-l1 … m2-l5 · Owner: you · From: —
-What: 10 lessons were published before the move. Approve them or add feedback in `FEEDBACK.md`.
-Done when: each is `done` in `PLAN.md` or has feedback entries.
-
 ## T-002 · Move the course onto the shared engine (plan)
 Status: todo · Owner: agent · From: decision 2026-11-29
 What: umbrella for the move, after the Databases course's shared lab component exists (Databases T-006). Steps in order, one branch and pull request each: T-005 (widget library), T-006 (hub, catalog and saved data), T-007 (Modules 0–1), T-008 (Module 2). Module 3 (T-003) waits until all four are done.
@@ -45,3 +40,9 @@ What: as T-007. These are the lab-heavy cluster-build lessons: test every lab wi
 Done when: as T-007, then remove the old `lessons/m*-l*.html` files and the old shell code.
 
 ## Done
+
+## T-001 · Review the published lessons (Modules 0–2)
+Status: done (2026-12-13, PR #84) · Lessons: m0-l1 … m2-l5 · Owner: you · From: —
+What: 10 lessons were published before the move. Approve them or add feedback in `FEEDBACK.md`.
+Done when: each is `done` in `PLAN.md` or has feedback entries.
+Result (2026-12-13): you approved all 10 lessons (m0-l1 … m2-l5) in chat; all are `done` in `PLAN.md`.

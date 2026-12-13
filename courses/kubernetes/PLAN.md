@@ -27,16 +27,16 @@ Two VMs cover roughly 90% of the course. They cannot teach an HA control plane (
 
 | Id | Module · lesson | Status | Done when (per module) |
 |---|---|---|---|
-| m0-l1 | 0 Docker refresher · A container is a process | review | Can explain why deleting a container loses data, what happens on SIGTERM, and what each Compose key becomes in Kubernetes |
-| m0-l2 | 0 · Images, layers and the build cache | review | |
-| m0-l3 | 0 · From Compose to Kubernetes | review | |
-| m1-l1 | 1 How Kubernetes thinks · Desired state and control loops | review | Can describe every step from `kubectl apply` to a running container |
-| m1-l2 | 1 · From kubectl apply to a running container | review | |
-| m2-l1 | 2 Build the cluster with kubeadm · Prepare the VMs | review | `kubectl get nodes` shows two Ready nodes and a pod on VM1 reaches a pod on VM2 |
-| m2-l2 | 2 · containerd and the Kubernetes packages | review | |
-| m2-l3 | 2 · kubeadm init and the control plane | review | |
-| m2-l4 | 2 · Cilium and joining the worker | review | |
-| m2-l5 | 2 · kubeconfig, snapshots and a smoke test | review | |
+| m0-l1 | 0 Docker refresher · A container is a process | done | Can explain why deleting a container loses data, what happens on SIGTERM, and what each Compose key becomes in Kubernetes |
+| m0-l2 | 0 · Images, layers and the build cache | done | |
+| m0-l3 | 0 · From Compose to Kubernetes | done | |
+| m1-l1 | 1 How Kubernetes thinks · Desired state and control loops | done | Can describe every step from `kubectl apply` to a running container |
+| m1-l2 | 1 · From kubectl apply to a running container | done | |
+| m2-l1 | 2 Build the cluster with kubeadm · Prepare the VMs | done | `kubectl get nodes` shows two Ready nodes and a pod on VM1 reaches a pod on VM2 |
+| m2-l2 | 2 · containerd and the Kubernetes packages | done | |
+| m2-l3 | 2 · kubeadm init and the control plane | done | |
+| m2-l4 | 2 · Cilium and joining the worker | done | |
+| m2-l5 | 2 · kubeconfig, snapshots and a smoke test | done | |
 | m3-l1 | 3 Workloads · Pods and their lifecycle | planned | App updated with zero failed requests during the rollout |
 | m3-l2 | 3 · Deployments, rollouts and rollbacks | planned | |
 | m3-l3 | 3 · Liveness, readiness and startup probes | planned | |
