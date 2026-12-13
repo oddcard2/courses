@@ -18,7 +18,7 @@ How one database stores and protects data, and how to pick a data model on purpo
 
 | Id | Lesson | Status | Notes |
 |---|---|---|---|
-| I.1 | How a database stores and protects data | review | `m01-l01`; migrated to shared lesson files in T-007; visual verification pending |
+| I.1 | How a database stores and protects data | done | `m01-l01`; migrated to shared lesson files in T-007; visual verification pending |
 | I.2 | B-tree vs LSM-tree storage engines | planned |  |
 | I.3 | Data modeling for backend systems | planned |  |
 | I.4 | SQL vs NoSQL: choosing on purpose | planned |  |
@@ -41,7 +41,7 @@ ACID with mechanisms, isolation levels, MVCC, locks and the races they prevent.
 | Id | Lesson | Status | Notes |
 |---|---|---|---|
 | III.1 | ACID, letter by letter | planned |  |
-| III.2 | Isolation levels and anomalies | review | `m03-l02`; migrated to shared lesson files in T-008; visual verification pending |
+| III.2 | Isolation levels and anomalies | done | `m03-l02`; migrated to shared lesson files in T-008; visual verification pending |
 | III.3 | MVCC in PostgreSQL and InnoDB | planned |  |
 | III.4 | Locks and deadlocks | planned |  |
 | III.5 | Concurrency bugs in application code | planned |  |
