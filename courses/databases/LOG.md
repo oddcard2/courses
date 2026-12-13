@@ -2,6 +2,12 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-12-13 · Claude · branch databases/browser-verify · PR #PRNUM
+Done: T-007, T-008, T-004 and the umbrella T-001: I.1 and III.2 verified in headless Chrome (MathJax and fonts served locally) at 390/1280 px, light/dark: every widget state, quiz option, card, model answer, Copy button and slide; saved and imported progress. No content lost against the old pages.
+Fixed: `<p class="prose">` broke inline code onto separate lines (16 paragraphs); the simulators' `.verdict` style boxed the quiz's "Correct." label; empty rubric groups showed headings alone; three Senior lead-in lines in III.2 were tick boxes; wide diagrams had 5–7 px text on phones (now scroll sideways, ~11 px). Catalog version 4. Also corrected the PLAN totals line PR #84 left stale.
+Not done: the Docker labs were not re-run (no Docker here; commands unchanged).
+Next: your T-010 decision, then T-009 (delete the old engine). New lessons can start.
+
 ## 2026-12-13 · Claude · branch repo/owner-approvals · PR #84
 Done: recorded your approval of I.1 and III.2: both `done` in `PLAN.md`; T-003 done. Browser checks of the converted lessons were not part of the approval and stay open.
 Next: T-010 (your decision on old hub features) before T-009; browser verification of I.1 and III.2.

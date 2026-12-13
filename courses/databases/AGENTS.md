@@ -30,11 +30,13 @@ Every lesson follows the same skeleton:
 
 Lessons must include images (inline SVG diagrams) and interactive parts. Each lesson also adds its questions to the shared question bank (Part VII), tagged by part, engine and level.
 
-## How this course is built (moving onto the shared engine)
+## How this course is built (shared engine)
 
-The hub and both published lessons (I.1 and III.2) use the shared engine; browser verification of T-007 and T-008 is still outstanding.
+The hub and both published lessons (I.1 and III.2) run on the shared engine, verified in a browser on 2026-12-13. Only the old engine's files remain, for the T-009 cleanup.
 - `index.html` is the shared shell (see `/shared/COMPONENTS.md`). `assets/catalog.js` is the single list of modules and lessons: Parts I–VII are modules 1–7, lesson ids are `m01-l01` style (III.2 → `m03-l02`). `storeKey: "dbcourse"` (never change it), `markComplete: true`.
 - `assets/databases.css` holds this course's styles on top of the engine; new lesson widgets go there. `index.html` also loads the shared lab component (`lab.css`, `lab.js`).
-- New lessons are two files, `lessons/<id>.html` + `lessons/<id>.js`, in the shared format. Don't build new lessons until T-008 is done. Use shared `.sec` / `.slide` markup, `CARDS`, `QS`, `OES`, and the shared lab. Use `W` (mechanism), `C` (comparison), and `D` (design / debugging) for open-ended question codes; preserve Middle / Senior / Senior+ depth labels.
+- New lessons are two files, `lessons/<id>.html` + `lessons/<id>.js`, in the shared format. Use shared `.sec` / `.slide` markup, `CARDS`, `QS`, `OES`, and the shared lab. Use `W` (mechanism), `C` (comparison), and `D` (design / debugging) for open-ended question codes; preserve Middle / Senior / Senior+ depth labels.
+- **Running text** goes in `<div class="prose"><p>…</p></div>`, never `<p class="prose">`: `.prose` is a grid container, so on a `<p>` every inline `<code>`, `<b>` or link becomes its own row.
+- **Wide diagrams:** a figure drawn 760 units wide goes inside `<div class="diagram-scroll" tabindex="0" role="region" aria-label="…">` in its `figure.diagram`. Below 760 px it keeps a 680 px minimum width and scrolls sideways, so 11–13 px labels stay readable on a phone. Narrower drawings (about 400 units, like the timelines) need no wrapper.
 - **Legacy assets:** both published lessons now have shared HTML/JS files (`m01-l01`, `m03-l02`). Keep `assets/course-data.js`, `assets/course.js` and `assets/course.css` for the separate T-009 cleanup.
 - **Saved progress:** the old engine saved everything under `dbcourse.progress.v1` (`{ "I.1": { completed, quizBest } }`). `assets/migrate.js` copies it once per browser into the shared store (`dbcourse-m01-l01:done`, `…:quizBest`) and leaves the old key alone. The shared engine now owns lesson progress for both lessons; keep the one-time migration in place for returning readers.
