@@ -2,7 +2,7 @@
 
 Newest entry first.
 
-## 2026-12-13 · Codex · branch ai-web-testing/qa-026-review-2-1
+## 2026-12-13 · Codex · branch ai-web-testing/qa-026-review-2-1 · PR #85
 Done: Piloted the pricing prompt in ChatGPT and Claude. Added checks for conflicting cart descriptions and unsupported uniqueness claims. Exercised the quiz, reveal and map link in four browser configurations.
 Next: Owner reviews the four predictions and tutor exercise.
 
