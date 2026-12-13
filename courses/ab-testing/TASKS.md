@@ -4,11 +4,6 @@ Format and statuses: see `/AGENTS.md` → "Tracking file formats".
 
 ## Open
 
-## T-001 · Approve the published lessons
-Status: todo · Lessons: 0.1 … 6.2 · Owner: you · From: —
-What: 13 lessons were published before the move. Mark the ones you're happy with (tell an agent, or edit `PLAN.md`), and put anything to change in `FEEDBACK.md`.
-Done when: each is `done` in `PLAN.md` or has feedback entries.
-
 ## T-003 · Build lesson 7.1: Network effects and cluster randomization
 Status: todo · Lesson: 7.1 · Owner: agent · From: —
 What: next lesson in order, following `AGENTS.md` and the reference lesson 4.1, reading the notes in `PLAN.md` first (1.1 and 2.1 point here).
@@ -20,6 +15,12 @@ What: a floating button that opens a drawer listing every symbol in the lesson, 
 Done when: documented shared component, no sideways scroll at 390 px, `tools/screens.py` shows no change in the CV course.
 
 ## Done
+
+## T-001 · Approve the published lessons
+Status: done (2026-12-13, PR #84) · Lessons: 0.1 … 6.2 · Owner: you · From: —
+What: 13 lessons were published before the move. Mark the ones you're happy with (tell an agent, or edit `PLAN.md`), and put anything to change in `FEEDBACK.md`.
+Done when: each is `done` in `PLAN.md` or has feedback entries.
+Result (2026-12-13): you approved all 13 lessons (0.1 … 6.2) in chat; all are `done` in `PLAN.md`.
 
 ## T-004 · Fix sideways scrolling on phones (notation drawer)
 Status: done (2026-12-01, PR #24) · Lessons: 0.1 … 6.2 · Owner: agent · From: —

@@ -14,11 +14,6 @@ Status: todo · Owner: agent · From: —
 What: the Claude plan doc lists, for every lesson, what it covers and the typical interview questions ("Asked as"), plus the question sources. People without access to that doc can't see them. Copy them into `PLAN.md` (a short "Covers / Asked as" note per lesson, or a `plan-details.md` file) and keep the sources list.
 Done when: every lesson in `PLAN.md` has its covers and asked-as questions in the repo.
 
-## T-003 · Review lessons I.1 and III.2
-Status: todo · Lessons: I.1, III.2 · Owner: you · From: —
-What: both were published before the move. Approve them or add feedback in `FEEDBACK.md`.
-Done when: each is `done` in `PLAN.md` or has feedback entries.
-
 ## T-004 · Fix sideways scrolling in lesson III.2 on phones
 Status: todo · Lesson: III.2 · Owner: agent · From: —
 What: at 390 px wide the page is wider than the screen (found by the import check). Find the element that overflows and make it wrap or scroll inside its own box.
@@ -48,6 +43,12 @@ What: the old hub had things the shared course map doesn't: a search box, filter
 Done when: you've decided, and the chosen items are tasks (or the topics are saved in `PLAN.md`).
 
 ## Done
+
+## T-003 · Review lessons I.1 and III.2
+Status: done (2026-12-13, PR #84) · Lessons: I.1, III.2 · Owner: you · From: —
+What: both were published before the move. Approve them or add feedback in `FEEDBACK.md`.
+Done when: each is `done` in `PLAN.md` or has feedback entries.
+Result (2026-12-13): you approved I.1 and III.2 in chat; both are `done` in `PLAN.md`. Browser checks of the converted lessons stay open in their own tasks.
 
 ## T-006 · Shared "lab" component (copyable commands)
 Status: done (2026-12-01, PR #17, reached `main` in PR #23) · Owner: agent · From: T-001

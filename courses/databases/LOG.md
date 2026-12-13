@@ -2,6 +2,10 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-12-13 · Claude · branch repo/owner-approvals · PR #84
+Done: recorded your approval of I.1 and III.2: both `done` in `PLAN.md`; T-003 done. Browser checks of the converted lessons were not part of the approval and stay open.
+Next: T-010 (your decision on old hub features) before T-009; browser verification of I.1 and III.2.
+
 ## 2026-12-08 · ChatGPT · branch databases/convert-isolation-levels · PR #77
 Done: converted III.2 to shared HTML/JS; preserved recorded PostgreSQL traces, six anomaly diagrams, matrix, 12 cards, nine quiz questions, five interview answers, seven common wrong answers; rebuilt lab for both isolation levels; catalog bumped and legacy page removed.
 Checked: source preservation and quiz/trace data, syntax, widget render states and event handlers in a stub DOM. Real browser viewport/theme and overflow checks remain outstanding (T-007, T-008, T-004); Docker lab not rerun.

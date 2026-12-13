@@ -2,6 +2,10 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-12-13 · Claude · branch repo/owner-approvals · PR #84
+Done: recorded your approval of lessons 1–8: all `done` in `PLAN.md`. The reference page stays `review`; T-001 now covers only it.
+Next: your review of the reference page (T-001); open browser tasks.
+
 ## 2026-11-30 · ChatGPT · branch quantum-mechanics/final-review · PR #20
 Done: T-012 partial audit, corrected L1 pure-state/ambient-space wording, glossary omissions and MathJax documentation; recorded AUDIT.md.
 Checks: 1066 numerical assertions passed; all 40 quiz keys reviewed; navigation, duplicate IDs, JS syntax, glossary sections and static responsive/theme rules checked.

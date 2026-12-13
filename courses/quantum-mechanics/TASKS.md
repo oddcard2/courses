@@ -8,6 +8,7 @@ Format and statuses: see `/AGENTS.md` → "Tracking file formats".
 Status: todo · Lessons: 1–8, reference · Owner: you · From: —
 What: review the complete published course; approve individual lessons or add feedback in `FEEDBACK.md`.
 Done when: each is `done` in `PLAN.md` or has feedback entries.
+Progress (2026-12-13): you approved lessons 1–8 in chat; they are `done` in `PLAN.md` (PR #84). Only the reference page is left.
 
 ## T-004 · Offer the refresher box and notation decoder to shared/
 Status: todo · Owner: agent · From: decision 2026-11-29
