@@ -40,3 +40,9 @@ What: as T-007. These are the lab-heavy cluster-build lessons: test every lab wi
 Done when: as T-007, then remove the old `lessons/m*-l*.html` files and the old shell code.
 
 ## Done
+
+## T-001 · Review the published lessons (Modules 0–2)
+Status: done (2026-12-13, PR #84) · Lessons: m0-l1 … m2-l5 · Owner: you · From: —
+What: 10 lessons were published before the move. Approve them or add feedback in `FEEDBACK.md`.
+Done when: each is `done` in `PLAN.md` or has feedback entries.
+Result (2026-12-13): you approved all 10 lessons (m0-l1 … m2-l5) in chat; all are `done` in `PLAN.md`.
