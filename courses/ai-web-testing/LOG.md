@@ -2,6 +2,26 @@
 
 Newest entry first.
 
+## 2026-12-13 · Codex · branch ai-web-testing/qa-025-review-1-4 · PR #83
+Done: Revised the fresh-chat handoff to ask for two discounted subtotals and source-backed fees. The learner checks the draft for leaked answers before sending it.
+Next: Owner reviews the two-cart exercise.
+
+## 2026-12-12 · Codex · branch ai-web-testing/qa-025-review-1-4 · PR #83
+Done: Added a one-sentence request for the current tutor to draft a handoff. Learners compare it with their source notes before using it in a fresh chat and checking the new answer.
+Next: Owner reviews the handoff exercise.
+
+## 2026-12-12 · Codex · branch ai-web-testing/qa-025-review-1-4 · PR #83
+Done: Replaced “threshold wording” in the quiz with a check at exactly $50.00. The exercise names both subtotals and the feedback quotes the shipping rule.
+Next: Owner reviews the quiz.
+
+## 2026-12-12 · Codex · branch ai-web-testing/qa-025-review-1-4 · PR #83
+Done: Corrected the learner’s source-check link to open the rendered checkout lesson on GitHub Pages. Clicked it from the local preview and verified the heading and fee rule in the new tab.
+Next: Owner reviews the revised link.
+
+## 2026-12-11 · Codex · branch ai-web-testing/qa-025-review-1-4 · PR #83
+Done: Reviewed the tutor exercise and its prerequisites. Verified the fee comparison reveal, quiz feedback, reset and responsive layout in both themes.
+Next: Owner previews lesson 1.4 and reviews the tutor handoff.
+
 ## 2026-12-11 · Codex · branch ai-web-testing/qa-024-review-4-2 · PR #82
 Done: Audited lesson 4.2 against the five lesson-writing rules. Added platform-specific runs, editor and terminal cues, a tutor prompt, and a teammate-facing evidence check.
 Next: Owner previews the revised lab.
