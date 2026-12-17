@@ -2,6 +2,11 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-12-17 · Claude · branch kubernetes/widget-library · PR #87
+Done: T-005. Widgets moved to `assets/k8s-widgets.js` + `assets/kubernetes.css` (scoped to `.k8w`), started by `K8s.start()` in a lesson's `setup()`; the lab widget builds shared lab markup from its JSON, and the env values feed `Lab.setValues`. `widget-test/` runs every widget on the shared engine. Checked in Chromium at 390/1280 px, light/dark; all 88 lab commands copy exactly as before. The live site is unchanged.
+Next: T-006 (hub, catalog, storeKey and one-time migration; where each old key goes is noted in T-006).
+Open questions: keep `widget-test/` as a gallery or delete it in T-008? Not checked on a real phone, Safari or Firefox.
+
 ## 2026-12-13 · Claude · branch repo/owner-approvals · PR #84
 Done: recorded your approval of the 10 published lessons (Modules 0–2): all `done` in `PLAN.md`; T-001 done.
 Next: T-005 onward (move onto the shared engine) before Module 3.
