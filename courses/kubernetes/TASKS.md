@@ -19,27 +19,30 @@ Status: todo · Owner: agent · From: —
 What: the DNS records table, firewall rules, topology description and memory budget live only in the Claude plan doc. Copy them into `PLAN.md` (or a `lab.md`), so people without access to the doc have them.
 Done when: those tables are in the repo and `PLAN.md` links to them.
 
-## T-005 · Widget library as a course asset
-Status: todo · Owner: agent · From: T-002
-What: move the widget code out of `index.html` into `assets/k8s-widgets.js` and `assets/kubernetes.css`, keeping the data-driven `data-widget` + JSON `cfg` pattern. Make it run inside a shared-engine lesson: start widgets from the lesson's `setup()`, read colours with `css()` and redraw on `Course.onTheme`, stop timers in `Course.onCleanup`. Drop the widgets the shared engine already has (`quiz`). The `lab` widget becomes the shared lab component from Databases T-006, which already has `{{NAME}}` placeholders (`Lab.setValues`, so the `env` widget only has to supply values and call `Lab.refresh()`) and per-step done ticks (`data-ticks`); see `shared/COMPONENTS.md` → "Lab". Convert each step's JSON (`t`, `where`, `c`, `l`) to that markup. `API` is a derived value (`api.k8s.` + `DOMAIN`): supply it from `setValues` too.
-Done when: every widget type used by the 10 published lessons works inside a test lesson on the shared engine, light and dark.
-
 ## T-006 · Hub, catalog and saved data
 Status: todo · Owner: agent · From: T-002
 What: write `assets/catalog.js` from the outline in `index.html` (modules 0–13 and 12b, lesson ids such as `m02-l03`; 12b needs an id scheme, e.g. module 12 lessons 6–11 or a module 12.5, decide and record it). Replace `index.html` with the shared shell. Pick a `storeKey` (e.g. `k8s`) and migrate once on first load: the learner's environment values (`k8s-course-env`), done lessons (`k8s-course-done`, into the shared "lesson complete" ticks added in Databases T-005) and lab progress (`k8s-course-lab-*`, `{ stepIndex: true }`, into the shared lab store `lab` → `{ "<lab id>": [step indexes] }`), so nobody has to retype their IPs and domains. Keep the plan link to `PLAN.md`.
+Note (T-005): load `assets/kubernetes.css` and `assets/k8s-widgets.js` after `lab.js` (as in `widget-test/index.html`). Where things go: environment values → `Course.util.makeStore("env")` key `values` (same object as `k8s-course-env`); lab ticks `k8s-course-lab-<old id>` (`{ "3": true }`) → the lesson's store key `lab` → `{ "lab-steps": [3] }` (the lab widget's default list id).
 Done when: the course map shows all 61 lessons and the capstone, old progress and environment values carry over, checked at 390 px and 1280 px in light and dark mode.
 
 ## T-007 · Convert Modules 0 and 1 (5 lessons)
 Status: todo · Lessons: m0-l1 … m1-l2 · Owner: agent · From: T-002
 What: wrap each lesson's sections in `<section class="sec">` with slides, move its widget `cfg` blocks unchanged, and convert its quiz to the shared `QS` format, writing a short explanation for every wrong option (today each question has one explanation). Add flashcards where the lesson has none (about 8 per lesson) so the shared cheat sheet isn't empty. Keep every "Done when" check.
+Note (T-005): each widget block moves as it is into `<div class="bench"><header>…</header><div class="bench-body">…</div><div class="note"><b>What to notice.</b> …</div></div>`; drop the old wrapper classes (`bench`, `lab`, `lab-env`) from the `data-widget` element, and start widgets with `setup() { K8s.start(); }`. `widget-test/lessons/m00-l01.html` shows every block converted this way.
 Done when: side-by-side check against the old lessons shows nothing lost, checked at 390 px and 1280 px in light and dark mode.
 
 ## T-008 · Convert Module 2 (5 lessons)
 Status: todo · Lessons: m2-l1 … m2-l5 · Owner: agent · From: T-002
 What: as T-007. These are the lab-heavy cluster-build lessons: test every lab with placeholder values filled in, and confirm copied commands are byte-identical to the old ones.
-Done when: as T-007, then remove the old `lessons/m*-l*.html` files and the old shell code.
+Done when: as T-007, then remove the old `lessons/m*-l*.html` files and the old shell code. Keep or delete `widget-test/` (a test page from T-005); say which in the pull request.
 
 ## Done
+
+## T-005 · Widget library as a course asset
+Status: done (2026-12-17, PR #87) · Owner: agent · From: T-002
+What: move the widget code out of `index.html` into `assets/k8s-widgets.js` and `assets/kubernetes.css`, keeping the data-driven `data-widget` + JSON `cfg` pattern. Make it run inside a shared-engine lesson: start widgets from the lesson's `setup()`, read colours with `css()` and redraw on `Course.onTheme`, stop timers in `Course.onCleanup`. Drop the widgets the shared engine already has (`quiz`). The `lab` widget becomes the shared lab component from Databases T-006, which already has `{{NAME}}` placeholders (`Lab.setValues`, so the `env` widget only has to supply values and call `Lab.refresh()`) and per-step done ticks (`data-ticks`); see `shared/COMPONENTS.md` → "Lab". Convert each step's JSON (`t`, `where`, `c`, `l`) to that markup. `API` is a derived value (`api.k8s.` + `DOMAIN`): supply it from `setValues` too.
+Done when: every widget type used by the 10 published lessons works inside a test lesson on the shared engine, light and dark.
+Result: `assets/k8s-widgets.js` (`window.K8s`, reference in its header) and `assets/kubernetes.css` (all rules scoped to `.k8w`). All 12 widget types plus `lab` run in `widget-test/#m00-l01`, a shared-engine test page built from the lessons' own blocks, copied unchanged. Checked in Chromium at 390 and 1280 px, light and dark: no widget errors, no sideways scroll, every copied lab command identical to the old engine's (all 88 steps of the 10 lessons, with and without values filled in), ticks and values kept after reopening, the reconcile timer stopped on leaving the lesson. Not checked: a real phone, and Safari/Firefox.
 
 ## T-001 · Review the published lessons (Modules 0–2)
 Status: done (2026-12-13, PR #84) · Lessons: m0-l1 … m2-l5 · Owner: you · From: —
