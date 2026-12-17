@@ -8,7 +8,7 @@ Lesson ids on the shared engine: Part I–VII = module 1–7, so I.1 is `m01-l01
 
 Statuses: `planned` → `draft` → `review` → `done`; `rework` = published but must be rewritten.
 
-**Totals:** 42 lessons in 7 parts. 2 published (`review`: written before this repo, not yet marked approved), 40 planned.
+**Totals:** 42 lessons in 7 parts. 2 published and approved (`done`), 40 planned.
 
 Suggested pace: 3–4 lessons a week, about 3 months. For a short runway: Parts II, III and VI first, then the NoSQL module for the engine named in the job description.
 
@@ -18,7 +18,7 @@ How one database stores and protects data, and how to pick a data model on purpo
 
 | Id | Lesson | Status | Notes |
 |---|---|---|---|
-| I.1 | How a database stores and protects data | done | `m01-l01`; migrated to shared lesson files in T-007; visual verification pending |
+| I.1 | How a database stores and protects data | done | `m01-l01`; migrated to shared lesson files in T-007; browser-verified 2026-12-13 |
 | I.2 | B-tree vs LSM-tree storage engines | planned |  |
 | I.3 | Data modeling for backend systems | planned |  |
 | I.4 | SQL vs NoSQL: choosing on purpose | planned |  |
@@ -41,7 +41,7 @@ ACID with mechanisms, isolation levels, MVCC, locks and the races they prevent.
 | Id | Lesson | Status | Notes |
 |---|---|---|---|
 | III.1 | ACID, letter by letter | planned |  |
-| III.2 | Isolation levels and anomalies | done | `m03-l02`; migrated to shared lesson files in T-008; visual verification pending |
+| III.2 | Isolation levels and anomalies | done | `m03-l02`; migrated to shared lesson files in T-008; browser-verified 2026-12-13 |
 | III.3 | MVCC in PostgreSQL and InnoDB | planned |  |
 | III.4 | Locks and deadlocks | planned |  |
 | III.5 | Concurrency bugs in application code | planned |  |
@@ -116,3 +116,6 @@ Rehearse the four formats a database topic takes in a real loop.
 - 2026-12-03: I.1 converted to the shared engine; its recorded traces, lab, quiz order and existing content are preserved. Review status unchanged; browser verification remains outstanding.
 
 - 2026-12-08: III.2 converted to shared lesson files, including recorded simulator, matrix, practice and two-terminal lab. Review status unchanged; browser verification remains outstanding.
+
+- 2026-12-13: I.1 and III.2 verified in a real browser (T-007, T-008, T-004): 390 and 1280 px, light and dark, every widget, quiz key, flip card, model answer, Copy button, slide and saved-progress path. The move onto the shared engine is complete; T-009 (deleting the old engine) waits on T-010.
+- 2026-12-13: wide diagrams (drawn 760 units wide) keep a 680 px minimum width below 760 px screens and scroll sideways in their own box (`.diagram-scroll`), so their labels stay about 10–11 px on a phone instead of 5–7 px. Same approach as CV lesson 3.1.

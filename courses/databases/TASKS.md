@@ -4,33 +4,10 @@ Format and statuses: see `/AGENTS.md` → "Tracking file formats".
 
 ## Open
 
-## T-001 · Move the course onto the shared engine (plan)
-Status: doing · Owner: agent · From: decision 2026-11-29
-What: umbrella for the move. Do the steps in order, one branch and pull request each: T-005 (hub and catalog), T-006 (shared lab component), T-007 (lesson I.1), T-008 (lesson III.2). New lessons wait until all four are done.
-Done when: T-005 to T-008 are done, `AGENTS.md` "How this course is built" describes the shared engine, and `PLAN.md` says so.
-
 ## T-002 · Copy the per-lesson plan details into the repo
 Status: todo · Owner: agent · From: —
 What: the Claude plan doc lists, for every lesson, what it covers and the typical interview questions ("Asked as"), plus the question sources. People without access to that doc can't see them. Copy them into `PLAN.md` (a short "Covers / Asked as" note per lesson, or a `plan-details.md` file) and keep the sources list.
 Done when: every lesson in `PLAN.md` has its covers and asked-as questions in the repo.
-
-## T-004 · Fix sideways scrolling in lesson III.2 on phones
-Status: todo · Lesson: III.2 · Owner: agent · From: —
-What: at 390 px wide the page is wider than the screen (found by the import check). Find the element that overflows and make it wrap or scroll inside its own box.
-Done when: no sideways page scroll at 390 px, light and dark mode.
-Progress (2026-12-08): responsive constraints added in T-008; confirm in a real browser before closing.
-
-## T-007 · Convert lesson I.1 (storage and WAL) to the shared format
-Status: doing · Lesson: I.1 → m01-l01 · Owner: agent · From: T-001
-What: split the page into `lessons/m01-l01.html` (sections and slides, see `shared/COMPONENTS.md`) and `lessons/m01-l01.js` (the write-path simulator and other widgets, cards, quiz, interview questions). Keep every section, widget, number and diagram. Mapping: flip cards → `CARDS`; quiz → `QS` (the quiz has one explanation per question: write a short explanation for every wrong option too, as the shared quiz requires); "Interview answers" → `OES` (Middle answer as the model answer plus `must`, Senior points as `senior`); "Common wrong answers" stays a section; the lab is already in the shared lab markup (T-006): move the `ol.lab-steps` block over unchanged. Keep the Middle / Senior / Senior+ depth labels. Update this course's `AGENTS.md` lesson-structure section to the new format.
-Done when: side-by-side check against the old page shows nothing lost, quiz and cards work, checked at 390 px and 1280 px in light and dark mode, old file removed.
-Progress (2026-12-03): conversion implemented; source-level preservation, JavaScript data checks and stub-DOM widget rendering (34 write-path states, 12 checkpoint configurations, 18 matrix cells) passed. Browser checks at both widths/themes and end-to-end widget interactions remain required before marking done.
-
-## T-008 · Convert lesson III.2 (isolation levels) to the shared format
-Status: doing · Lesson: III.2 → m03-l02 · Owner: agent · From: T-001
-What: as T-007. The PostgreSQL anomaly simulator becomes a lesson widget. Rebuild the lab with the shared lab steps, one step per terminal turn (A, then B, …), so each `lab-where` says which terminal. This also fixes T-004 (sideways scroll on phones) if the new page has no overflow.
-Done when: as T-007, and T-004 closed.
-Progress (2026-12-08): shared lesson migration implemented; recorded traces, diagrams, cards, quiz order, interview answers and common mistakes preserved. Shared lab now includes explicit terminal turns for Repeatable Read and Serializable. Scoped responsive styles constrain wide tables and simulator grids. Browser checks at 390/1280 px in both themes, full interactions and overflow verification still required; T-004 stays open.
 
 ## T-009 · Delete the old engine once both lessons are converted
 Status: todo · Owner: agent · From: T-005
@@ -43,6 +20,33 @@ What: the old hub had things the shared course map doesn't: a search box, filter
 Done when: you've decided, and the chosen items are tasks (or the topics are saved in `PLAN.md`).
 
 ## Done
+
+## T-001 · Move the course onto the shared engine (plan)
+Status: done (2026-12-13, PR #86) · Owner: agent · From: decision 2026-11-29
+What: umbrella for the move. Do the steps in order, one branch and pull request each: T-005 (hub and catalog), T-006 (shared lab component), T-007 (lesson I.1), T-008 (lesson III.2). New lessons wait until all four are done.
+Done when: T-005 to T-008 are done, `AGENTS.md` "How this course is built" describes the shared engine, and `PLAN.md` says so.
+Result (2026-12-13): T-005 to T-008 are done; `AGENTS.md` "How this course is built" and `PLAN.md` describe the shared engine. Cleanup of the old engine stays in T-009.
+
+## T-007 · Convert lesson I.1 (storage and WAL) to the shared format
+Status: done (2026-12-13, PR #86) · Lesson: I.1 → m01-l01 · Owner: agent · From: T-001
+What: split the page into `lessons/m01-l01.html` (sections and slides, see `shared/COMPONENTS.md`) and `lessons/m01-l01.js` (the write-path simulator and other widgets, cards, quiz, interview questions). Keep every section, widget, number and diagram. Mapping: flip cards → `CARDS`; quiz → `QS` (the quiz has one explanation per question: write a short explanation for every wrong option too, as the shared quiz requires); "Interview answers" → `OES` (Middle answer as the model answer plus `must`, Senior points as `senior`); "Common wrong answers" stays a section; the lab is already in the shared lab markup (T-006): move the `ol.lab-steps` block over unchanged. Keep the Middle / Senior / Senior+ depth labels. Update this course's `AGENTS.md` lesson-structure section to the new format.
+Done when: side-by-side check against the old page shows nothing lost, quiz and cards work, checked at 390 px and 1280 px in light and dark mode, old file removed.
+Progress (2026-12-03): conversion implemented; source-level preservation, JavaScript data checks and stub-DOM widget rendering (34 write-path states, 12 checkpoint configurations, 18 matrix cells) passed. Browser checks at both widths/themes and end-to-end widget interactions remain required before marking done.
+Result (2026-12-13): verified in Chrome at 390 and 1280 px, light and dark: no console errors, no sideways scroll, all 4 simulator scenarios stepped to the end, all 10 quiz questions have exactly one correct option and an explanation for every option, 14 cards flip by click and Enter, 5 model answers open, 6 Copy buttons copy their exact commands, 59 slides, progress and answers survive a reload, old saved progress still shows on the map. Text check against the old page: nothing lost except the old page's own navigation. Fixed on the way: 8 paragraphs used `<p class="prose">`, which the engine lays out as a grid, so inline code and bold words broke onto their own lines; the quiz verdict picked up the simulators' boxed `.verdict` style; empty rubric groups showed headings alone; wide diagrams were unreadable on phones (now scroll sideways).
+
+## T-008 · Convert lesson III.2 (isolation levels) to the shared format
+Status: done (2026-12-13, PR #86) · Lesson: III.2 → m03-l02 · Owner: agent · From: T-001
+What: as T-007. The PostgreSQL anomaly simulator becomes a lesson widget. Rebuild the lab with the shared lab steps, one step per terminal turn (A, then B, …), so each `lab-where` says which terminal. This also fixes T-004 (sideways scroll on phones) if the new page has no overflow.
+Done when: as T-007, and T-004 closed.
+Progress (2026-12-08): shared lesson migration implemented; recorded traces, diagrams, cards, quiz order, interview answers and common mistakes preserved. Shared lab now includes explicit terminal turns for Repeatable Read and Serializable. Scoped responsive styles constrain wide tables and simulator grids. Browser checks at 390/1280 px in both themes, full interactions and overflow verification still required; T-004 stays open.
+Result (2026-12-13): same checks as T-007: 12 simulator scenario/level buttons stepped through, 9 quiz questions with one correct option each, 12 cards, 5 model answers, 24 Copy buttons, 47 slides, no errors or sideways scroll in any of the four width/theme combinations. Text check against the old page: nothing lost; the lab's shared `docker exec … psql` line now sits in each terminal's own step. Same fixes as T-007, plus: three lead-in lines of the Senior answers ("Start as above, then add:", "Options, from narrowest:", "In order of preference:") had become tick boxes in the self-grading list; the first is removed, the other two now read as statements. Docker lab not re-run (no Docker here); its commands are unchanged.
+
+## T-004 · Fix sideways scrolling in lesson III.2 on phones
+Status: done (2026-12-13, PR #86) · Lesson: III.2 · Owner: agent · From: —
+What: at 390 px wide the page is wider than the screen (found by the import check). Find the element that overflows and make it wrap or scroll inside its own box.
+Done when: no sideways page scroll at 390 px, light and dark mode.
+Progress (2026-12-08): responsive constraints added in T-008; confirm in a real browser before closing.
+Result (2026-12-13): no sideways page scroll at 390 px in light or dark, with every widget state, card, quiz answer and model answer open, and on every slide.
 
 ## T-003 · Review lessons I.1 and III.2
 Status: done (2026-12-13, PR #84) · Lessons: I.1, III.2 · Owner: you · From: —
