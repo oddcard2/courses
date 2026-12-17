@@ -34,7 +34,7 @@ Done when: as T-007, then remove the old `lessons/m*-l*.html` files and `legacy.
 ## Done
 
 ## T-006 · Hub, catalog and saved data
-Status: done (2026-12-17, PR #PRNUM) · Owner: agent · From: T-002
+Status: done (2026-12-17, PR #88) · Owner: agent · From: T-002
 What: write `assets/catalog.js` from the outline in `index.html` (modules 0–13 and 12b, lesson ids such as `m02-l03`; 12b needs an id scheme, e.g. module 12 lessons 6–11 or a module 12.5, decide and record it). Replace `index.html` with the shared shell. Pick a `storeKey` (e.g. `k8s`) and migrate once on first load: the learner's environment values (`k8s-course-env`), done lessons (`k8s-course-done`, into the shared "lesson complete" ticks added in Databases T-005) and lab progress (`k8s-course-lab-*`, `{ stepIndex: true }`, into the shared lab store `lab` → `{ "<lab id>": [step indexes] }`), so nobody has to retype their IPs and domains. Keep the plan link to `PLAN.md`.
 Note (T-005): load `assets/kubernetes.css` and `assets/k8s-widgets.js` after `lab.js` (as in `widget-test/index.html`). Where things go: environment values → `Course.util.makeStore("env")` key `values` (same object as `k8s-course-env`); lab ticks `k8s-course-lab-<old id>` (`{ "3": true }`) → the lesson's store key `lab` → `{ "lab-steps": [3] }` (the lab widget's default list id).
 Done when: the course map shows all 61 lessons and the capstone, old progress and environment values carry over, checked at 390 px and 1280 px in light and dark mode.

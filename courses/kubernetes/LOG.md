@@ -2,6 +2,11 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-12-17 · Claude · branch kubernetes/shared-shell · PR #88
+Done: T-006. `index.html` is the shared shell with `assets/catalog.js` (storeKey `k8s`, 59 lessons; 12b → `m12b-l01`…, capstone → module 14) and `assets/migrate.js` (old addresses, one-time copy of saved data). The old shell is `legacy.html` and still runs the 10 published lessons (`href`), writing every save in the new format too. Lesson count fixed 61 → 59 in `PLAN.md` and the hub. You decided to keep `widget-test/` as a gallery.
+Next: T-007 (convert Modules 0–1: new lesson files, remove `href`, set `q`).
+Open questions: none. Not checked on a real phone, Safari or Firefox.
+
 ## 2026-12-17 · Claude · branch kubernetes/widget-library · PR #87
 Done: T-005. Widgets moved to `assets/k8s-widgets.js` + `assets/kubernetes.css` (scoped to `.k8w`), started by `K8s.start()` in a lesson's `setup()`; the lab widget builds shared lab markup from its JSON, and the env values feed `Lab.setValues`. `widget-test/` runs every widget on the shared engine. Checked in Chromium at 390/1280 px, light/dark; all 88 lab commands copy exactly as before. The live site is unchanged.
 Next: T-006 (hub, catalog, storeKey and one-time migration; where each old key goes is noted in T-006).
