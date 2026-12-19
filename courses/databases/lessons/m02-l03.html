@@ -1,0 +1,777 @@
+<!-- Lesson II.3: How the planner chooses a plan. Widgets, cards, quiz and interview answers live in m02-l03.js.
+     Recorded numbers come from PostgreSQL 18.7 (docker postgres:18) and MySQL 8.4.13 (docker mysql:8.4) runs on 2026-12-19,
+     on a 4 vCPU VM with default settings; the lab at the end repeats them. -->
+<section class="sec pl-lesson" id="intro" data-title="Introduction"><div class="slide hero">
+      <div class="eyebrow">Lesson II.3 &middot; Indexes and query performance</div>
+      <h1>How the planner chooses a plan</h1>
+      <p class="lede">Lessons II.1 and II.2 were about the indexes you can build. Whether a query uses one is decided by the planner: it estimates how many rows each step will produce, prices every plan it can think of in page reads and CPU work, and runs the cheapest. This lesson takes that machine apart: the cost formula, the statistics behind every estimate, how to read <code>EXPLAIN (ANALYZE, BUFFERS)</code>, the three join algorithms, and the four reasons an index gets ignored. Every number comes from 2 million orders and 200,000 customers in PostgreSQL 18, with a MySQL 8.4 comparison.</p>
+      <div class="meta">
+        <span class="pill">About 75 min</span>
+        <span class="pill">PostgreSQL 18</span>
+        <span class="pill">MySQL 8.4</span>
+        <span class="pill pri-core">Interview weight: very high</span>
+      </div>
+    </div></section>
+<section class="sec pl-lesson" id="hook" data-title="Interview hook">
+<div class="slide">
+<h2 id="h-hook">Interview hook</h2>
+<div class="prose"><p>Planner questions check whether you can debug a slow query instead of guessing. A good answer names the mechanism (estimates times cost constants), says how to verify it on a live system, and does not assume the planner is wrong just because it skipped an index.</p></div>
+<ul class="hook">
+        <li>Why does PostgreSQL do a sequential scan when an index exists?</li>
+        <li>Does <code>EXPLAIN ANALYZE</code> run the query?</li>
+        <li>A plan shows <code>rows=1</code> estimated and 200,000 actual at the bottom, and a nested loop above it. What happened and what do you do?</li>
+      </ul>
+<div class="prose"><p><b>Depth tiers in this lesson.</b> <i>Middle:</i> the planner is cost-based; statistics come from ANALYZE; EXPLAIN plans, EXPLAIN ANALYZE runs; the three join algorithms and when each fits. <i>Senior:</i> derive an estimate from <code>pg_stats</code>, read estimated against actual rows and loops, explain why a seq scan can be right, and fix stale or correlated statistics. <i>Senior+:</i> the independence and even-spread assumptions behind the LIMIT trap, why a correct estimate can produce a slower plan, the <code>random_page_cost</code> trade-off, and how MySQL's optimizer differs (histograms, index dives, no merge join).</p></div>
+</div>
+</section>
+<section class="sec pl-lesson" id="model" data-title="What the planner does">
+<div class="slide">
+<h2 id="h-model">What the planner does</h2>
+<div class="prose">
+        <p>A query passes through four stages: the <b>parser</b> checks the syntax, the <b>rewriter</b> expands views and rules, the <b>planner</b> (also called the optimizer) chooses how to execute it, and the <b>executor</b> runs the chosen plan. The planner is <b>cost-based</b>: for each table it considers every access path (sequential scan, each usable index, bitmap scans), for joins every order and join method, and it estimates the cost of each combination. The plan with the lowest estimated cost wins.</p>
+        <p>Two inputs decide that cost:</p>
+        <ul>
+          <li><b>Row estimates</b>, computed from the statistics that <code>ANALYZE</code> stores in <code>pg_statistic</code> (readable through the <code>pg_stats</code> view). How many rows match <code>status = 'refunded'</code>? How many orders will the join produce?</li>
+          <li><b>Cost constants</b>, which price each unit of work: <code>seq_page_cost = 1</code> per page read in order, <code>random_page_cost = 4</code> per page read out of order, <code>cpu_tuple_cost = 0.01</code> per row processed, <code>cpu_index_tuple_cost = 0.005</code> per index entry, <code>cpu_operator_cost = 0.0025</code> per operator or function call.</li>
+        </ul>
+        <p>Cost is not time. It is a unit in which one sequential page read is 1, and it is only good for ranking plans against each other. A plan is only as good as both inputs: a wrong row count or a constant that does not fit the hardware leads to a wrong choice, and this lesson has measured examples of both.</p>
+      </div>
+</div>
+<div class="slide">
+<figure class="diagram">
+        <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram (scrolls sideways on small screens)"><svg viewBox="0 0 760 330" role="img" aria-label="A query flows from parser to rewriter to planner to executor. The planner generates candidate plans: access paths for each table, join orders and join methods. Each candidate gets estimated rows from the statistics that ANALYZE collected from a 30,000-row sample, and a cost from the cost constants. The cheapest plan goes to the executor. Plain EXPLAIN stops after the planner and prints the chosen plan with its estimates; EXPLAIN ANALYZE also runs the executor and prints actual rows, loops and times next to the estimates.">
+          <rect class="soft-box" x="14" y="40" width="96" height="48" rx="6"/><text class="sv-mono" x="28" y="60">SQL text</text><text class="sv-tiny" x="28" y="76">your query</text>
+          <path class="arrow" d="M110,64 L130,64"/>
+          <rect class="soft-box" x="130" y="40" width="96" height="48" rx="6"/><text class="sv-mono" x="144" y="60">Parser</text><text class="sv-tiny" x="144" y="76">syntax, names</text>
+          <path class="arrow" d="M226,64 L246,64"/>
+          <rect class="soft-box" x="246" y="40" width="96" height="48" rx="6"/><text class="sv-mono" x="258" y="60">Rewriter</text><text class="sv-tiny" x="258" y="76">views, rules</text>
+          <path class="arrow" d="M342,64 L362,64"/>
+          <rect class="p1" x="362" y="22" width="230" height="168" rx="8"/>
+          <text class="sv-head" x="376" y="44" style="fill:currentColor">Planner</text>
+          <text class="sv-small" x="376" y="64">1. generate candidate plans:</text>
+          <text class="sv-small" x="388" y="80">access path per table</text>
+          <text class="sv-small" x="388" y="96">join order, join method</text>
+          <text class="sv-small" x="376" y="116">2. estimate rows for every step</text>
+          <text class="sv-small" x="376" y="136">3. price every step: cost</text>
+          <text class="sv-small" x="376" y="156">4. keep the cheapest plan</text>
+          <text class="sv-tiny" x="376" y="178">costs within 1% count as a tie</text>
+          <path class="arrow" d="M592,106 L622,106"/>
+          <rect class="ok-box" x="622" y="78" width="124" height="56" rx="6"/><text class="sv-mono" x="636" y="100">Executor</text><text class="sv-tiny" x="636" y="118">runs the plan,</text><text class="sv-tiny" x="636" y="130">returns rows</text>
+          <rect class="soft-box" x="250" y="230" width="230" height="84" rx="6"/>
+          <text class="sv-mono" x="262" y="250">Statistics (pg_statistic)</text>
+          <text class="sv-tiny" x="262" y="268">ANALYZE: random sample of 30,000 rows</text>
+          <text class="sv-tiny" x="262" y="284">null_frac, n_distinct, most-common values,</text>
+          <text class="sv-tiny" x="262" y="300">histogram, correlation; per column</text>
+          <path class="arrow-acc" d="M400,230 L430,192"/>
+          <rect class="soft-box" x="496" y="230" width="250" height="84" rx="6"/>
+          <text class="sv-mono" x="508" y="250">Cost constants</text>
+          <text class="sv-tiny" x="508" y="268">seq_page_cost 1, random_page_cost 4</text>
+          <text class="sv-tiny" x="508" y="284">cpu_tuple_cost 0.01, cpu_index_tuple_cost 0.005</text>
+          <text class="sv-tiny" x="508" y="300">cpu_operator_cost 0.0025, effective_cache_size</text>
+          <path class="arrow-acc" d="M560,230 L540,192"/>
+          <text class="sv-small" x="14" y="130">EXPLAIN: stops after the planner,</text>
+          <text class="sv-small" x="14" y="146">prints the plan and estimates.</text>
+          <text class="sv-small" x="14" y="172">EXPLAIN ANALYZE: also runs the</text>
+          <text class="sv-small" x="14" y="188">executor, adds actual rows, loops,</text>
+          <text class="sv-small" x="14" y="204">times (and buffers in PostgreSQL 18).</text>
+        </svg></div>
+        <figcaption>The planner's two inputs. Wrong statistics and wrong constants are the two ways it goes wrong.</figcaption>
+      </figure>
+</div>
+<div class="slide">
+<h3>A cost you can compute by hand</h3>
+<div class="prose">
+        <p>The lab's <code>orders</code> table has 26,667 pages and 2,000,000 rows (<code>pg_class.relpages</code> and <code>reltuples</code>, set by VACUUM and ANALYZE). A sequential scan reads every page in order and processes every row:</p>
+      </div>
+<div class="eg"><p><b>Example.</b> <code>EXPLAIN SELECT * FROM orders</code> printed <code>Seq Scan on orders (cost=0.00..46667.00 rows=2000000)</code>. That is 26,667 × 1 + 2,000,000 × 0.01 = 46,667. With <code>WHERE total_cents &lt; 1000</code> every row also pays one comparison, 2,000,000 × 0.0025 = 5,000 more: <code>cost=0.00..51667.00</code>, exactly. On our VM that scan took about 100 ms; the 51,667 says nothing about time on its own.</p></div>
+<div class="prose">
+        <p>Every plan node prints two costs: <code>cost=startup..total</code>. <b>Startup</b> is the work before the first row comes out (a sort has to read all its input first; a scan has almost none), <b>total</b> is the work to return all rows. The difference matters when the query does not need all rows.</p>
+        <p><b>LIMIT costing.</b> For <code>LIMIT n</code> the planner charges startup plus the fraction n / (estimated rows) of the rest. Lesson II.2's queue query, <code>WHERE status = 'pending' ORDER BY created_at LIMIT 20</code> with only an index on <code>created_at</code>, shows the arithmetic:</p>
+      </div>
+<div class="eg"><p><b>Example: where II.2's LIMIT trap came from.</b> The index scan in date order, filtering on status, has <code>cost=0.43..83618.43 rows=10533</code>. The planner expects to stop after 20 of 10,533 matches spread evenly through the index: 0.43 + 83,618 × 20 / 10,533 = <b>159.20</b>, which is exactly what <code>Limit (cost=0.43..159.20)</code> said. The alternative, scan the table and sort the matches, had a startup cost of 52,371. So the index won by a factor of 300 on paper. In reality every pending order is in the last 1% of the index, so the scan read nearly all of it: 241 ms instead of 2 ms. Two assumptions multiplied: that status and date are independent, and that matches are spread evenly.</p></div>
+</div>
+</section>
+<section class="sec pl-lesson" id="stats" data-title="Statistics and estimates">
+<div class="slide">
+<h2 id="h-stats">Statistics: what the planner knows about your data</h2>
+<div class="prose">
+        <p><code>ANALYZE</code> reads a random sample of <b>300 × default_statistics_target</b> rows, 30,000 with the default target of 100, and stores per column:</p>
+        <ul>
+          <li><code>null_frac</code>: the share of NULLs.</li>
+          <li><code>n_distinct</code>: the number of distinct values, estimated from the sample. A negative number is a fraction of the row count: &minus;1 means every value is unique.</li>
+          <li><code>most_common_vals</code> and <code>most_common_freqs</code>: up to 100 values that appear more often than average, with their frequencies. <code>status</code> has all six values listed: delivered 0.79, shipped 0.098, cancelled 0.096, pending, refunded and paid about 0.005 each.</li>
+          <li><code>histogram_bounds</code>: for the values not in that list, 101 boundaries splitting them into 100 buckets of equal row count. Ranges are estimated by counting buckets.</li>
+          <li><code>correlation</code>: how closely the column's order follows the physical order of rows, from &minus;1 to 1. <code>created_at</code> has 1 (rows are inserted in time order), <code>customer_id</code> about 0. It feeds the cost of index scans (lesson <a href="#m02-l01">II.1</a>).</li>
+        </ul>
+        <p>Statistics change only when ANALYZE runs: by hand, or from <b>autovacuum</b> once more than <code>autovacuum_analyze_threshold + autovacuum_analyze_scale_factor × rows</code> rows have changed since the last one, 50 + 10% by default. For our 2-million-row table that is 200,050 changes. Plain inserts, updates and deletes never touch the statistics. The planner does scale its estimates by the table's current size (it reads the current number of pages), but it has no idea what the new rows contain.</p>
+        <p>From these numbers the planner computes a <b>selectivity</b>, the fraction of rows a condition keeps, and multiplies it by the row count. The widget below recomputes eight real estimates from one ANALYZE run's statistics, using PostgreSQL's formulas, and puts EXPLAIN's number next to them.</p>
+      </div>
+</div>
+<div class="slide">
+<div class="bench" id="es">
+  <header><h3>Build the estimate from pg_stats</h3><span class="eyebrow">Computed from recorded statistics</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Condition</span><div class="seg" id="esC"><button type="button" data-v="0">status = 'refunded'</button><button type="button" data-v="1">status = 'archived'</button><button type="button" data-v="2">customer_id = 4242</button><button type="button" data-v="3">customer_id = 4242.0</button><button type="button" data-v="4">created_at &lt; Mar 1</button><button type="button" data-v="5">pending AND before Dec 1</button><button type="button" data-v="6">shipped OR refunded</button><button type="button" data-v="7">Germany AND Berlin</button></div></div>
+    </div>
+    <div class="nf-why" id="esSql"></div>
+    <div class="scroll-x"><svg class="diag" id="esSvg" viewBox="0 0 680 190" role="img" aria-label="The statistics the estimate uses: the most-common-values list with frequencies, or the histogram buckets of created_at with the part below the cut shaded, or a slice for a single value."></svg></div>
+    <div class="es-steps" id="esSteps"></div>
+    <div class="kpis" id="esOut"></div>
+    <div class="nf-why" id="esWhy"></div>
+    <p class="figcap">Statistics from one ANALYZE run of the lab's tables (2,000,000 orders, 200,000 customers, statistics target 100). "EXPLAIN said" is the <code>rows=</code> estimate printed in the same run; "Actual" is the true count. Another ANALYZE samples other rows, so your estimates differ by a few percent.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> The single-column cases are close: frequency from the list, 1 / n_distinct, or buckets of the histogram. Now pick "pending AND before Dec 1": two good estimates multiplied give 9,982 rows for a query that returns none, because pending orders only exist after December 10. Then "Germany AND Berlin": 200 instead of 1,965. Both are the <b>independence assumption</b>. Pick "customer_id = 4242.0" to see what happens when there are no statistics at all: a flat 0.5%.</div>
+</div>
+</div>
+</section>
+<section class="sec pl-lesson" id="wrong-est" data-title="When estimates go wrong">
+<div class="slide">
+<h2 id="h-wrongest">When estimates go wrong</h2>
+<div class="prose">
+        <p>Most bad plans start with a bad row estimate, and most bad estimates have one of five causes. Each has a fix.</p>
+        <ol>
+          <li><b>Stale statistics.</b> The data changed since the last ANALYZE: a bulk import, a new status value, a backfill. In the lab, 200,000 orders with a new status <code>'imported'</code> were estimated at <b>1 row</b>, because the value was not in the most-common list and the list covered every row. That is below autovacuum's 200,050-change threshold, so nothing refreshed it. <i>Fix:</i> run <code>ANALYZE</code> as the last step of every bulk load; for big tables that receive batches, lower <code>autovacuum_analyze_scale_factor</code> on that table.</li>
+          <li><b>Correlated columns.</b> The planner multiplies the selectivities of conditions on different columns as if they were independent. City and country, model and brand, status and date are not. <i>Fix:</i> <code>CREATE STATISTICS name (dependencies, ndistinct, mcv) ON country, city FROM customers;</code> then ANALYZE. <code>dependencies</code> records that one column determines another (it found city &rarr; country with degree 1.0), <code>mcv</code> keeps a most-common list of value pairs, <code>ndistinct</code> fixes <code>GROUP BY country, city</code> (estimated 1,000 groups without it, 100 with it, 100 real). The Germany-and-Berlin estimate went from 187 to 1,913. PostgreSQL never creates extended statistics on its own.</li>
+          <li><b>Expressions without statistics.</b> A condition on <code>lower(email)</code>, <code>created_at::date</code> or <code>customer_id::numeric</code> has no statistics, so the planner uses built-in defaults: 0.5% for an equality, one third for a range. <i>Fix:</i> make the condition sargable (II.2), or build an expression index, which also gets its own statistics at the next ANALYZE.</li>
+          <li><b>Skew beyond the most-common list.</b> With 100 slots, a column with thousands of frequent values (tenants, customers) lists only the top 100; every other value gets the same average share, so a big tenant outside the list is underestimated. <i>Fix:</i> <code>ALTER TABLE t ALTER COLUMN tenant_id SET STATISTICS 1000</code> (up to 10,000), then ANALYZE: a longer list and a bigger sample for that column.</li>
+          <li><b>Values the planner cannot see.</b> A generic plan for a prepared statement plans <code>status = $1</code> without the value, using an average (lesson <a href="#m02-l02">II.2</a>: 229 ms instead of 0.03 ms). So does a condition on a function result or a subquery that is computed at run time.</li>
+        </ol>
+      </div>
+</div>
+<div class="slide">
+<h3>One bad estimate, one wrong plan</h3>
+<div class="prose"><p>A wrong estimate at the bottom of a plan does not stay there. Every node above uses it: the join method, the join order, whether to hash or sort, how much memory to expect. The plan below is the lab's query on the imported orders, before and after <code>ANALYZE</code>.</p></div>
+<figure class="diagram">
+        <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram (scrolls sideways on small screens)"><svg viewBox="0 0 760 300" role="img" aria-label="Two plan trees for the same query. Left, before ANALYZE: a sequential scan of orders estimated at 1 row but returning 200,000; above it a nested loop that runs an index lookup on customers 200,000 times; then a sort planned for 1 row that spills 4.4 MB to disk; total 633 ms. Right, after ANALYZE: the same scan estimated at 203,060 rows; a hash join that reads customers once; a hash aggregate; total 328 ms. An arrow on the left says read from the bottom up and stop at the first large gap between estimated and actual rows.">
+          <rect class="p2" x="10" y="10" width="365" height="280" rx="8"/>
+          <text class="sv-head" x="24" y="34" style="fill:currentColor">Before ANALYZE: 633 ms</text>
+          <rect class="soft-box" x="24" y="48" width="300" height="34" rx="5"/><text class="sv-mono" x="34" y="64">GroupAggregate</text><text class="sv-tiny" x="34" y="77">est 1 group &middot; actual 10</text>
+          <rect class="warn-box" x="40" y="92" width="300" height="34" rx="5"/><text class="sv-mono" x="50" y="108">Sort, external merge 4,472 kB</text><text class="sv-tiny" x="50" y="121">est 1 row &middot; actual 200,000</text>
+          <rect class="warn-box" x="56" y="136" width="300" height="34" rx="5"/><text class="sv-mono" x="66" y="152">Nested Loop</text><text class="sv-tiny" x="66" y="165">est 1 row &middot; actual 200,000</text>
+          <rect class="warn-box" x="72" y="180" width="150" height="48" rx="5"/><text class="sv-mono" x="80" y="196">Seq Scan orders</text><text class="sv-tiny" x="80" y="210">est 1 &middot; actual</text><text class="sv-tiny" x="80" y="222">200,000 (cause)</text>
+          <rect class="soft-box" x="228" y="180" width="140" height="48" rx="5"/><text class="sv-mono" x="236" y="196">Index Scan</text><text class="sv-tiny" x="236" y="210">customers_pkey</text><text class="sv-tiny" x="236" y="222">loops = 200,000</text>
+          <path class="arrow-warn" d="M40,262 L40,190"/>
+          <text class="sv-small" x="52" y="252">read bottom-up: the first large gap</text>
+          <text class="sv-small" x="52" y="268">between est and actual is the cause</text>
+          <rect class="p1" x="385" y="10" width="365" height="280" rx="8"/>
+          <text class="sv-head" x="399" y="34" style="fill:currentColor">After ANALYZE: 328 ms</text>
+          <rect class="soft-box" x="399" y="48" width="300" height="34" rx="5"/><text class="sv-mono" x="409" y="64">HashAggregate</text><text class="sv-tiny" x="409" y="77">est 10 groups &middot; actual 10</text>
+          <rect class="ok-box" x="415" y="92" width="300" height="34" rx="5"/><text class="sv-mono" x="425" y="108">Hash Join</text><text class="sv-tiny" x="425" y="121">est 203,060 &middot; actual 200,000</text>
+          <rect class="ok-box" x="431" y="136" width="150" height="48" rx="5"/><text class="sv-mono" x="439" y="152">Seq Scan orders</text><text class="sv-tiny" x="439" y="166">est 203,060</text><text class="sv-tiny" x="439" y="178">actual 200,000</text>
+          <rect class="soft-box" x="587" y="136" width="150" height="48" rx="5"/><text class="sv-mono" x="595" y="152">Hash</text><text class="sv-tiny" x="595" y="166">customers, once</text><text class="sv-tiny" x="595" y="178">2 batches, 6.4 MB</text>
+          <text class="sv-small" x="399" y="214">Same scan, same rows. Only the estimate</text>
+          <text class="sv-small" x="399" y="230">changed, and with it every node above.</text>
+          <text class="sv-small" x="399" y="256">Parallel query off; with it on: 533 ms vs 119 ms.</text>
+        </svg></div>
+        <figcaption>Recorded in the lab (part F), one run each, parallel query off. The plan reader in the next section lets you click through both plans.</figcaption>
+      </figure>
+</div>
+</section>
+<section class="sec pl-lesson" id="crossover" data-title="Seq scan or index?">
+<div class="slide">
+<h2 id="h-crossover">Seq scan or index: the planner's side of the crossover</h2>
+<div class="prose">
+        <p>Lesson II.1 showed the access paths and why selectivity and correlation decide between them. Here is the same choice from the planner's side: what each path is estimated to cost, which one it picks, and where the pick is wrong. Three things move the costs:</p>
+        <ul>
+          <li><b>Rows matched.</b> A sequential scan costs about the same whatever matches. An index scan's cost grows with every row it returns.</li>
+          <li><b>Correlation.</b> If the column follows the table order, the matching rows sit on few, consecutive pages, so an index scan's page reads are priced close to sequential. If not, each row may cost a random page read at <code>random_page_cost</code>.</li>
+          <li><b><code>random_page_cost</code> and <code>effective_cache_size</code>.</b> The default 4 assumes a disk where most random reads are cached. PostgreSQL's documentation suggests a lower value (often 1.1) when the database is on SSDs or fits in memory. <code>effective_cache_size</code> (default 4 GB) tells the planner how much the OS and PostgreSQL can cache, so it can assume repeated visits to the same page are free.</li>
+        </ul>
+      </div>
+</div>
+<div class="slide">
+<div class="bench" id="xo">
+  <header><h3>Seq scan, bitmap or index scan</h3><span class="eyebrow">Recorded on 2 million orders</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Column</span><div class="seg" id="xoCol"><button type="button" data-v="0">customer_id (random order)</button><button type="button" data-v="1">created_at (insert order)</button></div></div>
+      <div class="ctl"><span>random_page_cost</span><div class="seg" id="xoRpc"><button type="button" data-v="0">4 (default)</button><button type="button" data-v="1">1.1</button></div></div>
+      <label class="ctl"><span>Rows matched</span><input type="range" id="xoF" min="0" max="7" step="1" aria-label="Share of rows matched"><output id="xoFo"></output></label>
+    </div>
+    <div class="nf-why" id="xoSql"></div>
+    <div class="ap-rows" id="xoRows"></div>
+    <div class="kpis" id="xoOut"></div>
+    <div class="nf-why" id="xoWhy"></div>
+    <p class="figcap">Each path forced in turn with <code>enable_*</code> settings, parallel query off. Estimated cost from EXPLAIN at each <code>random_page_cost</code>; bars are actual time on a log scale (third run, default settings, which do not depend on the cost constant). PostgreSQL 18.7, <code>shared_buffers</code> 128 MB, the rest of the data in the OS cache.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> On <code>customer_id</code> the planner switches from bitmap to sequential scan at half the table, and both take about 0.2 s: a good call. Now set <code>random_page_cost</code> to 1.1 and stay at 50%: the index scan's estimate falls just under the sequential scan's, and the plan the planner would pick takes 2.24 s. Switch to <code>created_at</code>: correlation 1 keeps the index scan the cheapest up to half the table, at either setting. Lowering <code>random_page_cost</code> makes every index plan look cheaper, including the bad ones.</div>
+</div>
+</div>
+</section>
+<section class="sec pl-lesson" id="explain" data-title="Reading EXPLAIN ANALYZE">
+<div class="slide">
+<h2 id="h-explain">Reading <code>EXPLAIN (ANALYZE, BUFFERS)</code></h2>
+<div class="prose">
+        <p><code>EXPLAIN</code> prints the chosen plan with its estimates and does not run the query. <b><code>EXPLAIN ANALYZE</code> runs it</b>, completely, and prints what happened next to what was expected. In the lab <code>EXPLAIN SELECT pg_sleep(2)</code> returned at once and <code>EXPLAIN ANALYZE SELECT pg_sleep(2)</code> took 2 seconds; <code>EXPLAIN ANALYZE DELETE FROM orders WHERE status = 'imported'</code> deleted 200,000 rows, visible inside the transaction until <code>ROLLBACK</code>. Triggers fire and sequences advance too, and a rollback does not reset a sequence.</p>
+        <p>Each line of the output is a <b>node</b>; a node's children (marked <code>-&gt;</code> and indented) feed it rows. Read it from the deepest nodes up. For each node:</p>
+        <ul>
+          <li><code>(cost=0.42..8.44 rows=1 width=11)</code>: the estimate. Startup and total cost, rows the node is expected to return, average row width in bytes.</li>
+          <li><code>(actual time=0.002..0.002 rows=1.00 loops=200000)</code>: what happened. Time to the first row and to the last, in milliseconds, and rows returned, <b>both averaged per loop</b>. <code>loops</code> is how many times the node ran: the inner side of a nested loop runs once per outer row. Multiply to get totals. PostgreSQL 18 prints rows with two decimals because averages over loops can be fractional (<code>rows=10.01</code> customers' orders per lookup).</li>
+          <li><code>Buffers: shared hit=799466 read=534</code>: pages found in PostgreSQL's shared buffers (hit) and requested from the operating system (read, which may still come from the OS cache). In PostgreSQL 18 <code>ANALYZE</code> includes it by default; in older versions add <code>BUFFERS</code>. Buffers are the most stable number to compare: times change with caching, page counts do not.</li>
+          <li><code>Rows Removed by Filter</code>, <code>Heap Fetches</code>, <code>Sort Method: external merge Disk: 4472kB</code>, <code>Batches: 2</code>, <code>Index Searches</code>: the details that explain the time.</li>
+        </ul>
+        <p>Measurement costs something. Reading the clock twice per row per node added a lot in the lab: <code>SELECT count(*)</code> on 2.2 million rows took 119 ms, 251 ms under <code>EXPLAIN ANALYZE</code> and 142 ms with <code>EXPLAIN (ANALYZE, TIMING OFF)</code>. When only the row counts matter, turn timing off. For queries that are slow only in production, <code>auto_explain</code> logs the plan of every statement slower than a threshold, without running anything twice.</p>
+      </div>
+</div>
+<div class="slide">
+<div class="bench" id="pr">
+  <header><h3>Plan reader</h3><span class="eyebrow">Recorded in the lab</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Plan</span><div class="seg" id="prP"><button type="button" data-v="0">Before ANALYZE (stale statistics)</button><button type="button" data-v="1">After ANALYZE</button></div></div>
+    </div>
+    <p class="small muted"><code>SELECT c.country, count(*), sum(o.total_cents) FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.status = 'imported' GROUP BY c.country</code>, right after inserting 200,000 imported orders. Click a line.</p>
+    <div class="pr-plan" id="prPlan"></div>
+    <div class="kpis" id="prOut"></div>
+    <div class="nf-why pr-note" id="prNote"></div>
+    <p class="figcap">Plans copied from <code>EXPLAIN ANALYZE</code> output (part F of the lab, parallel query off), with the detail lines (Filter, Buffers, Sort Method) moved into the notes. Lines in orange have an estimate off by 10 times or more.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> In the stale plan, start at the bottom: the scan of orders expected 1 row and found 200,000. Everything above follows from that: a nested loop, because 1 lookup is cheap; a sort planned for 1 row that spilled to disk. Click the inner index scan: 0.002 ms looks harmless until you multiply by <code>loops=200000</code>. Switch to the fresh plan: the same scan returns the same rows, but now the planner knows it and hashes the customers once.</div>
+</div>
+</div>
+</section>
+<section class="sec pl-lesson" id="joins" data-title="Join algorithms">
+<div class="slide">
+<h2 id="h-joins">Join algorithms: nested loop, hash, merge</h2>
+<div class="prose">
+        <p>For every join the planner picks one of three methods. All three produce the same rows; their costs grow very differently with input size.</p>
+        <ul>
+          <li><b>Nested loop.</b> For each row of the outer input, find the matching rows of the inner input, ideally with an index lookup. Cost grows with outer rows × cost of one lookup. No startup, no memory, works with any join condition. Best when the outer side is small. PostgreSQL 14+ can add a <b>Memoize</b> node that caches inner results per key, which helps when outer keys repeat (21,164 hits and 78,836 misses for 100,000 orders in the lab).</li>
+          <li><b>Hash join.</b> Read the smaller input once and build a hash table on the join key in memory, then read the other input and probe the table for each row. Cost is about one pass over each input. Needs an equality condition, and memory: if the table exceeds <code>work_mem</code> (4 MB by default, times <code>hash_mem_multiplier</code> 2.0), it is split into batches written to temporary files. Cannot return a row before the hash table is built.</li>
+          <li><b>Merge join.</b> Walk both inputs in join-key order side by side, like merging two sorted lists. Cheap if both arrive sorted (from an index, or from a previous merge); otherwise the planner adds sorts, which spill to disk when large. Works for equality conditions; useful for very large inputs and for full outer joins.</li>
+        </ul>
+        <p>The choice is driven by the <b>estimated</b> row counts. A join that is wrong in production is usually a row estimate that is wrong underneath it, which is why the plan reader above starts from the bottom.</p>
+      </div>
+</div>
+<div class="slide">
+<figure class="diagram">
+        <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram (scrolls sideways on small screens)"><svg viewBox="0 0 760 290" role="img" aria-label="Three join methods. Nested loop: each outer order triggers one index lookup into customers; cost grows with the number of orders. Hash join: customers are read once into a hash table in memory, then each order probes it; past work_mem the table is split into batches on disk. Merge join: both inputs sorted by customer id are walked side by side; orders need a sort first unless they come from an index in that order.">
+          <rect class="soft-box" x="10" y="10" width="240" height="270" rx="8"/>
+          <text class="sv-head" x="24" y="34" style="fill:currentColor">Nested loop</text>
+          <rect class="p2" x="24" y="50" width="80" height="20" rx="3"/><text class="sv-mono" x="30" y="64">order 1</text>
+          <rect class="p2" x="24" y="76" width="80" height="20" rx="3"/><text class="sv-mono" x="30" y="90">order 2</text>
+          <rect class="p2" x="24" y="102" width="80" height="20" rx="3"/><text class="sv-mono" x="30" y="116">order 3</text>
+          <text class="sv-mono" x="30" y="140">&hellip;</text>
+          <rect class="p1" x="150" y="62" width="86" height="60" rx="4"/><text class="sv-mono" x="158" y="84">customers</text><text class="sv-tiny" x="158" y="100">B-tree on id</text>
+          <path class="arrow-acc" d="M104,60 L150,74"/><path class="arrow-acc" d="M104,86 L150,92"/><path class="arrow-acc" d="M104,112 L150,110"/>
+          <text class="sv-small" x="24" y="176">one lookup per outer row</text>
+          <text class="sv-small" x="24" y="194">(4 buffers each in the lab)</text>
+          <text class="sv-small" x="24" y="222">wins: few outer rows</text>
+          <text class="sv-small" x="24" y="240">10 orders: 0.04 ms</text>
+          <text class="sv-small" x="24" y="258">1 million orders: 4.3 s</text>
+          <rect class="soft-box" x="260" y="10" width="240" height="270" rx="8"/>
+          <text class="sv-head" x="274" y="34" style="fill:currentColor">Hash join</text>
+          <rect class="p1" x="274" y="50" width="96" height="26" rx="3"/><text class="sv-mono" x="280" y="67">customers</text>
+          <path class="arrow" d="M322,76 L322,96"/>
+          <rect class="acc-box" x="274" y="96" width="96" height="50" rx="4"/><text class="sv-mono" x="280" y="114">hash table</text><text class="sv-tiny" x="280" y="130">in work_mem</text>
+          <rect class="p2" x="396" y="50" width="90" height="96" rx="4"/><text class="sv-mono" x="404" y="70">orders</text><text class="sv-tiny" x="404" y="88">each row</text><text class="sv-tiny" x="404" y="102">probes the</text><text class="sv-tiny" x="404" y="116">table once</text>
+          <path class="arrow-acc" d="M396,120 L370,120"/>
+          <text class="sv-small" x="274" y="176">one pass over each input</text>
+          <text class="sv-small" x="274" y="194">past work_mem: batches on disk</text>
+          <text class="sv-small" x="274" y="222">wins: large unsorted inputs</text>
+          <text class="sv-small" x="274" y="240">10 orders: 17.7 ms</text>
+          <text class="sv-small" x="274" y="258">1 million orders: 0.7 s, 2 batches</text>
+          <rect class="soft-box" x="510" y="10" width="240" height="270" rx="8"/>
+          <text class="sv-head" x="524" y="34" style="fill:currentColor">Merge join</text>
+          <text class="sv-mono" x="524" y="62">customers by id</text>
+          <text class="sv-mono" x="524" y="80">1 2 3 4 5 6 &hellip;</text>
+          <text class="sv-mono" x="524" y="112">orders sorted by</text>
+          <text class="sv-mono" x="524" y="130">customer_id</text>
+          <text class="sv-mono" x="524" y="148">1 1 3 4 4 6 &hellip;</text>
+          <path class="arrow-acc" d="M528,88 L740,88"/><path class="arrow-acc" d="M528,156 L740,156"/>
+          <text class="sv-small" x="524" y="186">walk both lists side by side</text>
+          <text class="sv-small" x="524" y="204">needs sorted input (index or sort)</text>
+          <text class="sv-small" x="524" y="232">wins: inputs already sorted</text>
+          <text class="sv-small" x="524" y="250">100,000 orders: 96 ms, with</text>
+          <text class="sv-small" x="524" y="266">a 2 MB sort on disk</text>
+        </svg></div>
+        <figcaption>The three methods on the lab's join of orders to 200,000 customers. Times are from the widget below.</figcaption>
+      </figure>
+</div>
+<div class="slide">
+<div class="bench" id="jn">
+  <header><h3>Which join for how many rows</h3><span class="eyebrow">Recorded on 2 million orders</span></header>
+  <div class="bench-body">
+    <p class="small muted"><code>SELECT c.country, count(*), sum(o.total_cents) FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.created_at &lt;= ? GROUP BY c.country</code>, with the date chosen so that the condition keeps the number of orders below.</p>
+    <div class="controls">
+      <label class="ctl"><span>Orders joined</span><input type="range" id="jnN" min="0" max="6" step="1" aria-label="Number of orders joined"><output id="jnNo"></output></label>
+    </div>
+    <div class="ap-rows" id="jnRows"></div>
+    <div class="kpis" id="jnOut"></div>
+    <div class="nf-why" id="jnWhy"></div>
+    <p class="figcap">Each join method forced in turn by turning off the other two (<code>enable_nestloop</code>, <code>enable_hashjoin</code>, <code>enable_mergejoin</code>), parallel query off, third run of <code>EXPLAIN ANALYZE</code>. Bars are time on a log scale. "Planner's pick" is the plan with nothing forced.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Up to 1,000 orders the nested loop wins by 9 to 400 times: hash and merge joins must read all 200,000 customers before producing anything. From 100,000 on it loses by 2 to 6 times. Look at 10,000: the planner switches to a hash join one step early (the loop was 17.9 ms against 24.8). Near a crossover the cost model is a few milliseconds off; the misestimates that hurt are the ones at the extremes, like the stale plan's 1 row for 200,000.</div>
+</div>
+</div>
+<div class="slide">
+<h3>Join order</h3>
+<div class="prose">
+        <p>With more tables, the planner also chooses the order of joins. It searches all orders exhaustively up to <code>join_collapse_limit</code> and <code>from_collapse_limit</code> (8 tables by default) and switches to the genetic optimizer (<code>geqo</code>, from 12 tables) beyond that, so very large joins get a good plan rather than the best one. Row estimates matter even more here: each join's output estimate is the input of the next, and errors multiply. A two-times error per join becomes 32 times after five joins.</p>
+      </div>
+</div>
+</section>
+<section class="sec pl-lesson" id="ignored" data-title="Why is my index ignored?">
+<div class="slide">
+<h2 id="h-ignored">Why is my index ignored?</h2>
+<div class="prose">
+        <p>The first hook question has four honest answers, and the first job is to find out which one applies:</p>
+        <ol>
+          <li><b>The planner is right.</b> Too many rows match, the table is tiny, or the column is not correlated with the table order. The sequential scan really is cheaper.</li>
+          <li><b>The index cannot be used.</b> The condition does not match the index: a cast or a function on the column (<code>customer_id = 4242.0</code> is compared as <code>numeric</code>), a <code>LIKE 'prefix%'</code> in a database with a linguistic collation, a leading wildcard <code>LIKE '%x'</code>, a condition on the second column of a composite index without skip scan (II.2). Then forcing changes nothing.</li>
+          <li><b>The estimate is wrong.</b> Stale statistics, correlated columns, skew, a generic plan. Compare <code>rows=</code> with <code>actual rows=</code>.</li>
+          <li><b>The cost constants do not fit the machine.</b> The estimate is right, but <code>random_page_cost</code> prices cached random reads as if they came from disk, or <code>effective_cache_size</code> is set far below the real cache.</li>
+        </ol>
+        <p>To tell 1 from 3 and 4, compare the plan you got with the plan you expected: turn the other plan types off for your session (<code>SET enable_seqscan = off</code>, <code>enable_hashjoin = off</code> and so on) and run both with <code>EXPLAIN (ANALYZE, BUFFERS)</code>. These settings are for diagnosis only; they do not forbid a plan, they make it look very expensive, and leaving them off in production breaks every query where the planner was right.</p>
+      </div>
+</div>
+<div class="slide">
+<div class="bench" id="ig">
+  <header><h3>Diagnose an ignored index</h3><span class="eyebrow">Recorded on the lab's tables</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Case</span><div class="seg" id="igC"><button type="button" data-v="0">Half the table matches</button><button type="button" data-v="1">Numeric literal</button><button type="button" data-v="2">LIKE prefix</button><button type="button" data-v="3">Tiny table</button><button type="button" data-v="4">Right estimate, wrong constants</button></div></div>
+    </div>
+    <div class="ig-sql" id="igSql"></div>
+    <div class="ic-grid" id="igCards"></div>
+    <p class="figcap">PostgreSQL 18.7, parallel query off, database collation en_US.utf8 (the Docker image's default). One run each; the forced plans used the <code>enable_*</code> settings named on the card.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Two cases end with "nothing to fix": the planner was right, and forcing the index made it 13 times slower or no faster. Two end with "index cannot be used": forcing changes nothing, because no plan with the index exists; the fix is in the query or the index definition. The last one is the subtle one: the estimate was correct (1,953 for 1,965), and the planner still chose the slower join, because <code>random_page_cost = 4</code> priced 20,000 cached index lookups as disk reads.</div>
+</div>
+</div>
+</section>
+<section class="sec pl-lesson" id="steer" data-title="Steering the planner">
+<div class="slide">
+<h2 id="h-steer">Steering the planner, in order of preference</h2>
+<div class="prose">
+        <p>PostgreSQL has no query hints in core, by design: the project prefers fixing the estimate or the cost model, which helps every query, to pinning one plan that may be wrong next month. What you can do, roughly from safest to most invasive:</p>
+        <ol>
+          <li><b>Refresh statistics.</b> <code>ANALYZE table</code>; after bulk loads always. Per table: <code>ALTER TABLE t SET (autovacuum_analyze_scale_factor = 0.01)</code>.</li>
+          <li><b>Give the planner better statistics.</b> A higher statistics target for skewed columns; <code>CREATE STATISTICS</code> for correlated ones; an expression index for a frequent expression.</li>
+          <li><b>Make the query sargable and give it the right index.</b> Lesson II.2: a composite index that matches the query removes the guesswork, because one plan is then clearly cheapest whatever the estimates say.</li>
+          <li><b>Fit the cost constants to the machine.</b> <code>random_page_cost</code> (1.1 to 2 for SSDs or a cached working set), <code>effective_cache_size</code> (about the memory available for caching, often 50 to 75% of RAM), <code>work_mem</code> per query for big sorts and hashes. Change them per database or role, measure a representative set of queries, and keep the ones where the plan changes in view.</li>
+          <li><b>Rewrite the query</b> so the planner has less room to guess: split it, use a <code>MATERIALIZED</code> CTE as a fence, or move a selective condition where its estimate is known.</li>
+          <li><b>Hints, last.</b> The <code>pg_hint_plan</code> extension adds Oracle-style hints in comments; managed services offer it. Use it for a known pathological query, document why, and revisit after upgrades.</li>
+        </ol>
+      </div>
+</div>
+</section>
+<section class="sec pl-lesson" id="mysql" data-title="The MySQL optimizer">
+<div class="slide">
+<h2 id="h-mysql">The MySQL optimizer: same idea, different inputs</h2>
+<div class="prose">
+        <p>MySQL's optimizer is cost-based too, but it gets its row estimates differently.</p>
+        <ul>
+          <li><b>Index dives.</b> For a condition on an indexed column, MySQL reads the index itself at plan time to count the matching range, exactly for small lists of ranges; beyond <code>eq_range_index_dive_limit</code> (200 values in an <code>IN</code> list) it falls back to the index's average cardinality.</li>
+          <li><b>Persistent index statistics</b> (<code>innodb_stats_persistent</code>): cardinality per index prefix, from sampling 20 pages (<code>innodb_stats_persistent_sample_pages</code>), refreshed automatically after about 10% of rows change.</li>
+          <li><b>No statistics for columns without an index</b>, unless you build a <b>histogram</b>: <code>ANALYZE TABLE customers UPDATE HISTOGRAM ON city</code>. Without one, an equality on such a column is guessed at 10% and a range at one third. A histogram describes the data as it was when you built it; rebuild it after large changes.</li>
+          <li><b><code>EXPLAIN ANALYZE</code></b> (8.0.18+) runs the query and prints a tree with estimated cost and rows next to actual time, rows and loops, just like PostgreSQL. It runs SELECT and multi-table UPDATE or DELETE. For a single-table <code>DELETE</code>, MySQL 8.4 printed <code>&lt;not executable by iterator executor&gt;</code> and deleted nothing.</li>
+          <li><b>Join methods:</b> nested loop and, since 8.0.18, hash join. No merge join.</li>
+          <li><b>Hints are part of the product:</b> <code>FORCE INDEX</code>, <code>/*+ JOIN_ORDER(…) */</code>, <code>/*+ NO_INDEX(…) */</code>, and invisible indexes to test a drop (II.2). The cost constants live in tables (<code>mysql.server_cost</code>, <code>mysql.engine_cost</code>).</li>
+        </ul>
+      </div>
+<div class="eg"><p><b>Example from the lab.</b> 200,000 customers, 1 million orders, an index only on <code>orders.customer_id</code>. For <code>WHERE c.city = 'DE-city-0' AND o.status = 'cancelled'</code>, EXPLAIN ANALYZE showed <code>Filter: (c.city = 'DE-city-0') (cost=20110 rows=19974) (actual … rows=2000 loops=1)</code>: the 10% guess for an unindexed column, 10 times too high. After <code>UPDATE HISTOGRAM ON city</code> the same line said <code>rows=1970</code>, and the join estimate went from about 10,000 rows to about 1,000 for 998 real (9,800 to 966 in one run, 10,889 to 1,083 in another). The plan stayed the same, a scan of customers with index lookups into orders, because it was already the cheapest; on another query the corrected estimate could flip the join order.</p></div>
+</div>
+</section>
+<section class="sec pl-lesson" id="production" data-title="Production signals">
+<div class="slide">
+<h2 id="h-prod">Trade-offs and production signals</h2>
+<div class="prose">
+        <ul>
+          <li><b>A query got slower with no deploy.</b> Compare its plan with an older one (<code>auto_explain</code> logs, or <code>pg_stat_statements</code> mean time by day). A changed join method with a large estimated-vs-actual gap at the bottom is a statistics problem.</li>
+          <li><b>Statistics age.</b> <code>pg_stat_user_tables.n_mod_since_analyze</code> compared with the threshold (50 + 10% of <code>reltuples</code> by default), and <code>last_analyze</code> / <code>last_autoanalyze</code>. Big tables that receive batch loads drift between analyzes.</li>
+          <li><b>Estimate gaps in plans.</b> Any node where <code>rows=</code> and <code>actual rows=</code> differ by 10 times or more. One near the leaves explains the rest of the plan.</li>
+          <li><b>Nested loops with huge loops counts.</b> <code>loops=200000</code> under an estimated <code>rows=1</code> is the classic sign. So is a sort with <code>external merge</code> that was planned for a few rows.</li>
+          <li><b>Hash batches and temp files.</b> <code>Batches: 2</code> or more in a Hash node, <code>temp read/written</code> in Buffers, and <code>temp_files</code> / <code>temp_bytes</code> in <code>pg_stat_database</code>: work_mem is too small for that query, or the estimate was too low.</li>
+          <li><b>Plans that change with a setting.</b> If raising or lowering <code>random_page_cost</code> flips important plans, the default probably does not fit your storage. Test with real queries before changing it globally.</li>
+          <li><b>Correlated filters</b> in the slowest queries (city and country, tenant and status, a status that only exists in recent rows). Candidates for <code>CREATE STATISTICS</code> or for a composite or partial index that sidesteps the estimate.</li>
+        </ul>
+      </div>
+</div>
+</section>
+<section class="sec pl-lesson" id="lab" data-title="Lab: the planner">
+<div class="slide">
+<h2 id="h-lab">Lab: watching the planner decide</h2>
+<div class="prose"><p>You need Docker, about 2 GB of free disk and 2 GB of memory. Parts A to H run in one PostgreSQL 18 session (terminal P), in order: the session settings in part A and the extended statistics in part E are used later. If you reconnect, run <code>SET max_parallel_workers_per_gather = 0;</code> again: it turns parallel query off so the plans stay small. Part I uses MySQL 8.4. Times depend on your machine; costs, row counts and plan shapes should match closely. Estimates depend on ANALYZE's random sample, so yours will differ by a few percent from ours; the "we saw" values give the range over our runs.</p></div>
+</div>
+<div class="slide">
+<h3>Part A: two tables and their statistics</h3>
+<ol class="lab-steps" id="pl-lab-a">
+        <li class="lab-step">
+          <h3 class="lab-t">Start PostgreSQL</h3>
+          <p class="lab-where">Your laptop</p>
+          <pre class="lab-cmd"><code>docker run --name pl-lab -e POSTGRES_PASSWORD=pg -d postgres:18</code></pre>
+          <p class="lab-look">a container id.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Load 2 million orders and 200,000 customers</h3>
+          <p class="lab-where">Terminal P: <code>docker exec -it pl-lab psql -U postgres</code></p>
+          <pre class="lab-cmd"><code>\timing on
+SELECT setseed(0.42);
+CREATE TABLE orders (
+  id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  customer_id int NOT NULL,
+  status      text NOT NULL,
+  created_at  timestamptz NOT NULL,
+  total_cents int NOT NULL,
+  note        text NOT NULL
+);
+INSERT INTO orders (customer_id, status, created_at, total_cents, note)
+SELECT 1 + floor(random() * 200000)::int,
+       CASE WHEN g &gt; 1980000 THEN CASE WHEN random() &lt; 0.5 THEN 'pending' ELSE 'paid' END
+            ELSE CASE WHEN r &lt; 0.80 THEN 'delivered' WHEN r &lt; 0.90 THEN 'shipped'
+                      WHEN r &lt; 0.995 THEN 'cancelled' ELSE 'refunded' END END,
+       timestamptz '2026-01-01 00:00:00+00' + g * interval '15 seconds',
+       floor(random() * 100000)::int,
+       repeat('x', 40)
+FROM (SELECT g, random() AS r FROM generate_series(1, 2000000) g) s;
+CREATE TABLE customers (
+  id      int PRIMARY KEY,
+  country text NOT NULL,
+  city    text NOT NULL
+);
+INSERT INTO customers
+SELECT g, (ARRAY['Germany','France','Spain','Italy','Poland','Netherlands','Sweden','Portugal','Austria','Ireland'])[1 + c / 10],
+       (ARRAY['Berlin','Hamburg','Munich','Cologne','Frankfurt','Stuttgart','Dusseldorf','Leipzig','Dortmund','Essen',
+              'Paris','Marseille','Lyon','Toulouse','Nice','Nantes','Strasbourg','Montpellier','Bordeaux','Lille',
+              'Madrid','Barcelona','Valencia','Seville','Zaragoza','Malaga','Murcia','Palma','Bilbao','Alicante',
+              'Rome','Milan','Naples','Turin','Palermo','Genoa','Bologna','Florence','Bari','Catania',
+              'Warsaw','Krakow','Lodz','Wroclaw','Poznan','Gdansk','Szczecin','Bydgoszcz','Lublin','Katowice',
+              'Amsterdam','Rotterdam','The Hague','Utrecht','Eindhoven','Groningen','Tilburg','Almere','Breda','Nijmegen',
+              'Stockholm','Gothenburg','Malmo','Uppsala','Vasteras','Orebro','Linkoping','Helsingborg','Jonkoping','Norrkoping',
+              'Lisbon','Porto','Braga','Coimbra','Funchal','Amadora','Setubal','Aveiro','Evora','Faro',
+              'Vienna','Graz','Linz','Salzburg','Innsbruck','Klagenfurt','Villach','Wels','Dornbirn','Steyr',
+              'Dublin','Cork','Limerick','Galway','Waterford','Drogheda','Kilkenny','Wexford','Sligo','Athlone'])[1 + c]
+FROM (SELECT g, floor(random() * 100)::int AS c FROM generate_series(1, 200000) g) s;
+CREATE INDEX o_cust ON orders (customer_id);
+CREATE INDEX o_created ON orders (created_at);
+VACUUM ANALYZE orders;
+VACUUM ANALYZE customers;
+SELECT status, count(*) FROM orders GROUP BY status ORDER BY 2 DESC;
+SELECT count(*) FILTER (WHERE country = 'Germany') AS germany, count(*) FILTER (WHERE city = 'Berlin') AS berlin FROM customers;</code></pre>
+          <p class="lab-look"><code>INSERT 0 2000000</code> and <code>INSERT 0 200000</code>, then delivered 1583306, shipped 198989, cancelled 187695, paid 10028, refunded 10010, pending 9972 (the same orders as lesson II.2: pending and paid only among the newest 20,000), and germany 20116, berlin 1965. Every city belongs to one country, so every Berlin customer is a German customer.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Session settings and table sizes</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>SET max_parallel_workers_per_gather = 0;
+SELECT relname, relpages, reltuples FROM pg_class WHERE relname IN ('orders', 'customers');</code></pre>
+          <p class="lab-look"><code>orders 26667 2e+06</code> and <code>customers 1271 200000</code>: the page and row counts the planner works from.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part B: costs and estimates by hand</h3>
+<ol class="lab-steps" id="pl-lab-b">
+        <li class="lab-step">
+          <h3 class="lab-t">A sequential scan's cost</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>EXPLAIN SELECT * FROM orders;
+EXPLAIN SELECT * FROM orders WHERE total_cents &lt; 1000;
+SELECT 26667 * 1.0 + 2000000 * 0.01 AS seq_scan, 26667 * 1.0 + 2000000 * (0.01 + 0.0025) AS with_filter;</code></pre>
+          <p class="lab-look"><code>Seq Scan on orders (cost=0.00..46667.00 rows=2000000 width=74)</code>, then <code>cost=0.00..51667.00</code> with about 19,000 to 21,500 estimated rows (we saw 19,134, 20,573 and 21,198), and the hand calculation: 46667.00 and 51667.0000.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">What ANALYZE stored</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>SELECT attname, n_distinct, most_common_vals, most_common_freqs, correlation
+FROM pg_stats WHERE tablename = 'orders' AND attname IN ('status', 'customer_id', 'created_at');</code></pre>
+          <p class="lab-look"><code>status</code>: n_distinct 6, all six values listed, delivered about 0.79, shipped and cancelled about 0.096, pending, paid and refunded about 0.005 each, correlation about 0.66. <code>customer_id</code>: n_distinct about 180,000 to 190,000 (we saw 178,900 to 187,911; the true number is about 200,000), no list, correlation close to 0. <code>created_at</code>: n_distinct &minus;1 (all unique), correlation 1.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Estimated against actual rows</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>EXPLAIN (ANALYZE, TIMING OFF, BUFFERS OFF, SUMMARY OFF) SELECT * FROM orders WHERE status = 'refunded';
+EXPLAIN (ANALYZE, TIMING OFF, BUFFERS OFF, SUMMARY OFF) SELECT * FROM orders WHERE status = 'archived';
+EXPLAIN (ANALYZE, TIMING OFF, BUFFERS OFF, SUMMARY OFF) SELECT * FROM orders WHERE customer_id = 4242;
+EXPLAIN (ANALYZE, TIMING OFF, BUFFERS OFF, SUMMARY OFF) SELECT * FROM orders WHERE created_at &lt; '2026-03-01';
+EXPLAIN (ANALYZE, TIMING OFF, BUFFERS OFF, SUMMARY OFF) SELECT * FROM orders WHERE status = 'pending' AND created_at &lt; '2026-12-01';</code></pre>
+          <p class="lab-look">refunded: <code>rows=</code> about 9,500 to 10,700 against <code>actual rows=10010.00</code>. archived: <code>rows=1</code>, actual 0. customer 4242: <code>rows=11</code>, actual 8, through a Bitmap Heap Scan. Before March: about 330,000 to 346,000 estimated, 339,839 actual, through an Index Scan. Pending before December: about 9,000 to 10,500 estimated, <code>actual rows=0.00</code>: the independence assumption.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">How LIMIT is costed</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>EXPLAIN SELECT * FROM orders WHERE status = 'pending' ORDER BY created_at LIMIT 20;
+EXPLAIN SELECT * FROM orders WHERE status = 'pending' ORDER BY created_at;</code></pre>
+          <p class="lab-look">with LIMIT: <code>Limit (cost=0.43..159.20 rows=20)</code> over <code>Index Scan using o_created on orders (cost=0.43..83618.43 rows=10533)</code> in one of our runs, <code>0.43..180.89</code> over <code>rows=9267</code> in another: the row estimate varies with the sample, and the Limit cost is always 0.43 + (total &minus; 0.43) &times; 20 / rows. Without LIMIT: a <code>Sort</code> with a startup cost of about 52,300 over a Seq Scan. 160 to 180 against 52,300 is why the planner walks the date index, and why it reads almost all of it before finding a pending order.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part C: sequential scan or index</h3>
+<ol class="lab-steps" id="pl-lab-c">
+        <li class="lab-step">
+          <h3 class="lab-t">10% of the rows, by a random column and by a correlated one</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>EXPLAIN (ANALYZE, BUFFERS) SELECT sum(total_cents) FROM orders WHERE customer_id &lt;= 20000;
+EXPLAIN (ANALYZE, BUFFERS) SELECT sum(total_cents) FROM orders WHERE created_at &lt;= '2026-02-04 17:20';</code></pre>
+          <p class="lab-look">by customer: <code>Bitmap Heap Scan</code>, about 200,000 rows on <code>Heap Blocks: exact=26659</code> (almost every page of the table), around 27,000 buffers, 90 to 120 ms. By date: <code>Index Scan using o_created</code>, 200,000 rows in 3,216 buffers, 27 to 37 ms. Same number of rows; the matching dates sit on consecutive pages.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Half the table: test the planner's choice</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>EXPLAIN (ANALYZE, BUFFERS) SELECT sum(total_cents) FROM orders WHERE customer_id &lt;= 100000;
+BEGIN;
+SET LOCAL enable_seqscan = off;
+SET LOCAL enable_bitmapscan = off;
+EXPLAIN (ANALYZE, BUFFERS) SELECT sum(total_cents) FROM orders WHERE customer_id &lt;= 100000;
+ROLLBACK;</code></pre>
+          <p class="lab-look">the planner's choice: <code>Seq Scan on orders</code>, estimated cost about 54,150, 26,667 buffers, 170 to 250 ms. Forced: <code>Index Scan using o_cust</code>, cost about 131,050 to 131,250, about 1,000,000 buffers (one per row), over 2 seconds (we saw 2.09 and 2.25 s; a <code>JIT:</code> block appears because the cost passed <code>jit_above_cost</code>). The planner was right. <code>SET LOCAL</code> keeps the change inside the transaction.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">The same query with random_page_cost = 1.1</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>SET random_page_cost = 1.1;
+EXPLAIN SELECT sum(total_cents) FROM orders WHERE customer_id &lt;= 100000;
+RESET random_page_cost;</code></pre>
+          <p class="lab-look"><code>Index Scan using o_cust on orders</code> under an <code>Aggregate</code> with a total cost of about 50,500 (we saw 50,448 and 50,615): now cheaper on paper than the 54,150 sequential scan, and you measured in the previous step that this plan takes over 2 seconds.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part D: join methods</h3>
+<ol class="lab-steps" id="pl-lab-d">
+        <li class="lab-step">
+          <h3 class="lab-t">1,000 orders and 100,000 orders</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>EXPLAIN (ANALYZE, BUFFERS) SELECT c.country, count(*), sum(o.total_cents)
+FROM orders o JOIN customers c ON c.id = o.customer_id
+WHERE o.created_at &lt;= '2026-01-01 04:10' GROUP BY c.country;
+EXPLAIN (ANALYZE, BUFFERS) SELECT c.country, count(*), sum(o.total_cents)
+FROM orders o JOIN customers c ON c.id = o.customer_id
+WHERE o.created_at &lt;= '2026-01-18 08:40' GROUP BY c.country;</code></pre>
+          <p class="lab-look">1,000 orders: a <code>Nested Loop</code>; the inner <code>Index Scan using customers_pkey</code> shows <code>loops=1000</code> and <code>Index Searches: 1000</code>, about 4,000 buffers, 2 to 7 ms in total. 100,000 orders: a <code>Hash Join</code> with <code>Seq Scan on customers c</code>, <code>Batches: 1  Memory Usage: 4931kB</code> in the Hash node, 80 to 125 ms.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Force the other two methods for 100,000 orders</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>BEGIN;
+SET LOCAL enable_hashjoin = off;
+EXPLAIN (ANALYZE, BUFFERS) SELECT c.country, count(*), sum(o.total_cents)
+FROM orders o JOIN customers c ON c.id = o.customer_id
+WHERE o.created_at &lt;= '2026-01-18 08:40' GROUP BY c.country;
+SET LOCAL enable_mergejoin = off;
+EXPLAIN (ANALYZE, BUFFERS) SELECT c.country, count(*), sum(o.total_cents)
+FROM orders o JOIN customers c ON c.id = o.customer_id
+WHERE o.created_at &lt;= '2026-01-18 08:40' GROUP BY c.country;
+ROLLBACK;</code></pre>
+          <p class="lab-look">first a <code>Merge Join</code> with <code>Sort Method: external sort  Disk: 2160kB</code> on the orders side, 95 to 100 ms; then a <code>Nested Loop</code> with a <code>Memoize</code> node (<code>Hits: 21164  Misses: 78836</code>) above the customer lookups, about 317,000 buffers, 215 to 260 ms.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part E: correlated columns and extended statistics</h3>
+<ol class="lab-steps" id="pl-lab-e">
+        <li class="lab-step">
+          <h3 class="lab-t">Germany and Berlin, estimated independently</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>EXPLAIN (ANALYZE, TIMING OFF, BUFFERS OFF, SUMMARY OFF) SELECT * FROM customers WHERE country = 'Germany' AND city = 'Berlin';
+EXPLAIN (ANALYZE, BUFFERS) SELECT sum(o.total_cents) FROM customers c JOIN orders o ON o.customer_id = c.id
+WHERE c.country = 'Germany' AND c.city = 'Berlin';</code></pre>
+          <p class="lab-look"><code>rows=</code> about 185 to 205 against <code>actual rows=1965.00</code>. The join: a <code>Nested Loop</code> over 1,965 Berlin customers with <code>Index Scan using o_cust on orders o</code> (<code>loops=1965</code>, <code>rows=10.01</code> per loop), estimated about 1,900 to 2,050 rows against 19,676 actual, 60 to 75 ms.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Extended statistics: a better estimate, a slower plan</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>CREATE STATISTICS cust_geo (dependencies, ndistinct, mcv) ON country, city FROM customers;
+ANALYZE customers;
+EXPLAIN (ANALYZE, TIMING OFF, BUFFERS OFF, SUMMARY OFF) SELECT * FROM customers WHERE country = 'Germany' AND city = 'Berlin';
+EXPLAIN (ANALYZE, BUFFERS) SELECT sum(o.total_cents) FROM customers c JOIN orders o ON o.customer_id = c.id
+WHERE c.country = 'Germany' AND c.city = 'Berlin';</code></pre>
+          <p class="lab-look">the estimate is now about 1,600 to 2,000 (we saw 1,640, 1,913 and 1,953; the pair's frequency comes from the 30,000-row sample). The join switched to a <code>Hash Join</code> with <code>Seq Scan on orders o</code> over all 2 million rows, estimated 16,000 to 19,500 rows (the real number is 19,676), and it is slower: 250 to 330 ms.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Price random reads for cached data</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>SET random_page_cost = 1.1;
+EXPLAIN (ANALYZE, BUFFERS) SELECT sum(o.total_cents) FROM customers c JOIN orders o ON o.customer_id = c.id
+WHERE c.country = 'Germany' AND c.city = 'Berlin';
+RESET random_page_cost;</code></pre>
+          <p class="lab-look">the <code>Nested Loop</code> with <code>o_cust</code> again, estimated cost about 21,500 to 24,000 instead of the hash join's 56,000, 45 to 65 ms. The estimate was right in both runs; the constant decided.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part F: stale statistics after an import</h3>
+<ol class="lab-steps" id="pl-lab-f">
+        <li class="lab-step">
+          <h3 class="lab-t">Import 200,000 orders with a new status, then query them</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>INSERT INTO orders (customer_id, status, created_at, total_cents, note)
+SELECT 1 + (g * 7919) % 200000, 'imported', timestamptz '2026-12-14 06:00:00+00' + g * interval '1 second',
+       (g * 37) % 100000, repeat('x', 40)
+FROM generate_series(1, 200000) g;
+EXPLAIN ANALYZE SELECT c.country, count(*), sum(o.total_cents)
+FROM orders o JOIN customers c ON c.id = o.customer_id
+WHERE o.status = 'imported' GROUP BY c.country;</code></pre>
+          <p class="lab-look"><code>INSERT 0 200000</code>. The plan: <code>Seq Scan on orders o (cost=… rows=1 …) (actual … rows=200000.00 loops=1)</code> under a <code>Nested Loop</code> whose inner <code>Index Scan using customers_pkey</code> has <code>loops=200000</code> and about 800,000 buffers, then a <code>Sort</code> with <code>Sort Method: external merge</code>, about 600 to 650 ms in total. The Buffers lines appear without asking: PostgreSQL 18 adds them to every <code>EXPLAIN ANALYZE</code>.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Why autovacuum did not analyze the table</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>SELECT s.n_live_tup, s.n_mod_since_analyze, 50 + 0.1 * c.reltuples AS autoanalyze_threshold, s.last_analyze
+FROM pg_stat_user_tables s JOIN pg_class c ON c.oid = s.relid WHERE s.relname = 'orders';</code></pre>
+          <p class="lab-look"><code>n_mod_since_analyze 200000</code> against a threshold of <code>200050</code>: 50 changes short, so autovacuum leaves the statistics as they are, however long you wait. (If the counter still shows 0, run the query again: statistics counters are sent a moment after the transaction ends.)</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">ANALYZE, and the same query again</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>ANALYZE orders;
+EXPLAIN ANALYZE SELECT c.country, count(*), sum(o.total_cents)
+FROM orders o JOIN customers c ON c.id = o.customer_id
+WHERE o.status = 'imported' GROUP BY c.country;</code></pre>
+          <p class="lab-look">the scan now estimates about 200,000 rows (we saw 203,060 and 206,140); a <code>Hash Join</code> with <code>Seq Scan on customers c</code>, the Hash node showing <code>Batches: 2</code>, a <code>HashAggregate</code> on top, about 300 to 330 ms: half the time, with the same rows. Two batches because the hash table for 200,000 customers is larger than the hash memory limit, <code>work_mem</code> (4 MB) times <code>hash_mem_multiplier</code> (2).</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part G: EXPLAIN ANALYZE really runs the query</h3>
+<ol class="lab-steps" id="pl-lab-g">
+        <li class="lab-step">
+          <h3 class="lab-t">A sleep and a delete</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>EXPLAIN SELECT pg_sleep(2);
+EXPLAIN ANALYZE SELECT pg_sleep(2);
+BEGIN;
+EXPLAIN ANALYZE DELETE FROM orders WHERE status = 'imported';
+SELECT count(*) FROM orders WHERE status = 'imported';
+ROLLBACK;
+SELECT count(*) FROM orders WHERE status = 'imported';</code></pre>
+          <p class="lab-look">plain <code>EXPLAIN</code>: about 1 ms. <code>EXPLAIN ANALYZE</code>: <code>Execution Time: 2002…</code> ms. The delete: <code>Delete on orders</code> over a scan with <code>actual … rows=200000.00</code>; inside the transaction the count is <code>0</code>, after <code>ROLLBACK</code> it is <code>200000</code> again.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">What timing costs</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>SELECT count(*) FROM orders;
+SELECT count(*) FROM orders;
+EXPLAIN ANALYZE SELECT count(*) FROM orders;
+EXPLAIN (ANALYZE, TIMING OFF) SELECT count(*) FROM orders;</code></pre>
+          <p class="lab-look"><code>2200000</code> in about 120 to 140 ms; <code>Execution Time</code> about 250 to 270 ms with timing; about 140 to 160 ms with <code>TIMING OFF</code>, which prints <code>(actual rows=… loops=…)</code> without times. How much timing costs depends on how fast the machine's clock is to read.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part H: indexes the planner cannot use, and one it should not</h3>
+<ol class="lab-steps" id="pl-lab-h">
+        <li class="lab-step">
+          <h3 class="lab-t">A cast, and LIKE under a linguistic collation</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>EXPLAIN SELECT * FROM orders WHERE customer_id = 4242.0;
+CREATE INDEX c_city ON customers (city);
+EXPLAIN SELECT * FROM customers WHERE city LIKE 'Ber%';
+CREATE INDEX c_city_pattern ON customers (city text_pattern_ops);
+EXPLAIN SELECT * FROM customers WHERE city LIKE 'Ber%';</code></pre>
+          <p class="lab-look"><code>Seq Scan on orders</code> with <code>Filter: ((customer_id)::numeric = 4242.0)</code> and <code>rows=11000</code>, the default 0.5% of 2.2 million rows. Then <code>Seq Scan on customers</code> with <code>Filter: (city ~~ 'Ber%'::text)</code> although <code>c_city</code> exists; after <code>c_city_pattern</code>: <code>Bitmap Index Scan on c_city_pattern</code> with <code>Index Cond: ((city ~&gt;=~ 'Ber'::text) AND (city ~&lt;~ 'Bes'::text))</code>.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">A table too small for an index</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>CREATE TABLE countries (code text PRIMARY KEY, name text NOT NULL);
+INSERT INTO countries VALUES ('DE', 'Germany'), ('FR', 'France'), ('ES', 'Spain'), ('IT', 'Italy'), ('PL', 'Poland');
+ANALYZE countries;
+EXPLAIN SELECT * FROM countries WHERE code = 'DE';
+SET enable_seqscan = off;
+EXPLAIN SELECT * FROM countries WHERE code = 'DE';
+RESET enable_seqscan;</code></pre>
+          <p class="lab-look"><code>Seq Scan on countries (cost=0.00..1.06 rows=1 …)</code>, then with sequential scans discouraged <code>Index Scan using countries_pkey (cost=0.13..8.15 …)</code>: the index costs more because it reads an index page and then the same single table page.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part I: the MySQL optimizer</h3>
+<ol class="lab-steps" id="pl-lab-i">
+        <li class="lab-step">
+          <h3 class="lab-t">Start MySQL</h3>
+          <p class="lab-where">Your laptop</p>
+          <pre class="lab-cmd"><code>docker run --name pl-my -e MYSQL_ROOT_PASSWORD=my -d mysql:8.4
+docker logs pl-my 2&gt;&amp;1 | grep "port: 3306"</code></pre>
+          <p class="lab-look">repeat the second command until it prints a line with <code>ready for connections</code> and <code>port: 3306</code>; it took us about 20 s.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Customers and a million orders</h3>
+          <p class="lab-where">Terminal M: <code>docker exec -it pl-my mysql -uroot -pmy</code></p>
+          <pre class="lab-cmd"><code>CREATE DATABASE lab;
+USE lab;
+SET SESSION cte_max_recursion_depth = 1000000;
+CREATE TABLE customers (
+  id      int PRIMARY KEY,
+  country varchar(16) NOT NULL,
+  city    varchar(16) NOT NULL
+);
+INSERT INTO customers
+WITH RECURSIVE g(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM g WHERE n &lt; 200000)
+SELECT n, ELT(1 + ((n * 7) % 100) DIV 10, 'Germany','France','Spain','Italy','Poland','Netherlands','Sweden','Portugal','Austria','Ireland'),
+       CONCAT(ELT(1 + ((n * 7) % 100) DIV 10, 'DE','FR','ES','IT','PL','NL','SE','PT','AT','IE'), '-city-', (n * 7) % 10)
+FROM g;
+CREATE TABLE orders (
+  id          bigint AUTO_INCREMENT PRIMARY KEY,
+  customer_id int NOT NULL,
+  status      varchar(16) NOT NULL,
+  created_at  datetime NOT NULL,
+  total_cents int NOT NULL,
+  KEY idx_customer (customer_id)
+);
+INSERT INTO orders (customer_id, status, created_at, total_cents)
+WITH RECURSIVE g(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM g WHERE n &lt; 1000000)
+SELECT 1 + FLOOR(RAND(7) * 200000),
+       CASE WHEN n &gt; 990000 THEN IF(n % 2 = 0, 'pending', 'paid')
+            ELSE ELT(1 + FLOOR(RAND(42) * 1000) DIV 100, 'delivered','delivered','delivered','delivered','delivered',
+                     'delivered','delivered','delivered','shipped','cancelled') END,
+       '2026-01-01 00:00:00' + INTERVAL n * 30 SECOND,
+       FLOOR(RAND(3) * 100000)
+FROM g;
+ANALYZE TABLE customers, orders;
+SELECT status, count(*) FROM orders GROUP BY status;</code></pre>
+          <p class="lab-look"><code>Query OK, 200000 rows affected</code> and <code>Query OK, 1000000 rows affected</code> after a few seconds, then delivered 792122, shipped 98681, cancelled 99197, paid 5000, pending 5000. 100 cities of 2,000 customers each; <code>RAND</code> with a fixed seed makes the values the same as ours.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">A guess for an unindexed column, then a histogram</h3>
+          <p class="lab-where">Terminal M</p>
+          <pre class="lab-cmd"><code>EXPLAIN ANALYZE SELECT count(*), sum(o.total_cents) FROM orders o JOIN customers c ON c.id = o.customer_id
+WHERE c.city = 'DE-city-0' AND o.status = 'cancelled'\G
+ANALYZE TABLE customers UPDATE HISTOGRAM ON city;
+EXPLAIN ANALYZE SELECT count(*), sum(o.total_cents) FROM orders o JOIN customers c ON c.id = o.customer_id
+WHERE c.city = 'DE-city-0' AND o.status = 'cancelled'\G</code></pre>
+          <p class="lab-look">first tree: <code>Filter: (c.city = 'DE-city-0')</code> with <code>rows=</code> about 20,000 (we saw 19,968 and 19,974) and <code>(actual time=… rows=2000 loops=1)</code>, and <code>Nested loop inner join</code> estimated at about 10,000 rows (9,800 and 10,889) with <code>actual … rows=998</code>; the cost estimates come from sampled index statistics and vary a little between runs; the inner <code>Index lookup on o using idx_customer</code> shows <code>loops=2000</code>. After the histogram (<code>Histogram statistics created for column 'city'</code>): about 2,000 rows for the filter (1,970 and 1,986) and about 1,000 for the join (966 and 1,083). Same plan, honest numbers.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Which statements EXPLAIN ANALYZE executes</h3>
+          <p class="lab-where">Terminal M</p>
+          <pre class="lab-cmd"><code>START TRANSACTION;
+EXPLAIN ANALYZE DELETE FROM orders WHERE status = 'pending'\G
+SELECT count(*) FROM orders WHERE status = 'pending';
+EXPLAIN ANALYZE DELETE o FROM orders o JOIN customers c ON c.id = o.customer_id
+WHERE c.city = 'DE-city-0' AND o.status = 'pending'\G
+ROLLBACK;</code></pre>
+          <p class="lab-look">the single-table delete prints <code>-&gt; &lt;not executable by iterator executor&gt;</code> and the count is still <code>5000</code>. The multi-table delete runs: <code>Delete from o (buffered)</code> over a nested loop with <code>actual … rows=45</code>, rolled back at the end.</p>
+        </li>
+      </ol>
+<div class="callout"><b>Things to try next</b>In PostgreSQL, run <code>SELECT country, city, count(*) FROM customers GROUP BY country, city</code> under <code>EXPLAIN</code> and look at the estimated groups: 100 with the <code>ndistinct</code> statistics from part E, and 1,000 after <code>DROP STATISTICS cust_geo; ANALYZE customers;</code> (10 countries times 100 cities). Raise <code>work_mem</code> to 16 MB and rerun part F's last query: the Hash node drops to <code>Batches: 1</code>. In MySQL, compare <code>EXPLAIN FORMAT=TREE</code> (estimates only, nothing runs) with the <code>EXPLAIN ANALYZE</code> output for the same query. Clean up with <code>docker rm -f pl-lab pl-my</code>.</div>
+</div>
+</section>
+<section class="sec pl-lesson" id="cheats" data-title="Flip cards">
+<div class="slide"><h2 id="h-cards">Flip cards</h2><div class="prose"><p>Say the answer out loud before you flip. Click or press Enter on a card.</p></div><div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div><div class="cards" id="cards"></div></div>
+</section>
+<section class="sec pl-lesson" id="quiz" data-title="Quiz">
+<div class="slide"><h2 id="h-quiz">Quiz</h2><div class="prose"><p>Ten questions, most built on the numbers recorded in this lesson. Results are saved in this browser.</p></div><div class="quiz-summary"><div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div><div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div><p class="muted small" style="flex:1 1 240px">Every option has an explanation, shown after you check.</p><button class="btn sm" type="button" id="qsReset">Reset answers</button></div></div><div class="qlist" id="qlist"></div>
+</section>
+<section class="sec pl-lesson" id="interview" data-title="Interview answers">
+<div class="slide"><h2 id="h-iv">Interview answers</h2><div class="prose"><p>Answer each question aloud first, then open the model answer. The Middle answer is what passes; the Senior points add the mechanisms, the numbers and how you would check them.</p></div></div><div class="qlist" id="oelist"></div>
+</section>
+<section class="sec pl-lesson" id="mistakes" data-title="Common wrong answers">
+<div class="slide">
+<h2 id="h-wrong">Common wrong answers</h2>
+<div class="prose"><p>What weak candidates say about the planner, and the number from this lesson that answers each.</p></div>
+<div class="wrong-list" id="wrong"></div>
+</div>
+<div class="slide">
+<h3>Where to go next</h3>
+<div class="bridge">
+        <a href="#m02-l04"><span class="eyebrow">II.4 &middot; Indexes and query performance</span><b>Query performance troubleshooting playbook</b><span class="muted small">From pg_stat_statements to a fix, step by step</span></a>
+        <a href="#m02-l02"><span class="eyebrow">II.2 &middot; Back</span><b>Designing indexes</b><span class="muted small">Column order, covering, partial and the LIMIT trap</span></a>
+        <a href="#m03-l03"><span class="eyebrow">III.3 &middot; Transactions</span><b>MVCC in PostgreSQL and InnoDB</b><span class="muted small">Why vacuum and statistics go together</span></a>
+      </div>
+<div class="prose"><p><b>Sources.</b> PostgreSQL 18 documentation: <a href="https://www.postgresql.org/docs/18/planner-stats.html" target="_blank" rel="noopener">Statistics Used by the Planner</a>, <a href="https://www.postgresql.org/docs/18/row-estimation-examples.html" target="_blank" rel="noopener">Row Estimation Examples</a>, <a href="https://www.postgresql.org/docs/18/using-explain.html" target="_blank" rel="noopener">Using EXPLAIN</a>, <a href="https://www.postgresql.org/docs/18/runtime-config-query.html" target="_blank" rel="noopener">Query Planning settings</a>, <a href="https://www.postgresql.org/docs/18/routine-vacuuming.html#VACUUM-FOR-STATISTICS" target="_blank" rel="noopener">Updating Planner Statistics</a>, <a href="https://www.postgresql.org/docs/18/sql-createstatistics.html" target="_blank" rel="noopener">CREATE STATISTICS</a>. MySQL 8.4 Reference Manual: <a href="https://dev.mysql.com/doc/refman/8.4/en/explain.html#explain-analyze" target="_blank" rel="noopener">EXPLAIN ANALYZE</a>, <a href="https://dev.mysql.com/doc/refman/8.4/en/optimizer-statistics.html" target="_blank" rel="noopener">Optimizer Statistics (histograms)</a>, <a href="https://dev.mysql.com/doc/refman/8.4/en/innodb-persistent-stats.html" target="_blank" rel="noopener">Persistent optimizer statistics</a>.</p></div>
+</div>
+</section>
