@@ -2,6 +2,12 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-12-19 · Claude · branch databases/m01-l02-btree-lsm · PR #94
+Done: lesson I.2 "B-tree vs LSM-tree storage engines" (`m01-l02`): B+tree shape and why B+ not B, page splits and fill, LSM write and read paths, compaction strategies, amplification, which engine each course database uses, trade-offs, production signals, a two-part Docker lab, 14 cards, 10 quiz questions, 5 interview answers, 8 wrong answers. Four widgets: tree height calculator, page-split simulator, LSM simulator, amplification explorer. Catalog version 5; I.2 is `review`; T-011 (your review) added.
+Checked: every recorded number comes from runs on 2026-12-19 (PostgreSQL 16.16, MySQL 8.4.13, Cassandra 5.0.9 in Docker); both lab parts were run exactly as written. Headless Chromium at 390 and 1280 px, light and dark: no console errors, no sideways scroll, all widgets, quiz keys, a card flip, Copy. `tools/screens.py` vs `main`: I.1 and III.2 differ only in the next/previous lesson link, the map only in the new lesson. With MathJax served locally, all 8 formulas render.
+Next: T-011 (your review), T-010, then lesson I.3.
+Open questions: none. `tools/css_ids.py databases` reports `#oelist` in three lessons; that rule is meant to be course-wide (it was already shared by two lessons on `main`).
+
 ## 2026-12-13 · Claude · branch databases/browser-verify · PR #86
 Done: T-007, T-008, T-004 and the umbrella T-001: I.1 and III.2 verified in headless Chrome (MathJax and fonts served locally) at 390/1280 px, light/dark: every widget state, quiz option, card, model answer, Copy button and slide; saved and imported progress. No content lost against the old pages.
 Fixed: `<p class="prose">` broke inline code onto separate lines (16 paragraphs); the simulators' `.verdict` style boxed the quiz's "Correct." label; empty rubric groups showed headings alone; three Senior lead-in lines in III.2 were tick boxes; wide diagrams had 5–7 px text on phones (now scroll sideways, ~11 px). Catalog version 4. Also corrected the PLAN totals line PR #84 left stale.
