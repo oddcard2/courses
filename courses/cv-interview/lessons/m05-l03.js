@@ -303,10 +303,10 @@ const Cs = (function () {
     /* paths: activations against MACs */
     const s3 = $("#svgCsC"); s3.innerHTML = "";
     const lmx = [Math.log10(3e8), Math.log10(6e10)], lay = [Math.log10(4e6), Math.log10(1.5e9)];
-    const X3 = v => x0 + (Math.log10(v) - lmx[0]) / (lmx[1] - lmx[0]) * (x1 - x0), Y3 = v => y1 - (Math.log10(v) - lay[0]) / (lay[1] - lay[0]) * (y1 - y0);
+    const cx0 = 64, X3 = v => cx0 + (Math.log10(v) - lmx[0]) / (lmx[1] - lmx[0]) * (x1 - cx0), Y3 = v => y1 - (Math.log10(v) - lay[0]) / (lay[1] - lay[0]) * (y1 - y0);
     [1e9, 1e10].forEach(v => { svgEl("line", { x1: X3(v), y1: y0, x2: X3(v), y2: y1, stroke: line, "stroke-width": 0.5 }, s3); });
     [[3e8, "0.3 G"], [1e9, "1 G"], [1e10, "10 G"], [5e10, "50 G"]].forEach(([v, l]) => txt(s3, { x: X3(v), y: y1 + 15, "text-anchor": "middle" }, l));
-    [[1e7, "10 M"], [1e8, "100 M"], [1e9, "1 G"]].forEach(([v, l]) => { svgEl("line", { x1: x0, y1: Y3(v), x2: x1, y2: Y3(v), stroke: line, "stroke-width": 0.5 }, s3); txt(s3, { x: x0 - 4, y: Y3(v) + 4, "text-anchor": "end" }, l); });
+    [[1e7, "10 M"], [1e8, "100 M"], [1e9, "1 G"]].forEach(([v, l]) => { svgEl("line", { x1: cx0, y1: Y3(v), x2: x1, y2: Y3(v), stroke: line, "stroke-width": 0.5 }, s3); txt(s3, { x: cx0 - 4, y: Y3(v) + 4, "text-anchor": "end" }, l); });
     txt(s3, { x: x1, y: y1 + 31, "text-anchor": "end" }, "multiply-adds (log) →");
     txt(s3, { x: 10, y: (y0 + y1) / 2, "text-anchor": "middle", transform: `rotate(-90 10 ${(y0 + y1) / 2})` }, "activations per image (log)");
     const rows = [];
@@ -319,7 +319,7 @@ const Cs = (function () {
       rows.push([name, col, a, b, m]);
     });
     REL.forEach(([ww, dd, res]) => { const m = EN.build(ww, dd, res); svgEl("rect", { x: X3(m.macs) - 2.5, y: Y3(m.act) - 2.5, width: 5, height: 5, fill: "none", stroke: ink, "stroke-width": 1 }, s3); });
-    txt(s3, { x: x0 + 4, y: 270 }, "squares: released B0–B7 · dots: current φ");
+    txt(s3, { x: cx0, y: 284 }, "□ released B0–B7 · ● current φ");
     const b0 = EN.build(1, 1, 224);
     $("#csTbl").innerHTML = `<thead><tr><th>Path</th><th class="num">d ×</th><th class="num">w ×</th><th class="num">px</th><th class="num">MACs</th><th class="num">Params</th><th class="num">Acts</th><th class="num">Act. mem.</th></tr></thead><tbody>` +
       rows.map(([name, col, a, b, m]) => `<tr><td><i class="cs-sw" style="background:${css(col)}"></i>${name}</td><td class="num">${a.toFixed(2)}</td><td class="num">${b.toFixed(2)}</td><td class="num">${m.res}</td><td class="num">${big(m.macs)}</td><td class="num">${big(m.par)}</td><td class="num">${big(m.act)}</td><td class="num">${(m.act * 4 / 1e6).toFixed(0)} MB</td></tr>`).join("") +
@@ -399,9 +399,9 @@ const Rgw = (function () {
     txt(svg, { x: x1, y: y1 + 30, "text-anchor": "end" }, "block j →");
     txt(svg, { x: 10, y: (y0 + y1) / 2, "text-anchor": "middle", transform: `rotate(-90 10 ${(y0 + y1) / 2})` }, "width (channels)");
     svgEl("line", { x1: x0, y1: 250, x2: x0 + 18, y2: 250, stroke: css("--ink"), "stroke-width": 1.6, "stroke-dasharray": "5 3" }, svg);
-    txt(svg, { x: x0 + 24, y: 254 }, "line u_j = w₀ + wₐ·j");
-    svgEl("rect", { x: x0 + 196, y: 244, width: 12, height: 12, fill: css("--accent"), "fill-opacity": 0.75 }, svg);
-    txt(svg, { x: x0 + 214, y: 254 }, "quantized w_j, by stage");
+    txt(svg, { x: x0 + 24, y: 254 }, "ideal u_j (line)");
+    svgEl("rect", { x: x0 + 170, y: 244, width: 12, height: 12, fill: css("--accent"), "fill-opacity": 0.75 }, svg);
+    txt(svg, { x: x0 + 188, y: 254 }, "w_j, colour = stage");
     const four = G.ws.length === 4;
     $("#rgwRes").innerHTML = resCells([
       [P >= 0 ? NAMES[P] : "Custom", `${G.ws.length} stage${G.ws.length === 1 ? "" : "s"}`, four ? "four stages: a valid RegNet" : "the paper keeps only 4-stage networks"],
