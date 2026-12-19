@@ -2,6 +2,11 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-12-19 · ChatGPT · branch kubernetes/t010-lab-targeting-audit
+Done: T-010 implementation, audited 11 lessons before 3.2. Six changed: 1.1, 1.2, 2.3, 2.4, 2.5, 3.1. Explicit context/namespace, separate kind config, verified bootstrap config, guarded kubeconfig merge, isolated fresh namespaces, scoped optional exercises and cleanup. Catalog version 7; changed lessons in review.
+Checked: all 101 lab step positions preserved; JSON parsed; static audit found no unscoped cluster-facing kubectl calls in the 59 revised steps (77 invocations). Not checked: browser rendering/clipboard or live cluster, because a local repo checkout is unavailable.
+Next: review and browser checks for T-010; T-003 continues with 3.3.
+
 ## 2026-12-19 · ChatGPT · branch kubernetes/rollouts-context-safety
 Done: hardened lesson 3.2 after PR #92: explicit context and namespace in both terminals, the pod-deletion pipeline and optional exercise; preflight node identity check, fresh namespace requirement and cleanup guard instructions. No kubeconfig changes. Bumped catalog version; lesson stays `review`.
 Checked: lab JSON parses, all 15 step IDs/order preserved, every executable kubectl call in the lab has an explicit context and all namespaced step calls have explicit namespace; commands otherwise unchanged. Not checked: browser rendering or real cluster execution.
