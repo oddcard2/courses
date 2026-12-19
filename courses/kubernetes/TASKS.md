@@ -4,14 +4,9 @@ Format and statuses: see `/AGENTS.md` → "Tracking file formats".
 
 ## Open
 
-## T-002 · Move the course onto the shared engine (plan)
-Status: doing · Owner: agent · From: decision 2026-11-29
-What: umbrella for the move, after the Databases course's shared lab component exists (Databases T-006). Steps in order, one branch and pull request each: T-005 (widget library), T-006 (hub, catalog and saved data), T-007 (Modules 0–1), T-008 (Module 2). Module 3 (T-003) waits until all four are done.
-Done when: T-005 to T-008 are done, `AGENTS.md` "How this course is built" describes the shared engine, and `PLAN.md` says so.
-
 ## T-003 · Write Module 3: Workloads
 Status: todo · Lessons: m03-l01 … m03-l04 · Owner: agent · From: —
-What: the next module in order, as planned in `PLAN.md` and the plan doc; one lesson per branch.
+What: the next module in order, now unblocked (the move onto the shared engine is done, T-002), as planned in `PLAN.md` and the plan doc; one lesson per branch.
 Done when: each lesson published (`ready:true`), `PLAN.md` set to `review`.
 
 ## T-004 · Bring the plan doc's lab tables into the repo
@@ -19,17 +14,24 @@ Status: todo · Owner: agent · From: —
 What: the DNS records table, firewall rules, topology description and memory budget live only in the Claude plan doc. Copy them into `PLAN.md` (or a `lab.md`), so people without access to the doc have them.
 Done when: those tables are in the repo and `PLAN.md` links to them.
 
-## T-008 · Convert Module 2 (5 lessons)
-Status: todo · Lessons: m02-l01 … m02-l05 · Owner: agent · From: T-002
-What: as T-007, with the same tools: add the five lessons to `tools/convert_spec.py` (section ids, bench titles and notes, quiz explanations, cards; Module 2's Done-when goes in m02-l05), run `tools/convert_legacy.py`, check with `tools/check_converted.py` (add the pairs and fill in lab values before comparing commands). These are the lab-heavy cluster-build lessons: test every lab with placeholder values filled in, and confirm copied commands are byte-identical to the old ones.
-Done when: as T-007, then remove the old `lessons/m*-l*.html` files (Modules 0–2), `legacy.html`, `tools/` and the one-time import in `assets/migrate.js` (keep its old-address mapping). Keep `widget-test/` (decided 2026-12-17: it stays as a gallery).
-
 ## T-009 · Old address typed into an open course page
 Status: todo · Owner: agent · From: noticed in T-007
 What: `assets/migrate.js` maps old addresses (`#m1-l1` → `#m01-l01`) only when the page loads. If `index.html` is already open and the address changes to an old one in the same tab (typed into the address bar, or a link inside a page), it isn't mapped and the course map shows instead of the lesson. Old bookmarks and fresh visits work. Fix: also map on `hashchange`, before the engine handles it.
 Done when: with the course map open, changing the address to `#m1-l1` opens lesson 1.1.
 
 ## Done
+
+## T-008 · Convert Module 2 (5 lessons)
+Status: done (2026-12-19, PR #90) · Lessons: m02-l01 … m02-l05 · Owner: agent · From: T-002
+What: as T-007, with the same tools: add the five lessons to `tools/convert_spec.py` (section ids, bench titles and notes, quiz explanations, cards; Module 2's Done-when goes in m02-l05), run `tools/convert_legacy.py`, check with `tools/check_converted.py` (add the pairs and fill in lab values before comparing commands). These are the lab-heavy cluster-build lessons: test every lab with placeholder values filled in, and confirm copied commands are byte-identical to the old ones.
+Done when: as T-007, then remove the old `lessons/m*-l*.html` files (Modules 0–2), `legacy.html`, `tools/` and the one-time import in `assets/migrate.js` (keep its old-address mapping). Keep `widget-test/` (decided 2026-12-17: it stays as a gallery).
+Result: `lessons/m02-l01` … `m02-l05` (`.html` + `.js`); catalog `href` removed, `q: 4`, `version: "3"`. Every widget block byte-identical to the old lesson (checked for all 38 blocks of Modules 0–2). The converter learned three Module 2 shapes: the compact lab-values form above a lab (same bench as the steps), a widget type used twice in one lesson (2.3), a section without a widget (2.5); Modules 0–1 came out byte-identical. Added: a "What to notice" note per bench (taint numbers checked by running the widget's own placement code: 7 pods on k8s-2 with the taint, up to 11 without, at most 4 on k8s-1), explanations for all 80 quiz options, 43 flashcards, Module 2's Done-when in 2.5. Checked in Chrome at 390 and 1280 px, light and dark, with lab values empty and with all six filled in: no page errors, no sideways scroll, all widgets start, no placeholder left in commands, "where" or "look" texts; the text of every lab command and what its Copy button puts on the clipboard equal the old JSON with values substituted, in the new lesson and in the old one (all 88 steps of Modules 0–2). Then removed the 10 old lesson files, `legacy.html`, `tools/` and the one-time import; re-checked all 10 lessons, the course map (no `legacy.html` links) and old addresses (`#m2-l3`, `#m0-l1`, `#overview`). Not checked: a real phone, Safari, Firefox.
+
+## T-002 · Move the course onto the shared engine (plan)
+Status: done (2026-12-19, PR #90) · Owner: agent · From: decision 2026-11-29
+What: umbrella for the move, after the Databases course's shared lab component exists (Databases T-006). Steps in order, one branch and pull request each: T-005 (widget library), T-006 (hub, catalog and saved data), T-007 (Modules 0–1), T-008 (Module 2). Module 3 (T-003) waits until all four are done.
+Done when: T-005 to T-008 are done, `AGENTS.md` "How this course is built" describes the shared engine, and `PLAN.md` says so.
+Result: all four steps done (PRs #87, #88, #89, #90); `AGENTS.md` and `PLAN.md` describe the shared engine only, and the repo-wide `AGENTS.md` and `README.md` list Kubernetes as running on it.
 
 ## T-007 · Convert Modules 0 and 1 (5 lessons)
 Status: done (2026-12-19, PR #89) · Lessons: m00-l01 … m01-l02 · Owner: agent · From: T-002

@@ -1,4 +1,4 @@
-/* Lesson 0.3: From Compose to Kubernetes. Converted from lessons/m0-l3.html in T-007.
+/* Lesson 0.3: From Compose to Kubernetes. Converted in T-007 from the first engine's lessons/m0-l3.html (removed in T-008).
    Widgets are started by K8s.start() (assets/k8s-widgets.js). Quiz stems, options and "explain" texts are the
    old quiz's, unchanged; each option's own explanation was added for the shared quiz. */
 (function () {

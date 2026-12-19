@@ -2,6 +2,11 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-12-19 · Claude · branch kubernetes/convert-m2 · PR #90
+Done: T-008 and with it T-002: the whole course runs on the shared engine. Lessons 2.1–2.5 are `lessons/m02-l01` … `m02-l05`; widget blocks and lab commands unchanged (copied commands checked with lab values empty and filled, against the old engine); new: bench notes, an explanation for every quiz option, 43 flashcards, Module 2's Done-when in 2.5. Removed the old lesson files, `legacy.html`, `tools/` and the one-time import in `assets/migrate.js` (old addresses still mapped).
+Next: T-003 (Module 3: Workloads, starting with m03-l01), T-009, T-004.
+Open questions: please read the new quiz explanations, cards, bench notes and the Done-when section (statuses kept `done`). Bookmarks to `legacy.html#m2-…` from the last two days now give a 404; add a small redirect page if you used any. Not checked on a real phone, Safari or Firefox.
+
 ## 2026-12-19 · Claude · branch kubernetes/convert-m0-m1 · PR #89
 Done: T-007. Lessons 0.1–1.2 run on the shared engine (`lessons/m00-l01` … `m01-l02`); widget blocks and lab commands unchanged; new: bench notes, an explanation for every quiz option, 43 flashcards, Done-when sections in 0.3 and 1.2. Converter and browser check in `tools/` for T-008. Added T-009 (old address typed into an open page).
 Next: T-008 (Module 2, same tools), then T-003.
