@@ -8,7 +8,7 @@ Lesson ids on the shared engine: Part I–VII = module 1–7, so I.1 is `m01-l01
 
 Statuses: `planned` → `draft` → `review` → `done`; `rework` = published but must be rewritten.
 
-**Totals:** 42 lessons in 7 parts. 3 published and approved (`done`), 1 waiting for review (`review`), 38 planned.
+**Totals:** 42 lessons in 7 parts. 4 published and approved (`done`), 1 waiting for review (`review`), 37 planned.
 
 Suggested pace: 3–4 lessons a week, about 3 months. For a short runway: Parts II, III and VI first, then the NoSQL module for the engine named in the job description.
 
@@ -20,8 +20,8 @@ How one database stores and protects data, and how to pick a data model on purpo
 |---|---|---|---|
 | I.1 | How a database stores and protects data | done | `m01-l01`; migrated to shared lesson files in T-007; browser-verified 2026-12-13 |
 | I.2 | B-tree vs LSM-tree storage engines | done | `m01-l02`; first lesson built on the shared engine from the start; numbers recorded on PostgreSQL 16.16, MySQL 8.4.13 and Cassandra 5.0.9 (2026-12-19); browser-checked at 390 and 1280 px, light and dark; approved by Dmitrii in chat 2026-12-19 (T-011) |
-| I.3 | Data modeling for backend systems | review | `m01-l03`; numbers recorded on PostgreSQL 18.7 and MySQL 8.4.13 (2026-12-19); four-part Docker lab run as written; browser-checked at 390 and 1280 px, light and dark |
-| I.4 | SQL vs NoSQL: choosing on purpose | planned |  |
+| I.3 | Data modeling for backend systems | done | `m01-l03`; numbers recorded on PostgreSQL 18.7 and MySQL 8.4.13 (2026-12-19); four-part Docker lab run as written; browser-checked at 390 and 1280 px, light and dark; approved by Dmitrii in chat 2026-12-19 (T-012) |
+| I.4 | SQL vs NoSQL: choosing on purpose | review | `m01-l04`; numbers recorded on PostgreSQL 18.7, MongoDB 8.0.40, Cassandra 5.0.9 and Redis 8.12.2 (2026-12-19); four-part Docker lab run as written; browser-checked at 390 and 1280 px, light and dark |
 
 ### Part II. Indexes and query performance
 
@@ -121,3 +121,4 @@ Rehearse the four formats a database topic takes in a real loop.
 - 2026-12-13: wide diagrams (drawn 760 units wide) keep a 680 px minimum width below 760 px screens and scroll sideways in their own box (`.diagram-scroll`), so their labels stay about 10–11 px on a phone instead of 5–7 px. Same approach as CV lesson 3.1.
 - 2026-12-19: I.2 built next, in plan order (Part I before the Senior-weighted parts). Its lab uses Cassandra 5.0 as the LSM engine, since Cassandra is the course's LSM database (Part V); RocksDB-based engines get one sentence. Lesson-scoped styles use the class `lsm-lesson` in `assets/databases.css`, like `wal-lesson` and `iso-lesson`.
 - 2026-12-19: I.3 built next, in plan order. Its lab uses PostgreSQL 18 (not 16, as in I.1 and I.2) because 18 generates UUIDv7 natively (`uuidv7()`); everything else in the lab behaves the same on 16. MySQL 8.4 numbers in I.3 (random vs ordered keys) were recorded but are not part of the lab. Lesson-scoped styles use the class `dm-lesson`.
+- 2026-12-19: I.4 built next, in plan order, as the first of five lessons Dmitrii asked for in one go (each by a fresh agent). Its lab runs all four course engines side by side (PostgreSQL 18, MongoDB 8.0, Cassandra 5.0, Redis 8) so every claim in the comparison is shown, not asserted; Elasticsearch and DynamoDB are covered from their documentation only. Lesson-scoped styles use the class `sn-lesson`. Quiz options are given in the order shown (the engine does not shuffle), so the correct answers are spread over positions; T-014 does the same for I.2 and I.3.
