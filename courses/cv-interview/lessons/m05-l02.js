@@ -273,12 +273,12 @@ const Spl = (function () {
     for (let u = 0; u < K; u++) {
       const xa = x0 + u * gap, xb = xa + gap;
       svgEl("rect", { x: xa + 14, y: Y(C / 2) - rowH / 2 - 2, width: gap - 28, height: (C / 2) * rowH + 2, fill: css("--accent-soft"), "fill-opacity": 0.6, rx: 4 }, svg);
-      txt(svg, { x: (xa + xb) / 2, y: Y(C) + 6, "text-anchor": "middle" }, "branch: 1×1 → dw → 1×1");
+      txt(svg, { x: (xa + xb) / 2, y: Y(C) + 6, "text-anchor": "middle" }, K > 2 ? "branch" : "branch: 1×1 → dw → 1×1");
       perms[u].forEach((p, i) => svgEl("line", { x1: xa + 10, y1: Y(i), x2: xb - 10, y2: Y(p), stroke: i < C / 2 ? css("--good") : css("--ink"), "stroke-width": 0.9, "stroke-opacity": 0.7 }, svg));
       txt(svg, { x: (xa + xb) / 2, y: 24, "text-anchor": "middle", class: "ks-t" }, `unit ${u + 1}`);
     }
     hist.forEach((col, u) => col.forEach((v, c) => {
-      svgEl("rect", { x: x0 + u * gap - 8, y: Y(c) - 5, width: 16, height: 10, rx: 2, fill: shade(v), stroke: css("--line"), "stroke-width": 0.5 }, svg);
+      svgEl("rect", { x: x0 + u * gap - 8, y: Y(c) - 5.5, width: 16, height: 11, rx: 2, fill: shade(v), "fill-opacity": v === 0 ? 1 : 0.45, stroke: v === 0 ? css("--line") : shade(v), "stroke-width": 0.8 }, svg);
       txt(svg, { x: x0 + u * gap, y: Y(c) + 3.5, "text-anchor": "middle", "font-size": 9 }, String(v));
     }));
     txt(svg, { x: x0 - 40, y: Y(0) + 4, "text-anchor": "start", "font-size": 10 }, "ch 0");
@@ -286,7 +286,7 @@ const Spl = (function () {
     txt(svg, { x: 20, y: Y(C) + 26 }, "numbers: how many units' branches have processed that channel; green lines: the identity half");
     const last = hist[K], raw = last.filter(v => v === 0).length, all = last.filter(v => v === K).length;
     const dist = []; for (let v = 0; v <= K; v++) dist.push(last.filter(x => x === v).length);
-    $("#splInfo").innerHTML = `After ${K} unit${K > 1 ? "s" : ""}: <b>${raw} of ${C}</b> channels (${(100 * raw / C).toFixed(1)}%) are still the untouched input, ${all} went through every branch. Counts 0…${K}: ${dist.join(", ")} (a binomial pattern: the share never processed halves with each unit).`;
+    $("#splInfo").innerHTML = `After ${K} unit${K > 1 ? "s" : ""}: <b>${raw} of ${C}</b> channels (${+(100 * raw / C).toFixed(2)}%) are still the untouched input, ${all} went through every branch. Counts 0…${K}: ${dist.join(", ")} (a binomial pattern: the share never processed halves with each unit).`;
   }
   function init() { segInit("splK", K, v => { K = v; render(); }); render(); }
   return { init, render, simulate };
@@ -294,7 +294,7 @@ const Spl = (function () {
 
 /* ================= ShuffleNet V2 guideline lab ================= */
 const Gl = (function () {
-  let mode = 0, hw = 56, c = 128;
+  let mode = 0, hw = 3136, c = 128;
   const RATIOS = [1, 1.5, 2, 3, 4, 6, 8, 12, 16], GROUPS = [1, 2, 4, 8, 16, 32];
   /* ShuffleNet V2 tables 1 and 2, ×1 columns: measured speed relative to the balanced / ungrouped case (GPU: GTX 1080Ti, batch 8, c = 128; ARM: Snapdragon 810, batch 1, c = 32 or 64) */
   const G1M = [[1, 1480, 76.2], [2, 1296, 72.9], [6, 876, 69.1], [12, 748, 57.6]];
@@ -337,12 +337,12 @@ const Gl = (function () {
     $("#glRes").innerHTML = resCells([
       ["Channels", `${P.c1.toFixed(0)} → ${P.c2.toFixed(0)}${P.g > 1 ? `, g = ${P.g}` : ""}`, `fixed FLOPs: B = ${num(P.F)} multiply-adds on ${Math.sqrt(hw)}×${Math.sqrt(hw)}`],
       ["Memory access", num(P.M) + " values", `${(P.M / base).toFixed(2)}× the balanced layer; reads hw·c₁, writes hw·c₂, reads c₁c₂/g weights`],
-      [mode === 0 ? "G1 lower bound" : "Weights read", mode === 0 ? num(lb) : num(P.c1 * P.c2 / P.g), mode === 0 ? "2√(hw·B) + B/hw, reached only at c₁ = c₂" : "falls with g, but the activations grow with √g"],
+      [mode === 0 ? "G1 lower bound" : "Weights read", mode === 0 ? num(lb) : num(P.c1 * P.c2 / P.g), mode === 0 ? "2√(hw·B) + B/hw, reached only at c₁ = c₂" : "c₁c₂/g: constant here, because both widths grow by √g while the groups divide"],
       ["Arithmetic intensity", (P.F / P.M).toFixed(1) + " MACs/value", `${(P.F / P.M / 4).toFixed(1)} MACs per byte in FP32; lower = more likely memory-bound`]
     ]);
   }
   function setMode(m) {
-    mode = m; const el = $("#glV"); el.max = String((m === 0 ? RATIOS : GROUPS).length - 1); el.value = m === 0 ? "8" : "3"; render();
+    mode = m; const el = $("#glV"); el.max = String((m === 0 ? RATIOS : GROUPS).length - 1); el.value = m === 0 ? "7" : "3"; render();
   }
   function init() {
     segInit("glMode", mode, setMode);
