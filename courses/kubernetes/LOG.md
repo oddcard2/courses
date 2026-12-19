@@ -2,7 +2,7 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
-## 2026-12-19 · Claude · branch kubernetes/m03-l01 · PR #(see branch)
+## 2026-12-19 · Claude · branch kubernetes/m03-l01 · PR #91
 Done: T-003, first lesson: 3.1 Pods and their lifecycle (`lessons/m03-l01.html` + `.js`), published, status `review`. Two new lesson widgets (lifecycle simulator: 5 scenarios × 3 restart policies; start-up and shutdown order with a sidecar or an ordinary container), the explain widget on the lab's pod, a 13-step lab from the laptop, 9 quiz questions, 9 cards. Restart and status behaviour checked against the Kubernetes 1.36 source.
 Checked in Chrome at 390 and 1280 px, light and dark, with lab values empty and filled: no page errors, no sideways scroll, every widget starts, every lab command copies exactly as written. Not checked: a real phone, Safari, Firefox, and the lab on a real cluster (no cluster here): expected outputs come from the source and docs.
 Next: you review 3.1 (approve to `done` or add feedback); then T-003 continues with 3.2. T-009, T-004 still open.
