@@ -14,7 +14,7 @@
  *   writing the lesson (its hero lede).
  */
 window.COURSE = {
-  version: "5",
+  version: "6",
   title: "Kubernetes on Two VMs",
   storeKey: "k8s",
   markComplete: true,
