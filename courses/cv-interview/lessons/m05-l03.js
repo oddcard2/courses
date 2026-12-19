@@ -187,7 +187,7 @@ const Wsr = (function () {
     svgEl("rect", { x: X2(0.31), y: y0, width: X2(0.64) - X2(0.31), height: y1 - y0, fill: css("--accent-soft"), "fill-opacity": 0.7 }, s2);
     txt(s2, { x: (X2(0.31) + X2(0.64)) / 2, y: y0 + 12, "text-anchor": "middle", class: "rs-n" }, "τ 0.2–0.44");
     [0, 0.25, 0.5, 0.75, 1].forEach(v => { svgEl("line", { x1: x0, y1: Y2(v), x2: x1, y2: Y2(v), stroke: line, "stroke-width": 0.5 }, s2); txt(s2, { x: x0 - 5, y: Y2(v) + 4, "text-anchor": "end" }, Math.round(v * 100) + "%"); });
-    [0, 0.25, 0.5, 0.75, 1].forEach(v => txt(s2, { x: X2(v), y: y1 + 15, "text-anchor": "middle" }, v.toFixed(2)));
+    [0, 0.25, 0.5, 0.75, 1].forEach(v => txt(s2, { x: X2(v), y: y1 + 15, "text-anchor": v === 1 ? "end" : "middle" }, v.toFixed(2)));
     txt(s2, { x: x1, y: y1 + 31, "text-anchor": "end" }, "correlation ρ →");
     txt(s2, { x: 10, y: (y0 + y1) / 2, "text-anchor": "middle", transform: `rotate(-90 10 ${(y0 + y1) / 2})` }, "P(ship the true best)");
     curve.ks.forEach((k, ki) => {
@@ -398,10 +398,10 @@ const Rgw = (function () {
     G.blocks.forEach(b => { if (b.j % lstep === 0) txt(svg, { x: X(b.j), y: y1 + 14, "text-anchor": "middle" }, String(b.j)); });
     txt(svg, { x: x1, y: y1 + 30, "text-anchor": "end" }, "block j →");
     txt(svg, { x: 10, y: (y0 + y1) / 2, "text-anchor": "middle", transform: `rotate(-90 10 ${(y0 + y1) / 2})` }, "width (channels)");
-    svgEl("line", { x1: x0, y1: 250, x2: x0 + 18, y2: 250, stroke: css("--ink"), "stroke-width": 1.6, "stroke-dasharray": "5 3" }, svg);
-    txt(svg, { x: x0 + 24, y: 254 }, "ideal u_j (line)");
-    svgEl("rect", { x: x0 + 170, y: 244, width: 12, height: 12, fill: css("--accent"), "fill-opacity": 0.75 }, svg);
-    txt(svg, { x: x0 + 188, y: 254 }, "w_j, colour = stage");
+    svgEl("line", { x1: x0, y1: 266, x2: x0 + 18, y2: 266, stroke: css("--ink"), "stroke-width": 1.6, "stroke-dasharray": "5 3" }, svg);
+    txt(svg, { x: x0 + 24, y: 270 }, "ideal u_j (line)");
+    svgEl("rect", { x: x0 + 170, y: 260, width: 12, height: 12, fill: css("--accent"), "fill-opacity": 0.75 }, svg);
+    txt(svg, { x: x0 + 188, y: 270 }, "w_j, colour = stage");
     const four = G.ws.length === 4;
     $("#rgwRes").innerHTML = resCells([
       [P >= 0 ? NAMES[P] : "Custom", `${G.ws.length} stage${G.ws.length === 1 ? "" : "s"}`, four ? "four stages: a valid RegNet" : "the paper keeps only 4-stage networks"],
@@ -517,7 +517,7 @@ const QS = [
       ["Depth does not affect FLOPs.", "It does, linearly."]
     ], correct: [1],
     explain: "<p>Per layer, cost is k²·C_in·C_out·H·W.</p>" },
-  { id: "flops", type: "numeric", diff: 2,
+  { id: "flops", type: "numeric", diff: 3,
     stem: "<p>With α = 1.2, β = 1.1, γ = 1.15, by what factor do <b>activations</b> (∝ d·w·r²) grow at φ = 3 compared with B0? One decimal.</p>",
     answer: 5.3, tol: 0.06, unit: "×",
     mistakes: { 7.1: "That is the FLOP factor (αβ²γ²)³ = 7.08; activations grow with w, not w².", 3.1: "That is (αβ²)³, the parameter factor; activations include r².", 3.5: "That is (αβγ)³: resolution enters activations squared." },
