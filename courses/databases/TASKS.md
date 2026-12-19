@@ -34,6 +34,16 @@ Status: todo · Lesson: II.1 → m02-l01 · Owner: you · From: —
 What: the lesson is new. Read it, try the five widgets (heap vs clustered lookup, access paths, visibility map, index chooser, write cost per index) and, if you like, the Docker lab. Approve it or add entries to `FEEDBACK.md`.
 Done when: II.1 is `done` in `PLAN.md` or has feedback entries.
 
+## T-016 · Review lesson II.2 (designing indexes)
+Status: todo · Lesson: II.2 → m02-l02 · Owner: you · From: —
+What: the lesson is new. Read it, try the six widgets (leftmost prefix, five indexes for the hook query, covering indexes, the LIMIT trap, HOT update meter, index design review) and, if you like, the Docker lab. Approve it or add entries to `FEEDBACK.md`.
+Done when: II.2 is `done` in `PLAN.md` or has feedback entries.
+
+## T-017 · Correct the "update that changes an indexed column" row in II.1
+Status: todo · Lesson: II.1 → m02-l01 · Owner: agent · From: —
+What: the table "What the two layouts cost" in `m02-l01.html` says an update that changes an indexed column writes every index "(unless HOT applies)". HOT cannot apply when a column of a non-summarizing index changes (PostgreSQL docs, heap-only tuples); only BRIN-indexed columns are exempt (PostgreSQL 16+). II.2 measured it: 0 of 50,000 updates HOT after indexing the updated column. Reword the cell, for example "every index gets a new entry; HOT is impossible unless the column is only in BRIN indexes".
+Done when: the cell is corrected, checked in a browser, catalog version bumped.
+
 ## Done
 
 ## T-012 · Review lesson I.3 (data modeling)

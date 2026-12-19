@@ -8,7 +8,7 @@ Lesson ids on the shared engine: Part I–VII = module 1–7, so I.1 is `m01-l01
 
 Statuses: `planned` → `draft` → `review` → `done`; `rework` = published but must be rewritten.
 
-**Totals:** 42 lessons in 7 parts. 4 published and approved (`done`), 2 waiting for review (`review`), 36 planned.
+**Totals:** 42 lessons in 7 parts. 4 published and approved (`done`), 3 waiting for review (`review`), 35 planned.
 
 Suggested pace: 3–4 lessons a week, about 3 months. For a short runway: Parts II, III and VI first, then the NoSQL module for the engine named in the job description.
 
@@ -30,7 +30,7 @@ Index structures, the planner, and a repeatable way to fix slow queries.
 | Id | Lesson | Status | Notes |
 |---|---|---|---|
 | II.1 | Index structures | review | `m02-l01`; numbers recorded on PostgreSQL 18.7 and MySQL 8.4.13 (2026-12-19); seven-part Docker lab run as written on fresh containers; browser-checked at 390 and 1280 px, light and dark |
-| II.2 | Designing indexes | planned |  |
+| II.2 | Designing indexes | review | `m02-l02`; numbers recorded on PostgreSQL 18.7 (17.12 for the skip-scan comparison) and MySQL 8.4.13 (2026-12-19); seven-part Docker lab run as written on fresh containers; browser-checked at 390 and 1280 px, light and dark |
 | II.3 | How the planner chooses a plan | planned |  |
 | II.4 | Query performance troubleshooting playbook | planned |  |
 
@@ -123,3 +123,4 @@ Rehearse the four formats a database topic takes in a real loop.
 - 2026-12-19: I.3 built next, in plan order. Its lab uses PostgreSQL 18 (not 16, as in I.1 and I.2) because 18 generates UUIDv7 natively (`uuidv7()`); everything else in the lab behaves the same on 16. MySQL 8.4 numbers in I.3 (random vs ordered keys) were recorded but are not part of the lab. Lesson-scoped styles use the class `dm-lesson`.
 - 2026-12-19: I.4 built next, in plan order, as the first of five lessons Dmitrii asked for in one go (each by a fresh agent). Its lab runs all four course engines side by side (PostgreSQL 18, MongoDB 8.0, Cassandra 5.0, Redis 8) so every claim in the comparison is shown, not asserted; Elasticsearch and DynamoDB are covered from their documentation only. Lesson-scoped styles use the class `sn-lesson`. Quiz options are given in the order shown (the engine does not shuffle), so the correct answers are spread over positions; T-014 does the same for I.2 and I.3.
 - 2026-12-19: II.1 built next, in plan order, as the second of the five lessons Dmitrii asked for. It covers index structures only (heap vs clustered, access paths, index-only scans and the visibility map, B-tree, hash, GIN, GiST, BRIN, write cost); composite, partial and covering index design stays in II.2 and the planner's cost model in II.3. Its lab uses 5 million orders in PostgreSQL 18 (seeded with `setseed`, autovacuum off on that table so the visibility-map steps start from a never-vacuumed table) and 1 million rows in MySQL 8.4. Lesson-scoped styles use the class `ix-lesson`. Quiz correct answers are spread over positions in the data itself.
+- 2026-12-19: II.2 built next, in plan order, as the third of the five lessons Dmitrii asked for. It covers index design only: composite column order (equality, sort, range), the leftmost-prefix rule and PostgreSQL 18 / MySQL skip scan, selectivity vs column order, covering (`INCLUDE` vs key columns), partial and expression indexes, the LIMIT trap and generic plans, HOT updates and fillfactor. Insert cost per index stays in II.1; cost estimates and statistics in II.3. Its lab uses 2 million orders in PostgreSQL 18 where pending orders exist only in the newest 1% (so a date-first index meets them last) and 1 million in MySQL 8.4; PostgreSQL 17 was used once, outside the lab, for the skip-scan comparison. Lesson-scoped styles use the class `dx-lesson`. Quiz correct answers are spread over positions in the data itself.
