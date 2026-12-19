@@ -55,15 +55,16 @@ def parse(old_html):
     else:
       sec["prose"] = inner(block, '<div class="prose">')
       sec["after"] = inner(block, '<div class="prose after">')
-      for wm in re.finditer(r'<div class="(bench|lab)" data-widget="(\w+)"', block):
+      for wm in re.finditer(r'<div class="(bench lab-env|bench|lab)" data-widget="(\w+)"', block):
         j = balanced(block, wm.start())
         el = block[wm.start():j].replace(f'<div class="{wm.group(1)}" data-widget=', '<div data-widget=', 1)
         sec["widgets"].append((wm.group(2), el))
     out.append(sec)
   return out
 
-def bench(spec, kind, el, note):
-  h3, eyebrow, default_note = spec["benches"][kind]
+def bench(spec, kind, el, note, sid=None):
+  # a bench can be named "<section id>:<kind>" when a lesson uses one widget type twice (m02-l03: explain)
+  h3, eyebrow, default_note = spec["benches"].get(f"{sid}:{kind}") or spec["benches"][kind]
   note = note or default_note
   return (f'    <div class="bench">\n'
           f'      <header><h3>{h3}</h3><span class="eyebrow">{eyebrow}</span></header>\n'
@@ -104,7 +105,7 @@ for lid, spec in LESSONS.items():
   mod = mods[str(int(mnum))]; li = int(lnum) - 1
   title, about = mod["lessons"][li], mod["about"][li]
   h = spec["hero"]
-  parts = [f'''<!-- Lesson {int(mnum)}.{int(lnum)}, converted from lessons/{spec['old']}.html (old engine, legacy.html) in T-007.
+  parts = [f'''<!-- Lesson {int(mnum)}.{int(lnum)}, converted from lessons/{spec['old']}.html (old engine, legacy.html) in {spec.get('task', 'T-007')}.
      Widget blocks are copied unchanged; widgets: assets/k8s-widgets.js. Quiz and flashcards: lessons/{lid}.js. -->
 <section class="sec" id="intro" data-title="Overview">
   <div class="slide hero">
@@ -122,8 +123,11 @@ for lid, spec in LESSONS.items():
     head = f'    <span class="eyebrow">{sec["num"]}</span>\n    <h2>{sec["h2"]}</h2>\n    <div class="prose">{sec["prose"]}</div>\n'
     s = f'<section class="sec" id="{sid}" data-title="{attr(strip_tags(sec["h2"]))}">\n'
     if sid == "lab":
-      (kind, el), = sec["widgets"]
-      s += '  <div class="slide">\n' + head + bench(spec, kind, el, None) + '  </div>\n'
+      # Modules 0-1: the lab alone. Module 2: the compact lab-values form (env) first, in the same bench.
+      kinds = [k for k, _ in sec["widgets"]]
+      assert kinds in (["lab"], ["env", "lab"]), (lid, kinds)
+      el = "\n".join(e for _, e in sec["widgets"])
+      s += '  <div class="slide">\n' + head + bench(spec, "lab", el, None) + '  </div>\n'
     else:
       s += '  <div class="slide">\n' + head + '  </div>\n'
       after = sec["after"]
@@ -132,7 +136,7 @@ for lid, spec in LESSONS.items():
         note = None
         if kind == "reconcile":   # the old "Things to notice" paragraph becomes the bench note
           note = re.sub(r"^\s*<p><b>Things to notice\.</b>\s*|</p>\s*$", "", after); after = None
-        s += '  <div class="slide">\n' + bench(spec, kind, el, note)
+        s += '  <div class="slide">\n' + bench(spec, kind, el, note, sid)
         if last and after: s += f'    <div class="prose">{after}</div>\n'
         s += '  </div>\n'
     s += '</section>\n'
@@ -172,7 +176,7 @@ for lid, spec in LESSONS.items():
     correct: [{q["a"]}],
     explain: {js_str("<p>" + html.escape(q["why"], quote=False) + "</p>")} }}''')
   cards = ",\n".join(f"  [{js_str(a)}, {js_str(b)}]" for a, b in spec["cards"])
-  js = f'''/* Lesson {int(mnum)}.{int(lnum)}: {title}. Converted from lessons/{spec['old']}.html in T-007.
+  js = f'''/* Lesson {int(mnum)}.{int(lnum)}: {title}. Converted from lessons/{spec['old']}.html in {spec.get('task', 'T-007')}.
    Widgets are started by K8s.start() (assets/k8s-widgets.js). Quiz stems, options and "explain" texts are the
    old quiz's, unchanged; each option's own explanation was added for the shared quiz. */
 (function () {{

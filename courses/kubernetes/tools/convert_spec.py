@@ -1,6 +1,8 @@
-# What convert_legacy.py needs per lesson (T-007: Modules 0-1). Add Module 2 here for T-008.
+# What convert_legacy.py needs per lesson (T-007: Modules 0-1, T-008: Module 2).
 # sections: one new id per old <section>, in order (the old quiz section must be "quiz", the lab "lab").
-# benches: widget type -> (h3, eyebrow, "What to notice" note); quiz: per question, one explanation per option.
+# benches: widget type -> (h3, eyebrow, "What to notice" note), or "<section id>:<type>" when a lesson uses a type
+#   twice; "lab" also covers the compact lab-values form (env) that Module 2 labs have above their steps.
+# quiz: per question, one explanation per option.
 # New text only: hero, section ids, bench titles and notes, quiz explanations, flashcards.
 # Everything else is copied from the old lesson files by convert_k8s.py.
 
@@ -258,5 +260,256 @@ LESSONS["m01-l02"] = dict(
     ["ErrImagePull, ImagePullBackOff", "Stuck on the node: a wrong tag or missing credentials. Reported by the kubelet."],
     ["CNI plugin", "Gives every pod an IP address and connects pods across nodes. On your VMs it is Cilium, which also enforces NetworkPolicies."],
     ["Why images from <code>docker build</code> still run", "They are OCI images, and containerd, which Docker also uses underneath, runs them unchanged."],
+  ],
+)
+
+# ================================================================ Module 2 (T-008)
+
+# ---------------------------------------------------------------- m02-l01
+LESSONS["m02-l01"] = dict(
+  old="m2-l1", task="T-008",
+  hero=dict(eyebrow="Module 2 · Build the cluster with kubeadm · Lesson 1 of 5", time="1.5 h session", needs="Module 1", lab="Both VMs + your DNS provider"),
+  sections=["layout", "values", "node-prep", "quiz", "lab"],
+  benches={
+    "diagram": ("One API name, two paths", "Step through, or click a box",
+      "Steps 1 and 3 ask the same question and get different answers: public DNS gives your laptop VM1’s public IP, <code>/etc/hosts</code> gives VM2 its private IP. Only step 2 crosses the firewall; steps 4 and 5 stay on the private network. Click or press Enter on any box to read what it does. On a phone the diagram scrolls sideways inside its frame."),
+    "env": ("Your lab values", "Saved in this browser",
+      "As you type, the three tables under the form fill in: the DNS records to create, the two <code>/etc/hosts</code> lines and the firewall rules. The Checks list turns red if a private IP is outside the private ranges or overlaps the pod range 10.244.0.0/16 or the service range 10.96.0.0/12 that Lesson 2.3 uses."),
+    "explain": ("The node prep, line by line", "Click a highlighted line",
+      "Two lines are about routing pod packets (<code>ip_forward</code> and <code>bridge-nf-call-iptables</code>), one about predictable memory limits (<code>swapoff</code>) and one about certificates (<code>timedatectl</code>). The lab runs every line on both VMs, with your own private IPs in <code>/etc/hosts</code>."),
+    "lab": ("Lab steps", "Both VMs + your DNS provider · 11 steps",
+      "Step 5 is the one to check twice: <code>getent hosts</code> must print VM1’s private IP, or kubeadm and the kubelet will take the public path in Lessons 2.3 and 2.4. Keep these commands in a script in your own repo as you go; Lesson 2.5 commits it. Step 11’s snapshot is your undo button for the rest of the module."),
+  },
+  quiz=[
+    dict(id="two-answers", diff=1, expl=[
+      "<code>/etc/hosts</code> is answered locally, but saving a DNS lookup isn’t the point. The point is which path the traffic takes.",
+      "Correct. Your laptop has to come in through the firewall on the public IP; node traffic should never leave the private network.",
+      "A cluster works with one address per node. Two answers for one name are this lab’s choice, to keep node traffic private and port 6443 closed.",
+      "The certificate is issued for the name <code>api.k8s.&lt;domain&gt;</code>, so it is valid on both paths. Lesson 2.3’s lab shows the name in its list."]),
+    dict(id="name-not-ip", diff=1, expl=[
+      "An IP works in a kubeconfig if it is in the certificate. The trouble is changing it later: every file that contains it would have to change.",
+      "Correct. Point the name somewhere else and every certificate, kubeconfig and join command keeps working.",
+      "If anything, a name adds a lookup. Its value is that it can point somewhere else later.",
+      "kubeadm works without a name and uses the node’s IP instead. You would just lose the easy way to add control planes in Module 12b."]),
+    dict(id="ip-forward", diff=1, expl=[
+      "The 4 stands for IPv4. A sysctl setting changes how the kernel routes packets; it opens no firewall ports.",
+      "Correct. Packets to and from pods aren’t addressed to the node itself, so the node has to route them.",
+      "IPv4 already works: you reached the VM over it with SSH. This setting only lets the node pass on packets meant for someone else.",
+      "An SSH connection ends on the node itself, so it isn’t forwarded. Forwarding is for packets passing through, such as pod traffic."]),
+    dict(id="no-ufw", diff=1, expl=[
+      "ufw only writes firewall rules for the kernel; speed isn’t the problem.",
+      "Correct. Pod traffic is routed through the node, and ufw drops routed traffic unless you write rules for it.",
+      "Blocking ports is exactly what ufw does. The trouble is the routed traffic it also blocks by default.",
+      "ufw is free and comes with Ubuntu. The reason is how it treats forwarded packets."]),
+  ],
+  cards=[
+    ["One name, two answers", "<code>api.k8s.&lt;domain&gt;</code>: public DNS gives VM1’s <b>public</b> IP (your laptop); <code>/etc/hosts</code> on both VMs gives its <b>private</b> IP (node traffic)."],
+    ["Why the API endpoint is a name", "Certificates, kubeconfigs and the join command all point at it. Moving it later (Module 12b) means changing DNS and <code>/etc/hosts</code>, not reissuing files."],
+    ["Ports open to the internet", "22 and 6443 from your own IP only; 80 and 443 from anyone (from Module 5); everything else blocked. The private network stays fully open between the VMs."],
+    ["Cloud firewall, not ufw", "ufw’s default forward policy drops routed traffic, and every pod packet is routed through the node."],
+    ["Swap off", "By default the kubelet refuses to start with swap on: swapping makes memory limits and eviction unpredictable."],
+    ["overlay and br_netfilter", "<code>overlay</code>: the filesystem that stacks image layers. <code>br_netfilter</code>: lets firewall rules see traffic crossing Linux bridges."],
+    ["The three sysctl settings", "<code>net.ipv4.ip_forward = 1</code> routes pod packets. <code>net.bridge.bridge-nf-call-iptables</code> and <code>…ip6tables = 1</code> send bridged traffic through iptables, where kube-proxy writes Service rules."],
+    ["Two checks before kubeadm", "<code>stat -fc %T /sys/fs/cgroup</code> prints <code>cgroup2fs</code>; <code>timedatectl</code> says the clock is synchronized, because certificates have start and end times."],
+  ],
+)
+
+# ---------------------------------------------------------------- m02-l02
+LESSONS["m02-l02"] = dict(
+  old="m2-l2", task="T-008",
+  hero=dict(eyebrow="Module 2 · Build the cluster with kubeadm · Lesson 2 of 5", time="1.5 h session", needs="Lesson 2.1", lab="Both VMs"),
+  sections=["containerd", "versions", "quiz", "lab"],
+  benches={
+    "explain": ("containerd’s config for Kubernetes", "Click a highlighted part",
+      "The lab changes only two lines: <code>SystemdCgroup = true</code> (step 2) and the <code>sandbox</code> pause image (step 5). <code>version = 3</code> and section names with <code>io.containerd.cri.v1</code> mark a containerd 2.x config; a guide that writes <code>io.containerd.grpc.v1.cri</code> is for 1.x."),
+    "skew": ("Which versions may work together", "Pick a scenario, or set each version",
+      "“apt upgrade from the v1.37 repo” is unsupported because the kubelet becomes newer than the API server. “Halfway through an upgrade” (API server 1.37, kubelet still 1.36) is supported: that is why the control plane goes first. “Old kubectl on the laptop” is two versions behind, one too many."),
+    "lab": ("Lab steps", "Both VMs · 8 steps",
+      "“Your lab values” above the steps holds the values from Lesson 2.1; step 7 fills in each VM’s private IP. Step 8 ends with the kubelet restarting every few seconds: correct until Lesson 2.3 gives it a configuration."),
+  },
+  quiz=[
+    dict(id="systemd-cgroup", diff=1, expl=[
+      "The driver decides who creates the cgroups, not how fast containers start.",
+      "Correct. With one manager, containerd and the kubelet both go through systemd, so nothing fights over the cgroup tree.",
+      "Your nodes run cgroup v2, which Kubernetes 1.36 needs. The driver setting is separate from the cgroup version.",
+      "Docker isn’t installed on your nodes. containerd and systemd are the two that must agree."]),
+    dict(id="kubelet-skew", diff=1, expl=[
+      "The same version is the simplest case, but older kubelets are allowed too. That is what makes upgrading node by node possible.",
+      "Correct. Up to three minor versions older, never newer.",
+      "A kubelet newer than the API server (1.37) is never supported. “One either way” is kubectl’s rule.",
+      "1.32 and older are more than three versions behind, and anything newer than 1.36 is too new."]),
+    dict(id="apt-hold", diff=1, expl=[
+      "A held package takes the same space. Holding only stops apt from changing its version.",
+      "Correct. kubeadm upgrades go control plane first, then each node, at a time you choose.",
+      "Holding changes nothing about how a program runs, only whether apt may upgrade it.",
+      "Updates work fine when they go through <code>kubeadm upgrade</code> (Module 12). The danger is an update at the wrong time or in the wrong order."]),
+    dict(id="kubelet-loop", diff=1, expl=[
+      "containerd runs on its own; <code>crictl info</code> in step 6 shows it answering. The kubelet restarts because its config file doesn’t exist yet.",
+      "Correct. kubeadm writes <code>/var/lib/kubelet/config.yaml</code> in the next lesson, and the loop ends.",
+      "Swap on would also stop the kubelet, but you turned it off in Lesson 2.1. Here it is waiting for a config file only kubeadm writes.",
+      "Holding only affects apt upgrades. It doesn’t stop a service from running."]),
+  ],
+  cards=[
+    ["The runtime on your nodes", "containerd 2.x from Ubuntu 24.04’s updates channel, with no Docker on top. <code>crictl</code> talks to it over CRI, as the kubelet does."],
+    ["<code>SystemdCgroup = true</code>", "containerd asks systemd to create container cgroups: one manager, not two. Since Kubernetes 1.34 the kubelet follows containerd’s driver, so this one line sets both."],
+    ["containerd 2.x versus 1.x config", "2.x: <code>version = 3</code> and sections named <code>io.containerd.cri.v1…</code>. Guides with <code>io.containerd.grpc.v1.cri</code> are for 1.x."],
+    ["The pause container", "Holds a pod’s network namespace, so app containers can restart without the pod losing its IP. Pin the tag from <code>kubeadm config images list</code>."],
+    ["The Kubernetes package repository", "One channel per minor version: <code>pkgs.k8s.io/core:/stable:/v1.36/deb/</code> only ever offers 1.36 patches."],
+    ["<code>apt-mark hold</code>", "Stops apt from upgrading kubelet, kubeadm and kubectl. Upgrades go through kubeadm, in order: control plane first, then each node."],
+    ["Version skew rules", "kubelet: same as the API server or up to 3 minor versions older, never newer. kubectl: within one minor version either way. kubeadm: its own version or one older."],
+    ["<code>--node-ip</code>", "<code>KUBELET_EXTRA_ARGS=--node-ip=&lt;private IP&gt;</code> in <code>/etc/default/kubelet</code>, so the node registers its private IP and node traffic stays private."],
+    ["kubelet restarting after install", "Expected: it has no <code>/var/lib/kubelet/config.yaml</code> until <code>kubeadm init</code> or <code>join</code> writes one."],
+  ],
+)
+
+# ---------------------------------------------------------------- m02-l03
+LESSONS["m02-l03"] = dict(
+  old="m2-l3", task="T-008",
+  hero=dict(eyebrow="Module 2 · Build the cluster with kubeadm · Lesson 3 of 5", time="2 h session", needs="Lesson 2.2", lab="VM1"),
+  sections=["config-file", "phases", "files", "quiz", "lab"],
+  benches={
+    "config-file:explain": ("kubeadm.yaml, field by field", "Click a highlighted field",
+      "Fields in the first document are labelled “This node only”; the shaded ClusterConfiguration is “Whole cluster”, saved in the <code>kubeadm-config</code> ConfigMap for join and upgrade. <code>controlPlaneEndpoint</code> is the field you can’t easily add later."),
+    "diagram": ("What kubeadm init writes, and who runs it", "Step through the phases, or click a box",
+      "kubeadm only writes files (steps 2 to 5) and creates objects through the API (steps 8 and 9). At step 6 the kubelet, not kubeadm, starts etcd and the three control-plane components from the manifests folder, with no scheduler involved."),
+    "files:explain": ("/etc/kubernetes, file by file", "Click a highlighted file",
+      "Three files need care: <code>ca.key</code> can sign an admin certificate, <code>super-admin.conf</code> bypasses RBAC, and <code>admin.conf</code> is the full admin access you copy to your laptop in Lesson 2.5. <code>manifests/</code> shows the move-a-file trick that lab step 8 tries."),
+    "lab": ("Lab steps", "VM1 · 10 steps",
+      "Step 5 ends with k8s-1 <b>NotReady</b> and step 6 with CoreDNS <b>Pending</b>: both are expected until Lesson 2.4 installs Cilium. Step 7 proves the certificate covers your API name, and step 8 shows the kubelet stopping and starting a component because a file moved."),
+  },
+  quiz=[
+    dict(id="who-starts-api", diff=1, expl=[
+      "kubeadm runs once, during init, and exits. After a reboot nothing runs kubeadm, yet the control plane comes back.",
+      "systemd starts the kubelet, the only Kubernetes component it manages. The API server is a container, started one level below.",
+      "Correct. kubeadm only writes the manifest; the kubelet runs whatever is in <code>/etc/kubernetes/manifests</code>.",
+      "Static pods are bound to their node by definition, so the scheduler never places them. It starts nothing anyway."]),
+    dict(id="move-scheduler", diff=1, expl=[
+      "etcd, the API server and every running pod are untouched. Only new pods notice.",
+      "Correct. Placing new pods is the scheduler’s only job, so only that stops.",
+      "The kubelet watches the folder and stops the static pod within seconds; lab step 8 waits only 20 s.",
+      "kubeadm isn’t running. Nothing puts the file back until you do."]),
+    dict(id="notready", diff=1, expl=[
+      "A failed init stops with an error and prints no join command. Here the control-plane pods are Running.",
+      "Correct. A node reports Ready only once a CNI plugin is installed.",
+      "The images were pulled in step 3. A pull in progress shows as pods in ContainerCreating, not as a NotReady node.",
+      "With swap on, the preflight checks would have stopped init with an error."]),
+    dict(id="ca-key", diff=1, expl=[
+      "Public by design: every kubeconfig carries a copy. It can check certificates, not sign them.",
+      "Correct. With the CA’s private key you can sign a certificate for any user and group.",
+      "That file holds kubelet settings, such as the cgroup driver. No keys inside.",
+      "Your config file: addresses, version and subnets. Safe to commit, which Lesson 2.5 does."]),
+  ],
+  cards=[
+    ["kubeadm.yaml’s two documents", "<code>InitConfiguration</code>: this node only (advertiseAddress, node name). <code>ClusterConfiguration</code>: the whole cluster, saved in the <code>kubeadm-config</code> ConfigMap."],
+    ["<code>controlPlaneEndpoint</code>", "<code>api.k8s.&lt;domain&gt;:6443</code>, written into every kubeconfig, the join command and the API certificate. Set it at init: it is hard to add later."],
+    ["podSubnet and serviceSubnet", "<code>10.244.0.0/16</code> for pods (a /24 per node), <code>10.96.0.0/12</code> for Service IPs; <code>10.96.0.1</code> is the API server inside the cluster. Neither may overlap your private network."],
+    ["Static pods", "Pod YAML in <code>/etc/kubernetes/manifests</code>, run by the kubelet without a scheduler or even an API server. Move a file out and that component stops."],
+    ["After a reboot of VM1", "systemd starts the kubelet; the kubelet starts etcd, kube-apiserver, kube-controller-manager and kube-scheduler from the manifests folder. kubeadm is not involved."],
+    ["NotReady right after init", "No CNI plugin yet, so CoreDNS stays Pending too. Lesson 2.4 installs Cilium."],
+    ["<code>ca.key</code>", "The cluster CA’s private key: it can sign a certificate for any user, cluster admin included. Never copy it off VM1 or commit it."],
+    ["admin.conf versus super-admin.conf", "<code>admin.conf</code>: group <code>kubeadm:cluster-admins</code>, bound to cluster-admin by RBAC, for daily use. <code>super-admin.conf</code>: <code>system:masters</code>, bypasses RBAC, for emergencies only."],
+    ["Certificate lifetimes", "Certificates 1 year, CAs 10 years. Check with <code>sudo kubeadm certs check-expiration</code>; Module 12 covers renewal."],
+  ],
+)
+
+# ---------------------------------------------------------------- m02-l04
+LESSONS["m02-l04"] = dict(
+  old="m2-l4", task="T-008",
+  hero=dict(eyebrow="Module 2 · Build the cluster with kubeadm · Lesson 4 of 5", time="2 h session", needs="Lesson 2.3", lab="Both VMs"),
+  sections=["pod-network", "joining", "quiz", "lab"],
+  benches={
+    "diagram": ("One packet from pod A to pod B", "Step through, or click a box",
+      "Both pods see each other’s real pod IPs at every step: no address translation. Only step 3 adds anything, a VXLAN header from VM1’s private IP to VM2’s on UDP port 8472. Step 4 is what the provider’s network sees, and what lab step 10 captures with tcpdump."),
+    "explain": ("The join command, part by part", "Click a highlighted part",
+      "The first lines are labelled “You run this”, the shaded ones “Happens automatically”. The token proves VM2 may join and expires after 24 hours; the hash proves to VM2 that the control plane is yours, and stays the same as long as the cluster CA does."),
+    "lab": ("Lab steps", "VM1 and VM2 · 11 steps",
+      "Step 7 is the check that matters most: INTERNAL-IP must show the private IPs. Step 9 is Module 2’s “Done when” in small: a pod on VM1 pings a pod on VM2, and step 10 shows the UDP 8472 packets that carried it. Save the Helm command as <code>~/cluster/cilium.sh</code> for your repo."),
+  },
+  quiz=[
+    dict(id="ipam-mode", diff=1, expl=[
+      "Both modes hand out an address when a pod starts. The difference is which range the addresses come from.",
+      "Correct. The pod ranges in the diagram are the ones you planned in Lesson 2.3.",
+      "Kubernetes leaves address allocation to the CNI plugin; Cilium’s default mode is valid too. This lab picks the mode that uses your planned ranges.",
+      "Encryption is a separate Cilium setting (WireGuard, Module 10). IPAM only decides which addresses pods get."]),
+    dict(id="ca-hash", diff=1, expl=[
+      "The API server checks whether a token has expired. The hash has nothing to do with time.",
+      "Correct. VM2 compares the CA it receives with the hash before it trusts anything from that server.",
+      "Pod ranges come from podSubnet and the controller manager, not from the join command.",
+      "There is no password in a join. The token authenticates VM2; the hash authenticates the control plane."]),
+    dict(id="old-join", diff=1, expl=[
+      "Nothing is wrong with the cluster; only the token expired.",
+      "Correct. A new token takes one command and doesn’t affect nodes that already joined.",
+      "The join runs over the private network, which the cloud firewall doesn’t filter. An authentication error also means the connection itself worked.",
+      "containerd plays no part in authenticating to the API server. The error is about the token."]),
+    dict(id="provider-sees", diff=2, expl=[
+      "Pod IPs exist only inside the cluster. Between the VMs they travel inside the outer packet’s payload, not as its addresses.",
+      "Correct. The outer header runs from one VM’s private IP to the other’s; the pod packet is the payload.",
+      "The packets still cross the provider’s private network. VXLAN hides nothing; WireGuard (Module 10) would encrypt them.",
+      "VXLAN is plain UDP, not TLS. Unless the app itself uses HTTPS, the inner packets are readable on the wire."]),
+  ],
+  cards=[
+    ["The Kubernetes networking rule", "Every pod reaches every other pod by its IP, on any node, without address translation. A CNI plugin makes it true."],
+    ["Cilium", "The CNI plugin on your nodes: eBPF programs route pod traffic and enforce NetworkPolicies. Between nodes it uses a VXLAN tunnel by default."],
+    ["VXLAN", "Wraps each pod packet in UDP on port 8472 between the nodes’ private IPs. The extra 50 bytes are why the pod MTU is smaller than the VM’s."],
+    ["<code>ipam.mode=kubernetes</code>", "Cilium uses each node’s slice of <code>10.244.0.0/16</code> (its podCIDR) instead of its default <code>10.0.0.0/8</code>, which can overlap provider networks."],
+    ["Bootstrap token", "Proves a node may join; expires after 24 hours. A fresh join command: <code>kubeadm token create --print-join-command</code>."],
+    ["<code>--discovery-token-ca-cert-hash</code>", "The hash of the cluster CA’s public key. The joining node refuses a control plane whose CA doesn’t match it."],
+    ["How a new node gets its certificate", "The kubelet makes its own key and sends a certificate request with the bootstrap token; the cluster approves it automatically. The key never leaves the node."],
+    ["A public IP under INTERNAL-IP", "<code>/etc/default/kubelet</code> with <code>--node-ip</code> is missing on that node (Lesson 2.2)."],
+    ["Seeing the tunnel", "<code>sudo tcpdump -ni any udp port 8472</code> on one node while a pod on the other pings across."],
+  ],
+)
+
+# ---------------------------------------------------------------- m02-l05
+LESSONS["m02-l05"] = dict(
+  old="m2-l5", task="T-008",
+  hero=dict(eyebrow="Module 2 · Build the cluster with kubeadm · Lesson 5 of 5", time="1.5 h session", needs="Lesson 2.4", lab="Your laptop + both VMs"),
+  sections=["kubeconfig", "taint", "restore-points", "quiz", "lab"],
+  benches={
+    "explain": ("A kubeconfig, key by key", "Click a highlighted key",
+      "Every key is labelled “Shareable” except the shaded <code>client-key-data</code>, labelled “Secret”. A context pairs a cluster with a user; the lab renames the long default context to <code>course</code>."),
+    "taint": ("The control-plane taint and CPU requests", "Add replicas, then remove the taint",
+      "With the taint on, k8s-2 takes 7 pods and the 8th waits in Pending with “Insufficient cpu”. Remove the taint and up to 11 fit, but k8s-1 takes at most 4, because its control plane already requests about 850m of its 2000m. The scheduler adds up requests, not real use."),
+    "lab": ("Lab steps", "Your laptop + both VMs · 10 steps",
+      "From step 2 on, kubectl runs on your laptop over the public path. Step 6 should show pods on both nodes, proof that the taint is gone. Before step 10’s commit, check that no <code>.conf</code> file or key is in it."),
+  },
+  done_when=dict(module="2",
+    intro="Module 2 is finished when your cluster passes these checks, run from your laptop with the <code>course</code> context.",
+    items=[
+      "<code>kubectl get nodes -o wide</code> shows k8s-1 and k8s-2 <b>Ready</b>, with their private IPs under INTERNAL-IP (<a href=\"#m02-l04\">Lesson 2.4</a>, lab step 7).",
+      "A pod on VM1 reaches a pod on VM2: the ping in <a href=\"#m02-l04\">Lesson 2.4</a>, lab step 9, gets replies from a 10.244.1.x address.",
+      "Both VMs are snapshotted at the same moment (lab step 9), and the rebuild kit is committed with no credentials in it (lab step 10)."],
+    note="Lesson 2.4’s lab steps 9 and 11 repeat the pod-to-pod test in two minutes: create pods a and b, ping, delete them. Run them again whenever you restore a snapshot."),
+  quiz=[
+    dict(id="kubeconfig-secret", diff=1, expl=[
+      "The API address. Anyone can look up the name in public DNS; the firewall, not secrecy, protects port 6443.",
+      "The CA’s public certificate, used to check the server. Public by design.",
+      "Correct. With the private key, anyone can act as the certificate’s owner: cluster admin.",
+      "Only the name of the context kubectl uses by default."]),
+    dict(id="tainted-pods", diff=1, expl=[
+      "That is what happens after you remove the taint (lab step 1).",
+      "Correct. App pods don’t tolerate the taint, so the scheduler keeps them off k8s-1.",
+      "The taint is on k8s-1: it is the node app pods stay away from.",
+      "k8s-2 accepts them: in the widget it fits 7 pods of 250m before the 8th waits."]),
+    dict(id="name-mismatch", diff=2, expl=[
+      "An expired certificate gives an error about dates, not about which address it covers.",
+      "Correct. Switch <code>server</code> back to <code>https://api.k8s.&lt;domain&gt;:6443</code>, as in admin.conf.",
+      "A blocked connection times out before any TLS happens. This error means you reached the API server.",
+      "That error reads “certificate signed by unknown authority”. Here the certificate is trusted, just not for that address."]),
+    dict(id="rebuild-kit", diff=1, expl=[
+      "Those are credentials: admin keys and the CA key. kubeadm init creates new ones on a rebuild, and they must never be in Git.",
+      "Correct. Configuration and steps rebuild the cluster; kubeadm creates fresh credentials.",
+      "That is cluster data, not how to build the cluster. Backing it up is Module 12, and it doesn’t belong in Git.",
+      "Mostly generated files and credentials. kubeadm writes them again from kubeadm.yaml."]),
+  ],
+  cards=[
+    ["The three parts of a kubeconfig", "<code>clusters</code> (where, and which CA to trust), <code>users</code> (credentials), <code>contexts</code> (a cluster + a user). <code>current-context</code> picks one."],
+    ["The secret in a kubeconfig", "<code>client-key-data</code>. Whoever has it is cluster admin until the certificate expires; a single certificate can’t be revoked. Mode 600, never in Git."],
+    ["Use the name in <code>server</code>", "The API certificate lists <code>api.k8s.&lt;domain&gt;</code>, not VM1’s public IP, so connect by name or TLS fails."],
+    ["Merging kubeconfigs", "<code>KUBECONFIG=~/.kube/config:new.conf kubectl config view --flatten</code> into one file, then <code>kubectl config rename-context</code> and <code>use-context</code>."],
+    ["The control-plane taint", "<code>node-role.kubernetes.io/control-plane:NoSchedule</code> keeps app pods off k8s-1. The trailing <code>-</code> in <code>kubectl taint nodes k8s-1 …:NoSchedule-</code> removes it."],
+    ["Pending with “Insufficient cpu”", "The scheduler adds up requests, not real use. Lower the requests or add capacity; nothing is broken."],
+    ["Snapshots of both VMs", "Take and restore both together: a control plane and a worker from different days won’t agree."],
+    ["The rebuild kit in Git", "kubeadm.yaml, the Cilium install command and the prep steps. Never admin.conf, <code>/etc/kubernetes/pki</code> or a join token."],
   ],
 )

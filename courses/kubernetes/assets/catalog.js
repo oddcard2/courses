@@ -14,7 +14,7 @@
  *   writing the lesson (its hero lede).
  */
 window.COURSE = {
-  version: "2",
+  version: "3",
   title: "Kubernetes on Two VMs",
   storeKey: "k8s",
   markComplete: true,
@@ -180,10 +180,10 @@ window.COURSE = {
     "m00-l03": { q: 4, min: 120 },
     "m01-l01": { q: 4, min: 90 },
     "m01-l02": { q: 4, min: 90 },
-    "m02-l01": { q: 0, min: 90, href: "legacy.html#m2-l1" },
-    "m02-l02": { q: 0, min: 90, href: "legacy.html#m2-l2" },
-    "m02-l03": { q: 0, min: 120, href: "legacy.html#m2-l3" },
-    "m02-l04": { q: 0, min: 120, href: "legacy.html#m2-l4" },
-    "m02-l05": { q: 0, min: 90, href: "legacy.html#m2-l5" }
+    "m02-l01": { q: 4, min: 90 },
+    "m02-l02": { q: 4, min: 90 },
+    "m02-l03": { q: 4, min: 120 },
+    "m02-l04": { q: 4, min: 120 },
+    "m02-l05": { q: 4, min: 90 }
   }
 };
