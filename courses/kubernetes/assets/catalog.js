@@ -14,7 +14,7 @@
  *   writing the lesson (its hero lede).
  */
 window.COURSE = {
-  version: "4",
+  version: "5",
   title: "Kubernetes on Two VMs",
   storeKey: "k8s",
   markComplete: true,
@@ -49,7 +49,7 @@ window.COURSE = {
       "Bootstrap VM1 behind a DNS name, then take apart what kubeadm created: certificates, kubeconfigs and the static pods that run the control plane.",
       "Install the network plugin, follow a packet from one node to the other, and join VM2 securely over the private network.",
       "Run kubectl from your laptop, let VM1 take workloads, prove the cluster works end to end, and save what you need to rebuild it."] },
-    { n: 3, title: "Workloads", era: "Week 3", hours: 7, lessons: [
+    { n: 3, title: "Workloads", era: "Week 3", hours: 7.5, lessons: [
       "Pods and their lifecycle",
       "Deployments, rollouts and rollbacks",
       "Liveness, readiness and startup probes",
@@ -185,6 +185,7 @@ window.COURSE = {
     "m02-l03": { q: 4, min: 120 },
     "m02-l04": { q: 4, min: 120 },
     "m02-l05": { q: 4, min: 90 },
-    "m03-l01": { q: 9, min: 120 }
+    "m03-l01": { q: 9, min: 120 },
+    "m03-l02": { q: 10, min: 120 }
   }
 };

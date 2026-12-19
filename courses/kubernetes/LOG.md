@@ -2,6 +2,12 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-12-19 · Claude · branch kubernetes/m03-l02 · PR (number in the pull request)
+Done: T-003, second lesson: 3.2 Deployments, rollouts and rollbacks (`lessons/m03-l02.html` + `.js`), published, status `review`. Two new lesson widgets: a rollout simulator (replicas, strategy, maxSurge, maxUnavailable, minReadySeconds, a working or never-Ready version; pods, a chart of serving and total pods, rollout status, conditions, events) and a revision explorer (set image, scale, restart, undo, history limit). Plus the explain widget on the lab's Deployment, a 15-step lab from the laptop with a request loop watching every rollout, 10 quiz questions, 9 cards. Controller and kubectl behaviour checked against the 1.36 source.
+Checked in Chrome at 390 and 1280 px, light and dark: no page errors (also across all 192 simulator settings), no sideways scroll, every lab command copies exactly as written. Not checked: a real phone, Safari, Firefox, and the lab on a real cluster (its expected output comes from the source and docs; timings are hedged).
+Next: 3.3 (probes), then 3.4 with Module 3's Done-when. T-009, T-004 still open.
+Open questions: the lab uses a Service (`kubectl expose`) before Module 5 explains it, to watch rollouts from the user's side; say if you'd rather keep Services out of Module 3.
+
 ## 2026-12-19 · Claude · branch kubernetes/m03-l01 · PR #91
 Done: T-003, first lesson: 3.1 Pods and their lifecycle (`lessons/m03-l01.html` + `.js`), published, status `review`. Two new lesson widgets (lifecycle simulator: 5 scenarios × 3 restart policies; start-up and shutdown order with a sidecar or an ordinary container), the explain widget on the lab's pod, a 13-step lab from the laptop, 9 quiz questions, 9 cards. Restart and status behaviour checked against the Kubernetes 1.36 source.
 Checked in Chrome at 390 and 1280 px, light and dark, with lab values empty and filled: no page errors, no sideways scroll, every widget starts, every lab command copies exactly as written. Not checked: a real phone, Safari, Firefox, and the lab on a real cluster (no cluster here): expected outputs come from the source and docs.
