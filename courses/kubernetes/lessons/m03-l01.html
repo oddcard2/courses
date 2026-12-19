@@ -1,0 +1,353 @@
+<!-- Lesson 3.1: Pods and their lifecycle (T-003). Written for the shared engine.
+     Library widgets (explain, env, lab): assets/k8s-widgets.js. This lesson's own widgets (lifecycle simulator,
+     start-up and shutdown order), quiz and flashcards: lessons/m03-l01.js. Styles: assets/kubernetes.css → "lesson 3.1".
+     Facts checked against the Kubernetes 1.36 source and docs on 2026-12-19 (see the header of m03-l01.js). -->
+<section class="sec" id="intro" data-title="Overview">
+  <div class="slide hero">
+    <span class="eyebrow">Module 3 · Workloads · Lesson 1 of 4</span>
+    <h1>Pods and their lifecycle</h1>
+    <p class="lede">Phases, restart policies, init containers and the containers that share one network namespace.</p>
+    <div class="meta"><span class="pill">2 h session</span><span class="pill">Needs: Module 2</span><span class="pill">Lab: Your laptop, one SSH into a VM</span></div>
+  </div>
+  <div class="slide">
+    <h2>What you will be able to do</h2>
+    <ul class="objectives">
+      <li><span>Say what the containers of one pod share, and when two containers belong in one pod.</span></li>
+      <li><span>Read a pod’s phase, container states and conditions, and tell them apart from kubectl’s STATUS column.</span></li>
+      <li><span>Predict what each <code>restartPolicy</code> does with an exit code, and how long CrashLoopBackOff waits.</span></li>
+      <li><span>Order init containers, sidecars and app containers at start-up and at shutdown.</span></li>
+      <li><span>Explain why one <code>kubectl delete pod</code> takes a second and another takes thirty.</span></li>
+    </ul>
+    <div class="prose">
+      <p>Every workload in the rest of the course (Deployments in <a href="#m03-l02">Lesson 3.2</a>, StatefulSets, Jobs, DaemonSets) ends up as pods. This lesson works with bare pods, created one at a time, so you can see what the kubelet does without a controller hiding it.</p>
+    </div>
+  </div>
+</section>
+
+<section class="sec" id="pod" data-title="One pod, one IP, several containers">
+  <div class="slide">
+    <span class="eyebrow">1 · what a pod is</span>
+    <h2>One pod, one IP, several containers</h2>
+    <div class="prose">
+      <p>A pod is the smallest thing Kubernetes schedules: one or more containers that always run together on the same node. In Docker terms (Lesson 0.1), the containers of a pod share some namespaces and keep others:</p>
+      <ul>
+        <li><b>Shared: the network namespace.</b> The pod has one IP address. Its containers reach each other at <code>localhost</code>, and they share one set of ports, so two of them can’t both listen on port 80.</li>
+        <li><b>Shared when you ask: volumes.</b> The pod declares a volume once; each container mounts it at a path of its choice.</li>
+        <li><b>Not shared: the filesystem and the limits.</b> Each container has its own root filesystem from its own image, and its own cgroup with its own CPU and memory limits (Lesson 3.4).</li>
+      </ul>
+      <p>Something has to own the network namespace while the app containers come and go. That is the <b>pause container</b>: a tiny process the runtime starts first, which does nothing but hold the namespace. The pause container plus its namespace is the pod’s <b>sandbox</b>. When your app container crashes and restarts, it rejoins the same sandbox, which is why the pod keeps its IP.</p>
+    </div>
+  </div>
+  <div class="slide">
+    <figure class="k31-fig">
+      <div class="scroll-x">
+        <svg class="diag k31-pod-svg" viewBox="0 0 680 300" role="img" aria-label="The lab's pod duo on node k8s-2. The pause container holds the network namespace with the pod IP 10.244.1.23. Three containers join it: setup, an init container that has exited; poller, a sidecar that calls localhost port 80; and web, nginx listening on port 80. An emptyDir volume is mounted at /work in setup and at /usr/share/nginx/html in web.">
+          <defs><marker id="k31-ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path class="k31-ahead" d="M0 0L10 5L0 10z"/></marker></defs>
+          <rect class="k31-zone" x="6" y="6" width="668" height="288" rx="12"/>
+          <text class="k31-zlabel" x="22" y="27">Node k8s-2</text>
+          <rect class="k31-podbox" x="26" y="38" width="628" height="244" rx="12"/>
+          <text class="k31-name" x="44" y="62">Pod duo</text><text class="k31-sub" x="112" y="62">one IP for all its containers: 10.244.1.23</text>
+          <rect class="k31-sandbox" x="44" y="74" width="592" height="42" rx="8"/>
+          <text class="k31-name" x="60" y="100">pause</text><text class="k31-sub" x="112" y="100">the sandbox: holds the network namespace (eth0 10.244.1.23, lo 127.0.0.1)</text>
+          <line class="k31-join" x1="114" y1="116" x2="114" y2="140"/><line class="k31-join" x1="290" y1="116" x2="290" y2="140"/><line class="k31-join" x1="540" y1="116" x2="540" y2="140"/>
+          <rect class="k31-box exited" x="44" y="140" width="140" height="66" rx="8"/>
+          <text class="k31-name" x="114" y="167" text-anchor="middle">setup</text><text class="k31-sub" x="114" y="186" text-anchor="middle">init · exited 0</text>
+          <rect class="k31-box" x="210" y="140" width="160" height="66" rx="8"/>
+          <text class="k31-name" x="290" y="167" text-anchor="middle">poller</text><text class="k31-sub" x="290" y="186" text-anchor="middle">sidecar · busybox</text>
+          <rect class="k31-box" x="450" y="140" width="186" height="66" rx="8"/>
+          <text class="k31-name" x="543" y="167" text-anchor="middle">web</text><text class="k31-sub" x="543" y="186" text-anchor="middle">app · nginx on :80</text>
+          <path class="k31-arrow" d="M372 176 H446" marker-end="url(#k31-ah)"/>
+          <text class="k31-sub" x="410" y="168" text-anchor="middle">localhost:80</text>
+          <line class="k31-join" x1="114" y1="206" x2="114" y2="232"/><line class="k31-join" x1="543" y1="206" x2="543" y2="232"/>
+          <rect class="k31-vol" x="44" y="232" width="592" height="36" rx="8"/>
+          <text class="k31-sub" x="340" y="255" text-anchor="middle">emptyDir volume “html”: /work in setup, /usr/share/nginx/html in web</text>
+        </svg>
+      </div>
+      <figcaption class="figcap">The lab’s pod <code>duo</code> (lab step 8). The IP is an example from Cilium’s pod range; yours will differ.</figcaption>
+    </figure>
+    <details class="why"><summary data-k="Why">Why not put the whole app in one pod?</summary><div class="why-body">
+      <p>Everything in a pod is scheduled, scaled, restarted and deleted together. If your API and its PostgreSQL shared a pod, scaling the API to three replicas would also start three databases, and an API upgrade would restart the database. Put two containers in one pod only when they must live and die together: a proxy in front of your app, a log shipper reading the app’s files, a helper that refreshes a certificate the app reads. Everything else goes in its own pod and talks over the network (Services, Module 5).</p>
+    </div></details>
+  </div>
+</section>
+
+<section class="sec" id="manifest" data-title="A pod manifest, key by key">
+  <div class="slide">
+    <span class="eyebrow">2 · the manifest</span>
+    <h2>A pod manifest, key by key</h2>
+    <div class="prose">
+      <p>You will rarely write a bare pod in real life: a Deployment or a Job writes them for you from a <em>pod template</em>, which has exactly these fields. This is the pod from the diagram, the one you apply in lab step 8. Note the two different <code>restartPolicy</code> keys. Click a key.</p>
+    </div>
+  </div>
+  <div class="slide">
+    <div class="bench">
+      <header><h3>The lab’s pod, key by key</h3><span class="eyebrow">Click a highlighted key</span></header>
+      <div class="bench-body">
+<div data-widget="explain">
+      <div class="anatomy">
+<pre class="yaml">apiVersion: v1
+kind: Pod
+metadata:
+  name: duo
+spec:
+  <button class="key" data-f="podrp">restartPolicy</button>: Always
+  <button class="key" data-f="grace">terminationGracePeriodSeconds</button>: 30
+  <button class="key" data-f="init">initContainers</button>:
+  - name: <button class="key" data-f="setup">setup</button>
+    image: busybox:1.36
+    command: ["sh", "-c", "echo '&lt;h1&gt;Written by the init container&lt;/h1&gt;' &gt; /work/index.html; sleep 5"]
+    volumeMounts:
+    - name: html
+      mountPath: /work
+  - name: poller
+    image: busybox:1.36
+    <button class="key" data-f="siderp">restartPolicy</button>: Always
+    command: ["sh", "-c", "while true; do wget -qO- http://localhost/; sleep 5; done"]
+  <button class="key" data-f="containers">containers</button>:
+  - name: web
+    image: nginx:1.27
+    volumeMounts:
+    - name: html
+      <button class="key" data-f="mount">mountPath</button>: /usr/share/nginx/html
+  volumes:
+  - name: html
+    <button class="key" data-f="emptydir">emptyDir</button>: {}</pre>
+      </div>
+      <script type="application/json" class="cfg">{
+        "start": "siderp",
+        "fields": {
+          "podrp": {"who":"you", "title":"spec.restartPolicy", "body":"What the kubelet does when a container exits: Always (the default) restarts it whatever the exit code, OnFailure only after a non-zero code, Never not at all. It covers the app containers and the regular init containers; sidecars have their own. Restarts happen in place: same pod, same node, same IP. Deployments only accept Always.", "try":"kubectl explain pod.spec.restartPolicy"},
+          "grace": {"who":"you", "title":"terminationGracePeriodSeconds", "body":"How long the kubelet waits after the stop signal before it sends SIGKILL. 30 is the default, so writing it here changes nothing; it is shown so you know where to change it. Section 6 walks through a deletion; lab step 12 times two."},
+          "init": {"who":"you", "title":"initContainers", "body":"Containers that run before the app, one at a time, in the order written. Each must exit with code 0 before the next starts, and the app containers wait for all of them. Use them for work that must finish first: wait for a database, run a migration, write a config file."},
+          "setup": {"who":"you", "title":"a regular init container", "body":"It writes index.html into the shared volume, sleeps 5 s so you can watch Init:0/2 in the lab, and exits 0. If it exited with an error, the kubelet would retry it with the crash backoff (STATUS Init:CrashLoopBackOff) and web would never start."},
+          "siderp": {"who":"you", "title":"initContainers[].restartPolicy: Always", "body":"This one line turns an init container into a sidecar (stable since Kubernetes 1.33). It starts in its place in the order, the kubelet moves on as soon as it has started, and it keeps running next to the app. It is restarted whenever it exits, whatever spec.restartPolicy says, and it is stopped only after the app containers have exited.", "try":"kubectl explain pod.spec.initContainers.restartPolicy"},
+          "containers": {"who":"you", "title":"containers", "body":"The app containers. The kubelet starts them once every regular init container has finished and every sidecar has started, without waiting for one another. Most pods have exactly one."},
+          "mount": {"who":"you", "title":"volumeMounts[].mountPath", "body":"Where this container sees the volume. setup sees it at /work, web at /usr/share/nginx/html: the same files at two paths. Everything else in a container’s filesystem comes from its own image and is lost when that container restarts."},
+          "emptydir": {"who":"you", "title":"emptyDir", "body":"A scratch directory the kubelet creates, empty, when the pod starts on a node. It survives container restarts and is deleted with the pod. Lesson 6.1 covers volumes that outlive pods."}
+        }
+      }</script>
+    </div>
+      </div>
+      <div class="note"><b>What to notice.</b> <code>restartPolicy</code> appears twice and means two things: under <code>spec</code> it is the policy for the whole pod; on <code>poller</code> it makes that init container a sidecar. Only <code>emptyDir</code> connects <code>setup</code> and <code>web</code>: nothing else in their filesystems is shared.</div>
+    </div>
+  </div>
+</section>
+
+<section class="sec" id="phases" data-title="Phases, container states and conditions">
+  <div class="slide">
+    <span class="eyebrow">3 · reading status</span>
+    <h2>Phases, container states and conditions</h2>
+    <div class="prose">
+      <p>The kubelet reports a pod’s status at three levels of detail, all under <code>.status</code>:</p>
+    </div>
+    <div class="scroll-x">
+      <table>
+        <thead><tr><th>Phase (<code>.status.phase</code>)</th><th>Means</th></tr></thead>
+        <tbody>
+          <tr><td><b>Pending</b></td><td>Accepted, but at least one container has never started: not scheduled yet, pulling an image, or still running init containers.</td></tr>
+          <tr><td><b>Running</b></td><td>On a node, every container created, and at least one running, starting or <em>restarting</em>.</td></tr>
+          <tr><td><b>Succeeded</b></td><td>Every container exited with code 0 and none will restart.</td></tr>
+          <tr><td><b>Failed</b></td><td>Every container has stopped, at least one with an error, and none will restart.</td></tr>
+          <tr><td><b>Unknown</b></td><td>The control plane can’t get the pod’s state, usually because it lost contact with the node.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="prose">
+      <p><b>Container states</b> (<code>.status.containerStatuses[]</code>) say what each container is doing: <code>Waiting</code> with a reason (<code>ContainerCreating</code>, <code>ErrImagePull</code>, <code>ImagePullBackOff</code>, <code>CrashLoopBackOff</code>), <code>Running</code> since a time, or <code>Terminated</code> with an exit code and a reason (<code>Completed</code>, <code>Error</code>, <code>OOMKilled</code>). <code>lastState</code> keeps the previous run, so you can see how the last one ended.</p>
+      <p><b>Conditions</b> are yes/no checkpoints: <code>PodScheduled</code> (a node is chosen), <code>PodReadyToStartContainers</code> (sandbox and network are up), <code>Initialized</code> (init containers done), <code>ContainersReady</code> and <code>Ready</code> (the pod can take traffic; readiness probes in <a href="#m03-l03">Lesson 3.3</a> feed these).</p>
+      <p>The STATUS column of <code>kubectl get pods</code> is none of these. kubectl builds it from the phase and the container states, and shows the most telling reason it finds. A pod in <code>CrashLoopBackOff</code> is in phase <b>Running</b>.</p>
+    </div>
+  </div>
+  <div class="slide">
+    <div class="bench k31" id="life">
+      <header><h3>Pod lifecycle simulator</h3><span class="eyebrow">Pick a scenario and a policy, then play or step</span></header>
+      <div class="bench-body">
+        <div class="controls">
+          <div class="ctl"><span>Scenario</span><div class="seg" id="lsScen"><button type="button" data-v="0">Web server</button><button type="button" data-v="1">Image typo</button><button type="button" data-v="2">Exits 1</button><button type="button" data-v="3">Exits 0</button><button type="button" data-v="4">Init fails</button></div></div>
+          <div class="ctl"><span>restartPolicy</span><div class="seg" id="lsPol"><button type="button" data-v="0">Always</button><button type="button" data-v="1">OnFailure</button><button type="button" data-v="2">Never</button></div></div>
+        </div>
+        <p class="small muted" id="lsWhat"></p>
+        <div class="k31-play">
+          <button class="btn sm" type="button" id="lsPrev">← Previous event</button>
+          <button class="btn sm primary" type="button" id="lsPlay" aria-pressed="false">Play</button>
+          <button class="btn sm" type="button" id="lsNext">Next event →</button>
+          <label class="k31-range"><input type="range" id="lsT" min="0" max="960" step="1" aria-label="Seconds since the pod was created"><output id="lsTo" for="lsT"></output></label>
+        </div>
+        <div class="scroll-x"><svg class="diag k31-strip" id="lsStrip" viewBox="0 0 680 64" role="img" aria-label="Timeline of the container"></svg></div>
+        <div class="k31-legend" aria-hidden="true"><span><i class="k31-seg create"></i>pulling, creating</span><span><i class="k31-seg run"></i>running</span><span><i class="k31-seg wait"></i>waiting (backoff)</span><span><i class="k31-seg done"></i>finished, exit 0</span><span><i class="k31-seg dead"></i>finished, failed</span></div>
+        <div class="scroll-x"><pre class="k31-get" id="lsGet"></pre></div>
+        <div class="k31-grid">
+          <div>
+            <p class="k31-lbl">Phase <span id="lsPhase" class="k31-phase"></span></p>
+            <p class="k31-state" id="lsState"></p>
+          </div>
+          <div>
+            <p class="k31-lbl">Conditions</p>
+            <ul class="k31-conds" id="lsConds"></ul>
+          </div>
+        </div>
+        <div>
+          <p class="k31-lbl">Latest events, newest first (as in kubectl describe)</p>
+          <ul class="k31-events" id="lsEvents"></ul>
+        </div>
+        <p class="figcap">Timing follows the kubelet’s rules in Kubernetes 1.36; a real cluster adds a second or two here and there, and an image already on the node skips the pull.</p>
+      </div>
+      <div class="note"><b>What to notice.</b> Start with “Exits 1” and press Next event: the first restart comes at once, then the waits grow 10, 20, 40, 80, 160 s and stop at 300 s (the 7th restart is at 650 s). The phase stays <b>Running</b> while STATUS says CrashLoopBackOff. Switch to Never: one run, then <b>Failed</b>. Try “Exits 0” with each policy: only Always restarts a container that succeeded. “Image typo” stays <b>Pending</b> with 0 restarts whatever the policy.</div>
+    </div>
+  </div>
+</section>
+
+<section class="sec" id="restarts" data-title="Restart policies and CrashLoopBackOff">
+  <div class="slide">
+    <span class="eyebrow">4 · restarts</span>
+    <h2>Restart policies and CrashLoopBackOff</h2>
+    <div class="scroll-x">
+      <table>
+        <thead><tr><th><code>restartPolicy</code></th><th>Container exits 0</th><th>Container exits non-zero</th><th>Typical use</th></tr></thead>
+        <tbody>
+          <tr><td><b>Always</b> (default)</td><td>restart</td><td>restart</td><td>Servers. Deployments, StatefulSets and DaemonSets only accept this.</td></tr>
+          <tr><td><b>OnFailure</b></td><td>Succeeded</td><td>restart</td><td>Batch work that should retry on the same node (Jobs).</td></tr>
+          <tr><td><b>Never</b></td><td>Succeeded</td><td>Failed</td><td>One-off tasks, debugging; Jobs that retry with new pods instead.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="prose">
+      <p>A restart is <b>in place</b>: the kubelet starts a new container from the same image inside the same sandbox. The pod keeps its name, node, IP and volumes; the container gets a fresh filesystem from its image. A pod is never moved to another node. If its node dies, the pod is gone, and only a controller (a Deployment, <a href="#m03-l02">Lesson 3.2</a>) makes a new one somewhere else.</p>
+      <p>Restarting a crashing container in a tight loop would burn CPU and flood logs, so the kubelet backs off. The first restart is immediate; after that it waits <b>10 s, 20 s, 40 s, 80 s, 160 s</b>, then <b>300 s</b> for every later one. While it waits, the container is <code>Waiting</code> with reason <code>CrashLoopBackOff</code>. Once a container has run for 10 minutes without problems, the wait goes back to 10 s.</p>
+    </div>
+    <div class="eg"><p><b>Example.</b> The lab’s <code>crash</code> pod runs 5 s, then exits. In the simulator (with a 2 s image pull) it restarts at about 10 s, 25 s, 50 s, 95 s, 180 s, 345 s and 650 s: seven restarts in the first 11 minutes, then one every 305 s, about 12 an hour. The RESTARTS column keeps climbing, but your app is down almost all of the time.</p></div>
+    <details class="why"><summary data-k="How">How do I find out why a container crashes?</summary><div class="why-body">
+      <p>Three commands, in this order:</p>
+      <ol>
+        <li><code>kubectl logs POD --previous</code>: the output of the container that died. Without <code>--previous</code> you get the current container, which may have printed nothing yet.</li>
+        <li><code>kubectl describe pod POD</code>: <em>Last State</em> shows the exit code and reason. 1 is usually your app’s own error; 137 is 128 + 9, killed by SIGKILL, often with reason <code>OOMKilled</code> (Lesson 3.4).</li>
+        <li>The events at the bottom of the same output: failed pulls, failed probes, failed volume mounts.</li>
+      </ol>
+      <p class="tip"><b>Newer knobs:</b> since Kubernetes 1.35 (beta, on by default) a single container can override the pod’s policy with its own <code>restartPolicy</code> and <code>restartPolicyRules</code>, for example “restart only on exit code 42”, and an admin can lower the 300 s cap per node with <code>crashLoopBackOff.maxContainerRestartPeriod</code> in the kubelet configuration. This course keeps the defaults. See <a href="https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/#container-restart-rules" target="_blank" rel="noopener">container restart rules</a>.</p>
+    </div></details>
+  </div>
+</section>
+
+<section class="sec" id="sidecars" data-title="Init containers and sidecars">
+  <div class="slide">
+    <span class="eyebrow">5 · start-up order</span>
+    <h2>Init containers and sidecars</h2>
+    <div class="prose">
+      <p>Ordinary containers in one pod have no order: the kubelet starts them all together and doesn’t care which is ready first. When order matters, there are two tools:</p>
+      <ul>
+        <li><b>Init containers</b> run one by one, in the order written, each to completion with exit code 0. Only then do the app containers start. If one fails, the kubelet retries it (under Always or OnFailure) and the pod stays Pending with STATUS <code>Init:Error</code> or <code>Init:CrashLoopBackOff</code>; under Never the pod fails.</li>
+        <li><b>Sidecars</b> are init containers with <code>restartPolicy: Always</code>. They start in their place in the init order, but the kubelet moves on as soon as they have started (or once their startup probe passes, if they have one), and they keep running for the life of the pod. At shutdown the kubelet stops them <em>after</em> the app containers, in reverse order. Stable since Kubernetes 1.33; before 1.29, people listed sidecars under <code>containers</code> and lived with the problems below.</li>
+      </ul>
+    </div>
+  </div>
+  <div class="slide">
+    <div class="bench k31" id="order">
+      <header><h3>Start-up and shutdown order</h3><span class="eyebrow">Switch how the proxy is defined</span></header>
+      <div class="bench-body">
+        <div class="controls">
+          <div class="ctl"><span>The proxy is</span><div class="seg" id="orMode"><button type="button" data-v="0">a sidecar</button><button type="button" data-v="1">an ordinary container</button></div></div>
+          <div class="ctl"><span>The app is</span><div class="seg" id="orApp"><button type="button" data-v="0">a server, deleted at 40 s</button><button type="button" data-v="1">a batch task, done at 30 s</button></div></div>
+        </div>
+        <div class="scroll-x"><svg class="diag" id="orSvg" viewBox="0 0 680 192" role="img" aria-label="Start-up and shutdown timeline"></svg></div>
+        <div class="k31-legend" aria-hidden="true"><span><i class="k31-seg init"></i>init container</span><span><i class="k31-seg starting"></i>starting (probe not passed yet)</span><span><i class="k31-seg run"></i>running</span><span><i class="k31-seg stopping"></i>stopping after SIGTERM</span><span><i class="k31-seg fail"></i>app’s calls through the proxy fail</span></div>
+        <p id="orSay"></p>
+        <p class="figcap">A pod with one init container (<code>setup</code>), a proxy that the app sends its outgoing requests through, and the app. The proxy has a startup probe that passes 2 s after it starts. Times are illustrative.</p>
+      </div>
+      <div class="note"><b>What to notice.</b> As a sidecar, the proxy’s bar starts before the app’s and ends after it, in both apps. Switch to “an ordinary container”: red appears at the app’s first and last seconds of the server, and for the batch task the proxy never stops, so the pod never finishes.</div>
+    </div>
+  </div>
+</section>
+
+<section class="sec" id="stopping" data-title="What kubectl delete pod does">
+  <div class="slide">
+    <span class="eyebrow">6 · stopping a pod</span>
+    <h2>What <code>kubectl delete pod</code> does</h2>
+    <div class="prose">
+      <p>Lesson 0.3 showed what SIGTERM means for one container. Here is the whole pod, from the <a href="https://kubernetes.io/docs/concepts/workloads/pods/pod-termination/" target="_blank" rel="noopener">termination flow in the Kubernetes docs</a>:</p>
+    </div>
+    <div class="deriv" data-steps>
+      <h3><span class="eyebrow">Delete</span> From the command to the pod being gone</h3>
+      <ol class="steps">
+        <li><div><p>The API server records a deletion time and the grace period (<code>terminationGracePeriodSeconds</code>, 30 s by default). kubectl shows STATUS <code>Terminating</code>.</p></div></li>
+        <li><div><p>At the same time, Services mark the pod’s endpoint as terminating and stop sending it new requests (Module 5). Controllers stop counting it as a replica.</p></div></li>
+        <li><div><p>The kubelet runs each container’s <code>preStop</code> hook, if it has one. The hook’s time counts against the grace period.</p></div></li>
+        <li><div><p>The kubelet asks containerd to send SIGTERM (or the image’s <code>STOPSIGNAL</code>) to PID 1 of each app container. Sidecars wait until every app container has exited, then get theirs in reverse order.</p></div></li>
+        <li><div><p>When the grace period runs out, anything still running gets SIGKILL. A container killed this way reports exit code 137.</p></div></li>
+        <li><div><p>The kubelet tears down the sandbox, sets the pod’s final phase, and the API server removes the object.</p></div></li>
+      </ol>
+      <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+    </div>
+    <div class="prose">
+      <p>So the length of a delete is set by your app: if PID 1 exits on SIGTERM, a delete takes a second; if it ignores SIGTERM, every delete, rollout and node drain waits the full grace period. Lab step 12 shows both. Avoid <code>--grace-period=0 --force</code>: it removes the object from the API at once without waiting for the node, so for a short while the old containers may still be running while a replacement starts.</p>
+    </div>
+  </div>
+</section>
+
+<section class="sec" id="quiz" data-title="Check yourself">
+  <div class="slide">
+    <h2>Check yourself</h2>
+    <div class="quiz-summary">
+      <div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div>
+      <div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div>
+      <p class="muted small" style="flex:1 1 240px">Every option has an explanation, shown after you check. Results are saved in this browser.</p>
+      <button class="btn sm" type="button" id="qsReset">Reset answers</button>
+    </div>
+  </div>
+  <div class="qlist" id="qlist"></div>
+</section>
+
+<section class="sec" id="lab" data-title="Break pods on purpose and watch them">
+  <div class="slide">
+    <span class="eyebrow">8 · lab</span>
+    <h2>Break pods on purpose and watch them</h2>
+    <div class="prose">
+      <p>Everything runs from your laptop with the <code>course</code> context from Lesson 2.5, except one SSH into whichever VM runs <code>duo</code>. You need two terminals. The pods use <code>nginx:1.27</code> and <code>busybox:1.36</code>, the same images as Module 2.</p>
+    </div>
+    <div class="bench">
+      <header><h3>Lab steps</h3><span class="eyebrow">Your laptop · 13 steps</span></header>
+      <div class="bench-body">
+<div data-widget="env"></div>
+<div data-widget="lab">
+      <script type="application/json" class="cfg">{"id":"pods-lab","steps":[
+        {"t": "Give this lesson its own namespace", "where": "Your laptop", "c": "kubectl create namespace pods\nkubectl config set-context --current --namespace=pods", "l": "<b>namespace/pods created<\/b> and <b>Context \"course\" modified.<\/b> Every kubectl command now works in <b>pods<\/b> unless you say otherwise; the last step switches back. Namespaces get their own lesson later; here it just keeps the mess in one place."},
+        {"t": "Watch every pod change", "where": "Your laptop, a second terminal (terminal B)", "c": "kubectl get pods --watch", "l": "Nothing yet. Leave it running: each time a pod changes, a new line appears here. Run the other steps in your first terminal."},
+        {"t": "A pod that works", "where": "Your laptop", "c": "kubectl run solo --image=nginx:1.27\nkubectl wait --for=condition=Ready pod/solo --timeout=60s\nkubectl get pod solo -o jsonpath='{.status.phase}{\"\\n\"}{range .status.conditions[*]}{.type}={.status}{\"\\n\"}{end}'", "l": "Terminal B shows <b>Pending<\/b>, <b>ContainerCreating<\/b>, then <b>Running<\/b>. The last command prints <b>Running<\/b> and five conditions, all <b>=True<\/b>: PodScheduled, PodReadyToStartContainers, Initialized, ContainersReady, Ready (the order may differ)."},
+        {"t": "A typo in the image tag", "where": "Your laptop", "c": "kubectl run typo --image=nginx:no-such-tag\nsleep 20\nkubectl get pod typo\nkubectl describe pod typo | tail -n 8", "l": "STATUS <b>ErrImagePull<\/b> or <b>ImagePullBackOff<\/b>, READY <b>0/1<\/b>, RESTARTS <b>0<\/b>: nothing has run, so nothing restarted. The events end with <b>Failed to pull image \"nginx:no-such-tag\"<\/b> (the registry answers “not found”) and <b>Back-off pulling image<\/b>."},
+        {"t": "A container that keeps crashing", "where": "Your laptop", "c": "kubectl run crash --image=busybox:1.36 -- sh -c 'echo starting; sleep 5; exit 1'\nsleep 60\nkubectl get pod crash", "l": "STATUS <b>CrashLoopBackOff<\/b> (or <b>Error<\/b> if you catch the moment it exits) and RESTARTS around <b>3<\/b>. In terminal B, the gaps between <b>Running<\/b> lines grow: 10 s, 20 s, 40 s. Compare with the simulator in section 3."},
+        {"t": "Read why it crashed", "where": "Your laptop", "c": "kubectl logs crash --previous\nkubectl get pod crash -o jsonpath='{.status.containerStatuses[0].lastState.terminated.exitCode}{\"\\n\"}'\nkubectl get pod crash -o jsonpath='{.status.phase}{\"\\n\"}'", "l": "<b>starting<\/b> (the output of the container that died), exit code <b>1<\/b>, and phase <b>Running<\/b>: under restartPolicy Always a crash-looping pod is still Running."},
+        {"t": "Try the other two restart policies", "where": "Your laptop", "c": "kubectl run once-ok --image=busybox:1.36 --restart=Never -- sh -c 'exit 0'\nkubectl run once-bad --image=busybox:1.36 --restart=Never -- sh -c 'exit 3'\nkubectl run retry --image=busybox:1.36 --restart=OnFailure -- sh -c 'exit 3'\nsleep 30\nkubectl get pods once-ok once-bad retry -o custom-columns=NAME:.metadata.name,PHASE:.status.phase,RESTARTS:.status.containerStatuses[0].restartCount", "l": "<b>once-ok Succeeded 0<\/b>, <b>once-bad Failed 0<\/b>, <b>retry Running<\/b> with 2 or more restarts. <b>kubectl get pods<\/b> shows them as Completed, Error and CrashLoopBackOff."},
+        {"t": "A pod with an init container, a sidecar and an app", "where": "Your laptop", "c": "cat > duo.yaml <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: duo\nspec:\n  restartPolicy: Always\n  terminationGracePeriodSeconds: 30\n  initContainers:\n  - name: setup\n    image: busybox:1.36\n    command: [\"sh\", \"-c\", \"echo '<h1>Written by the init container<\/h1>' > /work/index.html; sleep 5\"]\n    volumeMounts:\n    - name: html\n      mountPath: /work\n  - name: poller\n    image: busybox:1.36\n    restartPolicy: Always\n    command: [\"sh\", \"-c\", \"while true; do wget -qO- http://localhost/; sleep 5; done\"]\n  containers:\n  - name: web\n    image: nginx:1.27\n    volumeMounts:\n    - name: html\n      mountPath: /usr/share/nginx/html\n  volumes:\n  - name: html\n    emptyDir: {}\nEOF\nkubectl apply -f duo.yaml", "l": "<b>pod/duo created<\/b>. Terminal B shows <b>Init:0/2<\/b> while <b>setup<\/b> sleeps its 5 s (perhaps <b>Init:1/2<\/b> or <b>PodInitializing<\/b> for a moment), then <b>Running<\/b> with READY <b>2/2<\/b>: the sidecar counts as a container that must be ready, the init container doesn’t. This file is the one from section 2."},
+        {"t": "Prove they share the network and a volume", "where": "Your laptop", "c": "kubectl logs duo -c poller --tail=4\nkubectl exec duo -c poller -- wget -qO- http://localhost/\nkubectl get pod duo -o jsonpath='{.status.podIP}{\"\\n\"}'", "l": "The poller’s log may start with a <b>Connection refused<\/b> line: it started before nginx, as sidecars do. After that, and from the exec, <b>&lt;h1&gt;Written by the init container&lt;/h1&gt;<\/b>: busybox reached nginx at localhost, and nginx served a file the init container wrote into the shared emptyDir. One pod, one IP."},
+        {"t": "Find the sandbox on the node", "where": "Your laptop", "c": "NODE=$(kubectl get pod duo -o jsonpath='{.spec.nodeName}'); echo $NODE\nssh $NODE.{{DOMAIN}} 'sudo crictl pods --name duo; sudo crictl ps -a --pod $(sudo crictl pods --name duo -q)'", "l": "<b>crictl pods<\/b> lists one sandbox, <b>duo<\/b>, state <b>Ready<\/b>, namespace <b>pods<\/b>. <b>crictl ps -a<\/b> lists three containers with that POD ID: <b>web<\/b> and <b>poller<\/b> Running, <b>setup<\/b> Exited. The pause container is the sandbox itself, so it isn’t in the container list."},
+        {"t": "Restart a container in place", "where": "Your laptop", "c": "kubectl exec duo -c web -- sh -c 'kill 1'\nsleep 5\nkubectl get pod duo -o wide\nkubectl exec duo -c poller -- wget -qO- http://localhost/", "l": "RESTARTS <b>1<\/b>, same pod name, same node, same IP. The page still says <b>Written by the init container<\/b>: the emptyDir belongs to the pod, so it outlived the container, and the init container did not run again."},
+        {"t": "Time two deletions", "where": "Your laptop", "c": "kubectl run sleeper --image=busybox:1.36 -- sleep 3600\nkubectl wait --for=condition=Ready pod/sleeper --timeout=60s\ntime kubectl delete pod solo\ntime kubectl delete pod sleeper", "l": "<b>solo<\/b> goes in a second or two: nginx exits as soon as it gets its stop signal. <b>sleeper<\/b> takes about <b>30 s<\/b>: <b>sleep<\/b> is PID 1 and ignores SIGTERM, so the kubelet waits out the grace period and then sends SIGKILL (Lesson 0.3)."},
+        {"t": "Clean up", "where": "Your laptop", "c": "kubectl delete namespace pods\nkubectl config set-context --current --namespace=default", "l": "Deleting the namespace deletes every pod in it; it takes about 30 s, because <b>poller<\/b> runs a shell as PID 1, which ignores SIGTERM just like <b>sleeper<\/b>. Stop terminal B with Ctrl+C. Keep <b>duo.yaml<\/b> in your course repo if you want it; nothing in this lesson changes the cluster’s setup, so there is no install script to add."}
+      ]}</script>
+    </div>
+      </div>
+      <div class="note"><b>What to notice.</b> Keep terminal B in view: every STATUS change from the simulator shows up there as a new line. In step 6 the phase says Running while STATUS says CrashLoopBackOff. In step 11 the pod keeps its IP and its emptyDir across a container restart.</div>
+    </div>
+    <div class="optional"><span class="eyebrow">Things to try next</span>
+      <p>Change <code>setup</code>’s command in <code>duo.yaml</code> to end with <code>exit 1</code>, delete and re-apply the pod, and watch <code>Init:Error</code> turn into <code>Init:CrashLoopBackOff</code>; read why with <code>kubectl logs duo -c setup --previous</code>. Then set <code>terminationGracePeriodSeconds: 5</code>, re-apply, and time <code>kubectl delete pod duo</code>: about 5 s instead of 30, because <code>poller</code>’s shell ignores SIGTERM and waits for SIGKILL.</p>
+    </div>
+  </div>
+</section>
+
+<section class="sec" id="next" data-title="Next">
+  <div class="slide">
+    <h2>Next</h2>
+    <div class="prose"><p>Bare pods die with their node and never come back. Next session, a Deployment keeps the number of pods you asked for, and replaces them version by version.</p></div>
+    <div class="bridge">
+      <a href="#m03-l02"><span class="eyebrow">3.2 · next session</span><b>Deployments, rollouts and rollbacks</b><span class="muted small">ReplicaSets per version, surge and unavailable settings</span></a>
+    </div>
+  </div>
+</section>
+
+<section class="sec" id="cheats" data-title="Cheat sheet">
+  <div class="slide">
+    <h2>Cheat sheet</h2>
+    <p class="muted">Click a card to flip it. Try to answer before flipping.</p>
+    <div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div>
+    <div class="cards" id="cards"></div>
+  </div>
+</section>

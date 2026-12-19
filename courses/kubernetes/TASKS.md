@@ -5,9 +5,10 @@ Format and statuses: see `/AGENTS.md` → "Tracking file formats".
 ## Open
 
 ## T-003 · Write Module 3: Workloads
-Status: todo · Lessons: m03-l01 … m03-l04 · Owner: agent · From: —
+Status: doing · Lessons: m03-l01 … m03-l04 · Owner: agent · From: —
 What: the next module in order, now unblocked (the move onto the shared engine is done, T-002), as planned in `PLAN.md` and the plan doc; one lesson per branch.
 Done when: each lesson published (`ready:true`), `PLAN.md` set to `review`.
+Progress: 3.1 published (branch `kubernetes/m03-l01`, 2026-12-19), status `review`. Next: 3.2 Deployments, rollouts and rollbacks, then 3.3, 3.4 (3.4 gets Module 3's Done-when section).
 
 ## T-004 · Bring the plan doc's lab tables into the repo
 Status: todo · Owner: agent · From: —
