@@ -635,7 +635,7 @@ const QS = [
     ], correct: [1],
     explain: "<p>The classifier goes from 1024 × 1000 to 512 × 1000 weights: it only halves, and it holds 24% of the full model's parameters.</p>" },
   { id: "code", type: "code", diff: 2,
-    stem: "<p>What does this layer compute?</p><pre><code>layer = nn.Conv2d(64, 128, kernel_size=3, padding=1, groups=64)</code></pre>",
+    stem: "<p>What does this layer compute?</p><pre><code>layer = nn.Conv2d(64, 128,\n    kernel_size=3, padding=1,\n    groups=64)</code></pre>",
     options: [
       ["A depthwise separable convolution from 64 to 128 channels.", "There is no pointwise convolution; input channels are never mixed."],
       ["A depthwise convolution with channel multiplier 2: each input channel gets two 3×3 filters, giving 128 outputs, with no mixing between input channels. 64 × 2 × 9 = 1,152 weights.", "Correct."],
