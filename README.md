@@ -15,7 +15,7 @@ Interactive courses that run as static web pages (HTML, CSS, JavaScript, no back
 | Quantum Mechanics for Linear Algebra Graduates | [`courses/quantum-mechanics/`](courses/quantum-mechanics/) | 6 of 8 published |
 | AI-Assisted Web Testing for QA Engineers | [`courses/ai-web-testing/`](courses/ai-web-testing/) | 18 core lessons and one elective |
 
-CV Interview Prep and AI-Assisted Web Testing run on the shared engine; Databases (hub moved, lessons in progress) and Kubernetes are moving onto it; Quantum Mechanics and A/B testing keep their own engines by decision.
+CV Interview Prep, AI-Assisted Web Testing and Kubernetes run on the shared engine; Databases (hub moved, lessons in progress) is moving onto it; Quantum Mechanics and A/B testing keep their own engines by decision.
 
 ## Viewing a course locally
 

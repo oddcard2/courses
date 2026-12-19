@@ -1,4 +1,4 @@
-/* Lesson 2.1: Prepare the VMs. Converted from lessons/m2-l1.html in T-008.
+/* Lesson 2.1: Prepare the VMs. Converted in T-008 from the first engine's lessons/m2-l1.html (removed in T-008).
    Widgets are started by K8s.start() (assets/k8s-widgets.js). Quiz stems, options and "explain" texts are the
    old quiz's, unchanged; each option's own explanation was added for the shared quiz. */
 (function () {

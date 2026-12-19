@@ -4,8 +4,8 @@
  *   Module 12b (the temporary three-node lab) keeps its name: n "12b", ids m12b-l01 … m12b-l06, lessons 12b.1 …
  *   The capstone is module 14 ("Capstone"): ids m14-l01 and m14-l02. (The old engine called them cap-l1, cap-l2.)
  * To publish a lesson: add lessons/<id>.html and lessons/<id>.js, add its id to `ready`, bump `version`.
- * A lesson with `href` is still on the old engine: it opens in legacy.html (the old shell) until it is converted
- *   (T-007, T-008). Remove `href` and set `q` when its converted files are in lessons/.
+ * Every published lesson runs on the shared engine (Modules 0-1 converted in T-007, Module 2 in T-008); none
+ *   needs `href` any more.
  * hours: published lessons use their session time; a planned lesson counts as one 1.75 h session (the plan's
  *   1.5–2 h); Module 12b and the capstone are planned as two weeks of 5 sessions each (10 × 1.75 h).
  *   Rounded to half hours. Estimates for planning, not measurements.

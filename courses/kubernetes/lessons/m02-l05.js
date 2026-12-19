@@ -1,4 +1,4 @@
-/* Lesson 2.5: kubeconfig, snapshots and a smoke test. Converted from lessons/m2-l5.html in T-008.
+/* Lesson 2.5: kubeconfig, snapshots and a smoke test. Converted in T-008 from the first engine's lessons/m2-l5.html (removed in T-008).
    Widgets are started by K8s.start() (assets/k8s-widgets.js). Quiz stems, options and "explain" texts are the
    old quiz's, unchanged; each option's own explanation was added for the shared quiz. */
 (function () {
