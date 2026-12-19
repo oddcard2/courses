@@ -449,7 +449,203 @@ const Pk = (function () {
   return { init, render, plan };
 })();
 
-/* @@CARDS@@ */
+/* ================= cheat sheet ================= */
+const CARDS = [
+  ["Inverted residual block", "1×1 expand ×t (BN, ReLU6) → 3×3 depthwise (BN, ReLU6) → 1×1 project (BN, no activation); add the input when stride 1 and widths match. t = 6."],
+  ["Why expand, not squeeze", "A depthwise 3×3 costs 9C per position, so it can run on the wide tensor; the two 1×1 layers carry the cost and both scale with the thin width d."],
+  ["Linear bottleneck", "No activation after the projection: a ReLU on a thin tensor zeroes coordinates and folds the data manifold, irreversibly. Nonlinearity goes in the expanded space."],
+  ["Manifold argument", "ReLU(Bx) is invertible on an m-dim manifold only if ≥ m coordinates stay positive. Wide layer: about n/2 survive. Thin layer: often fewer than m."],
+  ["MobileNetV2 numbers", "72.0% top-1, 300 M MACs, 3.4 M params, 75 ms on a Pixel 1 core (V1: 70.6%, 575 M, 4.2 M, 113 ms). 17 blocks, 10 with a shortcut."],
+  ["Inverted residual cost", "hw·d·t·(d + k² + d′) MACs at stride 1; the depthwise share is k²/(d + k² + d′), about 7% for d = d′ = 64."],
+  ["Channel shuffle", "Reshape channels (g, n) → transpose → (n, g) → flatten: π(an + b) = bg + a. No parameters, no MACs; a memory copy unless fused."],
+  ["ShuffleNet v1", "Grouped 1×1 + shuffle + depthwise (no ReLU); stride 2: avg-pool shortcut, concat. 1×, g = 8: 32.4% error with shuffle, 37.6% without."],
+  ["ShuffleNet V2 guidelines", "G1 equal widths; G2 avoid excessive groups; G3 avoid fragmentation; G4 elementwise ops matter. GPU: g = 8 was 3.9× slower than g = 1 at equal FLOPs."],
+  ["G1 bound", "MAC = hw(c₁ + c₂) + c₁c₂ ≥ 2√(hw·B) + B/hw, equality at c₁ = c₂ (AM–GM). Groups: + c₁c₂/g, grows with g at fixed FLOPs."],
+  ["ShuffleNet V2 unit", "Split channels in half → identity | 1×1 → dw 3×3 → 1×1 (equal widths, no groups) → concat → shuffle (merged). Stride 2: no split, channels double."],
+  ["MobileNetV3", "MnasNet-style search + NetAdapt; SE (¼ of expansion, hard sigmoid) in 8 of 15 Large blocks; h-swish = x·ReLU6(x+3)/6 in the deeper half; last 1×1 after pooling (−7 ms). Large: 75.2%, 219 M, 51 ms."],
+  ["Peak memory of the block", "Layer by layer: hw·d·(1 + 2t). Expanded tensor in k channel slices: hw·(2d + 2td/k). Slicing needs a fused kernel; SE prevents simple slicing."],
+  ["After V3", "GhostNet: half the channels from cheap depthwise ghosts (≈ s× fewer MACs). MobileOne: re-parametrized plain stack, 75.9% at 0.89 ms (iPhone 12). MobileNetV4: UIB (IB, ConvNeXt-like, ExtraDW, FFN) chosen per hardware."]
+];
+
+/* ================= questions ================= */
+const QS = [
+  { id: "order", type: "order", diff: 1,
+    stem: "<p>Put the operations of a MobileNetV2 inverted residual block (stride 1, equal input and output width) in order.</p>",
+    items: ["1×1 expansion convolution + BN + ReLU6", "3×3 depthwise convolution + BN + ReLU6", "1×1 projection convolution + BN (no activation)", "Add the block input (shortcut)"],
+    start: [2, 0, 3, 1],
+    explain: "<p>Expand the thin input, filter in the wide space where the nonlinearities act, project linearly back to the thin width, then add the thin input.</p>" },
+  { id: "inv", type: "single", diff: 1,
+    stem: "<p>What is \"inverted\" about MobileNetV2's residual block compared with ResNet's bottleneck block?</p>",
+    options: [
+      ["The shortcut subtracts the input instead of adding it.", "It adds, as in ResNet."],
+      ["The channel profile is narrow → wide → narrow, and the shortcut joins the thin tensors instead of the wide ones.", "Correct. ResNet's bottleneck is wide → narrow → wide with the shortcut on the wide tensors."],
+      ["The block processes the input from the last layer to the first.", "No; the order of layers is ordinary."],
+      ["It uses transposed convolutions to upsample.", "No transposed convolutions are involved."]
+    ], correct: [1],
+    explain: "<p>The depthwise 3×3 is cheap enough to run on the expanded tensor, so the wide part moves to the middle and the stored tensors stay thin.</p>" },
+  { id: "shuf", type: "single", diff: 1,
+    stem: "<p>Why does ShuffleNet insert a channel shuffle between its grouped 1×1 convolutions?</p>",
+    options: [
+      ["To add randomness, as a regularizer.", "The shuffle is a fixed permutation, the same for every image and every step."],
+      ["With stacked grouped convolutions each output channel depends only on its own group's inputs; the shuffle sends channels from every group into every group of the next layer.", "Correct. Without it the network splits into g independent narrow networks."],
+      ["To reduce the number of parameters.", "It has no parameters and does not change any count."],
+      ["To turn the grouped convolution into a depthwise one.", "The grouping is unchanged; only the channel order is."]
+    ], correct: [1],
+    explain: "<p>Without the shuffle, error rose from 32.4% to 37.6% for ShuffleNet 1× with 8 groups. It costs no FLOPs but is a memory copy unless the runtime fuses it.</p>" },
+  { id: "relu6", type: "single", diff: 1,
+    stem: "<p>Why did MobileNetV2 use ReLU6 rather than ReLU?</p>",
+    options: [
+      ["It is smoother, which helps gradients.", "ReLU6 is piecewise linear, no smoother than ReLU."],
+      ["Its bounded output makes it robust in low-precision computation: a fixed-point format can cover the known range [0, 6].", "Correct. That is the reason the paper gives."],
+      ["It removes the need for batch normalization.", "Every convolution in the block still has BN."],
+      ["It has a learnable threshold.", "The 6 is fixed; a learnable slope would be PReLU."]
+    ], correct: [1],
+    explain: "<p>The same reasoning produced MobileNetV3's hard sigmoid and h-swish, both built from ReLU6.</p>" },
+  { id: "guides", type: "multi", diff: 1,
+    stem: "<p>Which are among ShuffleNet V2's four guidelines? Select all that apply.</p>",
+    options: [
+      ["Equal channel widths minimize memory access cost.", "G1."],
+      ["Excessive group convolution increases memory access cost.", "G2."],
+      ["Network fragmentation reduces the degree of parallelism.", "G3."],
+      ["Elementwise operations are not negligible.", "G4."],
+      ["Minimizing FLOPs is the best way to minimize latency.", "The paper argues the opposite: FLOPs are an indirect metric, and speed should be measured on the target."]
+    ], correct: [0, 1, 2, 3],
+    explain: "<p>Each guideline came from a small controlled experiment at fixed FLOPs on a GPU and an ARM core.</p>" },
+  { id: "linear", type: "single", diff: 2,
+    stem: "<p>Why does MobileNetV2 have no activation after its 1×1 projection layer?</p>",
+    options: [
+      ["To save computation.", "A ReLU is nearly free in FLOPs; this is not the reason."],
+      ["The projected tensor is thin; a ReLU there would zero coordinates of a compressed representation and lose information that no later layer can recover. The paper's ablation favoured the linear version.", "Correct."],
+      ["Because batch normalization already acts as a nonlinearity.", "BN is an affine map at inference."],
+      ["To make the shortcut addition possible.", "The addition works with or without an activation; shapes are what matter."]
+    ], correct: [1],
+    explain: "<p>Nonlinearities stay in the expanded space, where enough coordinates remain positive for ReLU to act invertibly on the data manifold (M2).</p>" },
+  { id: "macs", type: "numeric", diff: 2,
+    stem: "<p>An inverted residual block has d = d′ = 64 channels, expansion t = 6 and a 3×3 depthwise kernel, on a 14×14 map with stride 1. How many million multiply-adds? One decimal.</p>",
+    answer: 10.3, tol: 0.05, unit: "M",
+    mistakes: { 9.6: "That leaves out the depthwise term: hw·d·t·(d + d′). Add k² = 9 inside the bracket.", 1.7: "The expansion and the projection each involve t·d = 384 channels, not d.", 0.9: "That is a MobileNetV1 pair on 64 channels, hw·(9d + d²)." },
+    explain: "<p>196 × 384 × (64 + 9 + 64) = 196 × 384 × 137 ≈ 10.3 M. The depthwise share is 9/137 = 6.6%.</p>" },
+  { id: "code", type: "code", diff: 2,
+    stem: "<p>What is wrong with this MobileNetV2-style block?</p><pre><code>class Block(nn.Module):\n    def __init__(self, c, t=6):\n        super().__init__()\n        h = c * t\n        self.f = nn.Sequential(\n            nn.Conv2d(c, h, 1, bias=False), nn.BatchNorm2d(h), nn.ReLU6(),\n            nn.Conv2d(h, h, 3, padding=1, groups=h, bias=False),\n            nn.BatchNorm2d(h), nn.ReLU6(),\n            nn.Conv2d(h, c, 1, bias=False), nn.BatchNorm2d(c), nn.ReLU6())\n    def forward(self, x):\n        return x + self.f(x)</code></pre>",
+    options: [
+      ["The depthwise convolution needs groups=c, not groups=h.", "It operates on the h expanded channels, so groups=h is right."],
+      ["The final ReLU6 makes the bottleneck nonlinear: it destroys information in the thin output and restricts the residual branch to [0, 6]. The projection should end with BN only.", "Correct."],
+      ["The shortcut should be concatenated, not added.", "Concatenation is ShuffleNet's stride-2 choice, not MobileNetV2's."],
+      ["bias must be True before BatchNorm.", "BN has its own shift; bias=False is standard."]
+    ], correct: [1],
+    explain: "<p>Also add the shortcut only when the stride is 1 and the input and output widths match; this block assumes both.</p>" },
+  { id: "g1n", type: "numeric", diff: 2,
+    stem: "<p>A 1×1 convolution on a 56×56 map goes from 36 to 432 channels, no groups. Using ShuffleNet V2's count (input + output + weights, each value read or written once), how many million values does it move? Two decimals.</p>",
+    answer: 1.48, tol: 0.01, unit: "M values",
+    mistakes: { 1.47: "That leaves out the weights: 36 × 432 = 15,552 values.", 0.82: "That is the balanced 128 → 128 layer with the same FLOPs.", 48.77: "That is the FLOPs (multiply-adds), not the memory access." },
+    explain: "<p>3,136 × (36 + 432) + 36 × 432 = 1,467,648 + 15,552 = 1,483,200 ≈ 1.48 M, 1.81 times the balanced layer's 0.82 M at the same 49 M multiply-adds (G1). The GPU measured a 1.98× slowdown.</p>" },
+  { id: "hswish", type: "single", diff: 2,
+    stem: "<p>Which statement about h-swish in MobileNetV3 is correct?</p>",
+    options: [
+      ["It is x·σ(x), the original swish.", "That is swish; h-swish replaces the sigmoid."],
+      ["It is x·ReLU6(x + 3)/6, used in the deeper half of the network, where tensors are smaller; implemented as one fused piecewise function it cost about 3 ms over ReLU, unfused about 18 ms.", "Correct: 53.5 and 68.9 ms against 50.5 ms for ReLU (Pixel 1, table 5)."],
+      ["It is used in every layer, because it is as cheap as ReLU in any runtime.", "It was limited to the deeper layers, and its cost depends strongly on whether the runtime fuses it."],
+      ["It was found by architecture search.", "Swish came from a search; h-swish is a hand-made approximation of it."]
+    ], correct: [1],
+    explain: "<p>Elementwise operators are memory traffic unless fused, so the same activation can cost 3 or 18 ms on one model.</p>" },
+  { id: "peak", type: "numeric", diff: 3,
+    stem: "<p>A MobileNetV2 block runs layer by layer on a 14×14 map: d = d′ = 96, t = 6, stride 1, with a shortcut. Its peak activation memory is reached during the depthwise step. How many thousand values are alive then? One decimal.</p>",
+    answer: 244.6, tol: 0.1, unit: "K values",
+    mistakes: { 225.8: "That is 2·t·d·hw: you forgot the block input, kept alive for the shortcut.", 75.3: "That is the sliced version (6 slices): input + output + slices before and after the depthwise step.", 56.4: "That is 3·d·hw, a thin-tensor count; the expanded tensors are 576 channels wide.", 112.9: "That is one expanded tensor; the depthwise step reads one and writes another." },
+    explain: "<p>Alive: the block input (96 channels, held for the shortcut), the expanded input of the depthwise step (576) and its output (576): 196 × (96 + 1,152) = 244,608 values (M5).</p>" },
+  { id: "fallback", type: "single", diff: 3,
+    stem: "<p>You replace a MobileNetV2 backbone with a model that has 30% fewer FLOPs and the same INT8 quantization. On the phone's NPU, latency rises by 40%. What do you check first?</p>",
+    options: [
+      ["Nothing: latency noise on phones easily reaches 40%.", "Proper measurement (warmup, many runs) keeps noise far below that; a 40% change is real."],
+      ["The runtime's delegation report: whether an operator in the new model (an activation, a shuffle or split, SE's multiply) falls back to the CPU, splitting the graph into pieces with copies and synchronization at every boundary.", "Correct. An unsupported operator inside every block can cost more than the whole FLOP saving."],
+      ["Reduce the FLOPs further with a width multiplier.", "The problem is not arithmetic; fewer FLOPs already made it slower."],
+      ["Switch the NPU to FP32 for accuracy.", "That is usually a slower path and does not address the cause."]
+    ], correct: [1],
+    explain: "<p>Then check peak memory against the NPU's on-chip memory and the operator count (fragmentation). All are invisible in a FLOP count.</p>" },
+  { id: "uib", type: "multi", diff: 3,
+    stem: "<p>Which statements about MobileNetV4 and hardware ridge points are correct? Select all that apply.</p>",
+    options: [
+      ["The Universal Inverted Bottleneck adds two optional depthwise convolutions, before the expansion and in the middle, giving four shapes: inverted bottleneck, ConvNeXt-like, ExtraDW and FFN.", "Correct."],
+      ["On an accelerator with a high ridge point (about 434 MACs per byte for the Pixel 8 EdgeTPU), depthwise layers become relatively expensive because they move many bytes per MAC.", "Correct. A 3×3 depthwise layer has about 4.5 MACs per byte in INT8, far below that ridge."],
+      ["On phone CPUs (ridge points about 31–40), minimizing MACs matters more than on accelerators.", "Correct. A CPU is compute-bound for most convolutions, so MACs track time."],
+      ["MobileNetV4's 87% top-1 was obtained by the same plainly trained model that runs in 3.8 ms.", "Wrong. The plainly trained Hybrid-L has 83.4%; the 87% combines distillation and extra pretraining data."],
+      ["The FFN variant has no depthwise convolution at all.", "Correct: two 1×1 layers, like a transformer MLP."]
+    ], correct: [0, 1, 2, 4],
+    explain: "<p>No single block shape is best on every chip, so MobileNetV4 lets the search choose per block and per target.</p>" },
+  { id: "seslice", type: "single", diff: 3,
+    stem: "<p>MobileNetV2's expanded tensor can be computed in channel slices, so it never exists whole. Why does this not work directly for an MBConv block with squeeze-and-excitation?</p>",
+    options: [
+      ["SE adds parameters, which do not fit in memory.", "SE's weights are small compared with the activations; that is not the obstacle."],
+      ["SE's gate for each channel depends, through its two small dense layers, on the pooled values of all expanded channels; no slice can be scaled until every channel has been pooled, so the depthwise output must be kept whole or computed twice.", "Correct."],
+      ["The hard sigmoid cannot be computed on a slice.", "It is elementwise and works on any slice; the gates' dependence on all channels is the problem."],
+      ["Depthwise convolutions with SE mix channels.", "The depthwise step still keeps channels separate; the SE gate network is what mixes them."]
+    ], correct: [1],
+    explain: "<p>This is one reason SE costs memory beyond its FLOPs (lesson 3.7 shows the backward-pass version of the same effect). Runtimes either keep the tensor or do a two-pass schedule.</p>" }
+];
+
+/* ================= open-ended ================= */
+const OES = [
+  { id: "why", code: "W", label: "Why / mechanism", diff: 2,
+    prompt: "Explain the two ideas in MobileNetV2's block, inverted residuals and linear bottlenecks, and why each helps.",
+    model: `<p><b>Inverted residual.</b> ResNet's bottleneck squeezes channels because its 3×3 convolution costs \\(9C^2\\) per position. A depthwise 3×3 costs only \\(9C\\), so it can run on a wide tensor. MobileNetV2 expands a thin input t = 6 times, filters and applies ReLU6 in the wide space, and projects back. The two 1×1 layers carry the cost and both scale with the thin width, so the tensors between blocks can be 16–320 channels. The shortcut joins the thin ends: they carry the information, the tensor kept for the addition is small, and the paper's ablation found it better than joining the expansions.</p>
+<p><b>Linear bottleneck.</b> A ReLU on a thin tensor zeroes every negative coordinate. If fewer coordinates than the intrinsic dimension of the data stay positive, different inputs collapse together and no later layer can separate them. In the expanded space about half of many coordinates survive, enough to stay invertible on the data manifold, so the nonlinearity goes there and the projection is linear. The paper's spiral experiment shows the collapse; its ablation curves favour the linear projection.</p>
+<p><b>Result.</b> 72.0% top-1 at 300 M MACs and 3.4 M parameters, against MobileNetV1's 70.6% at 575 M, and 75 against 113 ms on a Pixel 1 core. Memory: only the thin tensors need storing between blocks, and the expanded tensor can be computed in channel slices, but only with a fused kernel; layer by layer, V2's peak (3.0 MB at 224 px in FP16) is above V1's (2.4 MB).</p>`,
+    must: ["Depthwise is cheap, so the wide part can sit in the middle", "ReLU loses information on thin tensors; projection kept linear", "Shortcut between thin tensors, with a reason"],
+    nice: ["The manifold / spiral argument with the positive-coordinate condition", "Peak memory needs slicing (fused kernels)"],
+    senior: ["Connects to transformer MLPs (expand, nonlinearity, project)", "Notes the evidence is an argument plus ablations, not a proof"],
+    flags: ["Says the linear bottleneck saves compute", "Confuses the inverted residual with ResNet's bottleneck"],
+    follow: ["How does t change cost and accuracy?", "Why no shortcut at stride 2?", "What changes in MobileNetV3's version of the block?"] },
+  { id: "derive", code: "M", label: "Derivation", diff: 3,
+    prompt: "Derive ShuffleNet V2's first two guidelines from the memory access of a 1×1 convolution, and say when the argument stops applying.",
+    model: `<p><b>Setup.</b> A 1×1 convolution on \\(h \\times w\\), \\(c_1\\) inputs, \\(c_2\\) outputs, \\(g\\) groups: FLOPs \\(B = hw\\,c_1c_2/g\\). Reading input and weights and writing output once:</p>
+<p>\\[ \\text{MAC} = hw(c_1 + c_2) + \\frac{c_1c_2}{g}. \\]</p>
+<p><b>G1</b> (\\(g = 1\\)): AM–GM gives \\(c_1 + c_2 \\ge 2\\sqrt{c_1c_2} = 2\\sqrt{B/hw}\\), so \\(\\text{MAC} \\ge 2\\sqrt{hwB} + B/hw\\), with equality iff \\(c_1 = c_2\\).</p>
+<p><b>G2</b>: fix \\(B\\) and \\(c_1\\); then \\(c_2 = Bg/(hwc_1)\\) and \\(\\text{MAC} = hwc_1 + Bg/c_1 + B/hw\\), linear in \\(g\\). Using groups to widen layers at constant FLOPs increases data movement.</p>
+<p><b>Check against the paper</b> (56×56, about 51 M multiply-adds): 36 → 432 moves 1.81× the balanced layer's 0.82 M values, measured 1.98× slower on GPU; 8 groups at 360 channels move 2.78×, measured 3.87× slower.</p>
+<p><b>Limits.</b> The count assumes each value is read once (enough cache) and that the layer is memory-bound. On small maps the weights dominate, and groups reduce traffic (7×7 with 512 channels). On a single CPU core, layers are closer to compute-bound: ARM slowed only 1.32× and 1.44×. Real kernels also tile, so the true traffic depends on the implementation.</p>`,
+    must: ["Correct MAC formula with weights", "AM–GM step and the equality condition", "G2 derivation at fixed FLOPs"],
+    nice: ["Numbers from the paper's tables", "Arithmetic intensity interpretation"],
+    senior: ["When it fails: small maps, compute-bound CPUs, cache assumptions", "Connects to the roofline"],
+    flags: ["Treats FLOPs as the cost", "Drops the weight term without saying so"],
+    follow: ["What does the bound become with groups?", "Why does the GPU follow the count more closely than ARM?", "How would batching change the weight term?"] },
+  { id: "cmp", code: "X", label: "Compare & contrast", diff: 2,
+    prompt: "Compare ShuffleNet v1, ShuffleNet V2 and MobileNetV2 blocks: how each spends its budget, and when you would pick each today.",
+    model: `<p><b>ShuffleNet v1:</b> a ResNet bottleneck with grouped 1×1 layers (C → C/4 → C) and a shuffle. Fewest MACs per block (1.37 M at C = 96, 28×28, g = 3), but grouped layers and a bottleneck ratio break G1 and G2, and it has five operators including an add and a shuffle. Fast on paper, slower than its MACs on real hardware.</p>
+<p><b>ShuffleNet V2:</b> split channels in half, process one half with equal-width ungrouped layers, concat and shuffle (merged). Low memory traffic (0.38 M values at the same setting), few operators, smallest peak; feature reuse through the identity half. 1.6× v1's GPU throughput at about the same FLOPs and better accuracy (30.6% against 32.6% error).</p>
+<p><b>MobileNetV2:</b> narrow → wide (t = 6) → narrow with a linear projection; most MACs and traffic per block at equal width, but thin widths between blocks. Simple operators that every runtime supports and fuses, which is why it, V3 and V4 are the common defaults.</p>
+<p><b>Picking today:</b> on NPUs or compilers that handle shuffle and split poorly, avoid ShuffleNet; MobileNetV2/V3/V4 or a re-parametrized plain stack are safer. On a GPU or phone CPU with good kernel support, ShuffleNet V2 remains competitive at very small budgets. In all cases, measure on the target.</p>`,
+    must: ["Describes all three blocks correctly", "Separates MACs from memory traffic and operator count", "A choice that depends on the hardware or runtime"],
+    nice: ["Uses numbers (block explorer or paper)", "Mentions operator support for shuffle/split"],
+    senior: ["Peak memory and fusion considerations", "Recognizes accelerators can reverse 2018 rankings"],
+    flags: ["Ranks by FLOPs only", "Says the shuffle is free"],
+    follow: ["Why does ShuffleNet V2 use concat instead of add?", "What fraction of channels is still raw after k units?", "Can the shuffle be fused into a convolution?"] },
+  { id: "debug", code: "D", label: "Debug scenario", diff: 3,
+    prompt: "Your team replaced MobileNetV2 with a backbone that has 30% fewer FLOPs and better accuracy. On the target phone's NPU it is 40% slower. Walk through your investigation.",
+    model: `<ol>
+<li><b>Measure properly first:</b> warmup, many runs, median and p90, same thermal state and power mode, same runtime version. Rule out a measurement artifact.</li>
+<li><b>Delegation:</b> read the runtime's report of which operators run on the NPU. A new activation (SiLU, GELU, h-swish not fused), SE's multiply, a shuffle or split, a reshape or LayerNorm may fall back to the CPU. Each fallback splits the graph and adds copies and synchronization; inside every block it can cost more than the whole model.</li>
+<li><b>Precision path:</b> confirm the whole model is INT8 on the NPU; partial quantization can force FP32 paths.</li>
+<li><b>Memory:</b> compare peak activation memory with the NPU's on-chip memory; a larger peak (wider early layers, unfused expansions) means DRAM traffic.</li>
+<li><b>Operator count and intensity:</b> more, smaller, lower-intensity operators (depthwise, elementwise, branches) are memory- and launch-bound on a high-ridge accelerator (G3, G4).</li>
+<li><b>Fixes:</b> replace unsupported operators with supported equivalents (ReLU or hard sigmoid), fuse, use a hardware-aware variant (MobileNetV4, a re-parametrized plain stack), or keep MobileNetV2 and gain accuracy elsewhere. Gate future changes in CI on measured latency and memory, not FLOPs.</li>
+</ol>`,
+    must: ["Rules out measurement problems", "Checks operator delegation and CPU fallback", "Considers memory traffic / peak memory"],
+    nice: ["Ridge point or roofline reasoning", "Concrete operator substitutions"],
+    senior: ["Latency and memory gates in CI", "Hardware-aware model families as the systematic fix"],
+    flags: ["Blames noise without measuring", "Reduces FLOPs further"],
+    follow: ["How do you read a delegation report?", "What if the slow operator is SE?", "How would you report the trade-off to the product team?"] },
+  { id: "mcu", code: "S", label: "System design", diff: 3,
+    prompt: "Design an image classifier for a battery-powered camera whose chip has 1 MB of fast on-chip memory for activations and an INT8 accelerator. The product wants the highest accuracy that fits; latency must stay under 50 ms.",
+    model: `<p><b>Budget the memory first.</b> With INT8 activations, the peak of all live tensors must stay under 1 MB (minus scratch space). Plan it per operator, as in the peak-activation planner: at 224 px, layer-by-layer MobileNetV2 peaks at about 1.5 MB in INT8 (the 96-channel expansion at 112×112); MobileNetV1 at 1.2 MB; MobileNetV2 with 6 slices at 0.68 MB.</p>
+<p><b>Levers, in order:</b> (1) a runtime that fuses inverted residuals and streams the expansion, if available; (2) input resolution (memory scales with its square: 160 px puts sliced MobileNetV2 at about 0.35 MB in INT8); (3) a smaller expansion or narrower stem in the first, high-resolution blocks, where the peak sits; (4) width multiplier last, since it costs accuracy everywhere.</p>
+<p><b>Operators:</b> list what the accelerator supports; prefer ReLU/ReLU6, avoid unsupported shuffles or attention; per-channel INT8 quantization for depthwise layers (lesson 5.4).</p>
+<p><b>Selection:</b> shortlist MobileNetV2/V3/V4 variants that fit the memory; measure latency and energy on the device; fine-tune on the product data and compare accuracy per class; choose the best that meets 50 ms with margin for thermal throttling. Keep the planner and the latency test in CI.</p>`,
+    must: ["Peak activation memory as the binding constraint, computed per operator", "Resolution, early-block width and fusion as levers", "Measures on the device"],
+    nice: ["INT8 and per-channel quantization", "Operator support check"],
+    senior: ["Streams the expansion via fused kernels and knows SE complicates it", "CI gates on memory and latency"],
+    flags: ["Uses parameter count as the memory budget", "Ignores activation memory"],
+    follow: ["Where in the network is the peak, and why?", "What does SE do to your memory plan?", "How would you handle a 2× larger input requirement?"] }
+];
 
 /* ================= boot ================= */
 Course.lesson({
