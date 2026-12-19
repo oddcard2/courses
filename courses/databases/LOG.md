@@ -2,7 +2,7 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
-## 2026-12-19 · Claude · branch databases/m01-l02-btree-lsm · PR (see branch)
+## 2026-12-19 · Claude · branch databases/m01-l02-btree-lsm · PR #94
 Done: lesson I.2 "B-tree vs LSM-tree storage engines" (`m01-l02`): B+tree shape and why B+ not B, page splits and fill, LSM write and read paths, compaction strategies, amplification, which engine each course database uses, trade-offs, production signals, a two-part Docker lab, 14 cards, 10 quiz questions, 5 interview answers, 8 wrong answers. Four widgets: tree height calculator, page-split simulator, LSM simulator, amplification explorer. Catalog version 5; I.2 is `review`; T-011 (your review) added.
 Checked: every recorded number comes from runs on 2026-12-19 (PostgreSQL 16.16, MySQL 8.4.13, Cassandra 5.0.9 in Docker); both lab parts were run exactly as written. Headless Chromium at 390 and 1280 px, light and dark: no console errors, no sideways scroll, all widgets, quiz keys, a card flip, Copy. `tools/screens.py` vs `main`: I.1 and III.2 differ only in the next/previous lesson link, the map only in the new lesson. With MathJax served locally, all 8 formulas render.
 Next: T-011 (your review), T-010, then lesson I.3.
