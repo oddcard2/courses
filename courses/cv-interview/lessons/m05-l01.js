@@ -350,76 +350,71 @@ function makeNet(w, sep, mid, seed) {
   return net;
 }
 
-/* full 3x3 conv, same padding: x [ci][H][W] -> y [co][H][W] */
+/* index lists for a 3x3 "same" convolution on an HxH map: every valid (output position, input position, tap) triple */
+const TAPS = {};
+function taps(H) {
+  if (TAPS[H]) return TAPS[H];
+  const o = [], i = [], t = [];
+  for (let r = 0; r < H; r++) for (let q = 0; q < H; q++) for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+    const rr = r + dy, qq = q + dx; if (rr < 0 || rr >= H || qq < 0 || qq >= H) continue;
+    o.push(r * H + q); i.push(rr * H + qq); t.push((dy + 1) * 3 + dx + 1);
+  }
+  return (TAPS[H] = { o: Int32Array.from(o), i: Int32Array.from(i), t: Int32Array.from(t), n: o.length });
+}
+/* full 3x3 conv, same padding: x [ci][H][H] -> y [co][H][H] */
 function convF(x, ci, H, W, Wt, b, co, y) {
+  const T = taps(H), S = H * H, op = T.o, ip = T.i, tp = T.t, n = T.n;
   for (let o = 0; o < co; o++) {
-    const yo = o * H * W, bo = b ? b[o] : 0;
-    for (let i = 0; i < H * W; i++) y[yo + i] = bo;
-    for (let c = 0; c < ci; c++) {
-      const xc = c * H * W, wb = (o * ci + c) * 9;
-      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
-        const wv = Wt[wb + (dy + 1) * 3 + dx + 1];
-        const r0 = Math.max(0, -dy), r1 = Math.min(H, H - dy), q0 = Math.max(0, -dx), q1 = Math.min(W, W - dx);
-        for (let r = r0; r < r1; r++) { const yr = yo + r * W, xr = xc + (r + dy) * W + dx; for (let q = q0; q < q1; q++) y[yr + q] += wv * x[xr + q]; }
-      }
-    }
+    const yo = o * S, bo = b ? b[o] : 0;
+    for (let k = 0; k < S; k++) y[yo + k] = bo;
+    for (let c = 0; c < ci; c++) { const xc = c * S, wb = (o * ci + c) * 9; for (let k = 0; k < n; k++) y[yo + op[k]] += Wt[wb + tp[k]] * x[xc + ip[k]]; }
   }
 }
 /* backward of full conv: given dy, accumulate dW, db, and (optionally) dx */
 function convB(x, ci, H, W, Wt, co, dy, dW, db, dx) {
+  const T = taps(H), S = H * H, op = T.o, ip = T.i, tp = T.t, n = T.n;
   if (dx) dx.fill(0);
   for (let o = 0; o < co; o++) {
-    const yo = o * H * W;
-    if (db) { let s = 0; for (let i = 0; i < H * W; i++) s += dy[yo + i]; db[o] += s; }
+    const yo = o * S;
+    if (db) { let s = 0; for (let k = 0; k < S; k++) s += dy[yo + k]; db[o] += s; }
     for (let c = 0; c < ci; c++) {
-      const xc = c * H * W, wb = (o * ci + c) * 9;
-      for (let ddy = -1; ddy <= 1; ddy++) for (let ddx = -1; ddx <= 1; ddx++) {
-        const wi = wb + (ddy + 1) * 3 + ddx + 1, wv = Wt[wi];
-        const r0 = Math.max(0, -ddy), r1 = Math.min(H, H - ddy), q0 = Math.max(0, -ddx), q1 = Math.min(W, W - ddx);
-        let s = 0;
-        for (let r = r0; r < r1; r++) { const yr = yo + r * W, xr = xc + (r + ddy) * W + ddx; for (let q = q0; q < q1; q++) { const d = dy[yr + q]; s += d * x[xr + q]; if (dx) dx[xr + q] += d * wv; } }
-        dW[wi] += s;
-      }
+      const xc = c * S, wb = (o * ci + c) * 9;
+      if (dx) for (let k = 0; k < n; k++) { const d = dy[yo + op[k]]; if (d === 0) continue; const a = xc + ip[k], wi = wb + tp[k]; dW[wi] += d * x[a]; dx[a] += d * Wt[wi]; }
+      else for (let k = 0; k < n; k++) { const d = dy[yo + op[k]]; if (d !== 0) dW[wb + tp[k]] += d * x[xc + ip[k]]; }
     }
   }
 }
 /* depthwise 3x3 */
 function dwF(x, C, H, W, D, y) {
+  const T = taps(H), S = H * H, op = T.o, ip = T.i, tp = T.t, n = T.n;
   y.fill(0);
-  for (let c = 0; c < C; c++) {
-    const xc = c * H * W;
-    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
-      const wv = D[c * 9 + (dy + 1) * 3 + dx + 1];
-      const r0 = Math.max(0, -dy), r1 = Math.min(H, H - dy), q0 = Math.max(0, -dx), q1 = Math.min(W, W - dx);
-      for (let r = r0; r < r1; r++) { const yr = xc + r * W, xr = xc + (r + dy) * W + dx; for (let q = q0; q < q1; q++) y[yr + q] += wv * x[xr + q]; }
-    }
-  }
+  for (let c = 0; c < C; c++) { const xc = c * S, wb = c * 9; for (let k = 0; k < n; k++) y[xc + op[k]] += D[wb + tp[k]] * x[xc + ip[k]]; }
 }
 function dwB(x, C, H, W, D, dy, dD, dx) {
+  const T = taps(H), S = H * H, op = T.o, ip = T.i, tp = T.t, n = T.n;
   if (dx) dx.fill(0);
   for (let c = 0; c < C; c++) {
-    const xc = c * H * W;
-    for (let ddy = -1; ddy <= 1; ddy++) for (let ddx = -1; ddx <= 1; ddx++) {
-      const wi = c * 9 + (ddy + 1) * 3 + ddx + 1, wv = D[wi];
-      const r0 = Math.max(0, -ddy), r1 = Math.min(H, H - ddy), q0 = Math.max(0, -ddx), q1 = Math.min(W, W - ddx);
-      let s = 0;
-      for (let r = r0; r < r1; r++) { const yr = xc + r * W, xr = xc + (r + ddy) * W + ddx; for (let q = q0; q < q1; q++) { const d = dy[yr + q]; s += d * x[xr + q]; if (dx) dx[xr + q] += d * wv; } }
-      dD[wi] += s;
-    }
+    const xc = c * S, wb = c * 9;
+    if (dx) for (let k = 0; k < n; k++) { const d = dy[xc + op[k]], a = xc + ip[k], wi = wb + tp[k]; dD[wi] += d * x[a]; dx[a] += d * D[wi]; }
+    else for (let k = 0; k < n; k++) dD[wb + tp[k]] += dy[xc + op[k]] * x[xc + ip[k]];
   }
 }
 /* pointwise: x [ci][S] -> y [co][S] */
 function pwF(x, ci, S, Q, b, co, y) {
   for (let o = 0; o < co; o++) {
-    const yo = o * S; for (let i = 0; i < S; i++) y[yo + i] = b[o];
-    for (let c = 0; c < ci; c++) { const q = Q[o * ci + c], xc = c * S; for (let i = 0; i < S; i++) y[yo + i] += q * x[xc + i]; }
+    const qo = o * ci;
+    for (let i = 0; i < S; i++) { let s = b[o]; for (let c = 0; c < ci; c++) s += Q[qo + c] * x[c * S + i]; y[o * S + i] = s; }
   }
 }
 function pwB(x, ci, S, Q, co, dy, dQ, db, dx) {
   dx.fill(0);
   for (let o = 0; o < co; o++) {
-    const yo = o * S; let sb = 0; for (let i = 0; i < S; i++) sb += dy[yo + i]; db[o] += sb;
-    for (let c = 0; c < ci; c++) { const q = Q[o * ci + c], xc = c * S; let s = 0; for (let i = 0; i < S; i++) { s += dy[yo + i] * x[xc + i]; dx[xc + i] += dy[yo + i] * q; } dQ[o * ci + c] += s; }
+    const qo = o * ci;
+    for (let i = 0; i < S; i++) {
+      const d = dy[o * S + i]; if (d === 0) continue;
+      db[o] += d;
+      for (let c = 0; c < ci; c++) { dQ[qo + c] += d * x[c * S + i]; dx[c * S + i] += d * Q[qo + c]; }
+    }
   }
 }
 function pool2(x, C, H, y) { const h = H / 2; for (let c = 0; c < C; c++) for (let r = 0; r < h; r++) for (let q = 0; q < h; q++) { const s = c * H * H + 2 * r * H + 2 * q; y[c * h * h + r * h + q] = 0.25 * (x[s] + x[s + 1] + x[s + H] + x[s + H + 1]); } }
@@ -490,13 +485,13 @@ function accuracy(net, test) { let ok = 0; for (const e of test) { const lo = fo
 
 /* ================= live lab UI ================= */
 const Lab = (function () {
-  const BASE = [6, 12, 24], STEPS = 600, BS = 16, LR = 0.01, NTEST = 600, EVAL = 50;
+  const BASE = [6, 12, 24], STEPS = 600, BS = 16, LR = 0.01, NTEST = 600, NPROBE = 200, EVAL = 50;
   const MODES = ["same widths", "equal MACs", "equal parameters"];
   const WIDTHS = [BASE, matchWidths(BASE, "M"), matchWidths(BASE, "P")];
-  let seed = 1, mode = 0, mid = false, test = [], runs = {}, job = null, raf = 0;
+  let seed = 1, mode = 0, mid = false, test = [], probe = [], runs = {}, job = null, raf = 0;
   const keyStd = () => `${seed}|std`, keySep = (m, md) => `${seed}|${m}|${md ? 1 : 0}`;
-  function makeTest() { const du = rngU(seed * 7 + 3), dg = gauss(rngU(seed * 11 + 5)); test = []; for (let i = 0; i < NTEST; i++) test.push(sample(du, dg)); }
-  function newRun(w, sep, md) { const net = makeNet(w, sep, md, seed * 13 + 1); return { net, w, sep, mid: md, c: counts(w, sep), curve: [[0, accuracy(net, test)]], done: false }; }
+  function makeTest() { const du = rngU(seed * 7 + 3), dg = gauss(rngU(seed * 11 + 5)); test = []; for (let i = 0; i < NTEST; i++) test.push(sample(du, dg)); probe = test.slice(0, NPROBE); }
+  function newRun(w, sep, md) { const net = makeNet(w, sep, md, seed * 13 + 1); return { net, w, sep, mid: md, c: counts(w, sep), curve: [[0, accuracy(net, probe)]], done: false }; }
   function start() {
     stop();
     const list = [];
@@ -514,7 +509,7 @@ const Lab = (function () {
       const batch = []; for (let i = 0; i < BS; i++) batch.push(sample(job.tu, job.tg));
       job.list.forEach(r => trainStep(r.net, batch, LR));
       job.s++;
-      if (job.s % EVAL === 0) job.list.forEach(r => r.curve.push([job.s, accuracy(r.net, test)]));
+      if (job.s % EVAL === 0) job.list.forEach(r => r.curve.push([job.s, accuracy(r.net, job.s === STEPS ? test : probe)]));
     }
     if (job.s >= STEPS) { job.list.forEach(r => { r.done = true; r.ms = performance.now() - job.t0; }); job = null; raf = 0; $("#dslRun").textContent = "Train"; render(); return; }
     render();
