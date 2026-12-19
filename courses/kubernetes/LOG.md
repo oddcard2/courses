@@ -2,6 +2,11 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-12-19 · Claude · branch kubernetes/convert-m0-m1 · PR #89
+Done: T-007. Lessons 0.1–1.2 run on the shared engine (`lessons/m00-l01` … `m01-l02`); widget blocks and lab commands unchanged; new: bench notes, an explanation for every quiz option, 43 flashcards, Done-when sections in 0.3 and 1.2. Converter and browser check in `tools/` for T-008. Added T-009 (old address typed into an open page).
+Next: T-008 (Module 2, same tools), then T-003.
+Open questions: please read the new quiz explanations, cards and Done-when sections (statuses kept `done`). Not checked on a real phone, Safari or Firefox.
+
 ## 2026-12-17 · Claude · branch kubernetes/shared-shell · PR #88
 Done: T-006. `index.html` is the shared shell with `assets/catalog.js` (storeKey `k8s`, 59 lessons; 12b → `m12b-l01`…, capstone → module 14) and `assets/migrate.js` (old addresses, one-time copy of saved data). The old shell is `legacy.html` and still runs the 10 published lessons (`href`), writing every save in the new format too. Lesson count fixed 61 → 59 in `PLAN.md` and the hub. You decided to keep `widget-test/` as a gallery.
 Next: T-007 (convert Modules 0–1: new lesson files, remove `href`, set `q`).

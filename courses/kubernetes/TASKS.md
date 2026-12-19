@@ -19,19 +19,25 @@ Status: todo · Owner: agent · From: —
 What: the DNS records table, firewall rules, topology description and memory budget live only in the Claude plan doc. Copy them into `PLAN.md` (or a `lab.md`), so people without access to the doc have them.
 Done when: those tables are in the repo and `PLAN.md` links to them.
 
+## T-008 · Convert Module 2 (5 lessons)
+Status: todo · Lessons: m02-l01 … m02-l05 · Owner: agent · From: T-002
+What: as T-007, with the same tools: add the five lessons to `tools/convert_spec.py` (section ids, bench titles and notes, quiz explanations, cards; Module 2's Done-when goes in m02-l05), run `tools/convert_legacy.py`, check with `tools/check_converted.py` (add the pairs and fill in lab values before comparing commands). These are the lab-heavy cluster-build lessons: test every lab with placeholder values filled in, and confirm copied commands are byte-identical to the old ones.
+Done when: as T-007, then remove the old `lessons/m*-l*.html` files (Modules 0–2), `legacy.html`, `tools/` and the one-time import in `assets/migrate.js` (keep its old-address mapping). Keep `widget-test/` (decided 2026-12-17: it stays as a gallery).
+
+## T-009 · Old address typed into an open course page
+Status: todo · Owner: agent · From: noticed in T-007
+What: `assets/migrate.js` maps old addresses (`#m1-l1` → `#m01-l01`) only when the page loads. If `index.html` is already open and the address changes to an old one in the same tab (typed into the address bar, or a link inside a page), it isn't mapped and the course map shows instead of the lesson. Old bookmarks and fresh visits work. Fix: also map on `hashchange`, before the engine handles it.
+Done when: with the course map open, changing the address to `#m1-l1` opens lesson 1.1.
+
+## Done
+
 ## T-007 · Convert Modules 0 and 1 (5 lessons)
-Status: todo · Lessons: m00-l01 … m01-l02 · Owner: agent · From: T-002
+Status: done (2026-12-19, PR #89) · Lessons: m00-l01 … m01-l02 · Owner: agent · From: T-002
 What: wrap each lesson's sections in `<section class="sec">` with slides, move its widget `cfg` blocks unchanged, and convert its quiz to the shared `QS` format, writing a short explanation for every wrong option (today each question has one explanation). Add flashcards where the lesson has none (about 8 per lesson) so the shared cheat sheet isn't empty. Keep every "Done when" check.
 Note (T-005): each widget block moves as it is into `<div class="bench"><header>…</header><div class="bench-body">…</div><div class="note"><b>What to notice.</b> …</div></div>`; drop the old wrapper classes (`bench`, `lab`, `lab-env`) from the `data-widget` element, and start widgets with `setup() { K8s.start(); }`. `widget-test/lessons/m00-l01.html` shows every block converted this way.
 Note (T-006): write each lesson as `lessons/<new id>.html` + `.js` (e.g. `m00-l01`), then in `assets/catalog.js` remove its `href`, set `q` to its quiz count, and bump `version`. Its old file and `legacy.html` stay until T-008.
 Done when: side-by-side check against the old lessons shows nothing lost, checked at 390 px and 1280 px in light and dark mode.
-
-## T-008 · Convert Module 2 (5 lessons)
-Status: todo · Lessons: m02-l01 … m02-l05 · Owner: agent · From: T-002
-What: as T-007. These are the lab-heavy cluster-build lessons: test every lab with placeholder values filled in, and confirm copied commands are byte-identical to the old ones.
-Done when: as T-007, then remove the old `lessons/m*-l*.html` files and `legacy.html`, and the one-time import in `assets/migrate.js` (keep its old-address mapping). Keep `widget-test/` (decided 2026-12-17: it stays as a gallery).
-
-## Done
+Result: `lessons/m00-l01` … `m01-l02` (`.html` + `.js`), made with `tools/convert_legacy.py` from the old files; catalog `href` removed, `q: 4`, `version: "2"`. Every widget block byte-identical to the old lesson, every lab command copies exactly as before. Added: a "What to notice" note per bench (claims checked against the widgets: rebuild times 52.5 s / 14.5 s, the SIGTERM pills, the tag scenario), explanations for all 80 quiz options (60 wrong, 20 right), 43 flashcards, Done-when sections in 0.3 and 1.2. Checked in Chrome at 390 and 1280 px, light and dark (`tools/check_converted.py`): no page errors, no sideways scroll, all 17 widgets start; old lab ticks, "complete" marks and old addresses (`#m0-l1`) carry over. Not checked: a real phone, Safari, Firefox.
 
 ## T-006 · Hub, catalog and saved data
 Status: done (2026-12-17, PR #88) · Owner: agent · From: T-002

@@ -14,7 +14,7 @@
  *   writing the lesson (its hero lede).
  */
 window.COURSE = {
-  version: "1",
+  version: "2",
   title: "Kubernetes on Two VMs",
   storeKey: "k8s",
   markComplete: true,
@@ -175,11 +175,11 @@ window.COURSE = {
       "Wipe both VMs and bring everything back from your repo in under 2 hours."] }
   ],
   ready: {
-    "m00-l01": { q: 0, min: 90, href: "legacy.html#m0-l1" },
-    "m00-l02": { q: 0, min: 90, href: "legacy.html#m0-l2" },
-    "m00-l03": { q: 0, min: 120, href: "legacy.html#m0-l3" },
-    "m01-l01": { q: 0, min: 90, href: "legacy.html#m1-l1" },
-    "m01-l02": { q: 0, min: 90, href: "legacy.html#m1-l2" },
+    "m00-l01": { q: 4, min: 90 },
+    "m00-l02": { q: 4, min: 90 },
+    "m00-l03": { q: 4, min: 120 },
+    "m01-l01": { q: 4, min: 90 },
+    "m01-l02": { q: 4, min: 90 },
     "m02-l01": { q: 0, min: 90, href: "legacy.html#m2-l1" },
     "m02-l02": { q: 0, min: 90, href: "legacy.html#m2-l2" },
     "m02-l03": { q: 0, min: 120, href: "legacy.html#m2-l3" },
