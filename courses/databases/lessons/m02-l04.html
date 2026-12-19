@@ -1,0 +1,766 @@
+<!-- Lesson II.4: Query performance troubleshooting playbook. Widgets, cards, quiz and interview answers live in m02-l04.js.
+     Recorded numbers come from PostgreSQL 18.7 (docker postgres:18, shared_preload_libraries=pg_stat_statements,auto_explain,
+     track_io_timing=on) and MySQL 8.4.13 (docker mysql:8.4) runs on 2026-12-19, on a 4 vCPU VM with otherwise default settings;
+     the lab at the end repeats them. -->
+<section class="sec tp-lesson" id="intro" data-title="Introduction"><div class="slide hero">
+      <div class="eyebrow">Lesson II.4 &middot; Indexes and query performance</div>
+      <h1>Query performance troubleshooting playbook</h1>
+      <p class="lede">Lessons II.1 to II.3 explained indexes and the planner one mechanism at a time. A real slowdown arrives as a symptom: an endpoint got slow, throughput fell, a job runs late. This lesson is the workflow that turns the symptom into a fix in five steps: scope it, find the query that matters, find out where its time goes, read its real plan, and make the smallest fix you can verify. On the way it covers the problems that no single plan shows: N+1 queries from an ORM, OFFSET pagination, lock waits, and plans that go bad after a data load. Every number comes from a recorded workload on 2 million orders in PostgreSQL 18, with a MySQL 8.4 comparison.</p>
+      <div class="meta">
+        <span class="pill">About 75 min</span>
+        <span class="pill">PostgreSQL 18</span>
+        <span class="pill">MySQL 8.4</span>
+        <span class="pill pri-core">Interview weight: very high</span>
+      </div>
+    </div></section>
+<section class="sec tp-lesson" id="hook" data-title="Interview hook">
+<div class="slide">
+<h2 id="h-hook">Interview hook</h2>
+<div class="prose"><p>"How do you optimize a slow query?" is one of the most common database questions in a backend loop, and the weak answer is a list of tricks: add an index, avoid <code>SELECT *</code>, use caching. The interviewer wants a method: how you find the query, how you prove where its time goes, how you choose the fix and how you check that it worked.</p></div>
+<ul class="hook">
+        <li>How do you optimize a slow SQL query?</li>
+        <li>A query slowed down after a big data load. What do you check?</li>
+        <li>The API is slow, but every query in the log takes under a millisecond. Where do you look?</li>
+      </ul>
+<div class="prose"><p><b>Depth tiers in this lesson.</b> <i>Middle:</i> find slow queries with <code>pg_stat_statements</code> or the slow query log, read <code>EXPLAIN (ANALYZE, BUFFERS)</code>, recognize N+1 queries and OFFSET pagination and fix them. <i>Senior:</i> rank queries by total time rather than by the slowest call, tell CPU, I/O and lock waits apart with <code>pg_stat_activity</code>, capture production plans with <code>auto_explain</code>, explain a regression after a data load from statistics, and verify a fix with the same numbers that found the problem. <i>Senior+:</i> why a query that is slow in production is fast when you rerun it, why averages hide the problem (max and stddev), what each wait event means, and which fix belongs at which layer.</p></div>
+</div>
+</section>
+<section class="sec tp-lesson" id="playbook" data-title="The five-step playbook">
+<div class="slide">
+<h2 id="h-playbook">The five-step playbook</h2>
+<div class="prose">
+        <p>Most failed investigations skip a step. Someone sees a slow endpoint, guesses a query, adds an index, and the endpoint stays slow because its time was spent somewhere else: in 50 small queries, in a lock wait, or in a different query that the guess never looked at. The five steps below make each decision on evidence.</p>
+        <ol>
+          <li><b>Scope the symptom.</b> What got slower, for whom, since when? One endpoint or all of them? Is it latency (each request takes longer) or throughput (fewer requests per second)? Compare with a baseline: a dashboard, yesterday's numbers. "Everything got slow at 14:05" points to a deploy, a data load or a blocked lock; "one endpoint is slow for one customer" points to that customer's data.</li>
+          <li><b>Find the query that matters.</b> Rank queries by <b>total</b> time, not by the slowest single call: <code>pg_stat_statements</code> in PostgreSQL, the slow query log and <code>performance_schema</code> digests in MySQL. Note the calls, the rows per call and the pages read per call.</li>
+          <li><b>Find where its time goes.</b> Running on CPU, waiting for I/O, waiting for a lock, or waiting for the client? <code>pg_stat_activity</code> shows the wait of every session right now. A query blocked by a lock needs the blocker found, not a new index.</li>
+          <li><b>Read the real plan.</b> <code>EXPLAIN (ANALYZE, BUFFERS)</code> with the real parameter values, or the plan that <code>auto_explain</code> logged in production. Find the node where most time and pages go, and the node where estimated and actual rows part ways (lesson <a href="#m02-l03">II.3</a>).</li>
+          <li><b>Fix the smallest thing at the right layer, then verify.</b> Statistics, then the query or the application code, then an index, then settings, then the schema. Measure again with the same tool that found the problem, and check what the fix costs elsewhere.</li>
+        </ol>
+      </div>
+</div>
+<div class="slide">
+<figure class="diagram">
+        <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram (scrolls sideways on small screens)"><svg viewBox="0 0 760 300" role="img" aria-label="Five boxes in a row connected by arrows: 1 Scope the symptom (which endpoint, since when, latency or throughput, a baseline); 2 Find the query (pg_stat_statements by total time, slow query log, digest tables); 3 Where the time goes (pg_stat_activity wait events, pg_locks and pg_blocking_pids); 4 Read the real plan (EXPLAIN ANALYZE BUFFERS, auto_explain, estimate versus actual); 5 Fix and verify (statistics, query, index, settings, schema; measure again). A return arrow from step 5 back to step 2 is labelled: the next query is now on top.">
+          <rect class="soft-box" x="10" y="30" width="136" height="150" rx="8"/>
+          <text class="sv-head" x="22" y="54" style="fill:currentColor">1 Scope</text>
+          <text class="sv-small" x="22" y="78">which endpoint,</text>
+          <text class="sv-small" x="22" y="94">since when?</text>
+          <text class="sv-small" x="22" y="114">latency or</text>
+          <text class="sv-small" x="22" y="130">throughput?</text>
+          <text class="sv-tiny" x="22" y="156">dashboards, deploy</text>
+          <text class="sv-tiny" x="22" y="170">and load history</text>
+          <path class="arrow" d="M146,105 L160,105"/>
+          <rect class="p1" x="160" y="30" width="136" height="150" rx="8"/>
+          <text class="sv-head" x="172" y="54" style="fill:currentColor">2 Find the query</text>
+          <text class="sv-small" x="172" y="78">rank by total time,</text>
+          <text class="sv-small" x="172" y="94">then calls, rows</text>
+          <text class="sv-small" x="172" y="110">and pages per call</text>
+          <text class="sv-tiny" x="172" y="140">pg_stat_statements</text>
+          <text class="sv-tiny" x="172" y="154">slow query log</text>
+          <text class="sv-tiny" x="172" y="168">digest tables</text>
+          <path class="arrow" d="M296,105 L310,105"/>
+          <rect class="p2" x="310" y="30" width="136" height="150" rx="8"/>
+          <text class="sv-head" x="322" y="54" style="fill:currentColor">3 Where time goes</text>
+          <text class="sv-small" x="322" y="78">CPU, I/O, lock</text>
+          <text class="sv-small" x="322" y="94">or client?</text>
+          <text class="sv-small" x="322" y="110">blocked? by whom?</text>
+          <text class="sv-tiny" x="322" y="140">pg_stat_activity</text>
+          <text class="sv-tiny" x="322" y="154">pg_blocking_pids</text>
+          <text class="sv-tiny" x="322" y="168">sys.innodb_lock_waits</text>
+          <path class="arrow" d="M446,105 L460,105"/>
+          <rect class="acc-box" x="460" y="30" width="136" height="150" rx="8"/>
+          <text class="sv-head" x="472" y="54" style="fill:currentColor">4 Real plan</text>
+          <text class="sv-small" x="472" y="78">where do time and</text>
+          <text class="sv-small" x="472" y="94">pages go? where do</text>
+          <text class="sv-small" x="472" y="110">estimates break?</text>
+          <text class="sv-tiny" x="472" y="140">EXPLAIN (ANALYZE,</text>
+          <text class="sv-tiny" x="472" y="154">BUFFERS), auto_explain</text>
+          <text class="sv-tiny" x="472" y="168">real parameter values</text>
+          <path class="arrow" d="M596,105 L610,105"/>
+          <rect class="ok-box" x="610" y="30" width="140" height="150" rx="8"/>
+          <text class="sv-head" x="622" y="54" style="fill:currentColor">5 Fix, verify</text>
+          <text class="sv-small" x="622" y="78">smallest change at</text>
+          <text class="sv-small" x="622" y="94">the right layer;</text>
+          <text class="sv-small" x="622" y="110">measure again</text>
+          <text class="sv-tiny" x="622" y="140">stats, query, index,</text>
+          <text class="sv-tiny" x="622" y="154">settings, schema;</text>
+          <text class="sv-tiny" x="622" y="168">check the write cost</text>
+          <path class="arrow-acc" d="M680,180 L680,240 L228,240 L228,184"/>
+          <text class="sv-small" x="330" y="262">after a fix, the next query is on top: repeat from step 2</text>
+          <text class="sv-tiny" x="330" y="280">stop when the symptom from step 1 is gone, not when the list is empty</text>
+        </svg></div>
+        <figcaption>The playbook. Steps 2 and 3 decide whether a plan is worth reading at all; step 5 loops back because every fix changes the ranking.</figcaption>
+      </figure>
+<div class="callout"><b>Say it in this order in an interview</b>"First I'd confirm what is slow and since when. Then I'd find the queries with the most total time in pg_stat_statements, check in pg_stat_activity whether they are running or waiting, read the plan with EXPLAIN (ANALYZE, BUFFERS), fix the cause with the smallest change and compare the same numbers afterwards." Then give one example with numbers, such as the one in the next section.</div>
+</div>
+</section>
+<section class="sec tp-lesson" id="find" data-title="Find the query that matters">
+<div class="slide">
+<h2 id="h-find">Step 2: find the query that matters</h2>
+<div class="prose">
+        <p><code>pg_stat_statements</code> is an extension that keeps one row per distinct query shape: constants are replaced by <code>$1</code>, <code>$2</code>, so <code>WHERE id = 7</code> and <code>WHERE id = 8</code> add up in one row, and so do <code>status = 'pending'</code> and <code>status = 'paid'</code>. It needs <code>shared_preload_libraries = 'pg_stat_statements'</code> (a restart) and <code>CREATE EXTENSION pg_stat_statements</code>. Managed PostgreSQL services offer it too. For each query shape it counts:</p>
+        <ul>
+          <li><code>calls</code>, <code>total_exec_time</code>, <code>mean_exec_time</code>, <code>max_exec_time</code> and <code>stddev_exec_time</code>, in milliseconds. Execution time is wall-clock time inside the server, including time spent waiting for locks: an <code>UPDATE</code> that waited 2.5 seconds behind another transaction was recorded with <code>max_exec_time</code> 2,513.8.</li>
+          <li><code>rows</code>: rows returned or changed, in total.</li>
+          <li><code>shared_blks_hit</code> and <code>shared_blks_read</code>: pages found in PostgreSQL's buffer cache, and pages it had to ask the operating system for. <code>temp_blks_written</code>: pages spilled to temporary files by sorts and hashes.</li>
+          <li><code>shared_blk_read_time</code>: time spent reading those pages, if <code>track_io_timing</code> is on.</li>
+        </ul>
+        <p>The statistics accumulate from the last <code>pg_stat_statements_reset()</code>, so compare two snapshots, or reset, wait and read. The question to ask is not "which query is slowest" but "which query costs the server the most time in total": total = calls × mean. A 2 ms query called 10,000 times a minute costs more than a 2-second report run once an hour.</p>
+      </div>
+<div class="eg"><p><b>Example: the recorded workload.</b> Four clients ran a mix with pgbench for 30 seconds: 70% primary-key lookups, 25% "last 20 orders of a customer", 4% a job-queue poll (<code>WHERE status = 'pending' ORDER BY created_at LIMIT 20</code>) and 1% a daily-revenue report. The queue poll was 4% of the calls and <b>75% of the database time</b>: 723 calls at 124 ms each. It read 26,581 pages per call to return 20 rows. The report had the highest mean (157 ms) but only 24% of the time. The lookups were 71% of the calls and 0.3% of the time.</p></div>
+</div>
+<div class="slide">
+<div class="bench" id="tq">
+  <header><h3>Top queries, before and after each fix</h3><span class="eyebrow">Recorded with pg_stat_statements</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Round</span><div class="seg" id="tqR"><button type="button" data-v="0">1. As found</button><button type="button" data-v="1">2. Queue index added</button><button type="button" data-v="2">3. Date index added</button></div></div>
+      <div class="ctl"><span>Sort by</span><div class="seg" id="tqS"><button type="button" data-v="0">Total time</button><button type="button" data-v="1">Mean time</button><button type="button" data-v="2">Calls</button><button type="button" data-v="3">Pages per call</button></div></div>
+    </div>
+    <div class="kpis" id="tqK"></div>
+    <div class="ap-rows" id="tqRows"></div>
+    <div class="nf-why" id="tqWhy"></div>
+    <p class="figcap">Each round: <code>pg_stat_statements_reset()</code>, then <code>pgbench -c 4 -j 4 -T 30</code> with the weights 70 / 25 / 4 / 1 and parallel query off. Bars show each query's share of the total execution time; "pages" is <code>shared_blks_hit + shared_blks_read</code> divided by calls. Round 2 added a 240 kB partial index for the queue; round 3 added an index on <code>created_at</code> for the report.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> In round 1, sort by mean time: the report is first, and fixing it first would save at most a quarter of the time. Sort by total time: the queue poll is 75%. Sort by pages per call: two queries read the whole table (about 26,600 pages) per call. In round 2 the queue drops to 0.011 ms and throughput goes from 594 to 2,340 transactions per second; now the report is 98% of the time, so it is the next target. Round 3: 6,881 per second. Each fix moves the next problem to the top, which is why step 5 loops back.</div>
+</div>
+</div>
+<div class="slide">
+<h3>The slow query log, and what the averages hide</h3>
+<div class="prose">
+        <p><code>pg_stat_statements</code> only keeps sums, so it cannot tell you which parameter values were slow. Two settings log individual statements:</p>
+        <ul>
+          <li><code>log_min_duration_statement = 250ms</code> logs the text and duration of every statement over the threshold, with its parameter values. Cheap, and on in most production setups. It shows the slow calls, not the frequent fast ones that add up.</li>
+          <li><code>auto_explain</code> also logs the <b>plan</b> of every statement over <code>auto_explain.log_min_duration</code>. With <code>auto_explain.log_analyze = on</code> it logs actual rows and times, which is what you need, but then every statement is measured while it runs, because PostgreSQL cannot know in advance which ones will be slow; turn <code>auto_explain.log_timing</code> off or use <code>auto_explain.sample_rate</code> to limit the overhead. It can be loaded for one session (<code>LOAD 'auto_explain'</code>) or for the whole server.</li>
+        </ul>
+        <p>Means hide skew. A query shape that is fast for 99% of its parameter values and slow for one big customer has a small mean and a large <code>max_exec_time</code> and <code>stddev_exec_time</code>. In the recorded data-load incident later in this lesson, the history query's mean went from 0.126 to 6.2 ms, but its max went from 10 to 41 ms and its stddev from 0.36 to 11.9: the signature of one parameter value gone bad.</p>
+      </div>
+<details class="deeper"><summary>MySQL: the same questions, other tools</summary>
+        <p>The <b>slow query log</b> (<code>slow_query_log = ON</code>, <code>long_query_time</code> in seconds, 10 by default) writes one entry per slow statement with <code>Query_time</code>, <code>Lock_time</code>, <code>Rows_sent</code> and <code>Rows_examined</code>. The ratio of rows examined to rows sent is the quickest signal: our count over unindexed <code>status</code> examined 1,000,000 rows to send 1. <code>log_slow_extra = ON</code> adds handler counters such as <code>Read_rnd_next</code> (rows read by a full scan) and <code>Sort_merge_passes</code>. One trap: <code>SET GLOBAL long_query_time</code> only applies to connections opened afterwards; our first try logged nothing from the session that changed it.</p>
+        <p>The <code>pg_stat_statements</code> equivalent is <code>performance_schema.events_statements_summary_by_digest</code>: one row per normalized statement with <code>COUNT_STAR</code>, <code>SUM_TIMER_WAIT</code> (picoseconds), <code>SUM_ROWS_EXAMINED</code>, <code>SUM_ROWS_SENT</code>, <code>SUM_NO_INDEX_USED</code> and <code>SUM_SORT_MERGE_PASSES</code>. The <code>sys.statement_analysis</code> view formats it, with a <code>full_scan</code> column. <code>pt-query-digest</code> from Percona Toolkit groups a slow log the same way.</p>
+      </details>
+</div>
+</section>
+<section class="sec tp-lesson" id="waits" data-title="Where the time goes">
+<div class="slide">
+<h2 id="h-waits">Step 3: where does the time go?</h2>
+<div class="prose">
+        <p>A query's time inside the server is spent in one of four ways: running on a CPU, waiting for a page to be read, waiting for a lock held by another transaction, or waiting for the client to send the next command. Only the first two are about the plan. <code>pg_stat_activity</code> has one row per connection with its <code>state</code> (<code>active</code>, <code>idle</code>, <code>idle in transaction</code>), the current <code>query</code>, when it started, and what it is waiting for right now: <code>wait_event_type</code> and <code>wait_event</code>. When an active session has no wait event, it is running on a CPU (or in code that reports no wait).</p>
+        </div><div class="tbl-wrap"><table class="cmp">
+          <thead><tr><th>wait_event_type : wait_event</th><th>What the session is doing</th><th>What to look at</th></tr></thead>
+          <tbody>
+            <tr><th>(none), state active</th><td>Running: scanning, sorting, computing</td><td>The plan: rows and pages per call</td></tr>
+            <tr><th><code>IO:DataFileRead</code>, <code>IO:AioIoCompletion</code></th><td>Reading a table or index page from disk; PostgreSQL 18 reads through background I/O workers, and waiting for one of them shows as <code>AioIoCompletion</code></td><td>Pages read per call, cache hit ratio, I/O timings</td></tr>
+            <tr><th><code>Lock:transactionid</code>, <code>Lock:tuple</code></th><td>Waiting for another transaction that holds a row lock to finish</td><td>The blocker: <code>pg_blocking_pids(pid)</code>, its state and age</td></tr>
+            <tr><th><code>Lock:relation</code></th><td>Waiting for a table-level lock, typically behind a schema change</td><td>The DDL and what it waits for</td></tr>
+            <tr><th><code>LWLock:WALWrite</code>, <code>IO:WalSync</code></th><td>Committing: waiting for the write-ahead log to reach disk (lesson <a href="#m01-l01">I.1</a>)</td><td>Commits per second, batching, disk latency</td></tr>
+            <tr><th><code>Client:ClientRead</code></th><td>Waiting for the application to send something; in state <code>idle in transaction</code> it holds its locks meanwhile</td><td>The application: slow code between statements, a forgotten transaction</td></tr>
+          </tbody>
+        </table></div><div class="prose">
+        <p>One snapshot is a guess; many snapshots are a profile. Sampling <code>pg_stat_activity</code> every 20 ms and counting the wait events gives the share of time spent in each, the same idea as a CPU profiler. Hosted services draw this as a chart (Amazon RDS Performance Insights, Google Cloud SQL Query Insights); the <code>pg_wait_sampling</code> extension does it inside the server.</p>
+      </div>
+</div>
+<div class="slide">
+<div class="bench" id="wt">
+  <header><h3>Wait-event profile of four workloads</h3><span class="eyebrow">Recorded: 500 samples of pg_stat_activity</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Workload</span><div class="seg" id="wtS"><button type="button" data-v="0">Read-heavy mix</button><button type="button" data-v="1">Updates to 4 hot rows</button><button type="button" data-v="2">Single-row inserts</button><button type="button" data-v="3">One transaction left open</button></div></div>
+    </div>
+    <div class="nf-why" id="wtSql"></div>
+    <div class="kpis" id="wtK"></div>
+    <div class="ap-rows" id="wtRows"></div>
+    <div class="nf-why" id="wtWhy"></div>
+    <p class="figcap">Eight pgbench clients for 16 seconds; a procedure sampled the active client sessions every 20 ms (calling <code>pg_stat_clear_snapshot()</code> between samples, because <code>pg_stat_activity</code> is otherwise frozen for the rest of a transaction). Bars are shares of all samples. Colours group the wait types: CPU, I/O, locks, commit (WAL), client.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> The read-heavy mix (round 1 of the previous widget) is 78% CPU and 17% I/O: the fix is in the plans. The hot-row updates are 46% lock waits on the same four rows: no index helps, the fix is in the design (fewer updates to one row, or batching). The inserts spend three quarters of their samples committing: the fix is fewer commits. Now pick "One transaction left open": one session updated a row and stopped. Throughput fell to zero within 4 seconds and every client waited on a lock. The database was idle, and nothing in any plan would show why.</div>
+</div>
+</div>
+<div class="slide">
+<figure class="diagram">
+        <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram (scrolls sideways on small screens)"><svg viewBox="0 0 760 270" role="img" aria-label="A timeline of one request, left to right: application code, network to the database, waiting for a connection from the pool, waiting for a lock, executing (CPU and I/O), sending rows back over the network, application code. Below, brackets show what each tool sees: the application's trace sees all of it; pg_stat_statements and the slow query log see the lock wait and the execution; EXPLAIN ANALYZE run later by hand sees only the execution, and with a warmer cache and no lock; pg_stat_activity sees the current wait of the session right now.">
+          <rect class="soft-box" x="10" y="40" width="80" height="44" rx="5"/><text class="sv-tiny" x="18" y="60">app code</text>
+          <rect class="soft-box" x="90" y="40" width="70" height="44" rx="5"/><text class="sv-tiny" x="98" y="60">network</text><text class="sv-tiny" x="98" y="74">round trip</text>
+          <rect class="soft-box" x="160" y="40" width="100" height="44" rx="5"/><text class="sv-tiny" x="168" y="60">wait for a pool</text><text class="sv-tiny" x="168" y="74">connection</text>
+          <rect class="warn-box" x="260" y="40" width="130" height="44" rx="5"/><text class="sv-tiny" x="268" y="60">wait for a lock</text><text class="sv-tiny" x="268" y="74">Lock:transactionid</text>
+          <rect class="acc-box" x="390" y="40" width="170" height="44" rx="5"/><text class="sv-tiny" x="398" y="60">execute: CPU + I/O</text><text class="sv-tiny" x="398" y="74">what the plan describes</text>
+          <rect class="soft-box" x="560" y="40" width="90" height="44" rx="5"/><text class="sv-tiny" x="568" y="60">send rows</text><text class="sv-tiny" x="568" y="74">network</text>
+          <rect class="soft-box" x="650" y="40" width="100" height="44" rx="5"/><text class="sv-tiny" x="658" y="60">app code</text>
+          <path class="arrow" d="M10,110 L750,110"/><text class="sv-small" x="10" y="128">application trace / endpoint latency: everything</text>
+          <path class="arrow-acc" d="M260,150 L560,150"/><text class="sv-small" x="260" y="168">pg_stat_statements, slow query log: lock wait + execution</text>
+          <path class="arrow-acc" d="M390,192 L560,192"/><text class="sv-small" x="390" y="210">EXPLAIN ANALYZE later: execution only,</text><text class="sv-small" x="390" y="224">warmer cache, no lock, maybe other values</text>
+          <text class="sv-small" x="10" y="256">pg_stat_activity: what each session is waiting for at this instant (sample it to get shares)</text>
+        </svg></div>
+        <figcaption>Where one request's time can go, and which tool sees which part. A query that is slow in the application but fast in EXPLAIN ANALYZE spent its time outside the execution box.</figcaption>
+      </figure>
+<div class="eg"><p><b>Example: slow in production, fast by hand.</b> In our test, an <code>UPDATE</code> of one row by primary key took 7,018 ms because another transaction held that row. <code>pg_stat_activity</code> showed it <code>active</code> with <code>Lock : transactionid</code> and <code>pg_blocking_pids</code> naming the other session. Rerun by hand afterwards, the same statement takes a fraction of a millisecond. If you only read plans, you would conclude there was nothing to fix.</p></div>
+</div>
+<div class="slide">
+<h3>Finding the blocker</h3>
+<div class="prose">
+        <p><code>pg_blocking_pids(pid)</code> returns the sessions that block a given session. The blocker is often <code>idle in transaction</code>: an application opened a transaction, changed a row, and is now doing something slow (calling a payment API, waiting for a user) before it commits. Its <code>query</code> column shows its <b>last</b> statement, not necessarily the one that took the lock. In the open-transaction workload above, one waiter showed <code>Lock:transactionid</code> (waiting for the holder's transaction) and the other seven showed <code>Lock:tuple</code>: PostgreSQL queues waiters for one row behind the first waiter.</p>
+        <p>The guard rails are settings, and all of them are off by default: <code>lock_timeout</code> (give up waiting for a lock after this long), <code>statement_timeout</code>, <code>idle_in_transaction_session_timeout</code> (end a session that sits idle inside a transaction), and <code>log_lock_waits</code>, which logs any lock wait longer than <code>deadlock_timeout</code> (1 s). Turning on <code>log_lock_waits</code> is cheap and makes lock problems visible after the fact. Locks themselves are lesson <a href="#m03-l04">III.4</a>.</p>
+        <p>In MySQL, <code>sys.innodb_lock_waits</code> lists each waiting and blocking pair with the locked index and a ready <code>KILL</code> statement; the blocker's <code>blocking_query</code> is likewise its current statement, NULL once the session is idle (ours showed the sleep the blocker was running, not its <code>UPDATE</code>). <code>innodb_lock_wait_timeout</code> is 50 seconds by default, after which the waiter gets error 1205 and only its statement is rolled back.</p>
+      </div>
+</div>
+</section>
+<section class="sec tp-lesson" id="plan" data-title="Read the real plan">
+<div class="slide">
+<h2 id="h-plan">Step 4: read the real plan</h2>
+<div class="prose">
+        <p>Lesson <a href="#m02-l03">II.3</a> explains how to read <code>EXPLAIN (ANALYZE, BUFFERS)</code>. In a troubleshooting session you read it for three things, in this order:</p>
+        <ol>
+          <li><b>Where the time and the pages go.</b> The node whose own time (its actual time minus its children's) is largest, and the node with the most buffers. For the queue poll: <code>Seq Scan on orders</code>, 26,667 buffers, about 112 ms, <code>Rows Removed by Filter: 1990028</code>, to feed a <code>top-N heapsort</code> that kept 20 rows.</li>
+          <li><b>Rows read versus rows returned.</b> 2 million rows read for 20 returned is the signature of a missing access path. The fix candidates come from II.2: an index that matches the filter and the order. A 240 kB partial index <code>ON orders (created_at) WHERE status = 'pending'</code> took the query to 3 buffers and 0.016 ms.</li>
+          <li><b>Estimate versus actual.</b> A node where <code>rows=</code> and actual rows differ by 10 times or more, especially near the bottom, explains the plan above it (II.3). The data-load incident below is that case.</li>
+        </ol>
+        <p>Run it with the <b>real</b> parameter values from the log, not values you made up: a plan for a small customer tells you nothing about the big one. A cold run and a warm run differ, too. <code>Buffers: shared read</code> only means the page was not in PostgreSQL's cache; it may still come from the operating system's cache. <code>I/O Timings</code> (with <code>track_io_timing</code> on) tells you whether the reads waited on the disk.</p>
+      </div>
+<div class="eg"><p><b>Example: cold and warm.</b> After a restart with the operating system's cache dropped, a full scan for <code>status = 'refunded'</code> read 26,667 pages with 12 ms of I/O time and took 115.5 ms. Warm, it took 86 to 88 ms with 0.9 ms of I/O time, yet Buffers still said <code>read=26475</code>, because a sequential scan of a table bigger than a quarter of <code>shared_buffers</code> uses a small ring of buffers and does not fill the cache. So this query was CPU-bound both times: 90% of its time was spent checking 2 million rows.</p></div>
+<div class="callout"><b>Don't run EXPLAIN ANALYZE on a write in production without a rollback.</b>It executes the statement. Wrap an <code>UPDATE</code> or <code>DELETE</code> in <code>BEGIN; … ROLLBACK;</code>, and remember that it takes as long as the query: on a primary that is already overloaded, capture plans with <code>auto_explain</code> instead.</div>
+</div>
+</section>
+<section class="sec tp-lesson" id="nplus1" data-title="N+1 queries">
+<div class="slide">
+<h2 id="h-nplus1">N+1 queries: slow pages made of fast queries</h2>
+<div class="prose">
+        <p>An ORM loads a list of 50 orders with one query, and the template then reads <code>order.customer.city</code> for each one. If the relation is loaded lazily, every access sends one more query: 1 + 50 round trips for one page. Each customer query takes a few hundredths of a millisecond in the server, so none of them appears in the slow query log, and <code>pg_stat_statements</code> shows a very fast query with a huge <code>calls</code> count. The time goes into round trips: the network, the driver, the ORM building objects.</p>
+        <p>The cost is roughly <b>queries × round-trip time</b>, so it depends on where the database is. Same host: tens of microseconds per round trip. Another machine in the same data center or availability zone: a few tenths of a millisecond. Another zone or region: a millisecond to tens of milliseconds. A page that is fine on a laptop becomes slow in the cloud without any change in the code.</p>
+        <p>Two fixes, both one line in most ORMs:</p>
+        <ul>
+          <li><b>One join</b>: load the orders with their customers in one query. Django <code>select_related</code>, Rails <code>eager_load</code>, JPA/Hibernate <code>JOIN FETCH</code> or an entity graph.</li>
+          <li><b>One batched query per relation</b>: load the orders, collect the customer ids, then <code>WHERE id = ANY($1)</code> (or <code>IN (…)</code>). Django <code>prefetch_related</code>, Rails <code>preload</code>, Hibernate <code>@BatchSize</code>. Two round trips however long the list; better than a join when the join would repeat a wide parent row many times.</li>
+        </ul>
+        <p>To find N+1 patterns: a query shape in <code>pg_stat_statements</code> with calls in the millions and a mean far below a millisecond; a trace of one request (OpenTelemetry, an APM tool) showing dozens of identical spans; or a test that counts queries per request (Django's <code>assertNumQueries</code>, Rails' Bullet gem).</p>
+      </div>
+</div>
+<div class="slide">
+<figure class="diagram">
+        <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram (scrolls sideways on small screens)"><svg viewBox="0 0 760 250" role="img" aria-label="Left: N+1. The application sends one query for 50 orders, then 50 separate queries for customers, each a round trip to the database: 51 round trips. Right: one join. The application sends one query and gets 50 rows with the customers included: one round trip. Below: at 1.1 ms round-trip time, 51 round trips took 59.4 ms and one join took 1.7 ms.">
+          <text class="sv-head" x="20" y="24" style="fill:currentColor">N+1: 51 round trips</text>
+          <rect class="soft-box" x="20" y="36" width="70" height="170" rx="6"/><text class="sv-mono" x="32" y="56">app</text>
+          <rect class="soft-box" x="290" y="36" width="70" height="170" rx="6"/><text class="sv-mono" x="302" y="56">db</text>
+          <path class="arrow-acc" d="M90,72 L290,80"/><text class="sv-tiny" x="110" y="68">orders LIMIT 50</text>
+          <path class="arrow" d="M290,90 L90,98"/>
+          <path class="arrow-warn" d="M90,112 L290,118"/><path class="arrow" d="M290,124 L90,130"/><text class="sv-tiny" x="110" y="110">customer 1</text>
+          <path class="arrow-warn" d="M90,142 L290,148"/><path class="arrow" d="M290,154 L90,160"/><text class="sv-tiny" x="110" y="140">customer 2</text>
+          <text class="sv-small" x="140" y="180">… 48 more …</text>
+          <text class="sv-small" x="20" y="226">1.1 ms round trip: 59.4 ms per page</text>
+          <text class="sv-head" x="420" y="24" style="fill:currentColor">One join: 1 round trip</text>
+          <rect class="soft-box" x="420" y="36" width="70" height="170" rx="6"/><text class="sv-mono" x="432" y="56">app</text>
+          <rect class="soft-box" x="680" y="36" width="70" height="170" rx="6"/><text class="sv-mono" x="692" y="56">db</text>
+          <path class="arrow-acc" d="M490,72 L680,80"/><text class="sv-tiny" x="500" y="68">orders JOIN customers LIMIT 50</text>
+          <path class="arrow" d="M680,90 L490,98"/><text class="sv-tiny" x="540" y="112">50 rows with city</text>
+          <text class="sv-small" x="420" y="226">1.1 ms round trip: 1.7 ms per page</text>
+        </svg></div>
+        <figcaption>The server work is about the same; the number of round trips is not.</figcaption>
+      </figure>
+</div>
+<div class="slide">
+<div class="bench" id="np">
+  <header><h3>N+1 vs batched vs join</h3><span class="eyebrow">Recorded: median of 200 page loads</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Rows on the page</span><div class="seg" id="npN"><button type="button" data-v="0">10</button><button type="button" data-v="1">50</button><button type="button" data-v="2">100</button></div></div>
+      <div class="ctl"><span>Round-trip time</span><div class="seg" id="npR"><button type="button" data-v="0">0.05 ms (same host)</button><button type="button" data-v="1">0.11 ms</button><button type="button" data-v="2">0.6 ms (same zone)</button><button type="button" data-v="3">1.1 ms</button><button type="button" data-v="4">2.2 ms (another zone)</button></div></div>
+    </div>
+    <div class="kpis" id="npK"></div>
+    <div class="ap-rows" id="npRows"></div>
+    <div class="nf-why" id="npWhy"></div>
+    <p class="figcap">A Python client (psycopg 3, autocommit) loaded pages of orders by id range, then their customers: one query per order (N+1), one <code>WHERE id = ANY(...)</code> query (batched) or one join. Round-trip time is the median of <code>SELECT 1</code>; the first setting is a direct connection to the container, the others go through a small proxy that delays every packet (0, 0.5, 1 and 2 ms added). Times are per page, in the client.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> On the same host, N+1 for 50 rows costs 3 ms, which nobody notices. Move to 1.1 ms round trips and it costs 59 ms, while the join costs 1.7 ms and the batched version 2.7 ms. N+1 time grows with rows × round trip; the other two hardly grow with either. The server time is about the same in all three, which is why no slow query log ever flags N+1.</div>
+</div>
+</div>
+</section>
+<section class="sec tp-lesson" id="paging" data-title="OFFSET vs keyset pagination">
+<div class="slide">
+<h2 id="h-paging">OFFSET vs keyset pagination</h2>
+<div class="prose">
+        <p><code>ORDER BY created_at, id LIMIT 50 OFFSET 100000</code> asks for rows 100,001 to 100,050. The database cannot jump there: an index has no "row number 100,000", so it walks the first 100,000 entries in order, fetches each row, and throws them away. Page 2 is cheap and page 2,000 reads 2,000 pages' worth of rows. Users rarely go that deep, but crawlers, exports and "load more" loops do, and each deep page costs more than the one before: an export of the whole table page by page reads about n² / (2 × page size) rows: for 2 million rows in pages of 50, about 40 billion row visits.</p>
+        <p><b>Keyset pagination</b> (also called seek pagination or cursor pagination) remembers where the last page ended and asks for what comes after it:</p>
+      </div>
+<pre><code>SELECT id, created_at, total_cents FROM orders
+WHERE (created_at, id) &gt; ('2026-06-23 14:40:00+00', 1000000)   -- last row of the previous page
+ORDER BY created_at, id
+LIMIT 50;</code></pre>
+<div class="prose">
+        <p>With an index on <code>(created_at, id)</code> this is one descent of the B-tree to the starting point and 50 entries forward, the same cost on every page. Three details make it correct:</p>
+        <ul>
+          <li><b>A unique sort key.</b> <code>created_at</code> alone can repeat, so add <code>id</code> as a tie-breaker; otherwise rows with the same timestamp on a page boundary are skipped or shown twice.</li>
+          <li><b>A row comparison that matches the index.</b> PostgreSQL uses <code>(created_at, id) &gt; ($1, $2)</code> as an index condition on <code>(created_at, id)</code>. Where row comparisons are not optimized, write <code>created_at &gt; $1 OR (created_at = $1 AND id &gt; $2)</code>.</li>
+          <li><b>An opaque cursor in the API.</b> Return the last row's sort values encoded as a token (<code>?after=…</code>), not a page number.</li>
+        </ul>
+        <p>What you give up: jumping to page 37, and an exact total count (which is its own full scan; show "more than 1,000" or an estimate). What you gain besides speed: stable pages. With OFFSET, a row inserted before the current position shifts every later row by one, so the next page repeats a row; with keyset, the next page starts strictly after the last row you saw.</p>
+      </div>
+</div>
+<div class="slide">
+<div class="bench" id="pg">
+  <header><h3>Deep pages: OFFSET against keyset</h3><span class="eyebrow">Recorded on 2 million rows</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Page starts at row</span><div class="seg" id="pgP"><button type="button" data-v="0">1</button><button type="button" data-v="1">1,001</button><button type="button" data-v="2">10,001</button><button type="button" data-v="3">100,001</button><button type="button" data-v="4">500,001</button><button type="button" data-v="5">1,000,001</button><button type="button" data-v="6">last page</button></div></div>
+    </div>
+    <div class="scroll-x"><svg class="diag" id="pgSvg" viewBox="0 0 680 150" role="img" aria-label="The index on created_at and id drawn as a long bar of 2 million entries. OFFSET walks from the start to the page and discards everything before it; keyset descends the tree straight to the page and reads 50 entries."></svg></div>
+    <div class="kpis" id="pgK"></div>
+    <div class="nf-why" id="pgWhy"></div>
+    <p class="figcap"><code>SELECT id, created_at, total_cents FROM orders ORDER BY created_at, id LIMIT 50</code> with <code>OFFSET</code>, or with <code>WHERE (created_at, id) &gt; (</code>last row of the previous page<code>)</code>; index on <code>(created_at, id)</code>, parallel query off, third run of <code>EXPLAIN (ANALYZE, BUFFERS)</code>. Buffers are pages touched, from the cache or not.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> OFFSET time and pages grow in a straight line with the position: 1.8 ms at row 10,001, 15.6 ms at 100,001, 178 ms at 1,000,001, 391 ms for the last page, where it touched 34,332 pages to return 50 rows. Keyset stays between 0.04 and 0.09 ms and 4 to 14 pages on every page. Also notice when the deep pages stop fitting in the cache: at row 1,000,001 almost half the pages were reads.</div>
+</div>
+<div class="eg"><p><b>MySQL, without a matching index.</b> The lab's MySQL table has no index on <code>created_at</code>. <code>ORDER BY created_at, id LIMIT 50 OFFSET 900000</code> took 0.203 s; the slow log entry shows <code>Rows_examined: 1900050</code> (a full scan of a million rows plus 900,050 sorted rows walked to the offset) and <code>Sort_merge_passes: 28</code>. With an index, MySQL walks the index like PostgreSQL does; without one, every page sorts the whole table.</p></div>
+</div>
+</section>
+<section class="sec tp-lesson" id="dataload" data-title="After a big data load">
+<div class="slide">
+<h2 id="h-dataload">A query slowed down after a big data load</h2>
+<div class="prose">
+        <p>This is the plan doc's second interview question, and it has a short list of suspects. Check them in order of likelihood, each with the evidence that confirms or rules it out:</p>
+        <ol>
+          <li><b>Stale statistics.</b> The planner still believes the old distribution. Evidence: <code>n_mod_since_analyze</code> in <code>pg_stat_user_tables</code> close to or below the autoanalyze threshold (50 + 10% of the table's rows), and a plan node whose estimated rows are far from the actual rows. Fix: <code>ANALYZE</code>, and make it the last step of every load.</li>
+          <li><b>A plan that fits the old data shape.</b> Even with fresh statistics, a plan chosen for small groups can be wrong for a new very large one. Evidence: the slow calls all have one parameter value (<code>max_exec_time</code> far above the mean). Fix: an index that serves every value the same way, or extended statistics (II.3).</li>
+          <li><b>Generic plans.</b> A prepared statement switches to a generic plan after five executions if that looks no worse; after the load, the generic estimate can be badly off for some values (lesson <a href="#m02-l02">II.2</a>). Evidence: the query is fast in psql with literal values and slow from the application. Fix: <code>plan_cache_mode = force_custom_plan</code> for that workload, or a design that does not depend on the value.</li>
+          <li><b>Visibility map and bloat.</b> A bulk insert or update leaves pages that VACUUM has not marked all-visible, so index-only scans fetch the heap again (lesson <a href="#m02-l01">II.1</a>), and a big update leaves dead rows that scans still read. Evidence: <code>Heap Fetches</code> in the plan, <code>n_dead_tup</code>, <code>last_autovacuum</code>. Fix: <code>VACUUM (ANALYZE)</code> after the load.</li>
+          <li><b>Cache displacement.</b> The new data pushed the hot set out of memory. Evidence: <code>shared_blks_read</code> and I/O time per call up for queries whose plan did not change. Fix: wait for the cache to warm, or size memory for the new working set.</li>
+          <li><b>The load itself.</b> Still running, holding locks, generating write-ahead log, keeping a long transaction open that blocks vacuum. Evidence: <code>pg_stat_activity</code>.</li>
+        </ol>
+        <p>Lesson II.3 showed suspect 1 inside one query: 200,000 imported rows with a new status were estimated at 1 row, and a nested loop ran 200,000 times until <code>ANALYZE</code> (633 ms to 328 ms). The widget below runs the whole playbook on a different load, the way you would meet it in production: as a throughput drop.</p>
+      </div>
+</div>
+<div class="slide">
+<div class="bench" id="dl">
+  <header><h3>Run the playbook on a data-load incident</h3><span class="eyebrow">Recorded, step by step</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Step</span><div class="seg" id="dlS"><button type="button" data-v="0">1. Scope</button><button type="button" data-v="1">2. Find</button><button type="button" data-v="2">3. Waits</button><button type="button" data-v="3">4. Plan</button><button type="button" data-v="4">5. Fix</button><button type="button" data-v="5">Verify</button></div></div>
+      <div class="sim-buttons"><button class="btn sm" type="button" id="dlPrev">Previous step</button><button class="btn sm primary" type="button" id="dlNext">Next step</button></div>
+    </div>
+    <div class="nf-why" id="dlDo"></div>
+    <pre class="dl-out" id="dlOut"></pre>
+    <div class="nf-why" id="dlWhy"></div>
+    <p class="figcap">The workload of the top-queries widget, after both fixes, plus a fifth script: 5% of calls are the history query for one marketplace partner, customer 200,001. Then 150,000 orders for that new customer were loaded. Every output is copied from the recorded run (pgbench <code>-c 4 -j 4 -T 30</code> before the load, after it, and after <code>ANALYZE</code>; <code>auto_explain.log_min_duration = 20ms</code> with <code>log_analyze</code> and <code>log_buffers</code>).</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Step 2: the history query went from 6% to 64% of the time while its mean only reached 6 ms; its max and stddev give it away. Step 4: the estimate is 12 rows and the actual is 150,000, because 150,000 changes are below the 200,050 that trigger autoanalyze on a 2-million-row table. Verify: one <code>ANALYZE</code> took the partner's query from about 35 ms to 0.015 ms and throughput from 1,611 to 4,326 per second. It did not return to 7,144, and the reason is not a bug: the report now aggregates 150,000 more rows, so its mean is 88 ms. Data growth is a capacity question, not a regression.</div>
+</div>
+</div>
+</section>
+<section class="sec tp-lesson" id="ladder" data-title="Step 5: the fix ladder">
+<div class="slide">
+<h2 id="h-ladder">Step 5: the fix ladder, and how to verify</h2>
+<div class="prose">
+        <p>Pick the lowest rung that removes the cause. Lower rungs are cheaper to apply, easier to undo and have fewer side effects:</p>
+        <ol>
+          <li><b>Statistics.</b> <code>ANALYZE</code>; a higher statistics target for a skewed column; <code>CREATE STATISTICS</code> for correlated columns or an expression. Costs nothing at write time. The report query in the lab estimated 173,684 groups for what were 31 days, because <code>date_trunc('day', created_at)</code> had no statistics, so it sorted 174,081 rows and spilled them to a 3.7 MB temporary file (70.7 ms). <code>CREATE STATISTICS o_day ON (date_trunc('day', created_at)) FROM orders</code> and an ANALYZE made the estimate 348 groups and the plan a 48 kB hash aggregate: 46.8 ms.</li>
+          <li><b>The query or the application.</b> Remove N+1, switch to keyset pagination, make a filter sargable, select fewer columns so an index-only scan becomes possible, stop running the same query twice per request, cache a result that does not need to be fresh. Often the biggest wins, because they remove work instead of speeding it up.</li>
+          <li><b>An index.</b> The partial index that took the queue poll from 124 ms to 0.011 ms. Every index costs on every write and on disk (II.1: about 0.8 s to load 500,000 rows with only the primary key, about 15 s with nine indexes), so check what it replaces and whether an existing one can be extended instead (II.2).</li>
+          <li><b>Settings.</b> <code>work_mem</code> for sorts and hashes that spill, <code>random_page_cost</code> if the data is cached (II.3), per role or per query rather than globally where you can. Raising <code>work_mem</code> to 16 MB for the same report removed the spill but only took it from 70.7 to 64.6 ms: the statistics fix did more, and <code>work_mem</code> is allocated per sort node in every connection, so a global raise multiplies.</li>
+          <li><b>Schema and architecture.</b> Denormalize a hot aggregate, partition by time, add a read replica, move search to a search engine. Most expensive, hardest to undo, sometimes the only real fix.</li>
+        </ol>
+        <p><b>Verify with the evidence that found the problem.</b> Reset <code>pg_stat_statements</code> (or take a snapshot), let the same traffic run, and compare total time, mean, max and pages per call for the query you fixed, plus the endpoint metric from step 1. Then check the side effects: write latency on the table you indexed, the new top query, plan changes for other queries. A fix that made one query faster and the endpoint no faster fixed the wrong thing.</p>
+      </div>
+<div class="callout"><b>When the fix is "add an index", say what it costs.</b>In an interview, "I'd add a partial index on created_at where status is pending, 240 kB, which the queue poll can use for its order and its filter" scores better than "add an index on status". Name the index, why the planner can use it, its size and its write cost.</div>
+</div>
+</section>
+<section class="sec tp-lesson" id="production" data-title="Production signals">
+<div class="slide">
+<h2 id="h-prod">Trade-offs and production signals</h2>
+<div class="prose">
+        <ul>
+          <li><b>Top queries by total time</b> change after every deploy and every load. Snapshot <code>pg_stat_statements</code> regularly (or use a tool that does: pganalyze, Datadog, RDS Performance Insights) so you can compare "before" with "after" instead of reading sums since the last restart.</li>
+          <li><b>Pages per call</b> (<code>(shared_blks_hit + shared_blks_read) / calls</code>) far above rows per call: a scan doing the work of an index. The queue poll read 26,581 pages per call for 20 rows.</li>
+          <li><b>max and stddev far above the mean</b> for one query shape: one parameter value or one time of day behaves differently. Find it in the slow log or with <code>auto_explain</code>.</li>
+          <li><b>Huge calls with tiny means</b>: N+1 or a chatty application. Count queries per request in a trace.</li>
+          <li><b>Wait events</b> sampled from <code>pg_stat_activity</code>: mostly CPU means plans and query volume; <code>IO:DataFileRead</code> means cache misses; <code>Lock:*</code> means contention or a blocker; <code>LWLock:WALWrite</code> and <code>IO:WalSync</code> mean commits; many <code>idle in transaction</code> sessions mean application code holding transactions open.</li>
+          <li><b>Temporary files</b>: <code>temp_blks_written</code> per call, <code>temp_files</code> in <code>pg_stat_database</code>, <code>log_temp_files = 0</code> to log each one. Sorts and hashes that do not fit in <code>work_mem</code>, or an estimate that was too low.</li>
+          <li><b>Statistics drift</b> after loads: <code>n_mod_since_analyze</code> against 50 + 10% of <code>reltuples</code>, and <code>last_autoanalyze</code>. Big tables that receive batches below the threshold stay stale until the next one crosses it.</li>
+          <li><b>Guard rails</b>: <code>statement_timeout</code> and <code>lock_timeout</code> per role, <code>idle_in_transaction_session_timeout</code>, <code>log_lock_waits = on</code>, <code>log_min_duration_statement</code>, and <code>auto_explain</code> with a threshold that matches your latency budget.</li>
+        </ul>
+      </div>
+</div>
+</section>
+<section class="sec tp-lesson" id="lab" data-title="Lab: the playbook">
+<div class="slide">
+<h2 id="h-lab">Lab: running the playbook</h2>
+<div class="prose"><p>You need Docker, about 2 GB of free disk and 2 GB of memory. Parts A to H use one PostgreSQL 18 container, in order: each part builds on the indexes and statistics of the parts before. Terminal P is a psql session; terminal S is a shell on your laptop. Part G needs two more psql sessions (A and B), and part I uses MySQL 8.4. Times and throughput depend on your machine; row counts, page counts and plan shapes should match closely. The "we saw" values give the range over our runs.</p></div>
+</div>
+<div class="slide">
+<h3>Part A: a server that keeps query statistics</h3>
+<ol class="lab-steps" id="tp-lab-a">
+        <li class="lab-step">
+          <h3 class="lab-t">Start PostgreSQL with pg_stat_statements and auto_explain</h3>
+          <p class="lab-where">Terminal S (your laptop)</p>
+          <pre class="lab-cmd"><code>docker run --name tp-lab -e POSTGRES_PASSWORD=pg -d postgres:18 -c shared_preload_libraries=pg_stat_statements,auto_explain -c track_io_timing=on</code></pre>
+          <p class="lab-look">a container id. Both libraries are loaded at startup; <code>auto_explain</code> logs nothing until you give it a threshold in part H.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Load 2 million orders and 200,000 customers</h3>
+          <p class="lab-where">Terminal P: <code>docker exec -it tp-lab psql -U postgres</code></p>
+          <pre class="lab-cmd"><code>\timing on
+CREATE EXTENSION pg_stat_statements;
+SELECT setseed(0.42);
+CREATE TABLE orders (
+  id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  customer_id int NOT NULL,
+  status      text NOT NULL,
+  created_at  timestamptz NOT NULL,
+  total_cents int NOT NULL,
+  note        text NOT NULL
+);
+INSERT INTO orders (customer_id, status, created_at, total_cents, note)
+SELECT 1 + floor(random() * 200000)::int,
+       CASE WHEN g &gt; 1980000 THEN CASE WHEN random() &lt; 0.5 THEN 'pending' ELSE 'paid' END
+            ELSE CASE WHEN r &lt; 0.80 THEN 'delivered' WHEN r &lt; 0.90 THEN 'shipped'
+                      WHEN r &lt; 0.995 THEN 'cancelled' ELSE 'refunded' END END,
+       timestamptz '2026-01-01 00:00:00+00' + g * interval '15 seconds',
+       floor(random() * 100000)::int,
+       repeat('x', 40)
+FROM (SELECT g, random() AS r FROM generate_series(1, 2000000) g) s;
+CREATE TABLE customers (
+  id      int PRIMARY KEY,
+  country text NOT NULL,
+  city    text NOT NULL
+);
+INSERT INTO customers
+SELECT g, (ARRAY['Germany','France','Spain','Italy','Poland','Netherlands','Sweden','Portugal','Austria','Ireland'])[1 + c / 10],
+       (ARRAY['Berlin','Hamburg','Munich','Cologne','Frankfurt','Stuttgart','Dusseldorf','Leipzig','Dortmund','Essen',
+              'Paris','Marseille','Lyon','Toulouse','Nice','Nantes','Strasbourg','Montpellier','Bordeaux','Lille',
+              'Madrid','Barcelona','Valencia','Seville','Zaragoza','Malaga','Murcia','Palma','Bilbao','Alicante',
+              'Rome','Milan','Naples','Turin','Palermo','Genoa','Bologna','Florence','Bari','Catania',
+              'Warsaw','Krakow','Lodz','Wroclaw','Poznan','Gdansk','Szczecin','Bydgoszcz','Lublin','Katowice',
+              'Amsterdam','Rotterdam','The Hague','Utrecht','Eindhoven','Groningen','Tilburg','Almere','Breda','Nijmegen',
+              'Stockholm','Gothenburg','Malmo','Uppsala','Vasteras','Orebro','Linkoping','Helsingborg','Jonkoping','Norrkoping',
+              'Lisbon','Porto','Braga','Coimbra','Funchal','Amadora','Setubal','Aveiro','Evora','Faro',
+              'Vienna','Graz','Linz','Salzburg','Innsbruck','Klagenfurt','Villach','Wels','Dornbirn','Steyr',
+              'Dublin','Cork','Limerick','Galway','Waterford','Drogheda','Kilkenny','Wexford','Sligo','Athlone'])[1 + c]
+FROM (SELECT g, floor(random() * 100)::int AS c FROM generate_series(1, 200000) g) s;
+CREATE INDEX o_cust ON orders (customer_id);
+VACUUM ANALYZE orders;
+VACUUM ANALYZE customers;
+SELECT status, count(*) FROM orders GROUP BY status ORDER BY 2 DESC;
+SELECT count(*) FILTER (WHERE country = 'Germany') AS germany, count(*) FILTER (WHERE city = 'Berlin') AS berlin FROM customers;
+SET max_parallel_workers_per_gather = 0;</code></pre>
+          <p class="lab-look"><code>CREATE EXTENSION</code>, <code>INSERT 0 2000000</code> and <code>INSERT 0 200000</code>, then delivered 1583306, shipped 198989, cancelled 187695, paid 10028, refunded 10010, pending 9972 (the same orders as lessons II.2 and II.3: pending and paid only among the newest 20,000) and germany 20116, berlin 1965. The only secondary index is <code>o_cust</code> on <code>customer_id</code>. The last line turns parallel query off in this session, so plans stay small; run it again if you reconnect.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part B: a workload, and the queries that cost the most</h3>
+<ol class="lab-steps" id="tp-lab-b">
+        <li class="lab-step">
+          <h3 class="lab-t">Write four query scripts into the container</h3>
+          <p class="lab-where">Terminal S</p>
+          <pre class="lab-cmd"><code>docker exec -i tp-lab sh -c 'cat &gt; /tmp/lookup.sql' &lt;&lt;'EOF'
+\set id random(1, 2000000)
+SELECT id, status, total_cents FROM orders WHERE id = :id;
+EOF
+docker exec -i tp-lab sh -c 'cat &gt; /tmp/history.sql' &lt;&lt;'EOF'
+\set c random(1, 200000)
+SELECT id, created_at, total_cents FROM orders WHERE customer_id = :c ORDER BY created_at DESC LIMIT 20;
+EOF
+docker exec -i tp-lab sh -c 'cat &gt; /tmp/queue.sql' &lt;&lt;'EOF'
+SELECT id, customer_id FROM orders WHERE status = 'pending' ORDER BY created_at LIMIT 20;
+EOF
+docker exec -i tp-lab sh -c 'cat &gt; /tmp/report.sql' &lt;&lt;'EOF'
+SELECT date_trunc('day', created_at) AS day, count(*), sum(total_cents) FROM orders WHERE created_at &gt;= timestamptz '2026-11-14' GROUP BY 1 ORDER BY 1;
+EOF
+docker exec tp-lab ls /tmp</code></pre>
+          <p class="lab-look"><code>history.sql lookup.sql queue.sql report.sql</code>: a primary-key lookup, a customer's last 20 orders, a job-queue poll and a daily revenue report from November 14.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Reset the statistics and run the mix for 30 seconds</h3>
+          <p class="lab-where">Terminal S</p>
+          <pre class="lab-cmd"><code>docker exec tp-lab psql -U postgres -c "SELECT pg_stat_statements_reset()"
+docker exec -e PGOPTIONS='-c max_parallel_workers_per_gather=0' tp-lab pgbench -U postgres -n -c 4 -j 4 -T 30 -f /tmp/lookup.sql@70 -f /tmp/history.sql@25 -f /tmp/queue.sql@4 -f /tmp/report.sql@1 postgres</code></pre>
+          <p class="lab-look">after 30 seconds a summary with <code>tps = </code> about 600 (we saw 588 and 594), then one block per script: the lookup and history scripts with average latencies of a fraction of a millisecond, <code>queue.sql</code> about 120 ms and <code>report.sql</code> about 160 ms.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Rank the query shapes by total time</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>SELECT left(regexp_replace(query, '\s+', ' ', 'g'), 60) AS query, calls,
+       round(total_exec_time::numeric) AS total_ms,
+       round(mean_exec_time::numeric, 3) AS mean_ms,
+       round((100 * total_exec_time / sum(total_exec_time) OVER ())::numeric, 1) AS pct,
+       rows / calls AS rows_per_call,
+       (shared_blks_hit + shared_blks_read) / calls AS pages_per_call
+FROM pg_stat_statements WHERE query ~ 'FROM orders' AND query !~ 'pg_stat'
+ORDER BY total_exec_time DESC;</code></pre>
+          <p class="lab-look">four rows. First the queue poll (<code>WHERE status = $1</code>: the literal became a parameter) with about 4% of the calls and about three quarters (73.8% and 75.2%) of the time, 20 rows and about 26,600 pages per call; then the report with the highest mean; the lookups last, with the most calls and 4 pages per call.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part C: plan, fix and verify the top query</h3>
+<ol class="lab-steps" id="tp-lab-c">
+        <li class="lab-step">
+          <h3 class="lab-t">Read the plan, add a partial index, read it again</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>EXPLAIN (ANALYZE, BUFFERS) SELECT id, customer_id FROM orders WHERE status = 'pending' ORDER BY created_at LIMIT 20;
+CREATE INDEX o_pending ON orders (created_at) WHERE status = 'pending';
+EXPLAIN (ANALYZE, BUFFERS) SELECT id, customer_id FROM orders WHERE status = 'pending' ORDER BY created_at LIMIT 20;</code></pre>
+          <p class="lab-look">first plan: <code>Seq Scan on orders</code> with <code>Rows Removed by Filter: 1990028</code>, about 26,670 buffers (hit plus read) and <code>Sort Method: top-N heapsort</code>, Execution Time about 120 ms (we saw 112 to 122 ms). After the index: <code>Index Scan using o_pending</code>, <code>Buffers: shared hit=3</code> or close, Execution Time a few hundredths of a millisecond.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Run the same mix again</h3>
+          <p class="lab-where">Terminal S</p>
+          <pre class="lab-cmd"><code>docker exec tp-lab psql -U postgres -c "SELECT pg_stat_statements_reset()"
+docker exec -e PGOPTIONS='-c max_parallel_workers_per_gather=0' tp-lab pgbench -U postgres -n -c 4 -j 4 -T 30 -f /tmp/lookup.sql@70 -f /tmp/history.sql@25 -f /tmp/queue.sql@4 -f /tmp/report.sql@1 postgres</code></pre>
+          <p class="lab-look"><code>tps = </code> about four times part B's (we saw 2,294 and 2,340), and <code>queue.sql</code> at a few hundredths of a millisecond.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">The ranking changed</h3>
+          <p class="lab-where">Terminal P: part B's last query again</p>
+          <pre class="lab-cmd"><code>SELECT left(regexp_replace(query, '\s+', ' ', 'g'), 60) AS query, calls,
+       round(total_exec_time::numeric) AS total_ms,
+       round(mean_exec_time::numeric, 3) AS mean_ms,
+       round((100 * total_exec_time / sum(total_exec_time) OVER ())::numeric, 1) AS pct,
+       rows / calls AS rows_per_call,
+       (shared_blks_hit + shared_blks_read) / calls AS pages_per_call
+FROM pg_stat_statements WHERE query ~ 'FROM orders' AND query !~ 'pg_stat'
+ORDER BY total_exec_time DESC;</code></pre>
+          <p class="lab-look">the report is now first with about 98% (97.5% and 97.6%) of the time, the queue poll last with 3 pages per call. Every query was called about four times as often in the same 30 seconds.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part D: the next query, and the cheapest fix for it</h3>
+<ol class="lab-steps" id="tp-lab-d">
+        <li class="lab-step">
+          <h3 class="lab-t">Index the report's range, then try more work_mem</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>CREATE INDEX o_created ON orders (created_at);
+EXPLAIN (ANALYZE, BUFFERS) SELECT date_trunc('day', created_at) AS day, count(*), sum(total_cents) FROM orders WHERE created_at &gt;= timestamptz '2026-11-14' GROUP BY 1 ORDER BY 1;
+SET work_mem = '16MB';
+EXPLAIN (ANALYZE, BUFFERS) SELECT date_trunc('day', created_at) AS day, count(*), sum(total_cents) FROM orders WHERE created_at &gt;= timestamptz '2026-11-14' GROUP BY 1 ORDER BY 1;
+RESET work_mem;</code></pre>
+          <p class="lab-look">first plan: <code>GroupAggregate (… rows=</code>about 174,000<code> …) (actual … rows=31.00 …)</code> (we saw 173,684 and 174,855 estimated) over a <code>Sort</code> with <code>Sort Method: external merge  Disk: 3760kB</code> and <code>temp read=470 written=472</code>, over <code>Index Scan using o_created</code> with 174,081 rows; 71 to 75 ms (we saw 70.7 and 74.6). With 16 MB: <code>Sort Method: quicksort  Memory: 11585kB</code>, no temp pages, about 64 ms (64.6 and 63.8). The estimate of about 174,000 groups for 31 days did not change.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Give the expression statistics instead</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>CREATE STATISTICS o_day ON (date_trunc('day', created_at)) FROM orders;
+ANALYZE orders;
+EXPLAIN (ANALYZE, BUFFERS) SELECT date_trunc('day', created_at) AS day, count(*), sum(total_cents) FROM orders WHERE created_at &gt;= timestamptz '2026-11-14' GROUP BY 1 ORDER BY 1;</code></pre>
+          <p class="lab-look"><code>HashAggregate</code> with <code>rows=348</code> estimated, <code>Batches: 1  Memory Usage: 48kB</code>, then a sort of 31 rows; 47 to 52 ms (46.8 and 52.0), faster than with 16 MB of <code>work_mem</code>, at the default setting. The remaining time is reading 174,081 rows.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part E: N+1 against one join</h3>
+<ol class="lab-steps" id="tp-lab-e">
+        <li class="lab-step">
+          <h3 class="lab-t">One page of 50 orders, two ways</h3>
+          <p class="lab-where">Terminal S</p>
+          <pre class="lab-cmd"><code>docker exec tp-lab sh -c '{ echo "\set s random(1, 1999000)"; echo "SELECT id, customer_id, created_at, total_cents FROM orders WHERE id &gt; :s ORDER BY id LIMIT 50;"; for i in $(seq 50); do echo "\set k random(1, 200000)"; echo "SELECT country, city FROM customers WHERE id = :k;"; done; } &gt; /tmp/nplus1.sql'
+docker exec tp-lab sh -c '{ echo "\set s random(1, 1999000)"; echo "SELECT o.id, o.customer_id, o.created_at, o.total_cents, c.country, c.city FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.id &gt; :s ORDER BY o.id LIMIT 50;"; } &gt; /tmp/join.sql'
+docker exec tp-lab psql -U postgres -c "SELECT pg_stat_statements_reset()"
+docker exec tp-lab pgbench -U postgres -n -c 1 -T 10 -f /tmp/nplus1.sql postgres | grep -E "latency average|^tps"
+docker exec tp-lab pgbench -U postgres -n -c 1 -T 10 -f /tmp/join.sql postgres | grep -E "latency average|^tps"</code></pre>
+          <p class="lab-look">for <code>nplus1.sql</code> (one query for the page, then 50 single-customer queries) a latency average of about 2.8 ms (we saw 2.76); for <code>join.sql</code> about 0.5 ms (0.50). This is over a local socket, with almost no network; the N+1 widget above shows what each round trip adds over a real network. (Here the 50 customer ids are random rather than read from the first query's result; the cost per query is the same.)</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">What N+1 looks like in pg_stat_statements</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>SELECT left(query, 50) AS query, calls, round(mean_exec_time::numeric, 4) AS mean_ms, round(total_exec_time::numeric) AS total_ms
+FROM pg_stat_statements WHERE query ~ 'customers|LIMIT \$' AND query !~ 'pg_stat' ORDER BY calls DESC;</code></pre>
+          <p class="lab-look">three rows: the single-customer query with about 180,000 calls (we saw 181,400) at about 0.005 ms each, exactly 50 times the calls of the page query (3,628 for our 181,400), and the join query. Add up the server time per page: 0.036 ms for the page query plus 50 × 0.0048 ms, about 0.28 ms, against 0.29 ms for one join. The database did the same work; the N+1 page took five times as long because of 51 round trips. Tiny per call, the customer query never appears in a slow query log.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part F: OFFSET and keyset pagination</h3>
+<ol class="lab-steps" id="tp-lab-f">
+        <li class="lab-step">
+          <h3 class="lab-t">The same deep pages, two ways</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>CREATE INDEX o_page ON orders (created_at, id);
+EXPLAIN (ANALYZE, BUFFERS) SELECT id, created_at, total_cents FROM orders ORDER BY created_at, id LIMIT 50 OFFSET 100000;
+EXPLAIN (ANALYZE, BUFFERS) SELECT id, created_at, total_cents FROM orders ORDER BY created_at, id LIMIT 50 OFFSET 1000000;
+EXPLAIN (ANALYZE, BUFFERS) SELECT id, created_at, total_cents FROM orders WHERE (created_at, id) &gt; ('2026-01-18 08:40:00+00', 100000) ORDER BY created_at, id LIMIT 50;
+EXPLAIN (ANALYZE, BUFFERS) SELECT id, created_at, total_cents FROM orders WHERE (created_at, id) &gt; ('2026-06-23 14:40:00+00', 1000000) ORDER BY created_at, id LIMIT 50;</code></pre>
+          <p class="lab-look">OFFSET 100000: <code>Index Scan using o_page</code> with <code>actual … rows=100050.00</code> under the Limit, about 1,720 buffers, 15.6 to 17.5 ms. OFFSET 1000000: <code>rows=1000050.00</code>, about 17,170 buffers, 170 to 178 ms. The keyset queries (their boundaries are the last rows of the previous pages, ids 100,000 and 1,000,000) show <code>Index Cond: (ROW(created_at, id) &gt; ROW(…))</code>, <code>rows=50.00</code>, 4 or 5 buffers and well under 0.1 ms each.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part G: a query that waits instead of working</h3>
+<ol class="lab-steps" id="tp-lab-g">
+        <li class="lab-step">
+          <h3 class="lab-t">Lock a row and leave the transaction open</h3>
+          <p class="lab-where">Terminal A: <code>docker exec -it tp-lab psql -U postgres</code></p>
+          <pre class="lab-cmd"><code>BEGIN;
+UPDATE orders SET total_cents = total_cents + 1 WHERE id = 42;</code></pre>
+          <p class="lab-look"><code>UPDATE 1</code> and the prompt <code>postgres=*#</code>: a transaction is open and holds the row lock.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Update the same row from another session</h3>
+          <p class="lab-where">Terminal B: <code>docker exec -it tp-lab psql -U postgres</code></p>
+          <pre class="lab-cmd"><code>\timing on
+BEGIN;
+UPDATE orders SET status = 'shipped' WHERE id = 42;</code></pre>
+          <p class="lab-look">nothing: the <code>UPDATE</code> hangs. Leave it.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">What each session is doing, and who blocks whom</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>SELECT pid, state, wait_event_type, wait_event, round(extract(epoch FROM now() - query_start)) AS secs,
+       left(query, 50) AS query, pg_blocking_pids(pid) AS blocked_by
+FROM pg_stat_activity WHERE backend_type = 'client backend' AND pid &lt;&gt; pg_backend_pid();
+SELECT locktype, transactionid, mode, granted, pid FROM pg_locks WHERE NOT granted;</code></pre>
+          <p class="lab-look">terminal A's session <code>idle in transaction</code> with <code>Client | ClientRead</code> and its last statement; terminal B's session <code>active</code> with <code>Lock | transactionid</code> and <code>blocked_by</code> holding A's pid. <code>pg_locks</code>: one row, <code>transactionid | … | ShareLock | f</code>: B waits for A's transaction to end. Nothing about B's plan is wrong.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">End the blocking transaction</h3>
+          <p class="lab-where">Terminal A</p>
+          <pre class="lab-cmd"><code>ROLLBACK;</code></pre>
+          <p class="lab-look"><code>ROLLBACK</code>. At the same moment terminal B prints <code>UPDATE 1</code> and a <code>Time:</code> as long as you waited.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Undo the second update</h3>
+          <p class="lab-where">Terminal B</p>
+          <pre class="lab-cmd"><code>ROLLBACK;</code></pre>
+          <p class="lab-look"><code>ROLLBACK</code>: order 42 is unchanged, so part H starts from the same data as ours.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part H: a regression after a data load</h3>
+<ol class="lab-steps" id="tp-lab-h">
+        <li class="lab-step">
+          <h3 class="lab-t">Log slow plans, then load a new big customer</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>ALTER SYSTEM SET auto_explain.log_min_duration = '20ms';
+ALTER SYSTEM SET auto_explain.log_analyze = on;
+ALTER SYSTEM SET auto_explain.log_buffers = on;
+SELECT pg_reload_conf();
+INSERT INTO customers VALUES (200001, 'Germany', 'Berlin');
+INSERT INTO orders (customer_id, status, created_at, total_cents, note)
+SELECT 200001, 'paid', timestamptz '2026-12-14 06:00:00+00' + g * interval '2 seconds', 1000 + g % 5000, repeat('x', 40)
+FROM generate_series(1, 150000) g;</code></pre>
+          <p class="lab-look"><code>ALTER SYSTEM</code> three times, <code>t</code>, <code>INSERT 0 1</code> and <code>INSERT 0 150000</code>: a marketplace partner with 150,000 orders, all newer than any other order.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Is the table due for autoanalyze?</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>SELECT n_live_tup, n_mod_since_analyze, 50 + 0.1 * c.reltuples AS autoanalyze_at, last_autoanalyze
+FROM pg_stat_user_tables s JOIN pg_class c ON c.oid = s.relid WHERE s.relname = 'orders';</code></pre>
+          <p class="lab-look"><code>2150000 | 150000 | 200050 |</code> and an empty <code>last_autoanalyze</code>: 150,000 changes, below the threshold, so autovacuum will not refresh the statistics. (If the first two numbers still show the old values, the session has not reported its counts yet: wait a few seconds and run it again.)</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">The partner's dashboard query</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>SELECT pg_stat_statements_reset();
+SELECT id, created_at, total_cents FROM orders WHERE customer_id = 200001 ORDER BY created_at DESC LIMIT 20;
+SELECT id, created_at, total_cents FROM orders WHERE customer_id = 200001 ORDER BY created_at DESC LIMIT 20;
+SELECT id, created_at, total_cents FROM orders WHERE customer_id = 4242 ORDER BY created_at DESC LIMIT 20;
+SELECT calls, round(mean_exec_time::numeric, 2) AS mean_ms, round(max_exec_time::numeric, 2) AS max_ms
+FROM pg_stat_statements WHERE query ~ 'WHERE customer_id = ';</code></pre>
+          <p class="lab-look">20 rows twice (ids from 2150000 down), each taking about 30 ms (we saw 30.6 and 32.5) in <code>Time:</code>, then 8 rows for customer 4242 in well under a millisecond. All three are one query shape: <code>calls 3</code>, a mean of about 20 ms (two slow calls and one fast) and a max of about 30 ms (we saw a mean of 20.59 and a max of 31.54).</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">The plan auto_explain captured</h3>
+          <p class="lab-where">Terminal S</p>
+          <pre class="lab-cmd"><code>docker logs tp-lab 2&gt;&amp;1 | grep -B 1 -A 16 "Query Text: SELECT id, created_at, total_cents FROM orders WHERE customer_id = 200001" | tail -n 18</code></pre>
+          <p class="lab-look"><code>LOG:  duration: </code>… <code>ms  plan:</code>, the query text, then <code>Limit (cost=… rows=12 …) (actual … rows=20.00 …)</code> over a <code>top-N heapsort</code> over <code>Bitmap Heap Scan on orders (cost=… rows=12 …) (actual … rows=150000.00 …)</code> with <code>Heap Blocks: exact=2001</code> (or 2002) and about 2,120 shared buffers: an estimate of 12 rows for 150,000.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Refresh the statistics and check</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>ANALYZE orders;
+EXPLAIN (ANALYZE, BUFFERS) SELECT id, created_at, total_cents FROM orders WHERE customer_id = 200001 ORDER BY created_at DESC LIMIT 20;
+ALTER SYSTEM RESET auto_explain.log_min_duration;
+SELECT pg_reload_conf();</code></pre>
+          <p class="lab-look"><code>Index Scan Backward using o_created</code> with <code>Filter: (customer_id = 200001)</code>, an estimate of about 150,000 rows, 4 buffers and an Execution Time of a few hundredths of a millisecond. The planner now knows the partner's orders are the newest, so it walks the date index from the end. The last two lines turn plan logging off again.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part I: MySQL's slow query log and digests</h3>
+<ol class="lab-steps" id="tp-lab-i">
+        <li class="lab-step">
+          <h3 class="lab-t">Start MySQL</h3>
+          <p class="lab-where">Terminal S</p>
+          <pre class="lab-cmd"><code>docker run --name tp-my -e MYSQL_ROOT_PASSWORD=my -d mysql:8.4
+docker logs tp-my 2&gt;&amp;1 | grep "port: 3306"</code></pre>
+          <p class="lab-look">repeat the second command until it prints a line with <code>ready for connections</code> and <code>port: 3306</code>; it took us about 20 s.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Customers and a million orders</h3>
+          <p class="lab-where">Terminal M: <code>docker exec -it tp-my mysql -uroot -pmy</code></p>
+          <pre class="lab-cmd"><code>CREATE DATABASE lab;
+USE lab;
+SET SESSION cte_max_recursion_depth = 1000000;
+CREATE TABLE customers (
+  id      int PRIMARY KEY,
+  country varchar(16) NOT NULL,
+  city    varchar(16) NOT NULL
+);
+INSERT INTO customers
+WITH RECURSIVE g(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM g WHERE n &lt; 200000)
+SELECT n, ELT(1 + ((n * 7) % 100) DIV 10, 'Germany','France','Spain','Italy','Poland','Netherlands','Sweden','Portugal','Austria','Ireland'),
+       CONCAT(ELT(1 + ((n * 7) % 100) DIV 10, 'DE','FR','ES','IT','PL','NL','SE','PT','AT','IE'), '-city-', (n * 7) % 10)
+FROM g;
+CREATE TABLE orders (
+  id          bigint AUTO_INCREMENT PRIMARY KEY,
+  customer_id int NOT NULL,
+  status      varchar(16) NOT NULL,
+  created_at  datetime NOT NULL,
+  total_cents int NOT NULL,
+  KEY idx_customer (customer_id)
+);
+INSERT INTO orders (customer_id, status, created_at, total_cents)
+WITH RECURSIVE g(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM g WHERE n &lt; 1000000)
+SELECT 1 + FLOOR(RAND(7) * 200000),
+       CASE WHEN n &gt; 990000 THEN IF(n % 2 = 0, 'pending', 'paid')
+            ELSE ELT(1 + FLOOR(RAND(42) * 1000) DIV 100, 'delivered','delivered','delivered','delivered','delivered',
+                     'delivered','delivered','delivered','shipped','cancelled') END,
+       '2026-01-01 00:00:00' + INTERVAL n * 30 SECOND,
+       FLOOR(RAND(3) * 100000)
+FROM g;
+ANALYZE TABLE customers, orders;
+SELECT status, count(*) FROM orders GROUP BY status;</code></pre>
+          <p class="lab-look"><code>Query OK, 200000 rows affected</code> and <code>Query OK, 1000000 rows affected</code> after a few seconds, then delivered 792122, shipped 98681, cancelled 99197, paid 5000, pending 5000: the same data as lesson II.3's lab. Only <code>customer_id</code> is indexed.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Turn on the slow query log, then run queries from a new connection</h3>
+          <p class="lab-where">Terminal S</p>
+          <pre class="lab-cmd"><code>docker exec tp-my mysql -uroot -pmy -e "SET GLOBAL slow_query_log = ON; SET GLOBAL long_query_time = 0.05; SET GLOBAL log_slow_extra = ON; TRUNCATE performance_schema.events_statements_summary_by_digest;"
+docker exec tp-my mysql -uroot -pmy lab -e "SELECT count(*), sum(total_cents) FROM orders WHERE status = 'paid'; SELECT count(*), sum(total_cents) FROM orders WHERE status = 'pending'; SELECT id, created_at, total_cents FROM orders WHERE customer_id = 4242 ORDER BY created_at DESC LIMIT 20; SELECT id, created_at, total_cents FROM orders ORDER BY created_at, id LIMIT 50 OFFSET 900000;" &gt; /dev/null</code></pre>
+          <p class="lab-look">only the warnings about a password on the command line. Each <code>docker exec</code> is a new connection; that matters, because <code>SET GLOBAL long_query_time</code> does not change sessions that are already open.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Read the slow log and the digest table</h3>
+          <p class="lab-where">Terminal S</p>
+          <pre class="lab-cmd"><code>docker exec tp-my sh -c 'grep -E "^# Query_time|^SELECT" /var/lib/mysql/*-slow.log' | cut -c1-110
+docker exec tp-my mysql -uroot -pmy -t -e "SELECT LEFT(DIGEST_TEXT, 50) AS digest, COUNT_STAR AS calls, ROUND(SUM_TIMER_WAIT/1e9, 1) AS total_ms, SUM_ROWS_EXAMINED AS examined, SUM_ROWS_SENT AS sent, SUM_NO_INDEX_USED AS no_index, SUM_SORT_MERGE_PASSES AS merge_passes FROM performance_schema.events_statements_summary_by_digest WHERE SCHEMA_NAME = 'lab' ORDER BY SUM_TIMER_WAIT DESC"</code></pre>
+          <p class="lab-look">three slow-log entries: the two counts with <code>Query_time</code> about 0.09 s (0.086 to 0.091), <code>Rows_sent: 1  Rows_examined: 1000000</code>, and the OFFSET page with about 0.2 s (0.203 and 0.210), <code>Rows_sent: 50  Rows_examined: 1900050</code>; the customer query is too fast to be logged. The digest table: the two counts share one row (<code>calls</code> 2, <code>examined</code> 2000000, <code>sent</code> 2, <code>no_index</code> 2), the OFFSET page has <code>merge_passes</code> 28, and the customer query is there too, with no full scan, next to the client's own <code>SELECT @@version_comment</code>.</p>
+        </li>
+      </ol>
+<div class="callout"><b>Things to try next</b>In part G, run <code>SET lock_timeout = '2s';</code> in terminal B before its <code>UPDATE</code>: it fails after 2 seconds with <code>canceling statement due to lock timeout</code> instead of waiting. Try the same lock in MySQL: in one session <code>START TRANSACTION; UPDATE orders SET total_cents = total_cents + 1 WHERE id = 42;</code>, in another an update of the same row, and from a third <code>SELECT * FROM sys.innodb_lock_waits\G</code>, which prints the waiting and blocking sessions and a ready <code>KILL</code> command; the waiter gives up after <code>innodb_lock_wait_timeout</code> (50 s) with error 1205. In PostgreSQL, sample <code>pg_stat_activity</code> while part B's pgbench runs and count the wait events. Clean up with <code>docker rm -f tp-lab tp-my</code>.</div>
+</div>
+</section>
+<section class="sec tp-lesson" id="cheats" data-title="Flip cards">
+<div class="slide"><h2 id="h-cards">Flip cards</h2><div class="prose"><p>Say the answer out loud before you flip. Click or press Enter on a card.</p></div><div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div><div class="cards" id="cards"></div></div>
+</section>
+<section class="sec tp-lesson" id="quiz" data-title="Quiz">
+<div class="slide"><h2 id="h-quiz">Quiz</h2><div class="prose"><p>Ten questions, most built on the numbers recorded in this lesson. Results are saved in this browser.</p></div><div class="quiz-summary"><div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div><div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div><p class="muted small" style="flex:1 1 240px">Every option has an explanation, shown after you check.</p><button class="btn sm" type="button" id="qsReset">Reset answers</button></div></div><div class="qlist" id="qlist"></div>
+</section>
+<section class="sec tp-lesson" id="interview" data-title="Interview answers">
+<div class="slide"><h2 id="h-iv">Interview answers</h2><div class="prose"><p>Answer each question aloud first, then open the model answer. The Middle answer is what passes; the Senior points add the evidence, the numbers and how you would check them.</p></div></div><div class="qlist" id="oelist"></div>
+</section>
+<section class="sec tp-lesson" id="mistakes" data-title="Common wrong answers">
+<div class="slide">
+<h2 id="h-wrong">Common wrong answers</h2>
+<div class="prose"><p>What weak candidates say when asked to fix a slow query, and the number from this lesson that answers each.</p></div>
+<div class="wrong-list" id="wrong"></div>
+</div>
+<div class="slide">
+<h3>Where to go next</h3>
+<div class="bridge">
+        <a href="#m03-l01"><span class="eyebrow">III.1 &middot; Transactions and concurrency</span><b>ACID, letter by letter</b><span class="muted small">Which mechanism gives each guarantee</span></a>
+        <a href="#m03-l04"><span class="eyebrow">III.4 &middot; Transactions</span><b>Locks and deadlocks</b><span class="muted small">The lock waits of part G, from the inside</span></a>
+        <a href="#m02-l03"><span class="eyebrow">II.3 &middot; Back</span><b>How the planner chooses a plan</b><span class="muted small">Statistics, costs and EXPLAIN ANALYZE</span></a>
+      </div>
+<div class="prose"><p><b>Sources.</b> PostgreSQL 18 documentation: <a href="https://www.postgresql.org/docs/18/pgstatstatements.html" target="_blank" rel="noopener">pg_stat_statements</a>, <a href="https://www.postgresql.org/docs/18/auto-explain.html" target="_blank" rel="noopener">auto_explain</a>, <a href="https://www.postgresql.org/docs/18/monitoring-stats.html" target="_blank" rel="noopener">The cumulative statistics system (pg_stat_activity, wait events)</a>, <a href="https://www.postgresql.org/docs/18/runtime-config-logging.html" target="_blank" rel="noopener">Error reporting and logging (log_min_duration_statement, log_lock_waits)</a>, <a href="https://www.postgresql.org/docs/18/runtime-config-client.html" target="_blank" rel="noopener">Client connection defaults (statement_timeout, lock_timeout, idle_in_transaction_session_timeout)</a>, <a href="https://www.postgresql.org/docs/18/using-explain.html" target="_blank" rel="noopener">Using EXPLAIN</a>, <a href="https://www.postgresql.org/docs/18/routine-vacuuming.html#VACUUM-FOR-STATISTICS" target="_blank" rel="noopener">Updating planner statistics</a>. MySQL 8.4 Reference Manual: <a href="https://dev.mysql.com/doc/refman/8.4/en/slow-query-log.html" target="_blank" rel="noopener">The slow query log</a>, <a href="https://dev.mysql.com/doc/refman/8.4/en/performance-schema-statement-summary-tables.html" target="_blank" rel="noopener">Statement summary tables</a>, <a href="https://dev.mysql.com/doc/refman/8.4/en/sys-innodb-lock-waits.html" target="_blank" rel="noopener">sys.innodb_lock_waits</a>. Markus Winand, <a href="https://use-the-index-luke.com/no-offset" target="_blank" rel="noopener">"We need tool support for keyset pagination"</a>.</p></div>
+</div>
+</section>
