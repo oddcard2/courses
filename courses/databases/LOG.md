@@ -2,7 +2,7 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
-## 2026-12-19 · Claude · branch databases/m01-l03-data-modeling · PR (see branch)
+## 2026-12-19 · Claude · branch databases/m01-l03-data-modeling · PR #95
 Done: lesson I.3 "Data modeling for backend systems" (`m01-l03`): facts and access paths, 1NF to BCNF, deliberate denormalization, keys (bigint vs UUIDv4 vs UUIDv7, natural vs surrogate), constraints and the check-then-insert race, trees (adjacency list, materialized path, closure table, nested sets; posts with comments; family tree as a graph), soft delete, multi-tenant layouts, production signals, a four-part Docker lab, 17 cards, 10 quiz questions, 5 interview answers, 9 wrong answers. Four widgets: normalization stepper, key-order simulator, tree layout explorer, tenant cost table. Catalog version 6. Also recorded your approval of I.2: `done`, T-011 done. T-012 (your review of I.3) added.
 Checked: every recorded number comes from runs on 2026-12-19 (PostgreSQL 18.7 and MySQL 8.4.13 in Docker, 4 vCPU VM); the four lab parts were run exactly as written on a fresh container, including both two-terminal turns. Headless Chromium at 390 and 1280 px, light and dark: no console errors, no sideways scroll, every widget control, 17 cards, 10 questions, 5 model answers, 24 Copy buttons.
 Next: T-012 (your review), T-010, then lesson I.4.
