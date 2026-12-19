@@ -32,7 +32,7 @@ Done when: correct answers in both lessons are spread over positions, checked in
 ## Done
 
 ## T-012 · Review lesson I.3 (data modeling)
-Status: done (2026-12-19, PR #95 merged; approval recorded in the I.4 PR) · Lesson: I.3 → m01-l03 · Owner: you · From: —
+Status: done (2026-12-19, PR #95 merged; approval recorded in PR #101) · Lesson: I.3 → m01-l03 · Owner: you · From: —
 What: the lesson is new. Read it, try the four widgets (normalization stepper, key-order simulator, tree layouts, tenant cost table) and, if you like, the Docker lab. Approve it or add entries to `FEEDBACK.md`.
 Done when: I.3 is `done` in `PLAN.md` or has feedback entries.
 Result (2026-12-19): Dmitrii approved it in chat ("Both previous lessons you’ve done in the Databases course look good", about I.2 and I.3). I.3 is `done` in `PLAN.md`; no feedback entries.

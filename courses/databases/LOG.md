@@ -2,7 +2,7 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
-## 2026-12-19 · Claude · branch databases/m01-l04-sql-vs-nosql · PR #PRNUM
+## 2026-12-19 · Claude · branch databases/m01-l04-sql-vs-nosql · PR #101
 Done: lesson I.4 "SQL vs NoSQL: choosing on purpose" (`m01-l04`), the first of the five lessons you asked for (one fresh agent each): four data models and their units of atomicity, ACID vs BASE per engine, schema-on-write vs schema-on-read, migrations in both, what each model gives up at scale, "when would you not use Postgres", production signals, a four-part Docker lab (PostgreSQL 18, MongoDB 8.0, Cassandra 5.0, Redis 8), 16 cards, 10 quiz questions, 5 interview answers, 9 wrong answers. Four widgets: one order in four models, transfer outcomes, schema drift, requirements chooser. Catalog version 7; hub and README count 5 of 42. Also recorded your approval of I.3: `done`, T-012 done. T-013 (your review of I.4) and T-014 (quiz answer positions in I.2 and I.3) added.
 Checked: every recorded number comes from runs on 2026-12-19 (PostgreSQL 18.7, MongoDB 8.0.40, Cassandra 5.0.9, Redis 8.12.2 in Docker, 4 vCPU VM); all 24 lab steps were then run again exactly as written on fresh containers, and the "we saw" values give both runs. Headless Chromium at 390 and 1280 px, light and dark: no console errors besides the blocked external fonts and MathJax, no sideways scroll, every widget button and checkbox, 16 cards, 10 questions, 5 model answers, 24 Copy buttons.
 Next: lesson II.1 "Index structures" (`m02-l01`), the next in plan order; then II.2, II.3, II.4. Your review: T-013. Agents: T-014.
