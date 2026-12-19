@@ -2,7 +2,7 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
-## 2026-12-19 · Claude · branch kubernetes/convert-m0-m1 · PR #—
+## 2026-12-19 · Claude · branch kubernetes/convert-m0-m1 · PR #89
 Done: T-007. Lessons 0.1–1.2 run on the shared engine (`lessons/m00-l01` … `m01-l02`); widget blocks and lab commands unchanged; new: bench notes, an explanation for every quiz option, 43 flashcards, Done-when sections in 0.3 and 1.2. Converter and browser check in `tools/` for T-008. Added T-009 (old address typed into an open page).
 Next: T-008 (Module 2, same tools), then T-003.
 Open questions: please read the new quiz explanations, cards and Done-when sections (statuses kept `done`). Not checked on a real phone, Safari or Firefox.

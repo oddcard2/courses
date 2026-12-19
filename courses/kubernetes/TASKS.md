@@ -32,7 +32,7 @@ Done when: with the course map open, changing the address to `#m1-l1` opens less
 ## Done
 
 ## T-007 · Convert Modules 0 and 1 (5 lessons)
-Status: done (2026-12-19, PR #—) · Lessons: m00-l01 … m01-l02 · Owner: agent · From: T-002
+Status: done (2026-12-19, PR #89) · Lessons: m00-l01 … m01-l02 · Owner: agent · From: T-002
 What: wrap each lesson's sections in `<section class="sec">` with slides, move its widget `cfg` blocks unchanged, and convert its quiz to the shared `QS` format, writing a short explanation for every wrong option (today each question has one explanation). Add flashcards where the lesson has none (about 8 per lesson) so the shared cheat sheet isn't empty. Keep every "Done when" check.
 Note (T-005): each widget block moves as it is into `<div class="bench"><header>…</header><div class="bench-body">…</div><div class="note"><b>What to notice.</b> …</div></div>`; drop the old wrapper classes (`bench`, `lab`, `lab-env`) from the `data-widget` element, and start widgets with `setup() { K8s.start(); }`. `widget-test/lessons/m00-l01.html` shows every block converted this way.
 Note (T-006): write each lesson as `lessons/<new id>.html` + `.js` (e.g. `m00-l01`), then in `assets/catalog.js` remove its `href`, set `q` to its quiz count, and bump `version`. Its old file and `legacy.html` stay until T-008.
