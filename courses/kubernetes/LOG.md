@@ -2,7 +2,7 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
-## 2026-12-19 · Claude · branch kubernetes/m03-l02 · PR (number in the pull request)
+## 2026-12-19 · Claude · branch kubernetes/m03-l02 · PR #92
 Done: T-003, second lesson: 3.2 Deployments, rollouts and rollbacks (`lessons/m03-l02.html` + `.js`), published, status `review`. Two new lesson widgets: a rollout simulator (replicas, strategy, maxSurge, maxUnavailable, minReadySeconds, a working or never-Ready version; pods, a chart of serving and total pods, rollout status, conditions, events) and a revision explorer (set image, scale, restart, undo, history limit). Plus the explain widget on the lab's Deployment, a 15-step lab from the laptop with a request loop watching every rollout, 10 quiz questions, 9 cards. Controller and kubectl behaviour checked against the 1.36 source.
 Checked in Chrome at 390 and 1280 px, light and dark: no page errors (also across all 192 simulator settings), no sideways scroll, every lab command copies exactly as written. Not checked: a real phone, Safari, Firefox, and the lab on a real cluster (its expected output comes from the source and docs; timings are hedged).
 Next: 3.3 (probes), then 3.4 with Module 3's Done-when. T-009, T-004 still open.
