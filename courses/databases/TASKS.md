@@ -19,6 +19,11 @@ Status: todo · Owner: you · From: T-005
 What: the old hub had things the shared course map doesn't: a search box, filters by status and by engine, a topics line and engine tags per lesson, Redis / MongoDB / Cassandra / Elasticsearch subheadings in Part V, and a "How every lesson is built" box. The topics and engines are still in `assets/course-data.js` (and will be lost with T-009). Pick which to keep; anything kept becomes a shared-engine feature (CV could use it too) or goes into `PLAN.md` only.
 Done when: you've decided, and the chosen items are tasks (or the topics are saved in `PLAN.md`).
 
+## T-011 · Review lesson I.2 (B-tree vs LSM-tree)
+Status: todo · Lesson: I.2 → m01-l02 · Owner: you · From: —
+What: the lesson is new on the shared engine. Read it, try the four widgets (tree height, page splits, LSM simulator, amplification explorer) and, if you like, the Docker lab. Approve it or add entries to `FEEDBACK.md`.
+Done when: I.2 is `done` in `PLAN.md` or has feedback entries.
+
 ## Done
 
 ## T-001 · Move the course onto the shared engine (plan)

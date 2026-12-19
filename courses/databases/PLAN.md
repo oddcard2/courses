@@ -8,7 +8,7 @@ Lesson ids on the shared engine: Part I–VII = module 1–7, so I.1 is `m01-l01
 
 Statuses: `planned` → `draft` → `review` → `done`; `rework` = published but must be rewritten.
 
-**Totals:** 42 lessons in 7 parts. 2 published and approved (`done`), 40 planned.
+**Totals:** 42 lessons in 7 parts. 2 published and approved (`done`), 1 waiting for review (`review`), 39 planned.
 
 Suggested pace: 3–4 lessons a week, about 3 months. For a short runway: Parts II, III and VI first, then the NoSQL module for the engine named in the job description.
 
@@ -19,7 +19,7 @@ How one database stores and protects data, and how to pick a data model on purpo
 | Id | Lesson | Status | Notes |
 |---|---|---|---|
 | I.1 | How a database stores and protects data | done | `m01-l01`; migrated to shared lesson files in T-007; browser-verified 2026-12-13 |
-| I.2 | B-tree vs LSM-tree storage engines | planned |  |
+| I.2 | B-tree vs LSM-tree storage engines | review | `m01-l02`; first lesson built on the shared engine from the start; numbers recorded on PostgreSQL 16.16, MySQL 8.4.13 and Cassandra 5.0.9 (2026-12-19); browser-checked at 390 and 1280 px, light and dark |
 | I.3 | Data modeling for backend systems | planned |  |
 | I.4 | SQL vs NoSQL: choosing on purpose | planned |  |
 
@@ -119,3 +119,4 @@ Rehearse the four formats a database topic takes in a real loop.
 
 - 2026-12-13: I.1 and III.2 verified in a real browser (T-007, T-008, T-004): 390 and 1280 px, light and dark, every widget, quiz key, flip card, model answer, Copy button, slide and saved-progress path. The move onto the shared engine is complete; T-009 (deleting the old engine) waits on T-010.
 - 2026-12-13: wide diagrams (drawn 760 units wide) keep a 680 px minimum width below 760 px screens and scroll sideways in their own box (`.diagram-scroll`), so their labels stay about 10–11 px on a phone instead of 5–7 px. Same approach as CV lesson 3.1.
+- 2026-12-19: I.2 built next, in plan order (Part I before the Senior-weighted parts). Its lab uses Cassandra 5.0 as the LSM engine, since Cassandra is the course's LSM database (Part V); RocksDB-based engines get one sentence. Lesson-scoped styles use the class `lsm-lesson` in `assets/databases.css`, like `wal-lesson` and `iso-lesson`.
