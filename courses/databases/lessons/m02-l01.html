@@ -1,0 +1,745 @@
+<!-- Lesson II.1: Index structures. Widgets, cards, quiz and interview answers live in m02-l01.js.
+     Recorded numbers come from PostgreSQL 18.7 (docker postgres:18) and MySQL 8.4.13 (docker mysql:8.4) runs on 2026-12-19,
+     on a 4 vCPU VM with default settings; the lab at the end repeats them. -->
+<section class="sec ix-lesson" id="intro" data-title="Introduction"><div class="slide hero">
+      <div class="eyebrow">Lesson II.1 &middot; Indexes and query performance</div>
+      <h1>Index structures</h1>
+      <p class="lede">An index is a second copy of some of your data, arranged so one kind of question becomes cheap. Which questions, at what price, and how the index leads back to the row: those three things decide every index answer in an interview. This lesson covers how rows are found (heap or clustered index), the four access paths, why an index-only scan can still read the table, and which index type fits which filter, with every number recorded on 5 million orders in PostgreSQL 18 and 1 million in MySQL 8.4.</p>
+      <div class="meta">
+        <span class="pill">About 75 min</span>
+        <span class="pill">PostgreSQL 18</span>
+        <span class="pill">MySQL 8.4</span>
+        <span class="pill pri-core">Interview weight: very high</span>
+      </div>
+    </div></section>
+<section class="sec ix-lesson" id="hook" data-title="Interview hook">
+<div class="slide">
+<h2 id="h-hook">Interview hook</h2>
+<div class="prose"><p>Index questions open most database rounds, because the answers show quickly whether a candidate knows what happens below the SQL. Weak answers say "add an index" and stop. Strong answers say which structure, which operators it serves, how it reaches the row, and what it costs on writes.</p></div>
+<ul class="hook">
+        <li>What is the difference between a clustered and a non-clustered index? What does each cost?</li>
+        <li>Which index would you use for a JSONB containment filter, like <code>attrs @&gt; '{"country": "IS"}'</code>?</li>
+        <li>Your query has an index on every column it touches, but <code>EXPLAIN</code> shows it reading the table anyway. Why?</li>
+      </ul>
+<div class="prose"><p><b>Depth tiers in this lesson.</b> <i>Middle:</i> what an index stores, the B-tree as the default, hash, GIN, GiST and BRIN with one use each, and the clustered vs heap difference. <i>Senior:</i> choose the access path from selectivity and correlation, explain the double lookup in InnoDB and the visibility map in PostgreSQL, and pick an index for JSONB by the operators the queries use. <i>Senior+:</i> what updates do to index-only scans and BRIN, why index write cost grows when indexes stop fitting in memory, and how to check each claim with <code>EXPLAIN (ANALYZE, BUFFERS)</code>.</p></div>
+</div>
+</section>
+<section class="sec ix-lesson" id="what" data-title="What an index is">
+<div class="slide">
+<h2 id="h-what">What an index is</h2>
+<div class="prose">
+        <p>A table without an index can answer any question, by reading every page. An <b>index</b> is a separate structure that stores some columns (the <i>key</i>) in an order or layout that makes one family of questions cheap, plus a pointer from each key to its row. Three properties describe any index:</p>
+        <ol>
+          <li><b>What it can answer.</b> A B-tree keeps keys sorted, so it serves <code>=</code>, ranges and <code>ORDER BY</code>. A hash index stores a hash of the key, so it serves only <code>=</code>. An inverted index (GIN) stores each element of a value separately, so it serves "contains". In PostgreSQL this is literal: each index type declares the operators it supports, and the planner uses an index only for those operators.</li>
+          <li><b>How it leads to the row.</b> In PostgreSQL every index stores a physical address, the <i>TID</i> (page number, slot on the page). In InnoDB a secondary index stores the row's primary key, and the table itself is the primary-key B+tree. This one difference explains most PostgreSQL vs MySQL index questions.</li>
+          <li><b>What it costs.</b> Every insert, every delete and many updates change every index on the table, and each index takes disk and cache. In the lab, inserting 500,000 rows took 0.76&nbsp;s into a table with only a primary key and 16.4&nbsp;s into the lab's <code>orders</code> table, which already held 5 million rows and eight more indexes.</li>
+        </ol>
+        <p>Lesson <a href="#m01-l02">I.2</a> showed how a B+tree is laid out: 8 KB pages, a root, internal pages and leaves, three levels for millions of keys. This lesson starts where that one stopped: what the index points to, how the database decides to use it, and the other structures besides the B-tree.</p>
+      </div>
+</div>
+</section>
+<section class="sec ix-lesson" id="cluster" data-title="Heap vs clustered index">
+<div class="slide">
+<h2 id="h-cluster">Where the rows live: heap or clustered index</h2>
+<div class="prose">
+        <p><b>PostgreSQL: a heap plus indexes.</b> Rows go into the table's file, the <i>heap</i>, wherever there is room, in 8 KB pages. Every index, the primary key included, is a separate B-tree whose leaves hold <code>(key, TID)</code>. So all PostgreSQL indexes are "secondary": finding a row is always index pages first, then one heap page. In the lab a lookup by primary key on 5 million orders touched <b>4 buffers</b>: root, internal page and leaf of <code>orders_pkey</code>, then the heap page.</p>
+        <p><b>InnoDB: the table is the primary-key index.</b> The <i>clustered index</i> is a B+tree ordered by the primary key whose leaves hold the whole rows. A secondary index's leaves hold <code>(key, primary key)</code>, not an address. Finding a row by a secondary key is two tree descents: the secondary index gives the primary key, then the clustered index gives the row. In the lab on 1 million rows, a primary-key lookup took <b>3 page requests</b>; the 10 orders of one customer through <code>idx_customer</code> took <b>50</b>, about 5 per row; and the same 10 entries took <b>10</b> when the index alone could answer the query (a <i>covering</i> read, shown as <code>Using index</code>).</p>
+        <p>SQL Server calls the same layout a clustered index; Oracle calls it an index-organized table. PostgreSQL has a <code>CLUSTER</code> command, but it only rewrites the heap once in index order; later inserts do not keep that order.</p>
+      </div>
+</div>
+<div class="slide">
+<figure class="diagram">
+        <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram (scrolls sideways on small screens)"><svg viewBox="0 0 760 380" role="img" aria-label="Left, PostgreSQL: two B-tree indexes, orders_pkey and an index on customer_id, both with leaves holding a key and a TID; arrows from both go straight to pages of the heap, where rows sit in insertion order. Right, InnoDB: the clustered index is a B+tree whose leaves hold whole rows sorted by id; the secondary index on customer_id has leaves holding a customer id and an order id, and its arrow goes to the root of the clustered index, so every row found through it costs a second descent.">
+          <rect class="p1" x="10" y="10" width="365" height="362" rx="8"/>
+          <text class="sv-head" x="24" y="34" style="fill:currentColor">PostgreSQL: heap + indexes</text>
+          <rect class="soft-box" x="36" y="52" width="70" height="22" rx="4"/><text class="sv-mono" x="44" y="67">root</text>
+          <rect class="soft-box" x="24" y="96" width="94" height="40" rx="4"/><text class="sv-mono" x="30" y="112">id 4242424</text><text class="sv-tiny" x="30" y="128">TID (61972, 40)</text>
+          <path class="arrow" d="M71,74 L71,94"/>
+          <text class="sv-small" x="112" y="67">orders_pkey</text>
+          <rect class="soft-box" x="214" y="52" width="70" height="22" rx="4"/><text class="sv-mono" x="222" y="67">root</text>
+          <rect class="soft-box" x="194" y="96" width="166" height="40" rx="4"/><text class="sv-mono" x="200" y="112">customer 123456</text><text class="sv-tiny" x="200" y="128">TIDs (11836, 3), (22133, 14), &hellip; 8</text>
+          <path class="arrow" d="M249,74 L249,94"/>
+          <text class="sv-small" x="290" y="60">index on</text><text class="sv-small" x="290" y="74">customer_id</text>
+          <text class="sv-mono" x="24" y="276">heap: rows in the order they arrived</text>
+          <rect class="soft-box" x="24" y="206" width="76" height="50" rx="4"/><text class="sv-tiny" x="30" y="222">page 11836</text><text class="sv-tiny" x="30" y="240">68 rows</text>
+          <rect class="soft-box" x="110" y="206" width="76" height="50" rx="4"/><text class="sv-tiny" x="116" y="222">page 22133</text><text class="sv-tiny" x="116" y="240">68 rows</text>
+          <rect class="acc-box" x="196" y="206" width="76" height="50" rx="4"/><text class="sv-tiny" x="202" y="222">page 61972</text><text class="sv-tiny" x="202" y="240">slot 40</text>
+          <rect class="soft-box" x="282" y="206" width="76" height="50" rx="4"/><text class="sv-tiny" x="288" y="222">&hellip; 73,040</text><text class="sv-tiny" x="288" y="240">pages</text>
+          <path class="arrow-acc" d="M90,136 C120,170 200,175 230,204"/>
+          <path class="arrow" d="M230,136 C200,170 90,180 62,204"/>
+          <path class="arrow" d="M250,136 C240,170 160,180 148,204"/>
+          <text class="sv-small" x="24" y="304">Every index stores a physical address.</text>
+          <text class="sv-small" x="24" y="322">By primary key: 3 index pages + 1 heap page = 4.</text>
+          <text class="sv-small" x="24" y="340">A row that moves (non-HOT update) gets a new TID,</text>
+          <text class="sv-small" x="24" y="358">so every index gets a new entry.</text>
+
+          <rect class="p2" x="385" y="10" width="365" height="362" rx="8"/>
+          <text class="sv-head" x="399" y="34" style="fill:currentColor">InnoDB: clustered index</text>
+          <rect class="soft-box" x="411" y="52" width="70" height="22" rx="4"/><text class="sv-mono" x="419" y="67">root</text>
+          <rect class="soft-box" x="399" y="96" width="140" height="40" rx="4"/><text class="sv-mono" x="405" y="112">customer 4242</text><text class="sv-tiny" x="405" y="128">ids 76639, 176639, &hellip; 10</text>
+          <path class="arrow" d="M446,74 L446,94"/>
+          <text class="sv-small" x="487" y="67">idx_customer</text>
+          <rect class="soft-box" x="620" y="52" width="70" height="22" rx="4"/><text class="sv-mono" x="628" y="67">root</text>
+          <path class="arrow-warn" d="M539,110 C585,110 595,70 618,63"/>
+          <text class="sv-tiny" x="548" y="48">second descent</text>
+          <rect class="soft-box" x="610" y="96" width="90" height="22" rx="4"/><text class="sv-mono" x="618" y="111">internal</text>
+          <path class="arrow" d="M655,74 L655,94"/>
+          <text class="sv-mono" x="399" y="276">clustered leaves = the table, sorted by id</text>
+          <rect class="soft-box" x="399" y="206" width="110" height="50" rx="4"/><text class="sv-tiny" x="405" y="222">about 159 rows</text><text class="sv-tiny" x="405" y="240">per leaf page</text>
+          <rect class="acc-box" x="519" y="206" width="110" height="50" rx="4"/><text class="sv-tiny" x="525" y="222">id 76639</text><text class="sv-tiny" x="525" y="240">the row itself</text>
+          <rect class="soft-box" x="639" y="206" width="98" height="50" rx="4"/><text class="sv-tiny" x="645" y="222">&hellip; 6,290</text><text class="sv-tiny" x="645" y="240">leaf pages</text>
+          <path class="arrow-acc" d="M655,118 C655,160 600,175 574,204"/>
+          <text class="sv-small" x="399" y="304">Secondary indexes store the primary key.</text>
+          <text class="sv-small" x="399" y="322">By primary key: 3 page requests. By a secondary</text>
+          <text class="sv-small" x="399" y="340">key: about 5 per row (50 for 10 rows); covering: 10.</text>
+          <text class="sv-small" x="399" y="358">A wide primary key makes every secondary index wider.</text>
+        </svg></div>
+        <figcaption>Both layouts as recorded in the lab. The TIDs, ids and page counts are from the lab's tables; the drawing shows one leaf per tree. The widget below steps through the page reads.</figcaption>
+      </figure>
+</div>
+<div class="slide">
+<div class="bench" id="lk">
+  <header><h3>Find the rows: heap or clustered index</h3><span class="eyebrow">Page reads recorded in the lab</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Engine</span><div class="seg" id="lkE"><button type="button" data-v="0">PostgreSQL (heap)</button><button type="button" data-v="1">MySQL InnoDB (clustered)</button></div></div>
+      <div class="ctl"><span>Query</span><div class="seg" id="lkQ"><button type="button" data-v="0">One order by id</button><button type="button" data-v="1">A customer's orders, all columns</button><button type="button" data-v="2">A customer's orders, index columns only</button></div></div>
+      <div class="sim-buttons"><button class="btn sm primary" type="button" id="lkNext">Next step</button><button class="btn sm" type="button" id="lkAll">All steps</button><button class="btn sm" type="button" id="lkReset">Reset</button></div>
+    </div>
+    <div class="lk-body">
+      <div class="scroll-x"><svg class="diag" id="lkSvg" viewBox="0 0 520 250" role="img" aria-label="Index and table pages; the pages read so far are highlighted."></svg></div>
+      <ol class="tr-steps" id="lkSteps" aria-live="polite"></ol>
+    </div>
+    <div class="kpis" id="lkOut"></div>
+  </div>
+  <div class="note"><b>What to notice.</b> By primary key the two engines do the same work: PostgreSQL descends three index levels and reads one heap page (4 buffers), InnoDB descends three levels and finds the row in the leaf (3 page requests). Switch to "a customer's orders, all columns": PostgreSQL reads each of the 8 rows' heap pages once after one index descent (11 buffers), while InnoDB must descend the clustered index again for each of the 10 rows (50 page requests). With "index columns only", both stop at the index: InnoDB because the secondary entry already holds the id, PostgreSQL because the visibility map says the pages need no check (next section).</div>
+</div>
+</div>
+<div class="slide">
+<h3>What the two layouts cost</h3>
+<div class="tbl-wrap"><table class="cmp">
+        <thead><tr><th>Concern</th><th>PostgreSQL heap</th><th>InnoDB clustered index</th></tr></thead>
+        <tbody>
+          <tr><th>Lookup by primary key</th><td>index descent + 1 heap page</td><td>one descent; the row is in the leaf</td></tr>
+          <tr><th>Lookup by secondary key</th><td>index descent + 1 heap page per row (pages read once each with a bitmap scan)</td><td>secondary descent + a clustered descent per row</td></tr>
+          <tr><th>Range of primary keys</th><td>rows are wherever they were inserted</td><td>rows are neighbors in the same leaf pages</td></tr>
+          <tr><th>Primary key width</th><td>affects only the primary-key index</td><td>copied into every secondary index: in the lab, <code>idx_customer</code> had 1,078 leaf pages with a <code>bigint</code> key and 2,866 with a <code>char(36)</code> UUID key</td></tr>
+          <tr><th>Random primary keys</th><td>the primary-key index grows by page splits; the heap does not care</td><td>the table itself splits pages and fragments (lesson <a href="#m01-l03">I.3</a>)</td></tr>
+          <tr><th>Update that changes no indexed column</th><td>if the new version fits on the same page, a <i>HOT</i> update adds no index entries; otherwise every index gets one</td><td>row changed in place in the clustered leaf; secondary indexes untouched</td></tr>
+          <tr><th>Update that changes an indexed column</th><td>every index gets a new entry (unless HOT applies)</td><td>only the indexes on changed columns, plus the clustered row</td></tr>
+        </tbody>
+      </table></div>
+<div class="prose">
+        <p>The last two rows are the write-amplification argument Uber made in 2016 when it moved a large workload from PostgreSQL to MySQL: with many indexes and frequent updates, every row version that moves writes to every index. HOT updates (heap-only tuples) are PostgreSQL's answer, and they need free space on the page: in the lab, only 1,078 of 50,000 updates were HOT, because the pages had been filled to 100%. A lower <code>fillfactor</code> on hot tables leaves room for them (lesson <a href="#m03-l03">III.3</a>).</p>
+      </div>
+</div>
+</section>
+<section class="sec ix-lesson" id="paths" data-title="Access paths">
+<div class="slide">
+<h2 id="h-paths">Four access paths</h2>
+<div class="prose">
+        <p>Having an index does not mean using it. PostgreSQL's planner picks one of four ways to read a table, by estimated cost (lesson <a href="#m02-l03">II.3</a> covers how):</p>
+        <ul>
+          <li><b>Seq Scan.</b> Read every page in order. Sequential reads are the cheapest per page, and the cost does not depend on how many rows match.</li>
+          <li><b>Index Scan.</b> Walk the index in key order and fetch each row's heap page as its TID comes up. Cheap for a few rows. For many rows on a column whose values are scattered across the table, it visits the same pages again and again, in random order.</li>
+          <li><b>Bitmap Index Scan + Bitmap Heap Scan.</b> Read all matching TIDs from the index first, sort them by page in a bitmap, then visit each heap page once, in page order. It loses the index order (a sort is needed for <code>ORDER BY</code>), and when the bitmap outgrows <code>work_mem</code> (4 MB by default) it remembers only pages, not rows, and rechecks every row on those pages ("lossy").</li>
+          <li><b>Index Only Scan.</b> Answer from the index alone when it holds every column the query needs, and skip the heap for pages the visibility map marks all-visible.</li>
+        </ul>
+        <p>Two numbers decide between them: <b>selectivity</b>, the share of rows that match, and <b>correlation</b>, how closely the column's order follows the physical order of the rows (<code>pg_stats.correlation</code>, from &minus;1 to 1). In the lab, <code>placed_at</code> grows with every insert and has correlation 1; <code>total_cents</code> is random, correlation about 0.</p>
+      </div>
+</div>
+<div class="slide">
+<figure class="diagram">
+        <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram (scrolls sideways on small screens)"><svg viewBox="0 0 760 250" role="img" aria-label="Three rows of heap pages. Index scan on a random column: the index returns TIDs in key order, which jump between pages 7, 2, 9, 2, 7, so page 2 and page 7 are read twice. Bitmap heap scan: the same TIDs sorted by page, so pages 2, 7 and 9 are each read once, in order. Index scan on a correlated column: TIDs in key order are already in page order, so neighboring rows come from the same page.">
+          <text class="sv-head" x="14" y="26" style="fill:currentColor">Index Scan, random column</text>
+          <text class="sv-small" x="14" y="44">TIDs in key order: (7,3) (2,40) (9,11) (2,5) (7,60)</text>
+          <g id="ixr1">
+          <rect class="soft-box" x="380" y="14" width="40" height="34" rx="4"/><text class="sv-tiny" x="386" y="35">p1</text>
+          <rect class="warn-box" x="426" y="14" width="40" height="34" rx="4"/><text class="sv-tiny" x="432" y="35">p2 &times;2</text>
+          <rect class="soft-box" x="472" y="14" width="40" height="34" rx="4"/><text class="sv-tiny" x="478" y="35">&hellip;</text>
+          <rect class="warn-box" x="518" y="14" width="40" height="34" rx="4"/><text class="sv-tiny" x="524" y="35">p7 &times;2</text>
+          <rect class="soft-box" x="564" y="14" width="40" height="34" rx="4"/><text class="sv-tiny" x="570" y="35">p8</text>
+          <rect class="acc-box" x="610" y="14" width="40" height="34" rx="4"/><text class="sv-tiny" x="616" y="35">p9</text>
+          </g>
+          <text class="sv-tiny" x="660" y="28">5 page visits,</text><text class="sv-tiny" x="660" y="42">random order</text>
+
+          <text class="sv-head" x="14" y="106" style="fill:currentColor">Bitmap Heap Scan, same column</text>
+          <text class="sv-small" x="14" y="124">bitmap sorted by page: p2 {5, 40} &middot; p7 {3, 60} &middot; p9 {11}</text>
+          <rect class="soft-box" x="380" y="94" width="40" height="34" rx="4"/><text class="sv-tiny" x="386" y="115">p1</text>
+          <rect class="ok-box" x="426" y="94" width="40" height="34" rx="4"/><text class="sv-tiny" x="432" y="115">p2</text>
+          <rect class="soft-box" x="472" y="94" width="40" height="34" rx="4"/><text class="sv-tiny" x="478" y="115">&hellip;</text>
+          <rect class="ok-box" x="518" y="94" width="40" height="34" rx="4"/><text class="sv-tiny" x="524" y="115">p7</text>
+          <rect class="soft-box" x="564" y="94" width="40" height="34" rx="4"/><text class="sv-tiny" x="570" y="115">p8</text>
+          <rect class="ok-box" x="610" y="94" width="40" height="34" rx="4"/><text class="sv-tiny" x="616" y="115">p9</text>
+          <path class="arrow-acc" d="M430,136 L650,136"/>
+          <text class="sv-tiny" x="660" y="108">3 page visits,</text><text class="sv-tiny" x="660" y="122">in page order</text>
+
+          <text class="sv-head" x="14" y="186" style="fill:currentColor">Index Scan, correlated column</text>
+          <text class="sv-small" x="14" y="204">TIDs in key order: (1,1) (1,2) &hellip; (1,68) (2,1) &hellip;</text>
+          <rect class="ok-box" x="380" y="174" width="40" height="34" rx="4"/><text class="sv-tiny" x="386" y="195">p1</text>
+          <rect class="ok-box" x="426" y="174" width="40" height="34" rx="4"/><text class="sv-tiny" x="432" y="195">p2</text>
+          <rect class="ok-box" x="472" y="174" width="40" height="34" rx="4"/><text class="sv-tiny" x="478" y="195">p3</text>
+          <rect class="soft-box" x="518" y="174" width="40" height="34" rx="4"/><text class="sv-tiny" x="524" y="195">p4</text>
+          <rect class="soft-box" x="564" y="174" width="40" height="34" rx="4"/><text class="sv-tiny" x="570" y="195">p5</text>
+          <rect class="soft-box" x="610" y="174" width="40" height="34" rx="4"/><text class="sv-tiny" x="616" y="195">p6</text>
+          <path class="arrow-acc" d="M384,216 L516,216"/>
+          <text class="sv-tiny" x="660" y="188">68 rows per</text><text class="sv-tiny" x="660" y="202">page, in order</text>
+          <text class="sv-small" x="14" y="240">A heap page holds about 68 of the lab's orders, so for a correlated column 68 matches cost about one page.</text>
+        </svg></div>
+        <figcaption>Why the same number of matching rows can cost very different numbers of page reads.</figcaption>
+      </figure>
+</div>
+<div class="slide">
+<div class="bench" id="ap">
+  <header><h3>Access paths on 5 million orders</h3><span class="eyebrow">Recorded with EXPLAIN (ANALYZE, BUFFERS)</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Filter on</span><div class="seg" id="apC"><button type="button" data-v="0">total_cents (random order)</button><button type="button" data-v="1">placed_at (insertion order)</button></div></div>
+      <div class="ctl"><span>Share of rows that match</span><div class="seg" id="apF"><button type="button" data-v="0">0.001%</button><button type="button" data-v="1">0.01%</button><button type="button" data-v="2">0.1%</button><button type="button" data-v="3">1%</button><button type="button" data-v="4">5%</button><button type="button" data-v="5">10%</button><button type="button" data-v="6">25%</button><button type="button" data-v="7">50%</button><button type="button" data-v="8">100%</button></div></div>
+    </div>
+    <div class="ap-rows" id="apRows" aria-live="polite"></div>
+    <div class="readout" id="apOut"></div>
+    <p class="figcap">Query: <code>SELECT sum(customer_id) FROM orders WHERE &lt;filter&gt;</code>, one process (<code>max_parallel_workers_per_gather = 0</code>). Each path was forced with the <code>enable_*</code> settings and run three times; the fastest run is shown. Buffers are 8 KB pages touched (cache hits plus reads); bar length is on a log scale. Recorded after lab part B, so 1% of rows had been updated and the table had 73,754 pages.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> On the random column, the plain index scan touches about one heap page per row: at 1% that is 50,269 buffers against the bitmap scan's 36,519 (each page once). From 5% up the bitmap scan reads nearly every page anyway (71,826 of 73,754), and the sequential scan was already faster, though the planner kept the bitmap scan up to 25%. At 50% a forced index scan touched 2.5 million buffers and took 7.7 s against 0.43 s. On <code>placed_at</code> the index scan stays the planner's choice up to 50%, because 68 neighboring rows share a page. One more effect shows here: at 50% it touched 91,580 buffers, against 43,452 in lab part A before the update, because the moved rows now sit at the end of the table and the scan jumps there and back for every hundredth row.</div>
+</div>
+</div>
+</section>
+<section class="sec ix-lesson" id="ios" data-title="Index-only scans">
+<div class="slide">
+<h2 id="h-ios">Index-only scans and the visibility map</h2>
+<div class="prose">
+        <p>A PostgreSQL index entry has no visibility information: it does not know whether the row version it points to was committed, deleted or is still being written (that lives in the heap tuple's header; lesson <a href="#m03-l03">III.3</a>). So even when the index holds every column a query needs, PostgreSQL must check the heap, unless the <b>visibility map</b> says the page is <i>all-visible</i>: every row on it is visible to every transaction. The map keeps 2 bits per heap page and is set by <code>VACUUM</code>; any insert, update or delete on a page clears the page's bit.</p>
+        <p>The lab ran <code>SELECT count(*) FROM orders WHERE total_cents &lt; 10000</code> (50,195 rows, 1%) as an index-only scan four times:</p>
+      </div>
+<div class="tbl-wrap"><table class="cmp">
+        <thead><tr><th>State of the table</th><th class="num">All-visible pages</th><th class="num">Heap Fetches</th><th class="num">Time</th></tr></thead>
+        <tbody>
+          <tr><th>Just loaded, never vacuumed</th><td class="num">0 of 73,040</td><td class="num">50,195</td><td class="num">150&ndash;210 ms</td></tr>
+          <tr><th>After <code>VACUUM</code></th><td class="num">73,040</td><td class="num">0</td><td class="num">7&ndash;8 ms</td></tr>
+          <tr><th>After updating every 100th row (1%)</th><td class="num">23,040</td><td class="num">34,742</td><td class="num">440&ndash;590 ms</td></tr>
+          <tr><th>After <code>VACUUM</code> again</th><td class="num">all</td><td class="num">0</td><td class="num">7 ms</td></tr>
+        </tbody>
+      </table></div>
+<div class="prose">
+        <p>Updating 1% of the rows cleared the bit on 68% of the pages: a page holds about 68 rows, and every 100th row sat on a different page. The query became 60 to 80 times slower without a single change to it or to the index. That time also includes the first visit to each changed page writing out hint bits, which is why the update run reports thousands of pages <code>written</code>.</p>
+        <p>Two production consequences. First, check <code>Heap Fetches</code> in <code>EXPLAIN ANALYZE</code> output before trusting an index-only plan. Second, autovacuum decides when to run from row counts: by default after 20% of a table's rows have been updated or deleted (<code>autovacuum_vacuum_scale_factor</code>, capped at 100 million rows by <code>autovacuum_vacuum_max_threshold</code>, new in PostgreSQL 18), and since PostgreSQL 13 also after inserts (<code>autovacuum_vacuum_insert_scale_factor</code>, also 20%). On a 500-million-row table that means up to 100 million changed rows between vacuums, and the visibility map lags all that time. Big tables that depend on index-only scans get lower per-table settings.</p>
+        <p>InnoDB has a similar check. Its secondary index pages also lack per-row visibility, but each page records the newest transaction that changed it; when that transaction is too new for the reader's snapshot, or the entry is delete-marked, InnoDB looks up the clustered row after all. A covering read is cheap on stable data and degrades on hot data, in both engines.</p>
+      </div>
+</div>
+<div class="slide">
+<div class="bench" id="vm">
+  <header><h3>The visibility map decides the heap fetches</h3><span class="eyebrow">Recorded steps and a computed slider</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Recorded step</span><div class="seg" id="vmS"><button type="button" data-v="0">Just loaded</button><button type="button" data-v="1">After VACUUM</button><button type="button" data-v="2">After updating 1%</button><button type="button" data-v="3">After VACUUM again</button></div></div>
+    </div>
+    <div class="vm-wrap">
+      <div><div class="vm-grid" id="vmGrid" role="img" aria-label="Pages of the table"></div><p class="figcap">Each square stands for 730 heap pages; filled squares are all-visible.</p></div>
+      <div class="kpis" id="vmOut"></div>
+    </div>
+    <div class="controls">
+      <label class="ctl"><span>Rows updated at random, as a share of the table</span><input type="range" id="vmP" min="0" max="20" step="1" value="2"><output id="vmPo"></output></label>
+    </div>
+    <div class="nf-why" id="vmCalc" aria-live="polite"></div>
+  </div>
+  <div class="note"><b>What to notice.</b> Step through the four recorded states: heap fetches follow the share of pages that are not all-visible, not the share of rows that changed. Then move the slider: with 68 rows per page, updating 1% of rows at random leaves about half of the pages without the bit (computed as 1&nbsp;&minus;&nbsp;0.99<sup>68</sup>), and 5% leaves almost none. Spread-out changes hurt index-only scans far more than their row count suggests; vacuuming is what restores them.</div>
+</div>
+</div>
+</section>
+<section class="sec ix-lesson" id="types" data-title="Index types">
+<div class="slide">
+<h2 id="h-types">Index types and what each can answer</h2>
+<div class="prose"><p>PostgreSQL ships six index access methods; most interviews need five. Sizes and build times below are from the lab's 5 million orders (571 MB table).</p></div>
+<div class="tbl-wrap"><table class="cmp">
+        <thead><tr><th>Type</th><th>Structure</th><th>Serves</th><th>Lab: size, build</th><th>Use it for</th></tr></thead>
+        <tbody>
+          <tr><th>B-tree</th><td>sorted keys in a balanced tree; leaves linked left to right</td><td><code>=</code>, <code>&lt;</code>, <code>&gt;</code>, <code>BETWEEN</code>, <code>IN</code>, <code>IS NULL</code>, <code>ORDER BY</code>, <code>min</code>/<code>max</code>, <code>LIKE 'abc%'</code> (with C collation or <code>text_pattern_ops</code>)</td><td><code>customer_id</code>: 44 MB, 1.2&ndash;1.3 s; unique <code>placed_at</code>: 107 MB</td><td>the default; the only type that enforces <code>UNIQUE</code> and primary keys</td></tr>
+          <tr><th>Hash</th><td>a 4-byte hash of the key in buckets</td><td><code>=</code> only, one column</td><td><code>customer_id</code>: 134 MB, 4.3&ndash;4.5 s</td><td>equality on long keys: 1 million 99-character URLs took 32 MB as hash, 127 MB as B-tree</td></tr>
+          <tr><th>GIN</th><td>inverted index: each element (array item, JSON key or value, word, trigram) points to a list of rows</td><td>"contains": <code>@&gt;</code>, <code>?</code>, <code>&amp;&amp;</code>, <code>@@</code>; <code>LIKE '%abc%'</code> with <code>pg_trgm</code></td><td><code>attrs</code>: 29 MB (<code>jsonb_ops</code>), 13 MB (<code>jsonb_path_ops</code>)</td><td>JSONB, arrays, full-text search, substring search</td></tr>
+          <tr><th>GiST</th><td>balanced tree of bounding predicates ("this subtree's ranges lie within X")</td><td>overlap <code>&amp;&amp;</code>, containment, nearest neighbor <code>ORDER BY &lt;-&gt;</code></td><td>not built on orders; the lab uses it for an exclusion constraint</td><td>ranges, geometry (PostGIS), "no two bookings overlap"</td></tr>
+          <tr><th>BRIN</th><td>one summary (min and max) per range of 128 heap pages</td><td>ranges, only when values follow the physical order</td><td><code>placed_at</code>: 32 kB, 0.27 s</td><td>huge append-only tables queried by time or id range</td></tr>
+          <tr><th>SP-GiST</th><td>space-partitioned trees: quadtrees, k-d trees, radix tries</td><td>points, IP prefixes, text prefixes</td><td>&mdash;</td><td>data with natural uneven clustering; rare in interviews</td></tr>
+        </tbody>
+      </table></div>
+<div class="prose">
+        <p>Two more things you can index in PostgreSQL: an <b>expression</b> (<code>CREATE INDEX &hellip; ON orders ((attrs-&gt;&gt;'country'))</code>, 33 MB in the lab), used when the query contains the same expression; and a <b>partial</b> index with a <code>WHERE</code> clause. Lesson <a href="#m02-l02">II.2</a> designs composite, partial and covering indexes; this lesson stays with the structures.</p>
+        <p><b>Why the hash index was three times the B-tree.</b> Since PostgreSQL 13, a B-tree stores a repeated key once with a list of TIDs (deduplication). <code>customer_id</code> has about 10 rows per value, so the B-tree shrank to 44 MB, while the hash index keeps one 4-byte hash plus a TID per row in half-full buckets. Hash wins on size only when keys are long. It cannot do ranges, sorting, uniqueness or multiple columns, so B-tree remains the default for equality too.</p>
+      </div>
+</div>
+<div class="slide">
+<h3>Other engines in this course</h3>
+<div class="tbl-wrap"><table class="cmp">
+        <thead><tr><th>Engine</th><th>Index structures</th></tr></thead>
+        <tbody>
+          <tr><th>MySQL InnoDB</th><td>B+trees for the clustered and every secondary index. <code>USING HASH</code> is accepted and ignored: the lab's 8.4 server answered "This storage engine does not support the HASH index algorithm, storage engine default was used instead." Also <code>FULLTEXT</code> (inverted), <code>SPATIAL</code> (R-tree), functional key parts, and multi-valued indexes over JSON arrays (8.0.17). The adaptive hash index is an internal cache, off by default in 8.4.</td></tr>
+          <tr><th>MongoDB</th><td>B-trees in WiredTiger; an index on an array field becomes <i>multikey</i> (one entry per element); also text, 2dsphere, hashed (for sharding) and wildcard indexes. Lesson <a href="#m05-l06">V.6</a>.</td></tr>
+          <tr><th>Elasticsearch</th><td>an inverted index per text field (the same idea as GIN), BKD trees for numbers, dates and geo points, and column-oriented doc values for sorting and aggregations. Lesson <a href="#m05-l13">V.13</a>.</td></tr>
+          <tr><th>Cassandra</th><td>the partition key is the only access path by default; storage-attached indexes (SAI) for others, with the costs shown in lesson <a href="#m01-l04">I.4</a>.</td></tr>
+        </tbody>
+      </table></div>
+</div>
+<div class="slide">
+<figure class="diagram">
+        <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram (scrolls sideways on small screens)"><svg viewBox="0 0 760 300" role="img" aria-label="Left: three rows of the orders table with their attrs documents. Middle: a GIN index with jsonb_ops has one entry per key and per value: keys country, channel and tags, values IS, US, app, web, b2b, each with a posting list of row ids; a two-key containment query intersects the lists for IS and app and still rechecks rows, because the entries do not say which key a value belongs to. Right: jsonb_path_ops has one entry per path and value, hashed: country=IS, channel=app, tags=b2b, so the same query intersects two exact lists and the index is smaller.">
+          <text class="sv-head" x="14" y="26" style="fill:currentColor">Rows</text>
+          <rect class="soft-box" x="14" y="38" width="220" height="30" rx="4"/><text class="sv-mono" x="20" y="57">1: {country: IS, channel: app}</text>
+          <rect class="soft-box" x="14" y="74" width="220" height="30" rx="4"/><text class="sv-mono" x="20" y="93">2: {country: US, channel: app}</text>
+          <rect class="soft-box" x="14" y="110" width="220" height="50" rx="4"/><text class="sv-mono" x="20" y="129">3: {country: IS, channel: web,</text>
+          <text class="sv-mono" x="20" y="152">    tags: [b2b]}</text>
+          <text class="sv-small" x="14" y="190">Query: attrs @&gt; '{"country": "IS",</text>
+          <text class="sv-small" x="14" y="206">                  "channel": "app"}'</text>
+
+          <rect class="p1" x="254" y="14" width="240" height="276" rx="8"/>
+          <text class="sv-head" x="266" y="36" style="fill:currentColor">GIN, jsonb_ops (default)</text>
+          <text class="sv-tiny" x="266" y="54">keys and values as separate entries</text>
+          <text class="sv-mono" x="266" y="78">K country &rarr; 1, 2, 3</text>
+          <text class="sv-mono" x="266" y="96">K channel &rarr; 1, 2, 3</text>
+          <text class="sv-mono" x="266" y="114">K tags    &rarr; 3</text>
+          <text class="sv-mono" x="266" y="138" style="font-weight:700">V IS      &rarr; 1, 3</text>
+          <text class="sv-mono" x="266" y="156" style="font-weight:700">V app     &rarr; 1, 2</text>
+          <text class="sv-mono" x="266" y="174">V US      &rarr; 2</text>
+          <text class="sv-mono" x="266" y="192">V web     &rarr; 3</text>
+          <text class="sv-mono" x="266" y="210">V b2b     &rarr; 3</text>
+          <text class="sv-small" x="266" y="236">Lists for IS, app, country, channel</text>
+          <text class="sv-small" x="266" y="252">intersect to row 1; heap recheck confirms.</text>
+          <text class="sv-small" x="266" y="268">Serves ? (key exists) too.</text>
+          <text class="sv-tiny" x="266" y="284">Lab: 29 MB; 2-key query 5,439 buffers</text>
+
+          <rect class="p2" x="506" y="14" width="244" height="276" rx="8"/>
+          <text class="sv-head" x="518" y="36" style="fill:currentColor">GIN, jsonb_path_ops</text>
+          <text class="sv-tiny" x="518" y="54">one hashed entry per path + value</text>
+          <text class="sv-mono" x="518" y="78" style="font-weight:700">h(country=IS)  &rarr; 1, 3</text>
+          <text class="sv-mono" x="518" y="96">h(country=US)  &rarr; 2</text>
+          <text class="sv-mono" x="518" y="114" style="font-weight:700">h(channel=app) &rarr; 1, 2</text>
+          <text class="sv-mono" x="518" y="132">h(channel=web) &rarr; 3</text>
+          <text class="sv-mono" x="518" y="150">h(tags[]=b2b)  &rarr; 3</text>
+          <text class="sv-small" x="518" y="182">Two exact lists intersect to row 1.</text>
+          <text class="sv-small" x="518" y="198">Fewer, more selective entries:</text>
+          <text class="sv-small" x="518" y="214">smaller and faster for @&gt;.</text>
+          <text class="sv-small" x="518" y="238">Cannot answer ? (key exists):</text>
+          <text class="sv-small" x="518" y="254">keys alone are not in the index.</text>
+          <text class="sv-tiny" x="518" y="284">Lab: 13 MB; 2-key query 2,782 buffers</text>
+        </svg></div>
+        <figcaption>How the two GIN operator classes index the same documents. Simplified: real posting lists hold TIDs, and long lists become compressed posting trees.</figcaption>
+      </figure>
+</div>
+</section>
+<section class="sec ix-lesson" id="jsonb" data-title="JSONB: which index?">
+<div class="slide">
+<h2 id="h-jsonb">"Which index for a JSONB containment filter?"</h2>
+<div class="prose">
+        <p>The answer depends on the operators the queries use, because an index serves only the operators of its operator class. The lab's <code>orders.attrs</code> column holds <code>{"country": &hellip;, "channel": &hellip;, "tags": [&hellip;]}</code>; 9,978 orders have country <code>IS</code>.</p>
+      </div>
+<div class="tbl-wrap"><table class="cmp">
+        <thead><tr><th>Query</th><th>GIN <code>jsonb_ops</code></th><th>GIN <code>jsonb_path_ops</code></th><th>B-tree on <code>(attrs-&gt;&gt;'country')</code></th><th>No index</th></tr></thead>
+        <tbody>
+          <tr><th><code>attrs @&gt; '{"country": "IS"}'</code></th><td>bitmap, 10,678 buffers, 31 ms</td><td>bitmap, 9,351 buffers, 16 ms</td><td>not usable</td><td rowspan="4">seq scan of all 73,754 pages, 0.6&ndash;1.1 s</td></tr>
+          <tr><th><code>attrs @&gt; '{"country": "IS", "channel": "app"}'</code></th><td>5,437 buffers, 38 ms</td><td>2,781 buffers, 9 ms</td><td>not usable</td></tr>
+          <tr><th><code>attrs ? 'coupon'</code> (key exists)</th><td>2 buffers, 0.06 ms</td><td>not usable</td><td>not usable</td></tr>
+          <tr><th><code>attrs-&gt;&gt;'country' = 'IS'</code></th><td>not usable</td><td>not usable</td><td>bitmap, 9,356 buffers, 13 ms</td></tr>
+        </tbody>
+      </table></div>
+<div class="prose">
+        <p>Each cell was recorded with only that index present (the others dropped inside a rolled-back transaction), fastest of three runs, on 2026-12-19. The lab repeats the main cells.</p>
+        <p><b>The model answer.</b> For <code>@&gt;</code> filters, a GIN index with <code>jsonb_path_ops</code>: it is about half the size of the default and faster, because each entry is a hash of a full path and value. Use the default <code>jsonb_ops</code> when queries also test whether keys exist (<code>?</code>, <code>?|</code>, <code>?&amp;</code>). When one key is filtered by equality or range, or sorted on, a B-tree on the expression (or on a generated column) is smaller and serves <code>ORDER BY</code>, which GIN never does. Write the query to match the index: <code>@&gt;</code> and <code>-&gt;&gt; =</code> look alike to a person and are different operators to the planner. And remember GIN's write cost: every document adds one entry per key and value.</p>
+      </div>
+</div>
+<div class="slide">
+<div class="bench" id="ic">
+  <header><h3>Which index can answer this filter?</h3><span class="eyebrow">Operator support from the PostgreSQL 18 docs, numbers from the lab</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Filter</span><div class="seg" id="icQ"></div></div>
+    </div>
+    <div class="ic-grid" id="icGrid" aria-live="polite"></div>
+    <div class="nf-why" id="icWhy"></div>
+  </div>
+  <div class="note"><b>What to notice.</b> B-tree answers the most kinds of filter, but none of the "contains" ones: JSON containment, array overlap and substring search need GIN. GiST is the only choice for "overlaps" and "nearest", and the only one that can enforce "no two bookings overlap". BRIN is listed as usable for the time-range filter only because the lab's orders arrive in time order; on the random <code>total_cents</code> column it read every page. Hash is never the only choice, which is why it is rare in practice.</div>
+</div>
+</div>
+</section>
+<section class="sec ix-lesson" id="brin" data-title="BRIN and correlation">
+<div class="slide">
+<h2 id="h-brin">BRIN: tiny, and only as good as the physical order</h2>
+<div class="prose">
+        <p>A BRIN index stores, for each range of 128 heap pages, the smallest and largest value in it. A query reads the summaries and visits every range that could contain matches, rechecking each row. That makes it thousands of times smaller than a B-tree and makes it useless when the values are scattered.</p>
+        <p>Recorded on the lab's 5 million orders, one day of orders (14,400 rows on pages 12,410&ndash;12,620):</p>
+        <ul>
+          <li>B-tree on <code>placed_at</code> (107 MB): index scan, 529 buffers, 2.9 ms.</li>
+          <li>BRIN on <code>placed_at</code> (32 kB, 3,400 times smaller): on a table in pure insertion order, 384 pages (three ranges), 11,895 rows rechecked, 4.5 ms. In the lab, after part B updated 1% of rows, 666 pages and about 30,900 rows rechecked, 5.4 ms: the 48,922 row versions that the update moved were appended at the end of the table, so the block ranges there hold rows from weeks or months of dates and matched too.</li>
+          <li>BRIN on the random <code>total_cents</code>: every range spans almost all values, so a 1% filter read all 73,754 pages and rechecked 4,949,805 rows, 0.38&ndash;0.47 s, slower than a plain sequential scan. The planner knew: it chose the sequential scan until told not to.</li>
+        </ul>
+        <p>So BRIN fits append-only data queried by ranges of the column that grows with it: events, logs, metrics, ledgers by time or by id. Check <code>pg_stats.correlation</code> first (1.0 for <code>placed_at</code>, 0.98 after the 1% update), and remember that updates and deletes that leave free space mid-table erode it.</p>
+      </div>
+</div>
+<div class="slide">
+<figure class="diagram">
+        <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram (scrolls sideways on small screens)"><svg viewBox="0 0 760 210" role="img" aria-label="Top: placed_at, stored in insertion order. Each block range of 128 pages has a narrow summary, less than a day wide; a query for March 1 matches three ranges. Bottom: total_cents, random. Every range's summary covers nearly 0 to 999,999, so any filter matches every range and the whole table is read.">
+          <text class="sv-head" x="14" y="24" style="fill:currentColor">placed_at (correlation 1.0): narrow summaries</text>
+          <rect class="soft-box" x="14" y="36" width="104" height="44" rx="4"/><text class="sv-tiny" x="20" y="54">pages 0&ndash;127</text><text class="sv-mono" x="20" y="72">Jan 1 .. Jan 1</text>
+          <rect class="soft-box" x="124" y="36" width="54" height="44" rx="4"/><text class="sv-mono" x="138" y="62">&hellip;</text>
+          <rect class="ok-box" x="184" y="36" width="138" height="44" rx="4"/><text class="sv-tiny" x="190" y="54">pages 12,288&ndash;12,415</text><text class="sv-mono" x="190" y="72">Feb 28 .. Mar 1</text>
+          <rect class="ok-box" x="328" y="36" width="138" height="44" rx="4"/><text class="sv-tiny" x="334" y="54">pages 12,416&ndash;12,543</text><text class="sv-mono" x="334" y="72">Mar 1 .. Mar 1</text>
+          <rect class="ok-box" x="472" y="36" width="138" height="44" rx="4"/><text class="sv-tiny" x="478" y="54">pages 12,544&ndash;12,671</text><text class="sv-mono" x="478" y="72">Mar 1 .. Mar 2</text>
+          <rect class="soft-box" x="616" y="36" width="130" height="44" rx="4"/><text class="sv-tiny" x="622" y="54">&hellip; 571 ranges</text><text class="sv-mono" x="622" y="72">in all</text>
+          <text class="sv-small" x="14" y="100">One day matches 3 ranges = 384 pages; the B-tree needed 529 buffers for the same rows.</text>
+
+          <text class="sv-head" x="14" y="134" style="fill:currentColor">total_cents (correlation about 0): every summary is wide</text>
+          <rect class="warn-box" x="14" y="146" width="140" height="44" rx="4"/><text class="sv-tiny" x="20" y="164">pages 0&ndash;127</text><text class="sv-mono" x="20" y="182">187 .. 999,934</text>
+          <rect class="warn-box" x="162" y="146" width="140" height="44" rx="4"/><text class="sv-tiny" x="168" y="164">pages 128&ndash;255</text><text class="sv-mono" x="168" y="182">172 .. 999,740</text>
+          <rect class="warn-box" x="310" y="146" width="140" height="44" rx="4"/><text class="sv-tiny" x="316" y="164">pages 256&ndash;383</text><text class="sv-mono" x="316" y="182">102 .. 999,934</text>
+          <rect class="warn-box" x="458" y="146" width="288" height="44" rx="4"/><text class="sv-tiny" x="464" y="164">every range matches</text><text class="sv-mono" x="464" y="182">73,754 pages read, 99% of rows rechecked</text>
+        </svg></div>
+        <figcaption>March 1 sits on pages 12,410&ndash;12,620, inside three block ranges, as recorded on the lab's table in insertion order. The <code>placed_at</code> summaries are shortened to dates (the real ones hold timestamps); the <code>total_cents</code> ones are real, read with <code>pageinspect</code> from the first three ranges of a copy of the lab table.</figcaption>
+      </figure>
+</div>
+</section>
+<section class="sec ix-lesson" id="cost" data-title="What every index costs">
+<div class="slide">
+<h2 id="h-cost">What every index costs</h2>
+<div class="prose">
+        <p>An index is paid for on every write. An insert adds an entry to each index; a delete leaves entries for vacuum to remove; an update that moves the row (not HOT) adds an entry to each index. How much each entry costs depends on where it lands:</p>
+        <ul>
+          <li><b>Keys that grow with time</b> (<code>placed_at</code>, an identity id) always land on the rightmost leaf, which stays in cache.</li>
+          <li><b>Random keys</b> (<code>total_cents</code>, <code>customer_id</code>, a UUIDv4) land on a random leaf. While the index fits in memory that costs little; once it does not, nearly every insert reads a page from disk and later writes it back.</li>
+          <li><b>GIN</b> adds one entry per key and value of the document. To soften that, <code>fastupdate</code> (on by default) appends new entries to a pending list of up to <code>gin_pending_list_limit</code> (4 MB) and merges them in bulk, at the price of searches scanning the list and an occasional insert paying for the merge.</li>
+          <li><b>BRIN</b> only widens a summary, if at all.</li>
+        </ul>
+      </div>
+<div class="bench" id="wc">
+  <header><h3>Cost of each index on 500,000 inserts</h3><span class="eyebrow">Recorded into an empty table</span></header>
+  <div class="bench-body">
+    <div class="controls wc-controls" id="wcCtl"></div>
+    <div class="wc-bars" id="wcBars"></div>
+    <div class="kpis" id="wcOut"></div>
+  </div>
+  <div class="note"><b>What to notice.</b> With only the primary key, inserting the lab's first 500,000 orders into an empty table took 0.79 s. Each index adds its own cost: about 0.8 s for a B-tree on a random column, 0.18 s for one on the time column, nothing measurable for BRIN, 0.4&ndash;0.7 s for GIN, and 4.2 s for GIN with <code>fastupdate</code> off. With all eight ticked, the recorded total was 6.4&ndash;6.8 s, more than the sum of the single costs (4.6 s); we did not measure why, but together the indexes share one 128 MB cache and one WAL stream. Then look at the last line: the same insert into the lab's 5-million-row table took 16.4 s, because there the random-key indexes no longer fit in memory.</div>
+</div>
+</div>
+</section>
+<section class="sec ix-lesson" id="production" data-title="Production signals">
+<div class="slide">
+<h2 id="h-prod">Trade-offs and production signals</h2>
+<div class="prose">
+        <ul>
+          <li><b>Unused indexes.</b> <code>pg_stat_user_indexes.idx_scan = 0</code> since the last statistics reset, together with <code>pg_relation_size</code>, finds indexes that cost writes and serve nothing. Check every replica before dropping one: each server keeps its own counters, so an index used only by queries on a replica shows 0 on the primary. In MySQL, <code>sys.schema_unused_indexes</code> and <code>sys.schema_redundant_indexes</code>.</li>
+          <li><b>Index-only scans that are not.</b> <code>Heap Fetches</code> close to the row count in <code>EXPLAIN ANALYZE</code>, or <code>pg_class.relallvisible</code> far below <code>relpages</code>: the visibility map lags. Vacuum more often on that table (per-table autovacuum settings).</li>
+          <li><b>Write latency from indexes.</b> Insert latency that grows with table size, not with traffic, often means random-key indexes have outgrown memory. Look for redundant indexes (one is a prefix of another), switch random keys to ordered ones (UUIDv7, lesson <a href="#m01-l03">I.3</a>), or partition the table so the active indexes are small (IV.3).</li>
+          <li><b>GIN pending list.</b> Occasional slow inserts on a table with a GIN index, every few thousand rows, are the pending-list merge. Lower <code>gin_pending_list_limit</code> for steadier latency, or turn <code>fastupdate</code> off and accept slower inserts (4.2 s more per 500,000 rows in the lab).</li>
+          <li><b>BRIN gone stale.</b> A BRIN-backed query that suddenly reads far more pages after a backfill, bulk update or delete. Check <code>pg_stats.correlation</code>; new ranges are summarized by vacuum or with <code>autosummarize = on</code>.</li>
+          <li><b>Index bloat.</b> An index much larger than a fresh build (compare with <code>pgstattuple</code> or a test rebuild): rebuild without blocking writes with <code>REINDEX INDEX CONCURRENTLY</code> (PostgreSQL 12+).</li>
+          <li><b>Building on a live table.</b> Plain <code>CREATE INDEX</code> blocks writes for the whole build. <code>CREATE INDEX CONCURRENTLY</code> does not, takes longer, cannot run in a transaction, and leaves an <code>INVALID</code> index behind if it fails; drop it and retry.</li>
+        </ul>
+      </div>
+</div>
+</section>
+<section class="sec ix-lesson" id="lab" data-title="Lab: indexes under the hood">
+<div class="slide">
+<h2 id="h-lab">Lab: indexes under the hood</h2>
+<div class="prose"><p>You need Docker, about 3 GB of free disk and 2 GB of memory. Parts A to F run in one PostgreSQL 18 session (terminal P), in order: part B depends on the table never having been vacuumed, and later parts depend on part B. Part G uses MySQL 8.4. Times depend on your machine; buffer counts, row counts, sizes and plan shapes should match closely. Read the <code>Buffers</code> lines rather than the times: the first query to touch a page also pays for reading it from disk.</p></div>
+</div>
+<div class="slide">
+<h3>Part A: one table, eight indexes, four access paths</h3>
+<ol class="lab-steps" id="ix-lab-a">
+        <li class="lab-step">
+          <h3 class="lab-t">Start PostgreSQL</h3>
+          <p class="lab-where">Your laptop</p>
+          <pre class="lab-cmd"><code>docker run --name ix-lab -e POSTGRES_PASSWORD=pg -d postgres:18</code></pre>
+          <p class="lab-look">a container id.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Load 5 million orders</h3>
+          <p class="lab-where">Terminal P: <code>docker exec -it ix-lab psql -U postgres</code></p>
+          <pre class="lab-cmd"><code>\timing on
+SELECT setseed(0.42);
+CREATE TABLE orders (
+  id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  placed_at   timestamptz NOT NULL,
+  customer_id int NOT NULL,
+  total_cents int NOT NULL,
+  attrs       jsonb NOT NULL
+) WITH (autovacuum_enabled = off);
+INSERT INTO orders (placed_at, customer_id, total_cents, attrs)
+SELECT timestamptz '2026-01-01 00:00:00+00' + g * interval '6 seconds',
+       1 + floor(random() * 500000)::int,
+       floor(random() * 1000000)::int,
+       jsonb_build_object(
+         'country', CASE WHEN random() &lt; 0.002 THEN 'IS' ELSE (ARRAY['US','DE','FR','GB','PT','ES','IT','PL','NL','SE'])[1 + floor(random() * 10)::int] END,
+         'channel', (ARRAY['web','app','phone','store'])[1 + floor(random() * 4)::int],
+         'tags', to_jsonb(array_remove(ARRAY[CASE WHEN random() &lt; 0.2 THEN 'gift' END,
+                                             CASE WHEN random() &lt; 0.1 THEN 'express' END,
+                                             CASE WHEN random() &lt; 0.005 THEN 'b2b' END], NULL)))
+FROM generate_series(1, 5000000) g;
+ANALYZE orders;
+SELECT count(*) FROM orders;
+SELECT pg_size_pretty(pg_table_size('orders')) AS table_size;</code></pre>
+          <p class="lab-look"><code>INSERT 0 5000000</code> after 10&ndash;20 s (we saw 15.1 to 16.0 s), a count of <code>5000000</code> and <code>571 MB</code>. <code>setseed</code> makes the random values the same as ours; autovacuum is off on this table so part B can start from a table that was never vacuumed.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Build eight indexes and compare their sizes</h3>
+          <p class="lab-where">Terminal P (psql)</p>
+          <pre class="lab-cmd"><code>CREATE INDEX orders_total_idx ON orders (total_cents);
+CREATE INDEX orders_cust_btree ON orders (customer_id);
+CREATE INDEX orders_cust_hash ON orders USING hash (customer_id);
+CREATE INDEX orders_placed_btree ON orders (placed_at);
+CREATE INDEX orders_placed_brin ON orders USING brin (placed_at);
+CREATE INDEX orders_attrs_gin ON orders USING gin (attrs);
+CREATE INDEX orders_attrs_path ON orders USING gin (attrs jsonb_path_ops);
+CREATE INDEX orders_country_expr ON orders ((attrs-&gt;&gt;'country'));
+\timing off
+SELECT relname, pg_size_pretty(pg_relation_size(oid)) AS size
+FROM pg_class WHERE relname LIKE 'orders%' AND relkind IN ('r', 'i')
+ORDER BY pg_relation_size(oid) DESC;</code></pre>
+          <p class="lab-look">builds of 0.3&ndash;4.5 s each (the hash index is the slowest, BRIN the fastest), then: <code>orders</code> 571 MB, <code>orders_cust_hash</code> 134 MB, <code>orders_placed_btree</code> and <code>orders_pkey</code> 107 MB, <code>orders_total_idx</code> 56 MB, <code>orders_cust_btree</code> 44 MB, <code>orders_country_expr</code> 33 MB, <code>orders_attrs_gin</code> 29 MB, <code>orders_attrs_path</code> 13 MB, <code>orders_placed_brin</code> 32 kB.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Find one row, then a customer's rows</h3>
+          <p class="lab-where">Terminal P (psql)</p>
+          <pre class="lab-cmd"><code>SET max_parallel_workers_per_gather = 0;
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) SELECT * FROM orders WHERE id = 4242424;
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) SELECT * FROM orders WHERE id = 4242424;
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) SELECT sum(total_cents) FROM orders WHERE customer_id = 123456;</code></pre>
+          <p class="lab-look"><code>Index Scan using orders_pkey</code>; the second run shows <code>Buffers: shared hit=4</code>: root, internal page, leaf and the heap page. The first run in a new session touches a few more (we saw <code>hit=3 read=4</code>). Then <code>Index Scan using orders_cust_hash</code>, 8 rows, 10 buffers: 2 hash index pages (the metapage and a bucket) and 8 heap pages, one per row. With both a B-tree and a hash index on <code>customer_id</code>, the planner chose the hash index here.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">A random column: bitmap scan, index scan, sequential scan</h3>
+          <p class="lab-where">Terminal P (psql)</p>
+          <pre class="lab-cmd"><code>EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) SELECT sum(customer_id) FROM orders WHERE total_cents &lt; 10000;
+SET enable_bitmapscan = off;
+SET enable_seqscan = off;
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) SELECT sum(customer_id) FROM orders WHERE total_cents &lt; 10000;
+RESET enable_bitmapscan;
+RESET enable_seqscan;
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) SELECT sum(customer_id) FROM orders WHERE total_cents &lt; 500000;</code></pre>
+          <p class="lab-look">for 1% (50,195 rows), the planner's choice is <code>Bitmap Heap Scan</code> with <code>Heap Blocks: exact=36352</code> and 36,426 buffers. Forced to a plain <code>Index Scan</code>, the same rows cost 50,269 buffers (13,644 hit + 36,625 read): some pages were visited more than once. For 50% the planner picks <code>Seq Scan</code>: 73,040 buffers, every page once.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">A correlated column: index scan for half the table</h3>
+          <p class="lab-where">Terminal P (psql)</p>
+          <pre class="lab-cmd"><code>SELECT attname, correlation FROM pg_stats WHERE tablename = 'orders' AND attname IN ('placed_at', 'total_cents');
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) SELECT sum(customer_id) FROM orders WHERE placed_at &lt; '2026-06-24';</code></pre>
+          <p class="lab-look"><code>placed_at</code> correlation <code>1</code>, <code>total_cents</code> close to 0 (we saw &minus;0.009 and 0.010). Then <code>Index Scan using orders_placed_btree</code> for 2,505,599 rows (half the table) with about 43,450 buffers: neighboring rows share pages, so even half the table is cheaper through the index than the 73,040-page sequential scan.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part B: index-only scans and the visibility map</h3>
+<ol class="lab-steps" id="ix-lab-b">
+        <li class="lab-step">
+          <h3 class="lab-t">Before any vacuum</h3>
+          <p class="lab-where">Terminal P (psql)</p>
+          <pre class="lab-cmd"><code>CREATE EXTENSION pg_visibility;
+SELECT * FROM pg_visibility_map_summary('orders');
+SET enable_bitmapscan = off;
+SET enable_seqscan = off;
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) SELECT count(*) FROM orders WHERE total_cents &lt; 10000;</code></pre>
+          <p class="lab-look"><code>all_visible 0</code>, then <code>Index Only Scan using orders_total_idx</code> with <code>Heap Fetches: 50195</code> (every row checked in the heap), about 50,270 buffers and 150&ndash;210 ms.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Vacuum sets the visibility map</h3>
+          <p class="lab-where">Terminal P (psql)</p>
+          <pre class="lab-cmd"><code>VACUUM orders;
+SELECT * FROM pg_visibility_map_summary('orders');
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) SELECT count(*) FROM orders WHERE total_cents &lt; 10000;</code></pre>
+          <p class="lab-look"><code>all_visible 73040</code>, then <code>Heap Fetches: 0</code> and 7&ndash;8 ms. About 21,000 buffers remain, and nearly all are visibility-map lookups: the map is only 3 pages here (one map page covers 32,672 heap pages), and a scan in random heap order keeps moving between them. None are heap pages. (An index-only scan of the same number of rows on <code>placed_at</code>, which follows the heap order, touched 141 buffers.)</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Update 1% of the rows</h3>
+          <p class="lab-where">Terminal P (psql)</p>
+          <pre class="lab-cmd"><code>UPDATE orders SET total_cents = total_cents WHERE id % 100 = 0;
+SELECT * FROM pg_visibility_map_summary('orders');
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) SELECT count(*) FROM orders WHERE total_cents &lt; 10000;</code></pre>
+          <p class="lab-look"><code>UPDATE 50000</code>, then <code>all_visible 23040</code>: two thirds of the pages lost the bit. <code>Heap Fetches: 34742</code> and 440&ndash;590 ms for the same query.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Vacuum again</h3>
+          <p class="lab-where">Terminal P (psql)</p>
+          <pre class="lab-cmd"><code>VACUUM orders;
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) SELECT count(*) FROM orders WHERE total_cents &lt; 10000;
+RESET enable_bitmapscan;
+RESET enable_seqscan;</code></pre>
+          <p class="lab-look"><code>Heap Fetches: 0</code> and about 7 ms again.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part C: JSONB and GIN</h3>
+<ol class="lab-steps" id="ix-lab-c">
+        <li class="lab-step">
+          <h3 class="lab-t">Containment uses GIN; the arrow operator does not</h3>
+          <p class="lab-where">Terminal P (psql)</p>
+          <pre class="lab-cmd"><code>EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) SELECT count(*) FROM orders WHERE attrs @&gt; '{"country": "IS"}';
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) SELECT count(*) FROM orders WHERE attrs-&gt;&gt;'country' = 'IS';
+BEGIN;
+DROP INDEX orders_country_expr;
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) SELECT count(*) FROM orders WHERE attrs-&gt;&gt;'country' = 'IS';
+ROLLBACK;</code></pre>
+          <p class="lab-look">containment: <code>Bitmap Index Scan on orders_attrs_path</code>, 9,978 rows, <code>Heap Blocks: exact=9348</code>. The <code>-&gt;&gt;</code> query: <code>Bitmap Index Scan on orders_country_expr</code>, about 9 ms. With the expression index dropped (inside the transaction): <code>Seq Scan</code>, about 0.67 s, although two GIN indexes on <code>attrs</code> exist.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">jsonb_ops vs jsonb_path_ops</h3>
+          <p class="lab-where">Terminal P (psql)</p>
+          <pre class="lab-cmd"><code>BEGIN;
+DROP INDEX orders_attrs_path;
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) SELECT count(*) FROM orders WHERE attrs @&gt; '{"country": "IS", "channel": "app"}';
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) SELECT count(*) FROM orders WHERE attrs ? 'coupon';
+ROLLBACK;
+BEGIN;
+DROP INDEX orders_attrs_gin;
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) SELECT count(*) FROM orders WHERE attrs @&gt; '{"country": "IS", "channel": "app"}';
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) SELECT count(*) FROM orders WHERE attrs ? 'coupon';
+ROLLBACK;</code></pre>
+          <p class="lab-look">with only <code>orders_attrs_gin</code> (<code>jsonb_ops</code>): the two-key containment reads about 5,440 buffers (3,010 of them index pages), and <code>? 'coupon'</code> answers 0 rows from 2 index pages. With only <code>orders_attrs_path</code>: the same containment reads 2,782 buffers (353 index pages), and <code>? 'coupon'</code> falls back to <code>Seq Scan</code>, about 0.56 s.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part D: BRIN and correlation</h3>
+<ol class="lab-steps" id="ix-lab-d">
+        <li class="lab-step">
+          <h3 class="lab-t">One day: B-tree vs BRIN</h3>
+          <p class="lab-where">Terminal P (psql)</p>
+          <pre class="lab-cmd"><code>EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) SELECT sum(customer_id) FROM orders WHERE placed_at &gt;= '2026-03-01' AND placed_at &lt; '2026-03-02';
+BEGIN;
+DROP INDEX orders_placed_btree;
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) SELECT sum(customer_id) FROM orders WHERE placed_at &gt;= '2026-03-01' AND placed_at &lt; '2026-03-02';
+ROLLBACK;</code></pre>
+          <p class="lab-look">B-tree: <code>Index Scan using orders_placed_btree</code>, 14,400 rows, 529 buffers, about 3 ms. BRIN only: <code>Heap Blocks: lossy=666</code>, <code>Rows Removed by Index Recheck</code> about 30,890, about 5 ms. Without part B's update it would be 384 pages: the rows that update moved now sit at the end of the table, where block ranges mix dates.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">BRIN on a random column</h3>
+          <p class="lab-where">Terminal P (psql)</p>
+          <pre class="lab-cmd"><code>CREATE INDEX orders_total_brin ON orders USING brin (total_cents);
+BEGIN;
+DROP INDEX orders_total_idx;
+SET LOCAL enable_seqscan = off;
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) SELECT sum(customer_id) FROM orders WHERE total_cents &lt; 10000;
+ROLLBACK;
+DROP INDEX orders_total_brin;</code></pre>
+          <p class="lab-look"><code>Heap Blocks: lossy=73754</code> (the whole table), <code>Rows Removed by Index Recheck: 4949805</code>, 0.38&ndash;0.47 s: slower than the sequential scan the planner would have chosen.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part E: GiST enforces "no overlapping bookings"</h3>
+<ol class="lab-steps" id="ix-lab-e">
+        <li class="lab-step">
+          <h3 class="lab-t">An exclusion constraint</h3>
+          <p class="lab-where">Terminal P (psql)</p>
+          <pre class="lab-cmd"><code>CREATE EXTENSION btree_gist;
+CREATE TABLE booking (
+  room   int NOT NULL,
+  during tstzrange NOT NULL,
+  EXCLUDE USING gist (room WITH =, during WITH &amp;&amp;)
+);
+INSERT INTO booking VALUES (101, '[2026-12-20 14:00, 2026-12-22 11:00)');
+INSERT INTO booking VALUES (101, '[2026-12-21 14:00, 2026-12-23 11:00)');
+INSERT INTO booking VALUES (102, '[2026-12-21 14:00, 2026-12-23 11:00)');
+INSERT INTO booking VALUES (101, '[2026-12-22 11:00, 2026-12-24 11:00)');</code></pre>
+          <p class="lab-look"><code>INSERT 0 1</code> for the first booking, then <code>ERROR: conflicting key value violates exclusion constraint "booking_room_during_excl"</code> for the overlapping stay in room 101. Room 102 on the same dates is fine, and so is room 101 from the checkout time on, because <code>[&hellip;)</code> ranges exclude their end. <code>btree_gist</code> lets GiST handle the plain equality on <code>room</code>.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part F: what the indexes cost on inserts</h3>
+<ol class="lab-steps" id="ix-lab-f">
+        <li class="lab-step">
+          <h3 class="lab-t">500,000 inserts with one index and with nine</h3>
+          <p class="lab-where">Terminal P (psql)</p>
+          <pre class="lab-cmd"><code>CREATE TABLE orders_pk_only (LIKE orders INCLUDING IDENTITY);
+ALTER TABLE orders_pk_only ADD PRIMARY KEY (id);
+\timing on
+INSERT INTO orders_pk_only (placed_at, customer_id, total_cents, attrs) SELECT placed_at, customer_id, total_cents, attrs FROM orders WHERE id &lt;= 500000;
+INSERT INTO orders (placed_at, customer_id, total_cents, attrs) SELECT placed_at, customer_id, total_cents, attrs FROM orders WHERE id &lt;= 500000;
+\timing off</code></pre>
+          <p class="lab-look">about 0.8 s into the table with only a primary key (we saw 0.74 to 0.83 s), and 15&ndash;17 s into <code>orders</code> with its nine indexes (we saw 14.6, 15.4 and 16.4 s).</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part G: InnoDB, the clustered index</h3>
+<ol class="lab-steps" id="ix-lab-g">
+        <li class="lab-step">
+          <h3 class="lab-t">Start MySQL</h3>
+          <p class="lab-where">Your laptop</p>
+          <pre class="lab-cmd"><code>docker run --name ix-my -e MYSQL_ROOT_PASSWORD=my -d mysql:8.4
+docker logs ix-my 2&gt;&amp;1 | grep "port: 3306"</code></pre>
+          <p class="lab-look">repeat the second command until it prints a line with <code>ready for connections</code> and <code>port: 3306</code>; it took us about 20 s. The image starts a temporary server first, which does not listen on 3306.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Two tables, one with a bigint key and one with a UUID key</h3>
+          <p class="lab-where">Terminal M: <code>docker exec -it ix-my mysql -uroot -pmy</code></p>
+          <pre class="lab-cmd"><code>CREATE DATABASE lab;
+USE lab;
+SET SESSION cte_max_recursion_depth = 1000000;
+CREATE TABLE orders_int (
+  id          bigint AUTO_INCREMENT PRIMARY KEY,
+  customer_id int NOT NULL,
+  total_cents int NOT NULL,
+  note        varchar(100) NOT NULL,
+  KEY idx_customer (customer_id)
+);
+INSERT INTO orders_int (customer_id, total_cents, note)
+WITH RECURSIVE g(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM g WHERE n &lt; 1000000)
+SELECT 1 + (n * 7919) % 100000, (n * 104729) % 1000000, REPEAT('x', 60) FROM g;
+CREATE TABLE orders_uuid (
+  id          char(36) PRIMARY KEY,
+  customer_id int NOT NULL,
+  total_cents int NOT NULL,
+  note        varchar(100) NOT NULL,
+  KEY idx_customer (customer_id)
+);
+INSERT INTO orders_uuid SELECT uuid(), customer_id, total_cents, note FROM orders_int;
+ALTER TABLE orders_int FORCE;
+ALTER TABLE orders_uuid FORCE;
+ANALYZE TABLE orders_int, orders_uuid;
+SELECT table_name, index_name, stat_value AS leaf_pages FROM mysql.innodb_index_stats
+WHERE database_name = 'lab' AND stat_name = 'n_leaf_pages' ORDER BY table_name, index_name;</code></pre>
+          <p class="lab-look">about 15 s in all, then leaf pages: <code>orders_int PRIMARY 6290</code>, <code>orders_int idx_customer 1078</code>, <code>orders_uuid PRIMARY 8197</code>, <code>orders_uuid idx_customer 2866</code>. The same secondary index is 2.7 times larger because each entry carries the 36-character key instead of an 8-byte one. <code>ALTER TABLE &hellip; FORCE</code> rebuilds both tables, so the sizes compare key widths, not insert order.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Count the page requests of three lookups</h3>
+          <p class="lab-where">Terminal M (mysql); run it twice and read the second run</p>
+          <pre class="lab-cmd"><code>SELECT variable_value INTO @before FROM performance_schema.global_status WHERE variable_name = 'Innodb_buffer_pool_read_requests';
+SELECT * FROM orders_int WHERE id = 424242;
+SELECT variable_value - @before AS page_requests FROM performance_schema.global_status WHERE variable_name = 'Innodb_buffer_pool_read_requests';
+SELECT variable_value INTO @before FROM performance_schema.global_status WHERE variable_name = 'Innodb_buffer_pool_read_requests';
+SELECT sum(total_cents) FROM orders_int WHERE customer_id = 4242;
+SELECT variable_value - @before AS page_requests FROM performance_schema.global_status WHERE variable_name = 'Innodb_buffer_pool_read_requests';
+SELECT variable_value INTO @before FROM performance_schema.global_status WHERE variable_name = 'Innodb_buffer_pool_read_requests';
+SELECT count(id) FROM orders_int WHERE customer_id = 4242;
+SELECT variable_value - @before AS page_requests FROM performance_schema.global_status WHERE variable_name = 'Innodb_buffer_pool_read_requests';
+EXPLAIN SELECT count(id) FROM orders_int WHERE customer_id = 4242;</code></pre>
+          <p class="lab-look"><code>page_requests</code> 3 for the primary-key lookup, 50 for the 10 rows of customer 4242 with all columns, and 10 when only the id is needed; the <code>EXPLAIN</code> shows <code>Using index</code> for that last query. The first run can show a few more (we saw 13 and 61), because the counter is global and the server does background work just after starting.</p>
+        </li>
+      </ol>
+<div class="callout"><b>Things to try next</b>Rerun part A's <code>sum(customer_id)</code> query at other shares (<code>total_cents &lt; 1000</code> is 0.1%, <code>&lt; 50000</code> is 5%, <code>&lt; 250000</code> is 25%) and find where the planner leaves the bitmap scan; the access-path widget shows what we saw. Then create <code>CREATE INDEX ON orders (total_cents) INCLUDE (customer_id)</code>, run <code>VACUUM orders</code>, and repeat the 1% query: it becomes an index-only scan (about 10 ms for us). Clean up with <code>docker rm -f ix-lab ix-my</code>.</div>
+</div>
+</section>
+
+<section class="sec ix-lesson" id="cheats" data-title="Flip cards">
+<div class="slide"><h2 id="h-cards">Flip cards</h2><div class="prose"><p>Say the answer out loud before you flip. Click or press Enter on a card.</p></div><div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div><div class="cards" id="cards"></div></div>
+</section>
+<section class="sec ix-lesson" id="quiz" data-title="Quiz">
+<div class="slide"><h2 id="h-quiz">Quiz</h2><div class="prose"><p>Ten questions, most built on the numbers recorded in this lesson. Results are saved in this browser.</p></div><div class="quiz-summary"><div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div><div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div><p class="muted small" style="flex:1 1 240px">Every option has an explanation, shown after you check.</p><button class="btn sm" type="button" id="qsReset">Reset answers</button></div></div><div class="qlist" id="qlist"></div>
+</section>
+<section class="sec ix-lesson" id="interview" data-title="Interview answers">
+<div class="slide"><h2 id="h-iv">Interview answers</h2><div class="prose"><p>Answer each question aloud first, then open the model answer. The Middle answer is what passes; the Senior points add the mechanisms, the numbers and how you would check them.</p></div></div><div class="qlist" id="oelist"></div>
+</section>
+<section class="sec ix-lesson" id="mistakes" data-title="Common wrong answers">
+<div class="slide">
+<h2 id="h-wrong">Common wrong answers</h2>
+<div class="wrong-list" id="wrong"></div>
+</div>
+<div class="slide">
+<h3>Where this goes next</h3>
+<div class="bridge">
+  <a href="#m02-l02"><span class="eyebrow">II.2 &middot; Indexes</span><b>Designing indexes</b><span class="muted small">Composite column order, partial and covering indexes, and indexes the queries actually use</span></a>
+  <a href="#m02-l03"><span class="eyebrow">II.3 &middot; Indexes</span><b>How the planner chooses a plan</b><span class="muted small">Statistics, cost estimates and why the planner picked the bitmap scan</span></a>
+  <a href="#m03-l03"><span class="eyebrow">III.3 &middot; Transactions</span><b>MVCC in PostgreSQL and InnoDB</b><span class="muted small">Row versions, HOT updates, vacuum and the visibility map from the other side</span></a>
+  <a href="#m05-l06"><span class="eyebrow">V.6 &middot; NoSQL</span><b>MongoDB indexes and query execution</b><span class="muted small">Multikey, compound and wildcard indexes in a document store</span></a>
+</div>
+<div class="prose small"><p><b>Sources.</b> PostgreSQL 18 documentation: <a href="https://www.postgresql.org/docs/18/indexes-types.html" target="_blank" rel="noopener">index types</a>, <a href="https://www.postgresql.org/docs/18/indexes-index-only-scans.html" target="_blank" rel="noopener">index-only scans and covering indexes</a>, <a href="https://www.postgresql.org/docs/18/storage-vm.html" target="_blank" rel="noopener">visibility map</a>, <a href="https://www.postgresql.org/docs/18/btree.html" target="_blank" rel="noopener">B-tree implementation</a> (deduplication), <a href="https://www.postgresql.org/docs/18/gin.html" target="_blank" rel="noopener">GIN</a> (fast update, pending list), <a href="https://www.postgresql.org/docs/18/datatype-json.html#JSON-INDEXING" target="_blank" rel="noopener">jsonb indexing</a> (<code>jsonb_ops</code> vs <code>jsonb_path_ops</code>), <a href="https://www.postgresql.org/docs/18/brin.html" target="_blank" rel="noopener">BRIN</a>, <a href="https://www.postgresql.org/docs/18/routine-vacuuming.html#AUTOVACUUM" target="_blank" rel="noopener">autovacuum</a>, <a href="https://www.postgresql.org/docs/18/storage-hot.html" target="_blank" rel="noopener">heap-only tuples</a>; MySQL 8.4 reference manual: <a href="https://dev.mysql.com/doc/refman/8.4/en/innodb-index-types.html" target="_blank" rel="noopener">clustered and secondary indexes</a>, <a href="https://dev.mysql.com/doc/refman/8.4/en/innodb-multi-versioning.html" target="_blank" rel="noopener">multi-versioning and secondary indexes</a> (when a covering read still visits the clustered index), <a href="https://dev.mysql.com/doc/refman/8.4/en/create-index.html" target="_blank" rel="noopener">CREATE INDEX</a> (index types per engine, multi-valued indexes); Uber Engineering, <a href="https://www.uber.com/blog/postgres-to-mysql-migration/" target="_blank" rel="noopener">"Why Uber Engineering Switched from Postgres to MySQL"</a> (2016). Book: Kleppmann, <i>Designing Data-Intensive Applications</i> (2017), chapter 3, "Storage and Retrieval" (clustered, covering and multi-dimensional indexes).</p></div>
+</div>
+</section>
