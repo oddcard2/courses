@@ -5,12 +5,12 @@ Format and statuses: see `/AGENTS.md` → "Tracking file formats".
 ## Open
 
 ## T-002 · Move the course onto the shared engine (plan)
-Status: todo · Owner: agent · From: decision 2026-11-29
+Status: doing · Owner: agent · From: decision 2026-11-29
 What: umbrella for the move, after the Databases course's shared lab component exists (Databases T-006). Steps in order, one branch and pull request each: T-005 (widget library), T-006 (hub, catalog and saved data), T-007 (Modules 0–1), T-008 (Module 2). Module 3 (T-003) waits until all four are done.
 Done when: T-005 to T-008 are done, `AGENTS.md` "How this course is built" describes the shared engine, and `PLAN.md` says so.
 
 ## T-003 · Write Module 3: Workloads
-Status: todo · Lessons: m3-l1 … m3-l4 · Owner: agent · From: —
+Status: todo · Lessons: m03-l01 … m03-l04 · Owner: agent · From: —
 What: the next module in order, as planned in `PLAN.md` and the plan doc; one lesson per branch.
 Done when: each lesson published (`ready:true`), `PLAN.md` set to `review`.
 
@@ -19,24 +19,26 @@ Status: todo · Owner: agent · From: —
 What: the DNS records table, firewall rules, topology description and memory budget live only in the Claude plan doc. Copy them into `PLAN.md` (or a `lab.md`), so people without access to the doc have them.
 Done when: those tables are in the repo and `PLAN.md` links to them.
 
-## T-006 · Hub, catalog and saved data
-Status: todo · Owner: agent · From: T-002
-What: write `assets/catalog.js` from the outline in `index.html` (modules 0–13 and 12b, lesson ids such as `m02-l03`; 12b needs an id scheme, e.g. module 12 lessons 6–11 or a module 12.5, decide and record it). Replace `index.html` with the shared shell. Pick a `storeKey` (e.g. `k8s`) and migrate once on first load: the learner's environment values (`k8s-course-env`), done lessons (`k8s-course-done`, into the shared "lesson complete" ticks added in Databases T-005) and lab progress (`k8s-course-lab-*`, `{ stepIndex: true }`, into the shared lab store `lab` → `{ "<lab id>": [step indexes] }`), so nobody has to retype their IPs and domains. Keep the plan link to `PLAN.md`.
-Note (T-005): load `assets/kubernetes.css` and `assets/k8s-widgets.js` after `lab.js` (as in `widget-test/index.html`). Where things go: environment values → `Course.util.makeStore("env")` key `values` (same object as `k8s-course-env`); lab ticks `k8s-course-lab-<old id>` (`{ "3": true }`) → the lesson's store key `lab` → `{ "lab-steps": [3] }` (the lab widget's default list id).
-Done when: the course map shows all 61 lessons and the capstone, old progress and environment values carry over, checked at 390 px and 1280 px in light and dark mode.
-
 ## T-007 · Convert Modules 0 and 1 (5 lessons)
-Status: todo · Lessons: m0-l1 … m1-l2 · Owner: agent · From: T-002
+Status: todo · Lessons: m00-l01 … m01-l02 · Owner: agent · From: T-002
 What: wrap each lesson's sections in `<section class="sec">` with slides, move its widget `cfg` blocks unchanged, and convert its quiz to the shared `QS` format, writing a short explanation for every wrong option (today each question has one explanation). Add flashcards where the lesson has none (about 8 per lesson) so the shared cheat sheet isn't empty. Keep every "Done when" check.
 Note (T-005): each widget block moves as it is into `<div class="bench"><header>…</header><div class="bench-body">…</div><div class="note"><b>What to notice.</b> …</div></div>`; drop the old wrapper classes (`bench`, `lab`, `lab-env`) from the `data-widget` element, and start widgets with `setup() { K8s.start(); }`. `widget-test/lessons/m00-l01.html` shows every block converted this way.
+Note (T-006): write each lesson as `lessons/<new id>.html` + `.js` (e.g. `m00-l01`), then in `assets/catalog.js` remove its `href`, set `q` to its quiz count, and bump `version`. Its old file and `legacy.html` stay until T-008.
 Done when: side-by-side check against the old lessons shows nothing lost, checked at 390 px and 1280 px in light and dark mode.
 
 ## T-008 · Convert Module 2 (5 lessons)
-Status: todo · Lessons: m2-l1 … m2-l5 · Owner: agent · From: T-002
+Status: todo · Lessons: m02-l01 … m02-l05 · Owner: agent · From: T-002
 What: as T-007. These are the lab-heavy cluster-build lessons: test every lab with placeholder values filled in, and confirm copied commands are byte-identical to the old ones.
-Done when: as T-007, then remove the old `lessons/m*-l*.html` files and the old shell code. Keep or delete `widget-test/` (a test page from T-005); say which in the pull request.
+Done when: as T-007, then remove the old `lessons/m*-l*.html` files and `legacy.html`, and the one-time import in `assets/migrate.js` (keep its old-address mapping). Keep `widget-test/` (decided 2026-12-17: it stays as a gallery).
 
 ## Done
+
+## T-006 · Hub, catalog and saved data
+Status: done (2026-12-17, PR #88) · Owner: agent · From: T-002
+What: write `assets/catalog.js` from the outline in `index.html` (modules 0–13 and 12b, lesson ids such as `m02-l03`; 12b needs an id scheme, e.g. module 12 lessons 6–11 or a module 12.5, decide and record it). Replace `index.html` with the shared shell. Pick a `storeKey` (e.g. `k8s`) and migrate once on first load: the learner's environment values (`k8s-course-env`), done lessons (`k8s-course-done`, into the shared "lesson complete" ticks added in Databases T-005) and lab progress (`k8s-course-lab-*`, `{ stepIndex: true }`, into the shared lab store `lab` → `{ "<lab id>": [step indexes] }`), so nobody has to retype their IPs and domains. Keep the plan link to `PLAN.md`.
+Note (T-005): load `assets/kubernetes.css` and `assets/k8s-widgets.js` after `lab.js` (as in `widget-test/index.html`). Where things go: environment values → `Course.util.makeStore("env")` key `values` (same object as `k8s-course-env`); lab ticks `k8s-course-lab-<old id>` (`{ "3": true }`) → the lesson's store key `lab` → `{ "lab-steps": [3] }` (the lab widget's default list id).
+Done when: the course map shows all 61 lessons and the capstone, old progress and environment values carry over, checked at 390 px and 1280 px in light and dark mode.
+Result: `index.html` is the shared shell; `assets/catalog.js` (59 lessons: the plan's "61" was a miscount, now fixed in `PLAN.md` and the hub), `assets/migrate.js`, old shell kept as `legacy.html` for the 10 published lessons (`href` in the catalog). 12b ids: `m12b-l01` …; capstone: module 14. Checked in Chromium at 390 and 1280 px, light and dark: the map shows 16 modules and 59 lessons; a reader's old done lessons, lab ticks, values and last lesson carry over once; ticks, values and "complete" set in `legacy.html` show on the map; old addresses (`#m2-l3`, `#overview`, `#cap-l1`) land in the right place.
 
 ## T-005 · Widget library as a course asset
 Status: done (2026-12-17, PR #87) · Owner: agent · From: T-002

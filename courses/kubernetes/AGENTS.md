@@ -21,12 +21,12 @@ Read the repo rules in `/AGENTS.md` first. These rules add to them and win where
 - Keep port 6443 closed to the world for the whole course; use the Let's Encrypt staging issuer until certificates work.
 - Watch the memory budget (about 8 GB across both VMs): prefer lighter options (VictoriaMetrics, Flux) and say when to scale tools to zero.
 
-## How this course is built (not yet on the shared engine)
+## How this course is built (moving onto the shared engine)
 
-This course came from a Claude page and still uses its own engine:
-- `index.html` is the whole site shell: module and lesson pickers, the course outline (as data in its script), and progress. It loads each lesson body from `lessons/m<module>-l<lesson>.html` with `fetch` (e.g. `lessons/m2-l3.html`). A lesson is published by marking it `ready:true` in the outline and adding its file.
-- Saved state uses keys starting `k8s-course-` (done lessons, last lesson). Never change them.
-- `archive/how-kubernetes-thinks.html` is the earlier standalone Module 1 page, kept for reference; the site's Module 1 lessons replaced it.
-- Lesson widgets are data-driven: a block like `<div class="quiz" data-widget="quiz">` holds its settings in a `<script type="application/json" class="cfg">`, and `index.html` holds the code for every widget type (`explain`, `diagram`, `env`, `lab`, `quiz`, and one-offs such as `cgroup`, `layers`, `sigterm`, `taint`). The `env` widget stores the learner's own IPs and domains, and lab commands fill them in through `{{K1_PRIV}}`-style placeholders.
-- **Widget library for the shared engine (T-005):** `assets/k8s-widgets.js` and `assets/kubernetes.css` hold the same widgets for lessons on the shared engine (reference: the header of `k8s-widgets.js`; every widget running: `widget-test/`). The live site does not load them yet; T-006 switches `index.html` over.
-- **This course is moving onto the shared engine** (decision 2026-11-29, plan in `TASKS.md` T-002). New lessons wait until the move is done.
+The course is halfway through its move onto the shared engine (decision 2026-11-29, plan `TASKS.md` T-002):
+- `index.html` is the shared-engine shell: the course map and, once converted, every lesson (`shared/COMPONENTS.md`). `assets/catalog.js` lists all modules and lessons, `storeKey: "k8s"`. Lesson ids are `m02-l03` style; Module 12b is `m12b-l01` …, the capstone is module 14 (`m14-l01`, `m14-l02`). The catalog header explains the hours.
+- **Widgets:** `assets/k8s-widgets.js` + `assets/kubernetes.css` (reference in the script's header). A lesson starts them with `setup() { K8s.start(); }`. `widget-test/` shows every widget running and stays as a gallery for lesson writers.
+- **Lessons not yet converted** still run on the course's first engine, `legacy.html` (the old shell, which loads `lessons/m<module>-l<lesson>.html`, e.g. `lessons/m2-l3.html`). Their catalog entries have `href: "legacy.html#m2-l3"`. To convert a lesson (T-007, T-008): write `lessons/<new id>.html` + `.js`, remove its `href`, set `q`, bump `version`.
+- **Saved data:** the old engine's keys start with `k8s-course-` (done lessons, last lesson, lab values, lab ticks). Never change or delete them while `legacy.html` exists. `legacy.html` also writes every save in the shared engine's format, and `assets/migrate.js` copies older data once and maps old addresses (`#m2-l3`, `#overview`) to new ones.
+- `archive/how-kubernetes-thinks.html` is the earlier standalone Module 1 page, kept for reference.
+- **New lessons wait** until the move is done (T-008).
