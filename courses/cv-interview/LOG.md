@@ -2,6 +2,11 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-12-19 · Claude · branch cv-interview/module-05-outlines
+Done: you asked why module 5's lessons are 55–65 min against 115–140 in modules 4 and 6; they are still the old style (`rework`), scheduled after modules 11, 12 and 16. At your request module 5 is brought forward (T-022 before T-019); you approved its outlines and the three decisions, recorded in `outlines/module-05.md` with a decision in `PLAN.md`; T-022 is `doing`; empty `cv.css` groups 5.1–5.5 added so parallel lesson branches do not conflict.
+Next: you merge this PR; lesson agents write 5.1–5.5 (three at a time) on branches `cv-interview/rewrite-5-N`, then the module 5 wrap-up.
+Open questions: none.
+
 ## 2026-12-07 · Claude · branch cv-interview/module-10-wrapup · PR #76
 Done: module 10 rewritten in two parts per lesson by six parallel agents (PRs #70–#75; outlines PR #69); this wrap-up sets catalog lines (version 25), module 10 hours (8 → 12 h), PLAN rows to `review`, the decision with all deviations and your RoPE answer, T-018 done; takes 10.1 and 10.5 off T-039; notes in T-019 and T-020 what module 10 already teaches (registers, NaViT, SoViT, Hiera). The coordinator checked every claim the agents marked unchecked and fixed one sentence in 10.3 (stand-alone self-attention was +0.5 over ResNet-50, not "matched", on PR #73's branch).
 Next: you merge #69, the lesson PRs #70–#75, then this one; then T-042 (review module 10) and T-019 (module 11 outlines).
