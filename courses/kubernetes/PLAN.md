@@ -6,7 +6,7 @@ A serious hands-on course on two VMs: a real two-node cluster built by hand, pub
 ## Status
 Statuses: `planned` → `draft` → `review` → `done`; `rework` = published but must be rewritten.
 
-**Totals:** 59 lessons: 57 in 15 modules (0–13 and 12b) plus 2 capstone lessons (module 14). 10 published and approved (`done`), 49 planned. About 14 weeks at 5 sessions a week. (Before 2026-12-17 this line said 61; the outline and this table have always had 59.)
+**Totals:** 59 lessons: 57 in 15 modules (0–13 and 12b) plus 2 capstone lessons (module 14). 10 published and approved (`done`), 1 waiting for your review (`review`), 48 planned. About 14 weeks at 5 sessions a week. (Before 2026-12-17 this line said 61; the outline and this table have always had 59.)
 
 Two VMs cover roughly 90% of the course. They cannot teach an HA control plane (etcd needs 3 members), replicated block storage that survives a node loss, or cloud LoadBalancer Services (traffic goes through a Gateway on ports 80/443 instead). Module 12b rents a temporary third VM for those.
 
@@ -37,7 +37,7 @@ Two VMs cover roughly 90% of the course. They cannot teach an HA control plane (
 | m02-l03 | 2 · kubeadm init and the control plane | done | |
 | m02-l04 | 2 · Cilium and joining the worker | done | |
 | m02-l05 | 2 · kubeconfig, snapshots and a smoke test | done | |
-| m03-l01 | 3 Workloads · Pods and their lifecycle | planned | App updated with zero failed requests during the rollout |
+| m03-l01 | 3 Workloads · Pods and their lifecycle | review | App updated with zero failed requests during the rollout |
 | m03-l02 | 3 · Deployments, rollouts and rollbacks | planned | |
 | m03-l03 | 3 · Liveness, readiness and startup probes | planned | |
 | m03-l04 | 3 · Requests, limits and QoS classes | planned | |
@@ -112,3 +112,4 @@ Run the Module 0 Compose app (API + PostgreSQL, optional frontend) the way a sma
 - 2026-12-17: you decided to keep `widget-test/` as a gallery of every widget for whoever writes future lessons.
 - 2026-12-19: **Modules 0–1 on the shared engine (T-007).** Lesson text and widget blocks unchanged; each old 4-question quiz became the shared quiz with an explanation for every option; 8–9 flashcards per lesson; section order kept (teaching, quiz, lab). The modules' "Done when" checks were only in this plan, not in the lessons: they are now a closing `done-when` section in each module's last lesson (0.3, 1.2). Statuses stay `done` (approved content kept); the new quiz explanations, flashcards and Done-when sections wait for your look in the pull request.
 - 2026-12-19: **Module 2 on the shared engine; the move is finished (T-008, T-002).** Same method as T-007: lesson text, widget blocks and lab commands unchanged, plus bench notes, an explanation for every quiz option, 8–9 flashcards per lesson and Module 2's "Done when" as a closing section in 2.5. In labs on the VMs (2.2–2.5) the compact lab-values form sits in the same bench as the steps. The first engine is gone: old lesson files, `legacy.html`, the converter in `tools/` and the one-time import of old saved data (anyone who last opened the course before 2026-12-17 starts with empty values and ticks; the import is in Git history). Old addresses (`#m2-l3`) still work. Statuses stay `done`; the new texts wait for your look in the pull request. Module 3 (T-003) is no longer blocked.
+- 2026-12-19: **Lesson 3.1 is the first lesson written for the shared engine (T-003).** Layout as Modules 0–2, plus a short objectives slide after the hero and a “Next” bridge before the cheat sheet. Widgets a single lesson needs live in that lesson's script (3.1: lifecycle simulator, start-up and shutdown order), styled in `assets/kubernetes.css` under a comment naming the lesson, with a lesson prefix (`k31-`); they move to `k8s-widgets.js` only if a second lesson needs them. Labs in Module 3 work from the laptop in a throwaway namespace and switch back to `default` at the end. Behaviour the lesson states (restart backoff 10 s doubling to 300 s with the first restart immediate, phases, the STATUS column, sidecar order) was checked against the Kubernetes 1.36 source and docs, not only the docs; the sources are listed in the header of `lessons/m03-l01.js`.
