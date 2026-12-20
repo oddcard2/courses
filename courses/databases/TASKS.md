@@ -61,6 +61,16 @@ Status: todo · Lesson: III.4 → m03-l04 · Owner: you · From: —
 What: the lesson is new. Read it, try the six widgets (lock conflict matrices, the DDL lock queue, InnoDB gap locks, two transactions step by step, SKIP LOCKED workers, optimistic vs pessimistic) and, if you like, the Docker lab. Approve it or add entries to `FEEDBACK.md`.
 Done when: III.4 is `done` in `PLAN.md` or has feedback entries.
 
+## T-024 · Review lesson III.5 (concurrency bugs in application code)
+Status: todo · Lesson: III.5 → m03-l05 · Owner: you · From: —
+What: the lesson is new. Read it, try the seven widgets (two requests step by step, one counter and many clients, 320 buyers for 100 pairs, what an upsert does, 300 double clicks, retry policies, retry it or not) and, if you like, the Docker lab. Approve it or add entries to `FEEDBACK.md`.
+Done when: III.5 is `done` in `PLAN.md` or has feedback entries.
+
+## T-025 · Bar rows in III.4 widgets stack instead of lining up
+Status: todo · Lesson: III.4 → m03-l04 · Owner: agent · From: —
+What: `assets/databases.css` has no base grid rule for `.lk-lesson .ap-row` (only the phone media query), so the optimistic vs pessimistic and SKIP LOCKED rows show name, bar and numbers stacked at every width (computed `display: block`). III.5 adds the rule for `.cb-lesson`; add the same for `.lk-lesson`, before its media query.
+Done when: the rows in III.4's `occw` and `qu` widgets line up on one line at 1280 px and wrap as on other lessons at 390 px.
+
 ## Done
 
 ## T-021 · Review lesson III.1 (ACID, letter by letter)
