@@ -29,6 +29,11 @@ Status: todo · Lessons: I.2 → m01-l02, I.3 → m01-l03 · Owner: agent · Fro
 What: the shared quiz shows options in the order given, and every single-answer question in I.2 (6) and I.3 (7) has the correct option first, so a reader can learn the pattern. Reorder the options (or move them at load time, as `m01-l04.js` does) so the correct one sits in different positions; keep each option's explanation with it.
 Done when: correct answers in both lessons are spread over positions, checked in a browser, catalog version bumped.
 
+## T-015 · Review lesson II.1 (index structures)
+Status: todo · Lesson: II.1 → m02-l01 · Owner: you · From: —
+What: the lesson is new. Read it, try the five widgets (heap vs clustered lookup, access paths, visibility map, index chooser, write cost per index) and, if you like, the Docker lab. Approve it or add entries to `FEEDBACK.md`.
+Done when: II.1 is `done` in `PLAN.md` or has feedback entries.
+
 ## Done
 
 ## T-012 · Review lesson I.3 (data modeling)
