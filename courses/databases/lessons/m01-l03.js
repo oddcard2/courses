@@ -429,6 +429,18 @@
       explain: "<p>Each table here is 6 relations (table, TOAST table and index, sequence, two indexes), so by tenant 178 the transaction had created, and still held locks on, over 10,000 relations.</p>" }
   ];
 
+  /* The engine shows options in the order given, so spread the correct answers over the positions (T-014).
+   * Each entry lists the original option indexes in their new order. The id gets "-r" because saved answers
+   * are option indexes: the engine drops answers to unknown ids, so an answer given under the old order is
+   * cleared instead of being shown against a different option. */
+  const REORDER = { "dm-1": [1, 0, 2, 3], "dm-3": [1, 2, 3, 0], "dm-4": [2, 0, 3, 1, 4], "dm-5": [1, 2, 0, 3], "dm-8": [1, 2, 3, 0], "dm-9": [1, 0, 2, 3], "dm-10": [1, 2, 0, 3] };
+  QS.forEach(q => {
+    const ord = REORDER[q.id]; if (!ord) return;
+    q.options = ord.map(i => q.options[i]);
+    q.correct = q.correct.map(c => ord.indexOf(c)).sort((a, b) => a - b);
+    q.id += "-r";
+  });
+
   const OES = [
     { id: "dm-oe-1", code: "W", label: "Why / mechanism", diff: 2,
       prompt: "Why can random UUID primary keys hurt insert performance?",

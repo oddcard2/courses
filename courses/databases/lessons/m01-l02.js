@@ -430,6 +430,18 @@
       explain: "<p>Everything after the acknowledgement happens in the background. Durability before the flush comes from the commit log (and from replicas, given the 10-second periodic fsync).</p>" }
   ];
 
+  /* The engine shows options in the order given, so spread the correct answers over the positions (T-014).
+   * Each entry lists the original option indexes in their new order. The id gets "-r" because saved answers
+   * are option indexes: the engine drops answers to unknown ids, so an answer given under the old order is
+   * cleared instead of being shown against a different option. */
+  const REORDER = { "bt-1": [1, 2, 0, 3], "bt-3": [1, 0, 2, 3], "bt-4": [3, 0, 1, 4, 2], "bt-5": [1, 2, 3, 0], "bt-8": [1, 2, 3, 0], "bt-9": [1, 0, 2, 3] };
+  QS.forEach(q => {
+    const ord = REORDER[q.id]; if (!ord) return;
+    q.options = ord.map(i => q.options[i]);
+    q.correct = q.correct.map(c => ord.indexOf(c)).sort((a, b) => a - b);
+    q.id += "-r";
+  });
+
   const OES = [
     { id: "bt-oe-1", code: "W", label: "Why / mechanism", diff: 2,
       prompt: "Why is Cassandra fast at writes but slower at reads?",
