@@ -51,17 +51,22 @@ Status: todo · Lesson: III.2 → m03-l02 · Owner: agent · From: T-014
 What: 7 of the 9 single-answer questions in `m03-l02.js` have the correct option second (positions 1, 1, 2, 1, 1, 1, 1, 3, 1), the same kind of pattern T-014 fixed in I.2 and I.3. Reorder at load time as `m01-l02.js` does, renaming moved ids so saved answers are cleared. Mind T-009: the map may show a carried-over best score until the reader answers the new quiz.
 Done when: correct answers in III.2 are spread over positions, checked in a browser, catalog version bumped.
 
-## T-021 · Review lesson III.1 (ACID, letter by letter)
-Status: todo · Lesson: III.1 → m03-l01 · Owner: you · From: —
-What: the lesson is new. Read it, try the four widgets (rollback cost by size, one failure in two engines, who enforces a rule, where the commit was when it failed) and, if you like, the Docker lab. Approve it or add entries to `FEEDBACK.md`.
-Done when: III.1 is `done` in `PLAN.md` or has feedback entries.
-
 ## T-022 · Review lesson III.3 (MVCC in PostgreSQL and InnoDB)
 Status: todo · Lesson: III.3 → m03-l03 · Owner: you · From: —
 What: the lesson is new. Read it, try the four widgets (who sees which version, does VACUUM give the space back, autovacuum and wraparound calculator, one hot row and a forgotten transaction) and, if you like, the Docker lab. Approve it or add entries to `FEEDBACK.md`.
 Done when: III.3 is `done` in `PLAN.md` or has feedback entries.
 
+## T-023 · Review lesson III.4 (locks and deadlocks)
+Status: todo · Lesson: III.4 → m03-l04 · Owner: you · From: —
+What: the lesson is new. Read it, try the six widgets (lock conflict matrices, the DDL lock queue, InnoDB gap locks, two transactions step by step, SKIP LOCKED workers, optimistic vs pessimistic) and, if you like, the Docker lab. Approve it or add entries to `FEEDBACK.md`.
+Done when: III.4 is `done` in `PLAN.md` or has feedback entries.
+
 ## Done
+
+## T-021 · Review lesson III.1 (ACID, letter by letter)
+Status: done (2026-12-20, PR #110 merged; approval recorded in the III.4 PR) · Lesson: III.1 → m03-l01 · Owner: you · From: —
+What: the lesson is new. Read it, try the four widgets (rollback cost by size, one failure in two engines, who enforces a rule, where the commit was when it failed) and, if you like, the Docker lab. Approve it or add entries to `FEEDBACK.md`.
+Done when: III.1 is `done` in `PLAN.md` or has feedback entries.
 
 ## T-017 · Correct the "update that changes an indexed column" row in II.1
 Status: done (2026-12-20, PR #106) · Lesson: II.1 → m02-l01 · Owner: agent · From: —
