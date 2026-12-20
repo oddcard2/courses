@@ -131,6 +131,11 @@ Status: todo · Lesson: V.4 → m05-l04 · Owner: you · From: —
 What: the lesson is new. Read it, try the ten widgets (reads that saw a but not b, time for 100 increments, what an error leaves behind, WATCH under contention, what another client sees while a script runs, the lock timeline simulator, lost updates by lock configuration, the rate limiter simulator, requests let through by six limiters, Pub/Sub vs Streams) and the stream step-through, and, if you like, the Docker lab (Redis 8.12 and PostgreSQL 18.7, two containers). Approve it or add entries to `FEEDBACK.md`.
 Done when: V.4 is `done` in `PLAN.md` or has feedback entries.
 
+## T-038 · Review lesson V.5 (Document modeling)
+Status: todo · Lesson: V.5 → m05-l05 · Owner: you · From: —
+What: the lesson is new. Read it, try the nine widgets (embed or reference, reading an order three ways, the cost of a push as a document grows, how many elements fit in 16 MB, the pattern explorer, the product page with 10,000 reviews, one million readings in three layouts, a rename across 50,000 orders, validation levels and actions) and the orders design step-through, and, if you like, the Docker lab (MongoDB 9.0, one container). Approve it or add entries to `FEEDBACK.md`.
+Done when: V.5 is `done` in `PLAN.md` or has feedback entries.
+
 ## Done
 
 ## T-021 · Review lesson III.1 (ACID, letter by letter)
