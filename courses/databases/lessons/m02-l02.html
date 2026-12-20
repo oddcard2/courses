@@ -1,0 +1,775 @@
+<!-- Lesson II.2: Designing indexes. Widgets, cards, quiz and interview answers live in m02-l02.js.
+     Recorded numbers come from PostgreSQL 18.7 (docker postgres:18), PostgreSQL 17.12 (docker postgres:17, skip-scan comparison only)
+     and MySQL 8.4.13 (docker mysql:8.4) runs on 2026-12-19, on a 4 vCPU VM with default settings; the lab at the end repeats them. -->
+<section class="sec dx-lesson" id="intro" data-title="Introduction"><div class="slide hero">
+      <div class="eyebrow">Lesson II.2 &middot; Indexes and query performance</div>
+      <h1>Designing indexes</h1>
+      <p class="lede">Lesson II.1 showed what each index structure can do. This one is about choosing the index itself: which columns, in which order, which rows, and what the index will cost every later write. A composite B-tree is one sorted list, and almost every design rule follows from that: the leftmost prefix, equality before sort before range, covering and partial indexes, and the cases where a new index makes a fast query slow. Every number comes from 2 million orders in PostgreSQL 18 and 1 million in MySQL 8.4.</p>
+      <div class="meta">
+        <span class="pill">About 75 min</span>
+        <span class="pill">PostgreSQL 18</span>
+        <span class="pill">MySQL 8.4</span>
+        <span class="pill pri-core">Interview weight: very high</span>
+      </div>
+    </div></section>
+<section class="sec dx-lesson" id="hook" data-title="Interview hook">
+<div class="slide">
+<h2 id="h-hook">Interview hook</h2>
+<div class="prose"><p>Index design questions test whether you can reason from the query to the index, not recite index types. The interviewer gives you a query, sometimes a table size, and waits to hear the column order and why. Then comes the follow-up that separates levels: what does this index cost, and could it make something else slower?</p></div>
+<ul class="hook">
+        <li>Which index would you create for <code>WHERE status = ? AND created_at &gt; ? ORDER BY created_at LIMIT 50</code>? Why that column order?</li>
+        <li>When does adding an index make things worse?</li>
+        <li>You have separate indexes on <code>status</code> and on <code>created_at</code>. Is that as good as one index on both? What about an index on <code>(created_at, status)</code>?</li>
+      </ul>
+<div class="prose"><p><b>Depth tiers in this lesson.</b> <i>Middle:</i> a composite index is sorted by its first column, then its second; the leftmost-prefix rule; put equality columns first; covering, partial and expression indexes with one use each. <i>Senior:</i> derive the column order from equality, sort and range; explain why a single-column index can be fast on one parameter and slow on another; name the costs (writes, HOT updates, memory) and the planner traps. <i>Senior+:</i> skip scan in PostgreSQL 18 and MySQL 8.0, generic plans that cannot use a partial index, immutable index expressions, and how to prove each claim with <code>EXPLAIN (ANALYZE, BUFFERS)</code> and <code>pg_stat_user_tables</code>.</p></div>
+</div>
+</section>
+<section class="sec dx-lesson" id="composite" data-title="A composite index is one sorted list">
+<div class="slide">
+<h2 id="h-composite">A composite index is one sorted list</h2>
+<div class="prose">
+        <p>A <b>composite</b> (multicolumn) B-tree index on <code>(status, created_at)</code> is not two indexes. It is one list of entries sorted by <code>status</code> first, and by <code>created_at</code> only among entries with the same status, the way a phone book is sorted by surname and then by first name. Every rule about composite indexes follows from that order.</p>
+        <ul>
+          <li><b>Seek, then read a contiguous stretch.</b> The B-tree can jump to the first entry with <code>status = 'refunded'</code> and read forward. If the query also says <code>created_at &gt; '2026-03-01'</code>, the jump goes straight to the first refunded entry after March 1, and every entry read from there on matches until the refunded entries end.</li>
+          <li><b>The leftmost-prefix rule.</b> The index can seek on <code>status</code>, or on <code>status</code> plus <code>created_at</code>, but a condition on <code>created_at</code> alone has no single place to start: March 1 appears once inside every status group. Classically that meant the index was useless for such a query. PostgreSQL 18 and MySQL 8.0.13+ can now <i>skip scan</i>: one seek per distinct status, which pays off when the first column has few distinct values (below).</li>
+          <li><b>Free ordering.</b> Within one status, entries are already sorted by <code>created_at</code>, so <code>ORDER BY created_at</code> needs no sort step and <code>LIMIT 50</code> can stop after 50 entries.</li>
+        </ul>
+        <p>PostgreSQL's documentation gives the exact rule: equality conditions on leading columns, plus an inequality on the first column without an equality, limit the part of the index that is scanned. Conditions on later columns are checked inside the index, which saves table visits, but they do not shrink the stretch that is read.</p>
+      </div>
+</div>
+<div class="slide">
+<figure class="diagram">
+        <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram (scrolls sideways on small screens)"><svg viewBox="0 0 760 334" role="img" aria-label="Leaf entries of an index on (status, created_at), sorted by status and then date: groups for cancelled, delivered, pending, refunded and shipped. For the query status = refunded and created_at after March 1, the scan seeks to the first refunded entry after March 1 and reads a contiguous stretch to the right, stopping after 50 entries; the entries are already in date order. For a query on one hour of created_at alone, the matching entries are scattered, one stretch inside each status group that has orders from that hour.">
+          <text class="sv-head" x="14" y="24" style="fill:currentColor">Leaf level of an index on (status, created_at), 2 million entries</text>
+          <rect class="soft-box" x="14" y="44" width="110" height="64" rx="5"/><text class="sv-mono" x="22" y="64">cancelled</text><text class="sv-tiny" x="22" y="82">187,695 entries</text><text class="sv-tiny" x="22" y="98">Jan 1 &rarr; Dec 10</text>
+          <rect class="soft-box" x="130" y="44" width="250" height="64" rx="5"/><text class="sv-mono" x="138" y="64">delivered</text><text class="sv-tiny" x="138" y="82">1,583,306 entries</text><text class="sv-tiny" x="138" y="98">Jan 1 &rarr; Dec 10</text>
+          <rect class="soft-box" x="386" y="44" width="70" height="64" rx="5"/><text class="sv-mono" x="392" y="64">paid</text><text class="sv-tiny" x="392" y="82">10,028</text>
+          <rect class="soft-box" x="462" y="44" width="70" height="64" rx="5"/><text class="sv-mono" x="468" y="64">pending</text><text class="sv-tiny" x="468" y="82">9,972</text>
+          <rect class="soft-box" x="538" y="44" width="110" height="64" rx="5"/><text class="sv-mono" x="546" y="64">refunded</text><text class="sv-tiny" x="546" y="82">10,010 entries</text><text class="sv-tiny" x="546" y="98">Jan 1 &rarr; Dec 10</text>
+          <rect class="soft-box" x="654" y="44" width="92" height="64" rx="5"/><text class="sv-mono" x="660" y="64">shipped</text><text class="sv-tiny" x="660" y="82">198,989</text>
+          <rect class="ok-box" x="572" y="114" width="40" height="18" rx="3"/>
+          <path class="arrow-acc" d="M572,160 L572,134"/>
+          <text class="sv-small" x="452" y="176">status = 'refunded' AND created_at &gt; Mar 1:</text>
+          <text class="sv-small" x="452" y="192">one seek, then 50 entries in a row, already in date</text>
+          <text class="sv-small" x="452" y="208">order. Lab: 46 buffers, 0.10 ms.</text>
+          <rect class="warn-box" x="30" y="114" width="20" height="18" rx="3"/><rect class="warn-box" x="190" y="114" width="20" height="18" rx="3"/><rect class="warn-box" x="546" y="114" width="12" height="18" rx="3"/><rect class="warn-box" x="676" y="114" width="20" height="18" rx="3"/>
+          <text class="sv-small" x="14" y="160">created_at in one hour (no status):</text>
+          <text class="sv-small" x="14" y="176">a separate stretch inside each status that</text>
+          <text class="sv-small" x="14" y="192">has June orders. No single starting point.</text>
+          <text class="sv-small" x="14" y="216">PostgreSQL 17: read the whole index (9,627 buffers)</text>
+          <text class="sv-small" x="14" y="232">or scan the table; the planner chose the table.</text>
+          <text class="sv-small" x="14" y="248">PostgreSQL 18 skip scan: one seek per status,</text>
+          <text class="sv-small" x="14" y="264">11 index searches, 47 buffers.</text>
+          <line class="sv-axis" x1="14" y1="290" x2="746" y2="290"/>
+          <text class="sv-tiny" x="14" y="308">Group widths are not to scale. Inside every group the entries run from January 1 to the group's last date;</text>
+          <text class="sv-tiny" x="14" y="322">pending and paid exist only in the newest 1% of orders (December 10 to 14), so one hour in June has none of them.</text>
+        </svg></div>
+        <figcaption>The lab's index, drawn as one sorted list. Counts, buffers and index searches are recorded in the lab.</figcaption>
+      </figure>
+</div>
+<div class="slide">
+<div class="bench" id="lp">
+  <header><h3>Leftmost prefix on a sorted index</h3><span class="eyebrow">Computed on 24 sample entries</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Index</span><div class="seg" id="lpI"><button type="button" data-v="0">(status, day)</button><button type="button" data-v="1">(day, status)</button></div></div>
+      <div class="ctl"><span>Query</span><div class="seg" id="lpQ"><button type="button" data-v="0">status = 'refunded'</button><button type="button" data-v="1">status = 'refunded' AND day &gt; 4 ORDER BY day</button><button type="button" data-v="2">day &gt; 8 ORDER BY day</button><button type="button" data-v="3">day = 6</button></div></div>
+      <label class="check"><input type="checkbox" id="lpSkip" checked> Skip scan (PostgreSQL 18, MySQL 8.0.13+)</label>
+    </div>
+    <div class="lp-grid" id="lpGrid" aria-live="polite"></div>
+    <div class="kpis" id="lpOut"></div>
+    <p class="figcap">Each box is one index entry, in index order. Green: read and returned. Amber: read and thrown away. Grey: never read. The sample has 24 orders with three statuses and days 1 to 12.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> With <code>(status, day)</code>, "refunded after day 4" is one seek and a run of green boxes, already sorted by day. Switch the index to <code>(day, status)</code>: the run now covers every status after day 4, and the boxes that are not refunded turn amber, read and discarded. Pick "day &gt; 8" on <code>(status, day)</code>: with skip scan there is one seek per status and the result comes out grouped by status, so <code>ORDER BY day</code> still needs a sort; untick skip scan to see what PostgreSQL 17 had to do.</div>
+</div>
+</div>
+</section>
+<section class="sec dx-lesson" id="order" data-title="Column order: equality, sort, range">
+<div class="slide">
+<h2 id="h-order">Column order: equality, then sort, then range</h2>
+<div class="prose">
+        <p>For a query with equality filters, a sort and a range filter, the order that lets one index do all the work is:</p>
+        <ol>
+          <li><b>Equality columns first</b> (<code>status = ?</code>). With all of them fixed, the rest of the index is one sorted stretch.</li>
+          <li><b>Then the sort column</b> (<code>ORDER BY created_at</code>). Inside that stretch, entries come out in the order the query wants, so <code>LIMIT</code> can stop early.</li>
+          <li><b>Then range columns</b> (<code>created_at &gt; ?</code>, <code>total &gt; ?</code>). A range on the first column after the equalities still narrows the seek. A range on a column <i>before</i> the sort column breaks the order: every value of that column starts a new sorted run.</li>
+        </ol>
+        <p>MongoDB's documentation calls this the <b>ESR rule</b> (equality, sort, range); the same reasoning holds for any B-tree. In the hook question the sort column and the range column are the same, <code>created_at</code>, so the answer is <code>(status, created_at)</code>: seek to the status and the date, read 50 entries in order, stop. If the query also had <code>AND total_cents &gt; 5000</code>, append <code>total_cents</code> after <code>created_at</code>: it is checked inside the index without visiting the table, but it cannot narrow the seek and it must not come before the sort column.</p>
+      </div>
+</div>
+<div class="slide">
+<figure class="diagram">
+        <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram (scrolls sideways on small screens)"><svg viewBox="0 0 760 300" role="img" aria-label="Two indexes answering status = refunded and created_at after March 1, ordered by created_at, limit 50. Left, index on (status, created_at): the matching entries form one contiguous run, already sorted; the scan reads 50 entries and stops. Right, index on (created_at, status): the scan starts at March 1 and walks forward through entries of every status, discarding the ones that are not refunded; about 10,700 entries are read to find 50.">
+          <rect class="p1" x="10" y="10" width="365" height="280" rx="8"/>
+          <text class="sv-head" x="24" y="34" style="fill:currentColor">(status, created_at): E, then S/R</text>
+          <text class="sv-mono" x="24" y="62">&hellip; refunded Feb 27</text>
+          <text class="sv-mono" x="24" y="80">&hellip; refunded Feb 28</text>
+          <rect class="ok-box" x="20" y="88" width="200" height="96" rx="4"/>
+          <text class="sv-mono" x="28" y="104">refunded Mar 1 01:12</text>
+          <text class="sv-mono" x="28" y="122">refunded Mar 1 05:40</text>
+          <text class="sv-mono" x="28" y="140">refunded Mar 1 09:03</text>
+          <text class="sv-mono" x="28" y="158">&hellip; 50 entries</text>
+          <text class="sv-mono" x="28" y="176">stop (LIMIT 50)</text>
+          <path class="arrow-acc" d="M240,96 L240,176"/>
+          <text class="sv-small" x="24" y="212">One seek to (refunded, Mar 1). Every entry read</text>
+          <text class="sv-small" x="24" y="230">matches, in date order: no sort, no discards.</text>
+          <text class="sv-small" x="24" y="256">Lab: 46 buffers, 0.10 ms</text>
+
+          <rect class="p2" x="385" y="10" width="365" height="280" rx="8"/>
+          <text class="sv-head" x="399" y="34" style="fill:currentColor">(created_at, status): range first</text>
+          <rect class="warn-box" x="395" y="46" width="200" height="140" rx="4"/>
+          <text class="sv-mono" x="403" y="62">Mar 1 00:00 delivered</text>
+          <text class="sv-mono" x="403" y="80">Mar 1 00:00 delivered</text>
+          <text class="sv-mono" x="403" y="98">Mar 1 00:00 shipped</text>
+          <text class="sv-mono" x="403" y="116">Mar 1 00:01 cancelled</text>
+          <text class="sv-mono" x="403" y="134">&hellip;</text>
+          <text class="sv-mono" x="403" y="152" style="fill:var(--good)">Mar 1 01:12 refunded</text>
+          <text class="sv-mono" x="403" y="170">&hellip; about 10,700 read</text>
+          <path class="arrow-warn" d="M615,52 L615,180"/>
+          <text class="sv-small" x="399" y="212">The seek uses only the date. Status is checked</text>
+          <text class="sv-small" x="399" y="230">in each entry: 1 in 200 is refunded.</text>
+          <text class="sv-small" x="399" y="256">Lab: 110 buffers, 0.32 ms. On pending since</text>
+          <text class="sv-small" x="399" y="274">March: 7,916 buffers, 32 ms.</text>
+        </svg></div>
+        <figcaption>Why the equality column goes first. The 10,676 entries skipped is the count PostgreSQL reported for the single-column <code>created_at</code> index on the same query; the composite index checks status inside the index instead of in the table.</figcaption>
+      </figure>
+</div>
+<div class="slide">
+<div class="bench" id="ho">
+  <header><h3>Five ways to answer the hook query</h3><span class="eyebrow">Recorded on 2 million orders</span></header>
+  <div class="bench-body">
+    <p class="small muted"><code>SELECT id, created_at, total_cents FROM orders WHERE status = ? AND created_at &gt; ? ORDER BY created_at LIMIT 50</code>, each time with exactly one of these indexes (plus the primary key).</p>
+    <div class="controls">
+      <div class="ctl"><span>Parameters</span><div class="seg" id="hoP"><button type="button" data-v="0">refunded, since Mar 1</button><button type="button" data-v="1">pending, since Dec 12</button><button type="button" data-v="2">delivered, since Mar 1</button><button type="button" data-v="3">pending, since Mar 1</button></div></div>
+    </div>
+    <div class="ap-rows" id="hoRows"></div>
+    <div class="nf-why" id="hoWhy"></div>
+    <p class="figcap">Bars are buffers (8 KB pages) touched, on a log scale. PostgreSQL 18.7, default settings, third run of each. "None" is a parallel sequential scan with a top-N sort.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> <code>(status, created_at)</code> takes 5 to 46 buffers for every parameter. The single-column <code>created_at</code> index looks as good on three of them, because recent rows and common statuses are found within a few entries. Then choose "pending, since Mar 1": the pending orders all sit in the last four days, so walking from March 1 reads 1.6 million entries and 26,356 pages, slower than scanning the whole table. A design that is fast only for some parameter values is a production incident waiting for the right input.</div>
+</div>
+</div>
+<div class="slide">
+<h3>The hook answer, said out loud</h3>
+<div class="eg"><p><b>Model answer.</b> "<code>CREATE INDEX ON orders (status, created_at)</code>. Status is an equality, so it goes first; with it fixed, the index is sorted by <code>created_at</code>, which serves both the range and the <code>ORDER BY</code>, and <code>LIMIT 50</code> stops after 50 entries. On 2 million rows that was 46 buffers and 0.1 ms. The reverse order would scan every status after the date and filter, which depends on how many other rows sit between the matches: 110 buffers for refunded orders but 7,916 for pending ones. If the query only ever asks for one status, a partial index <code>ON orders (created_at) WHERE status = 'pending'</code> is smaller still. If the result columns are few and the table is mostly read, <code>INCLUDE (total_cents)</code> makes it an index-only scan."</p></div>
+<details class="deeper"><summary>Two separate indexes vs one composite</summary>
+        <p>With separate indexes on <code>status</code> and <code>created_at</code>, PostgreSQL can combine them with a <i>BitmapAnd</i>: build a bitmap of matching row addresses from each index, intersect them, then visit the table. That answers the filter, but a bitmap has no order, so <code>ORDER BY created_at LIMIT 50</code> still collects every match and sorts it, and both indexes are read in full for their conditions. In the lab, with both single-column indexes present, the planner used <code>created_at</code> alone plus a filter for the hook query (176 buffers) rather than combining them; for the queue query in the section on bad indexes, the same choice read 31,813 pages. MySQL can intersect indexes too (<code>index_merge</code>), with the same loss of order. One composite index on <code>(status, created_at)</code> beats both. Separate indexes are the better choice when queries filter on either column alone, in many combinations, and none dominates.</p>
+      </details>
+</div>
+</section>
+<section class="sec dx-lesson" id="select" data-title="Selectivity and skip scan">
+<div class="slide">
+<h2 id="h-select">Selectivity, cardinality and the "most selective first" rule</h2>
+<div class="prose">
+        <p><b>Cardinality</b> is the number of distinct values in a column: <code>status</code> has 6, <code>customer_id</code> about 200,000, <code>id</code> 2 million. <b>Selectivity</b> is the share of rows a condition keeps: <code>status = 'refunded'</code> keeps 0.5%, <code>status = 'delivered'</code> keeps 79%. They decide two things.</p>
+        <ul>
+          <li><b>Whether an index on that condition helps at all.</b> For <code>status = 'delivered'</code> the planner ignored the <code>status</code> index and scanned the table (101 ms either way), because reading 79% of rows through an index is slower than reading the table in order (lesson <a href="#m02-l01">II.1</a>, access paths). For a rare value the same index is excellent. When only the rare values are ever queried, a <b>partial index</b> on them is the better tool (below).</li>
+          <li><b>How much each extra column narrows the scan.</b> Adding a column that is already nearly fixed by the others adds width and write cost and saves nothing.</li>
+        </ul>
+        <p>What they do <i>not</i> decide is the order of equality columns. "Put the most selective column first" is a common rule that is mostly wrong for B-trees: for <code>WHERE status = ? AND customer_id = ?</code>, the index seeks on both values together whichever comes first, and reads the same few pages. Choose the order of equality columns by <b>which other queries can use the prefix</b>: if many queries filter on <code>customer_id</code> alone, put it first so <code>(customer_id, status)</code> also serves them.</p>
+        <p>A low-cardinality first column used to be a mistake for the other reason: queries without it could not use the index at all. <b>Skip scan</b> changes that. PostgreSQL 18 (released September 2025) and MySQL 8.0.13 can treat a missing leading equality as "for each distinct value": PostgreSQL repeats the index search once per status and reports the count as <code>Index Searches</code> in <code>EXPLAIN ANALYZE</code>.</p>
+      </div>
+</div>
+<div class="slide">
+<h3>One hour of orders, with only an index on (status, created_at)</h3>
+<div class="tbl-wrap"><table class="cmp">
+        <thead><tr><th>Server</th><th>Plan the planner chose</th><th class="num">Buffers</th><th class="num">Time</th></tr></thead>
+        <tbody>
+          <tr><th>PostgreSQL 17.12</th><td>Parallel sequential scan of the table</td><td class="num">26,667</td><td class="num">35 ms</td></tr>
+          <tr><th>PostgreSQL 17.12, sequential scan disabled</th><td>Index scan reading the whole index</td><td class="num">9,627</td><td class="num">82.6 ms</td></tr>
+          <tr><th>PostgreSQL 18.7</th><td>Index scan with skip scan, <code>Index Searches: 11</code></td><td class="num">47</td><td class="num">0.09 ms</td></tr>
+          <tr><th>MySQL 8.4.13</th><td><code>Using index for skip scan</code>: 13 key lookups, 120 entries read</td><td class="num">&ndash;</td><td class="num">&ndash;</td></tr>
+        </tbody>
+      </table></div>
+<div class="prose">
+        <p>Query: <code>WHERE created_at &gt;= '2026-06-01' AND created_at &lt; '2026-06-01 01:00'</code>, 240 rows in PostgreSQL and 120 in MySQL (orders are 15 and 30 seconds apart). Same data and index on both PostgreSQL versions. Skip scan is a planner choice, not a guarantee: it pays only when the skipped column has few distinct values. With 200,000 customers in front, one search per customer is about the same as reading the whole index. MySQL's version has extra conditions: the query must read only columns of the index, from one table. So the leftmost-prefix rule is still the default to design by; skip scan rescues a few queries you did not plan the index for.</p>
+      </div>
+</div>
+</section>
+<section class="sec dx-lesson" id="covering" data-title="Covering indexes and INCLUDE">
+<div class="slide">
+<h2 id="h-covering">Covering indexes and <code>INCLUDE</code></h2>
+<div class="prose">
+        <p>An index <b>covers</b> a query when it holds every column the query reads, so the database can answer from the index alone: an <i>index-only scan</i> in PostgreSQL, <code>Using index</code> in MySQL. Lesson II.1 showed the catch in PostgreSQL: the table is still visited for pages the visibility map does not mark all-visible, so covering pays off on tables that are mostly read and vacuumed regularly.</p>
+        <p>There are two ways to add the extra columns:</p>
+        <ul>
+          <li><b>As key columns:</b> <code>(customer_id, created_at, total_cents)</code>. The extra columns are part of the sort order, so the index also serves <code>ORDER BY created_at</code> for one customer and ranges on <code>created_at</code>. They also make each entry unique, so B-tree deduplication cannot compress repeated <code>customer_id</code> values.</li>
+          <li><b>As payload, with <code>INCLUDE</code></b> (PostgreSQL 11+, SQL Server): <code>(customer_id) INCLUDE (created_at, total_cents)</code>. Payload columns are stored only in the leaf pages, never used to search or sort, and do not count for uniqueness: <code>CREATE UNIQUE INDEX &hellip; (email) INCLUDE (name)</code> keeps emails unique and still covers <code>SELECT name &hellip; WHERE email = ?</code>. They can be types the B-tree cannot compare. <code>INCLUDE</code> indexes never use deduplication.</li>
+        </ul>
+        <p>MySQL has no <code>INCLUDE</code>. Every InnoDB secondary index already carries the primary key, so an index on <code>(customer_id)</code> covers <code>SELECT id &hellip; WHERE customer_id = ?</code>; to cover more, add key columns.</p>
+      </div>
+</div>
+<div class="slide">
+<div class="bench" id="cv">
+  <header><h3>Plain, INCLUDE or wider key</h3><span class="eyebrow">Recorded on 2 million orders</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Query</span><div class="seg" id="cvQ"><button type="button" data-v="0">One customer's orders (8 rows)</button><button type="button" data-v="1">Totals for 2,000 customers (19,984 rows)</button><button type="button" data-v="2">One customer's newest 3</button></div></div>
+    </div>
+    <div class="ic-grid" id="cvCards"></div>
+    <div class="nf-why" id="cvSql"></div>
+    <p class="figcap">Index sizes are <code>pg_relation_size</code>. Buffers and times are the third run of <code>EXPLAIN (ANALYZE, BUFFERS)</code>, with the other two indexes dropped inside a rolled-back transaction. The table had been vacuumed, so the visibility map was set.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> For one customer the plain index is already fast: 11 buffers instead of 4. Covering matters when many rows are read: for 2,000 customers the plain index visits 14,124 table pages and takes 18.5 ms, the covering ones read 102 index pages in 2.4 ms. The price is size: 18 MB plain (deduplicated) against 77 MB for either covering index. "Newest 3" separates the two covering forms: only the key version is sorted by <code>created_at</code>, so <code>INCLUDE</code> still needs a sort step.</div>
+</div>
+</div>
+</section>
+<section class="sec dx-lesson" id="partial" data-title="Partial indexes">
+<div class="slide">
+<h2 id="h-partial">Partial indexes: index only the rows you ask about</h2>
+<div class="prose">
+        <p>A <b>partial index</b> has a <code>WHERE</code> clause and contains only the rows that satisfy it. It fits when queries always target a small, stable subset: unprocessed jobs, pending orders, live rows in a soft-delete table (lesson <a href="#m01-l03">I.3</a> used a partial <i>unique</i> index for that). In the lab:</p>
+        <ul>
+          <li><code>CREATE INDEX ON orders (created_at) WHERE status = 'pending'</code> holds 9,972 entries in <b>240 kB</b>; the full <code>(status, created_at)</code> index is <b>76 MB</b>. The queue query <code>WHERE status = 'pending' ORDER BY created_at LIMIT 20</code> read 3 buffers in 0.03 ms.</li>
+          <li>Inserts and updates of the other 99.5% of rows never touch it. Updates that change <code>status</code> still do, and they cannot be HOT (below).</li>
+        </ul>
+        <p>The rule that trips people: <b>the planner uses a partial index only when it can prove from the query text that the query's rows satisfy the index's condition.</b> <code>status = 'pending'</code> written in the query matches. A bind parameter does not, once the driver switches to a generic plan.</p>
+      </div>
+</div>
+<div class="slide">
+<div class="eg"><p><b>Example: the prepared statement that ignores the partial index.</b> In the lab, <code>PREPARE q(text) AS &hellip; WHERE status = $1 ORDER BY created_at LIMIT 20</code>, executed with <code>'pending'</code>. With a custom plan (PostgreSQL's default for the first five executions) the planner sees the value and uses the partial index: 3 buffers. With <code>plan_cache_mode = force_generic_plan</code>, which is what happens after five executions if the generic plan looks no more expensive on average, the plan must work for any status, so the partial index is out; the planner walked the <code>created_at</code> index instead: <b>31,813 buffers, 229 ms</b> instead of 0.01 ms. Drivers that use server-side prepared statements hit this without anyone writing <code>PREPARE</code>: the PostgreSQL JDBC driver after five executions of the same statement, Go's pgx by default. Fixes: write the constant into the SQL for the queue query, set <code>plan_cache_mode = force_custom_plan</code> for that session, or use an index that works for any value, <code>(status, created_at)</code>.</p></div>
+<div class="prose"><p><b>In MySQL</b> there are no partial indexes. The usual substitute is a generated column that holds the value only for the interesting rows and <code>NULL</code> otherwise, with an index on it; InnoDB still stores an entry for every <code>NULL</code>, so it saves no space, but a unique index on it allows any number of <code>NULL</code>s.</p></div>
+</div>
+</section>
+<section class="sec dx-lesson" id="expr" data-title="Expression indexes and sargable filters">
+<div class="slide">
+<h2 id="h-expr">Expression indexes and sargable filters</h2>
+<div class="prose">
+        <p>An index on <code>email</code> is sorted by <code>email</code>. A filter on <code>lower(email)</code> asks about a different value, which that order does not help find, so the planner scans the table. The two fixes:</p>
+        <ul>
+          <li><b>Index the expression:</b> <code>CREATE INDEX ON customers (lower(email))</code>. In the lab (200,000 customers, 30% with mixed-case emails) <code>WHERE lower(email) = 'user4242@example.com'</code> went from a sequential scan, 1,860 buffers and 23.7 ms, to 4 buffers and 0.06 ms. The query must use the same expression; <code>email ILIKE '&hellip;'</code> still scanned the table (72.6 ms). MySQL 8.0.13+ calls these functional key parts: <code>CREATE INDEX &hellip; ((lower(email)))</code>. A <code>citext</code> column or a case-insensitive collation are alternatives.</li>
+          <li><b>Rewrite the filter so the plain column is compared directly.</b> A condition the index can search with is called <i>sargable</i> (from "search argument"). <code>WHERE created_at::date = '2026-06-01'</code> wraps the column in a cast: sequential scan, 26,667 buffers, 61 ms. <code>WHERE created_at &gt;= '2026-06-01' AND created_at &lt; '2026-06-02'</code> asks the same question in the index's own terms: index-only scan, 20 buffers, 0.9 ms.</li>
+        </ul>
+        <p>An index expression must be <b>immutable</b>: same input, same output, forever. <code>CREATE INDEX ON orders ((created_at::date))</code> fails with <code>functions in index expression must be marked IMMUTABLE</code>, because the date of a <code>timestamptz</code> depends on the session's <code>TimeZone</code>. Fix the time zone inside the expression: <code>((created_at AT TIME ZONE 'UTC')::date)</code> builds (13 MB) and serves queries written with that exact expression. A function you declare <code>IMMUTABLE</code> when it is not (one that reads a table or the clock) builds fine and then returns wrong rows after the data changes.</p>
+      </div>
+</div>
+</section>
+<section class="sec dx-lesson" id="worse" data-title="When an index makes things worse">
+<div class="slide">
+<h2 id="h-worse">When adding an index makes things worse</h2>
+<div class="prose">
+        <p>The second hook question has four good answers. The first is the one interviewers hope to hear, because it is the one that surprises people in production.</p>
+        <ol>
+          <li><b>The planner picks the new index for a query it serves badly.</b> In the lab, the order-queue query <code>WHERE status = 'pending' ORDER BY created_at LIMIT 20</code> ran in 2.0 ms using the <code>status</code> index. Then someone adds an index on <code>created_at</code> for a report. The planner now walks <code>created_at</code> from the oldest order and checks each row's status, expecting a pending order every 190 rows. All pending orders are in the last four days, so it reads 1,980,016 rows first: <b>241 ms, 120 times slower</b>. Nothing about the queue query changed.</li>
+          <li><b>Every write pays for it.</b> Each insert writes every index (lesson II.1: 0.76 s for 500,000 rows with one index, 16.4 s with nine). Each update that changes an indexed column writes every index again, and an index on a frequently updated column turns cheap HOT updates into expensive ones (next section).</li>
+          <li><b>It competes for memory.</b> Indexes are cached in the same buffer pool as the table. A covering index four times larger than the plain one (77 vs 18 MB here) can push hot table pages out of memory.</li>
+          <li><b>It blocks or fails while it is built.</b> Plain <code>CREATE INDEX</code> blocks writes for the whole build; <code>CONCURRENTLY</code> does not, but can leave an invalid index behind (II.1).</li>
+        </ol>
+      </div>
+</div>
+<div class="slide">
+<div class="bench" id="tr">
+  <header><h3>The LIMIT trap, step by step</h3><span class="eyebrow">Recorded estimates and actual rows</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Step</span><div class="seg" id="trS"><button type="button" data-v="0">1. Before</button><button type="button" data-v="1">2. Planner's guess</button><button type="button" data-v="2">3. What happens</button><button type="button" data-v="3">4. The fix</button></div></div>
+    </div>
+    <div class="scroll-x"><svg class="diag" id="trSvg" viewBox="0 0 680 200" role="img" aria-label="The created_at index drawn as a bar from January 1 to December 14; pending orders are marked."></svg></div>
+    <div class="kpis" id="trOut"></div>
+    <div class="nf-why" id="trWhy"></div>
+  </div>
+  <div class="note"><b>What to notice.</b> The planner's numbers are not wrong on their own: 10,467 pending rows out of 2 million is close to the real 9,972. Its mistake is assuming they are spread evenly through time, because PostgreSQL's statistics describe each column separately and say nothing about how <code>status</code> and <code>created_at</code> move together. Step 4 shows two fixes that do not rely on that assumption.</div>
+</div>
+</div>
+</section>
+<section class="sec dx-lesson" id="hot" data-title="HOT updates">
+<div class="slide">
+<h2 id="h-hot">HOT updates: the write cost you choose with your columns</h2>
+<div class="prose">
+        <p>In PostgreSQL an update writes a new version of the row (MVCC, lesson <a href="#m03-l03">III.3</a>). Normally every index then needs an entry pointing to the new version, even indexes whose columns did not change. A <b>HOT update</b> (heap-only tuple) avoids that. PostgreSQL's documentation gives two conditions:</p>
+        <ol>
+          <li>the update changes no column used by any index, not counting <i>summarizing</i> indexes (BRIN is the only built-in one, since PostgreSQL 16);</li>
+          <li>the new version fits on the same page as the old one.</li>
+        </ol>
+        <p>Then the new version is chained from the old one inside the page, and the indexes keep pointing at the old line pointer, which leads to the new version. No index is written, and old versions can be pruned by the next read of the page, without vacuum. So every column you add to any index is a column whose updates can no longer be HOT. The classic mistake is an index on <code>updated_at</code> or on a status that changes often. The second condition is what <code>fillfactor</code> is for: a table with <code>fillfactor = 90</code> leaves 10% of each page free for new versions.</p>
+      </div>
+</div>
+<div class="slide">
+<figure class="diagram">
+        <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram (scrolls sideways on small screens)"><svg viewBox="0 0 760 300" role="img" aria-label="Left, a HOT update: the primary key index entry points to line pointer 7 on a heap page; the old row version there is chained to a new version on the same page, in the free space left by fillfactor 90; no index is written. Right, a non-HOT update after an index on last_seen was added: the new version gets a new line pointer, and both the primary key index and the last_seen index receive new entries pointing to it.">
+          <rect class="p1" x="10" y="10" width="365" height="280" rx="8"/>
+          <text class="sv-head" x="24" y="34" style="fill:currentColor">HOT: balance changes, no index on it</text>
+          <rect class="soft-box" x="24" y="50" width="130" height="28" rx="4"/><text class="sv-mono" x="32" y="68">pkey: id 42 &rarr; lp 7</text>
+          <rect class="soft-box" x="24" y="100" width="330" height="130" rx="6"/>
+          <text class="sv-small" x="32" y="118">heap page 1</text>
+          <rect class="soft-box" x="36" y="128" width="60" height="24" rx="3"/><text class="sv-mono" x="44" y="145">lp 7</text>
+          <rect class="warn-box" x="120" y="128" width="100" height="24" rx="3"/><text class="sv-tiny" x="126" y="144">old: balance 10</text>
+          <rect class="ok-box" x="240" y="128" width="104" height="24" rx="3"/><text class="sv-tiny" x="246" y="144">new: balance 11</text>
+          <path class="arrow" d="M96,140 L118,140"/><path class="arrow-acc" d="M220,140 L238,140"/>
+          <rect class="ok-box" x="36" y="176" width="308" height="40" rx="3" style="fill-opacity:.35"/><text class="sv-tiny" x="44" y="194">free space kept by fillfactor 90: room for new versions</text><text class="sv-tiny" x="44" y="208">old versions pruned by later reads, no vacuum needed</text>
+          <path class="arrow" d="M89,78 L66,126"/>
+          <text class="sv-small" x="24" y="256">No index is written. Lab: 50,000 of 50,000 updates</text>
+          <text class="sv-small" x="24" y="274">HOT, 8.5 MB of WAL.</text>
+
+          <rect class="p2" x="385" y="10" width="365" height="280" rx="8"/>
+          <text class="sv-head" x="399" y="34" style="fill:currentColor">Not HOT: last_seen changes, and is indexed</text>
+          <rect class="soft-box" x="399" y="50" width="150" height="40" rx="4"/><text class="sv-mono" x="405" y="66">pkey: id 42 &rarr; lp 7</text><text class="sv-mono" x="405" y="82" style="fill:var(--hot)">+ id 42 &rarr; lp 31</text>
+          <rect class="soft-box" x="560" y="50" width="176" height="40" rx="4"/><text class="sv-mono" x="566" y="66">last_seen: Dec 1 &rarr; lp 7</text><text class="sv-mono" x="566" y="82" style="fill:var(--hot)">+ 19:42 &rarr; lp 31</text>
+          <rect class="soft-box" x="399" y="110" width="337" height="110" rx="6"/>
+          <text class="sv-small" x="407" y="128">heap page 1</text>
+          <rect class="warn-box" x="411" y="140" width="130" height="24" rx="3"/><text class="sv-tiny" x="417" y="156">lp 7: old version</text>
+          <rect class="ok-box" x="561" y="140" width="160" height="24" rx="3"/><text class="sv-tiny" x="567" y="156">lp 31: new version</text>
+          <path class="arrow-warn" d="M474,90 L600,138"/><path class="arrow-warn" d="M648,90 L640,138"/>
+          <text class="sv-small" x="399" y="244">Every index gets an entry, including indexes</text>
+          <text class="sv-small" x="399" y="262">whose columns did not change. Lab: 0 HOT,</text>
+          <text class="sv-small" x="399" y="280">15 MB of WAL, last_seen index 171 &rarr; 307 pages.</text>
+        </svg></div>
+        <figcaption>The same 50,000 single-row updates on a 200,000-row table, before and after <code>CREATE INDEX ON accounts (last_seen)</code>. The primary key stayed at 551 pages because B-tree bottom-up deletion (PostgreSQL 14+) removes entries for dead versions before a page would split; the index on the changing column itself grew, because every new value goes to a new place in it.</figcaption>
+      </figure>
+</div>
+<div class="slide">
+<div class="bench" id="hm">
+  <header><h3>HOT update meter</h3><span class="eyebrow">Recorded: 50,000 updates with pgbench</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Table fillfactor</span><div class="seg" id="hmF"><button type="button" data-v="0">100 (default)</button><button type="button" data-v="1">90</button></div></div>
+      <div class="ctl"><span>Each update sets</span><div class="seg" id="hmC"><button type="button" data-v="0">balance (not indexed)</button><button type="button" data-v="1">last_seen, B-tree index on it</button><button type="button" data-v="2">last_seen, BRIN index on it</button></div></div>
+    </div>
+    <div class="kpis" id="hmOut"></div>
+    <div class="wc-bars" id="hmBars"></div>
+    <p class="figcap">Table <code>accounts</code>: 200,000 rows of about 100 bytes, autovacuum off, primary key on <code>id</code>. pgbench with 4 clients ran 50,000 transactions, each updating one random row. Values are the average of two runs on fresh tables; WAL is the change in <code>pg_current_wal_lsn()</code>, HOT counts are from <code>pg_stat_user_tables</code>.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> At the default fillfactor most updates are still HOT (93%), because pruning frees space between transactions; fillfactor 90 makes it 100% and keeps the table from growing. Add a B-tree index on the updated column and HOT drops to zero at either fillfactor: WAL grows from 8.5 to 15 MB (82% more) and the new index grows from 171 to 307 pages. Throughput hardly moved here, because the whole table fits in memory; on a large table the extra index pages and WAL become disk writes and replication traffic. The same column under a BRIN index keeps every update HOT; the BRIN summaries still cost some WAL (12.6 MB). On a table with ten indexes, a non-HOT update writes ten index entries, not two.</div>
+</div>
+</div>
+</section>
+<section class="sec dx-lesson" id="review" data-title="Designing a set of indexes">
+<div class="slide">
+<h2 id="h-review">Designing a set of indexes, not one</h2>
+<div class="prose">
+        <p>Real tables serve several queries, and each index you add serves some, costs all writes, and can change plans for the others. A procedure that holds up in an interview and at work:</p>
+        <ol>
+          <li><b>List the queries that matter</b> by total time (frequency times duration), from <code>pg_stat_statements</code> or the slow query log, not by how slow one run is (lesson II.4).</li>
+          <li><b>Design one index per query</b> with equality, sort, range; add <code>INCLUDE</code> only for hot, read-mostly queries that read many rows.</li>
+          <li><b>Merge by prefix.</b> <code>(status, created_at)</code> also serves <code>WHERE status = ?</code>, so a separate <code>(status)</code> index is <i>redundant</i>: it costs writes and serves nothing the composite cannot. Prefer one wider index to two overlapping ones, unless the narrow one is much smaller and very hot.</li>
+          <li><b>Check every query again with the full set</b>, using <code>EXPLAIN (ANALYZE, BUFFERS)</code> with realistic parameters, including the rare and the common values. A new index is a new plan option for every query on the table.</li>
+          <li><b>Count the write cost:</b> indexes per insert, and which frequently updated columns are now indexed (HOT).</li>
+          <li><b>Remove what is unused</b> after a full business cycle (<code>pg_stat_user_indexes.idx_scan = 0</code> on every replica; in MySQL make it <code>INVISIBLE</code> first, so you can bring it back instantly).</li>
+        </ol>
+      </div>
+</div>
+<div class="slide">
+<div class="bench" id="dr">
+  <header><h3>Index design review</h3><span class="eyebrow">Planner choice from recorded cost estimates</span></header>
+  <div class="bench-body">
+    <div class="controls"><div class="wc-controls" id="drCtl"></div></div>
+    <div class="ap-rows" id="drRows"></div>
+    <div class="kpis" id="drOut"></div>
+    <p class="figcap">For each query we recorded the planner's estimated cost and the actual buffers and time with each index alone (parallel query off, PostgreSQL 18.7). The widget picks, like the planner, the plan with the lowest estimated cost among the indexes you tick, then shows what that plan actually did.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Start with <code>status</code> and <code>created_at</code> ticked, the "an index on every column" design: the queue query uses <code>created_at</code> and reads 31,813 pages, because its estimated cost is lower. Untick <code>created_at</code> and the one-hour query falls back to a table scan. Now tick only <code>(status, created_at)</code> and the covering customer index: every query is fast, including the one-hour query (skip scan), with two indexes. Watch the write-cost line: each tick is one more index on every insert, and every index containing <code>status</code> makes a status change a non-HOT update.</div>
+</div>
+</div>
+</section>
+<section class="sec dx-lesson" id="mysql" data-title="The same rules in MySQL">
+<div class="slide">
+<h2 id="h-mysql">The same rules in MySQL</h2>
+<div class="prose"><p>The B-tree reasoning is identical in InnoDB; the tools differ. In the lab's 1-million-row table, the hook query with only an index on <code>status</code> read 4,950 entries (<code>Handler_read_next</code>) and sorted them (<code>Using filesort</code>); with <code>(status, created_at)</code> it read 49 after one seek, with no sort. <code>key_len</code> in <code>EXPLAIN</code> shows how much of the index the seek used: 66 bytes is <code>status</code> alone (a <code>varchar(16)</code> in utf8mb4: 16 &times; 4 + 2), 71 adds the 5-byte <code>datetime</code>.</p></div>
+<div class="tbl-wrap"><table class="cmp">
+        <thead><tr><th>Design tool</th><th>PostgreSQL 18</th><th>MySQL 8.4 (InnoDB)</th></tr></thead>
+        <tbody>
+          <tr><th>Leftmost prefix</th><td>Yes; skip scan since 18 (<code>Index Searches</code>)</td><td>Yes; skip scan since 8.0.13, only for queries that read index columns only (<code>Using index for skip scan</code>)</td></tr>
+          <tr><th>Covering</th><td>Key columns or <code>INCLUDE</code>; heap skipped only on all-visible pages</td><td>Key columns only; the primary key is in every secondary index for free</td></tr>
+          <tr><th>Partial index</th><td><code>CREATE INDEX &hellip; WHERE</code></td><td>None; generated column that is <code>NULL</code> for other rows</td></tr>
+          <tr><th>Expression index</th><td>Any immutable expression</td><td>Functional key parts (8.0.13+), or an index on a generated column</td></tr>
+          <tr><th>Descending order</th><td><code>DESC</code> columns; a B-tree can also be read backward</td><td><code>DESC</code> columns since 8.0 (ignored before)</td></tr>
+          <tr><th>Update cost</th><td>Every index, unless HOT</td><td>Only the indexes whose columns changed (secondary entries point to the primary key, not to a location)</td></tr>
+          <tr><th>Try a drop safely</th><td>No built-in switch; compare plans on a copy, or drop it inside a transaction and roll back (that locks the table, so not on a busy primary)</td><td><code>ALTER INDEX &hellip; INVISIBLE</code>: still maintained, ignored by the optimizer</td></tr>
+        </tbody>
+      </table></div>
+</div>
+</section>
+<section class="sec dx-lesson" id="production" data-title="Production signals">
+<div class="slide">
+<h2 id="h-prod">Trade-offs and production signals</h2>
+<div class="prose">
+        <ul>
+          <li><b>A query that is fast for most inputs and slow for some.</b> Compare <code>EXPLAIN (ANALYZE, BUFFERS)</code> for a common and a rare parameter. A plan with <code>Rows Removed by Filter</code> in the millions under a <code>Limit</code> is the LIMIT trap: give the query an index that matches all its conditions, or a partial index.</li>
+          <li><b>Slow only after a few executions.</b> Prepared statements switching to a generic plan: the sixth execution is slower than the first five. Check with <code>EXPLAIN EXECUTE</code> under <code>plan_cache_mode = force_generic_plan</code>; <code>pg_stat_statements</code> shows a high mean with a low minimum.</li>
+          <li><b>HOT ratio.</b> <code>n_tup_hot_upd / n_tup_upd</code> in <code>pg_stat_user_tables</code>. A table with many updates and a low ratio either has an index on a column that changes, or full pages: look for the index first, then lower <code>fillfactor</code>.</li>
+          <li><b>Redundant and overlapping indexes.</b> Two indexes where one is a prefix of the other (<code>(status)</code> next to <code>(status, created_at)</code>). <code>sys.schema_redundant_indexes</code> lists them in MySQL; in PostgreSQL compare <code>pg_index.indkey</code> or use a community query. Drop the shorter one after checking it is not used for a uniqueness constraint.</li>
+          <li><b><code>Sort</code> above an index scan</b> for an <code>ORDER BY &hellip; LIMIT</code> query: the index matches the filter but not the order. Usually a range column sits before the sort column, or the sort column is missing.</li>
+          <li><b>Expression mismatches.</b> A sequential scan on a filter like <code>lower(email) = ?</code> or <code>created_at::date = ?</code> while an index on the bare column exists. Rewrite the predicate or add the expression index; ORMs often generate these.</li>
+          <li><b>Index size against memory.</b> Sum of index sizes per table (<code>pg_indexes_size</code>) compared with the buffer pool. Covering indexes on large tables are the usual reason the sum outgrows it.</li>
+        </ul>
+      </div>
+</div>
+</section>
+<section class="sec dx-lesson" id="lab" data-title="Lab: designing indexes">
+<div class="slide">
+<h2 id="h-lab">Lab: designing indexes under the hood</h2>
+<div class="prose"><p>You need Docker, about 2 GB of free disk and 2 GB of memory. Parts A to F run in one PostgreSQL 18 session (terminal P), in order; part F also uses a second shell on your laptop for <code>pgbench</code>. Part G uses MySQL 8.4. Times depend on your machine; buffer counts, row counts, sizes and plan shapes should match closely. Read the <code>Buffers</code> lines rather than the times: the first query to touch a page also pays for reading it from disk, which shows as <code>read=</code> instead of <code>hit=</code>. Most experiments drop indexes inside a transaction and roll back, so every part starts from the same set of indexes.</p></div>
+</div>
+<div class="slide">
+<h3>Part A: two million orders and four indexes</h3>
+<ol class="lab-steps" id="dx-lab-a">
+        <li class="lab-step">
+          <h3 class="lab-t">Start PostgreSQL</h3>
+          <p class="lab-where">Your laptop</p>
+          <pre class="lab-cmd"><code>docker run --name dx-lab -e POSTGRES_PASSWORD=pg -d postgres:18</code></pre>
+          <p class="lab-look">a container id.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Load 2 million orders</h3>
+          <p class="lab-where">Terminal P: <code>docker exec -it dx-lab psql -U postgres</code></p>
+          <pre class="lab-cmd"><code>\timing on
+SELECT setseed(0.42);
+CREATE TABLE orders (
+  id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  customer_id int NOT NULL,
+  status      text NOT NULL,
+  created_at  timestamptz NOT NULL,
+  total_cents int NOT NULL,
+  note        text NOT NULL
+);
+INSERT INTO orders (customer_id, status, created_at, total_cents, note)
+SELECT 1 + floor(random() * 200000)::int,
+       CASE WHEN g &gt; 1980000 THEN CASE WHEN random() &lt; 0.5 THEN 'pending' ELSE 'paid' END
+            ELSE CASE WHEN r &lt; 0.80 THEN 'delivered' WHEN r &lt; 0.90 THEN 'shipped'
+                      WHEN r &lt; 0.995 THEN 'cancelled' ELSE 'refunded' END END,
+       timestamptz '2026-01-01 00:00:00+00' + g * interval '15 seconds',
+       floor(random() * 100000)::int,
+       repeat('x', 40)
+FROM (SELECT g, random() AS r FROM generate_series(1, 2000000) g) s;
+VACUUM ANALYZE orders;
+SELECT status, count(*) FROM orders GROUP BY status ORDER BY 2 DESC;</code></pre>
+          <p class="lab-look"><code>INSERT 0 2000000</code> after a few seconds (we saw 3.3 s), then delivered 1583306, shipped 198989, cancelled 187695, paid 10028, refunded 10010, pending 9972. Pending and paid orders exist only among the newest 20,000 (December 10 to 14), like a real order queue. <code>setseed</code> makes the random values the same as ours.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Four candidate indexes for the hook query</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>CREATE INDEX o_status ON orders (status);
+CREATE INDEX o_created ON orders (created_at);
+CREATE INDEX o_created_status ON orders (created_at, status);
+CREATE INDEX o_status_created ON orders (status, created_at);
+SELECT indexrelid::regclass AS index, pg_size_pretty(pg_relation_size(indexrelid)) AS size
+FROM pg_index WHERE indrelid = 'orders'::regclass ORDER BY pg_relation_size(indexrelid);</code></pre>
+          <p class="lab-look"><code>o_status 13 MB</code> (deduplication stores each status once per leaf run), <code>orders_pkey 43 MB</code>, <code>o_created 43 MB</code>, <code>o_created_status 75 MB</code>, <code>o_status_created 76 MB</code>.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part B: column order and skip scan</h3>
+<ol class="lab-steps" id="dx-lab-b">
+        <li class="lab-step">
+          <h3 class="lab-t">The hook query, taking one index away at a time</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>SET plan_cache_mode = force_custom_plan;
+PREPARE hook(text, timestamptz) AS
+  SELECT id, created_at, total_cents FROM orders
+  WHERE status = $1 AND created_at &gt; $2 ORDER BY created_at LIMIT 50;
+BEGIN;
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) EXECUTE hook('refunded', '2026-03-01');
+DROP INDEX o_status_created;
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) EXECUTE hook('refunded', '2026-03-01');
+DROP INDEX o_created_status;
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) EXECUTE hook('refunded', '2026-03-01');
+DROP INDEX o_created;
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) EXECUTE hook('refunded', '2026-03-01');
+ROLLBACK;</code></pre>
+          <p class="lab-look">four plans, from best to worst: <code>Index Scan using o_status_created</code> with <code>Buffers: shared hit=46</code> (or a mix of hit and read adding up to about that); then <code>o_created_status</code>, about 110 buffers; then <code>o_created</code> with <code>Rows Removed by Filter: 10676</code>, about 176 buffers; then <code>o_status</code> with a <code>Sort</code> (top-N heapsort) over 8268 rows, 8409 buffers. <code>force_custom_plan</code> makes each <code>EXECUTE</code> plan for the actual values; the partial-index steps in part C show why that matters.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Same query, pending orders since March</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>BEGIN;
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) EXECUTE hook('pending', '2026-03-01');
+DROP INDEX o_status_created;
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) EXECUTE hook('pending', '2026-03-01');
+DROP INDEX o_created_status;
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) EXECUTE hook('pending', '2026-03-01');
+ROLLBACK;</code></pre>
+          <p class="lab-look"><code>o_status_created</code>: 5 buffers. <code>o_created_status</code>: about 7,910 buffers and some tens of ms (we saw 32 to 78). <code>o_created</code>: <code>Rows Removed by Filter: 1640204</code>, about 26,356 buffers and a few hundred ms (we saw 194 to 240), slower than a sequential scan of the whole table. The pending orders are all at the end of the date range, so any index that starts from the date walks past everything else.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Skip scan: a query without the leading column</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>BEGIN;
+DROP INDEX o_created;
+DROP INDEX o_created_status;
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF)
+SELECT id, status FROM orders WHERE created_at &gt;= '2026-06-01' AND created_at &lt; '2026-06-01 01:00';
+ROLLBACK;</code></pre>
+          <p class="lab-look"><code>Index Scan using o_status_created</code>, <code>rows=240</code>, <code>Index Searches: 11</code> and about 47 to 55 buffers. The index has no leading condition, so PostgreSQL 18 searches it once per status. On PostgreSQL 17 the same index and query gave a sequential scan of 26,667 buffers.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part C: an index that makes a query slower, and two fixes</h3>
+<ol class="lab-steps" id="dx-lab-c">
+        <li class="lab-step">
+          <h3 class="lab-t">The queue query before and after an index on created_at</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>BEGIN;
+DROP INDEX o_status_created;
+DROP INDEX o_created_status;
+DROP INDEX o_created;
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT id, created_at, total_cents FROM orders WHERE status = 'pending' ORDER BY created_at LIMIT 20;
+CREATE INDEX o_created ON orders (created_at);
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT id, created_at, total_cents FROM orders WHERE status = 'pending' ORDER BY created_at LIMIT 20;
+ROLLBACK;</code></pre>
+          <p class="lab-look">before: <code>Index Scan using o_status</code> under a <code>Sort</code>, a total cost near 20,000 (we saw 18,417 to 20,300), 278 to 281 buffers, about 2 ms. After: <code>Limit (cost=0.43..</code> followed by 160 to 182, <code>Index Scan using o_created</code>, <code>Rows Removed by Filter: 1980016</code>, about 31,813 buffers and a few hundred ms (we saw 227 to 317). The planner estimated about 10,000 pending rows (we saw 9,200 to 10,467, because <code>ANALYZE</code> reads a random sample; the true count is 9972), spread evenly over time, so it expected to stop after about 4,000 rows.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Fix 1: a partial index</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>CREATE INDEX o_pending ON orders (created_at) WHERE status = 'pending';
+SELECT pg_size_pretty(pg_relation_size('o_pending')) AS partial,
+       pg_size_pretty(pg_relation_size('o_status_created')) AS full_composite;
+BEGIN;
+DROP INDEX o_status_created;
+DROP INDEX o_created_status;
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF)
+SELECT id, created_at, total_cents FROM orders WHERE status = 'pending' ORDER BY created_at LIMIT 20;
+ROLLBACK;</code></pre>
+          <p class="lab-look"><code>240 kB</code> against <code>76 MB</code>, then <code>Index Scan using o_pending</code> with 3 buffers and a few hundredths of a millisecond. The composite indexes are dropped inside the transaction so you can see the partial index win on its own; <code>o_status_created</code> (Fix 2) does the same job in 4 buffers for any status.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">A generic plan cannot use the partial index</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>BEGIN;
+DROP INDEX o_status_created;
+DROP INDEX o_created_status;
+PREPARE queue(text) AS
+  SELECT id, created_at, total_cents FROM orders WHERE status = $1 ORDER BY created_at LIMIT 20;
+SET LOCAL plan_cache_mode = force_custom_plan;
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) EXECUTE queue('pending');
+SET LOCAL plan_cache_mode = force_generic_plan;
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) EXECUTE queue('pending');
+ROLLBACK;
+DEALLOCATE queue;</code></pre>
+          <p class="lab-look">custom plan: <code>Index Scan using o_pending</code>, 3 buffers. Generic plan: <code>Index Scan using o_created</code> with <code>Filter: (status = $1)</code>, <code>Rows Removed by Filter: 1980016</code>, about 31,813 buffers and a few hundred ms (we saw 229 to 338). A generic plan must work for every status, and the partial index only holds pending orders.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part D: covering indexes</h3>
+<ol class="lab-steps" id="dx-lab-d">
+        <li class="lab-step">
+          <h3 class="lab-t">Three indexes on customer_id</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>CREATE INDEX o_cust ON orders (customer_id);
+CREATE INDEX o_cust_inc ON orders (customer_id) INCLUDE (created_at, total_cents);
+CREATE INDEX o_cust_key ON orders (customer_id, created_at, total_cents);
+SELECT indexrelid::regclass AS index, pg_size_pretty(pg_relation_size(indexrelid)) AS size
+FROM pg_index WHERE indexrelid::regclass::text LIKE 'o_cust%';</code></pre>
+          <p class="lab-look"><code>o_cust 18 MB</code>, <code>o_cust_inc 77 MB</code>, <code>o_cust_key 77 MB</code>. The plain index stores each customer id once per run of duplicates; neither covering index can.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">2,000 customers: plain index vs covering index</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>BEGIN;
+DROP INDEX o_cust_inc;
+DROP INDEX o_cust_key;
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF)
+SELECT sum(total_cents) FROM orders WHERE customer_id BETWEEN 1 AND 2000;
+ROLLBACK;
+BEGIN;
+DROP INDEX o_cust;
+DROP INDEX o_cust_key;
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF)
+SELECT sum(total_cents) FROM orders WHERE customer_id BETWEEN 1 AND 2000;
+ROLLBACK;</code></pre>
+          <p class="lab-look">plain: <code>Bitmap Heap Scan</code> over 19984 rows, about 14,124 buffers and 18 ms or more. <code>INCLUDE</code>: <code>Index Only Scan using o_cust_inc</code>, <code>Heap Fetches: 0</code>, 102 buffers, about 2.4 ms. Heap fetches are 0 because the load ended with <code>VACUUM</code>, which set the visibility map (lesson II.1).</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Newest 3 orders of one customer: INCLUDE vs key columns</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>BEGIN;
+DROP INDEX o_cust;
+DROP INDEX o_cust_key;
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF)
+SELECT created_at, total_cents FROM orders WHERE customer_id = 4242 ORDER BY created_at DESC LIMIT 3;
+ROLLBACK;
+BEGIN;
+DROP INDEX o_cust;
+DROP INDEX o_cust_inc;
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF)
+SELECT created_at, total_cents FROM orders WHERE customer_id = 4242 ORDER BY created_at DESC LIMIT 3;
+ROLLBACK;</code></pre>
+          <p class="lab-look"><code>INCLUDE</code>: a <code>Sort</code> (top-N heapsort) above <code>Index Only Scan using o_cust_inc</code> with <code>rows=8</code>. Key columns: <code>Index Only Scan Backward using o_cust_key</code>, <code>rows=3</code>, no sort, 4 buffers. <code>INCLUDE</code> columns are payload, not part of the order.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part E: expression indexes and sargable filters</h3>
+<ol class="lab-steps" id="dx-lab-e">
+        <li class="lab-step">
+          <h3 class="lab-t">lower(email) with and without an expression index</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>SELECT setseed(0.42);
+CREATE TABLE customers (id int PRIMARY KEY, email text NOT NULL, name text NOT NULL);
+INSERT INTO customers
+SELECT g, CASE WHEN random() &lt; 0.3 THEN 'User' || g || '@Example.com' ELSE 'user' || g || '@example.com' END, 'Customer ' || g
+FROM generate_series(1, 200000) g;
+CREATE INDEX c_email ON customers (email);
+VACUUM ANALYZE customers;
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) SELECT id FROM customers WHERE lower(email) = 'user4242@example.com';
+CREATE INDEX c_email_lower ON customers (lower(email));
+ANALYZE customers;
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) SELECT id FROM customers WHERE lower(email) = 'user4242@example.com';</code></pre>
+          <p class="lab-look">first: <code>Parallel Seq Scan on customers</code>, <code>Rows Removed by Filter: 100000</code> per process, 1860 buffers, about 20 ms. After the expression index: <code>Index Scan using c_email_lower</code>, 4 buffers, well under 1 ms. <code>ANALYZE</code> after creating it collects statistics on the expression's values.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">A cast on the column hides the index</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) SELECT count(*) FROM orders WHERE created_at::date = '2026-06-01';
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) SELECT count(*) FROM orders WHERE created_at &gt;= '2026-06-01' AND created_at &lt; '2026-06-02';
+CREATE INDEX o_day ON orders ((created_at::date));</code></pre>
+          <p class="lab-look">the cast: <code>Parallel Seq Scan on orders</code>, <code>Filter: ((created_at)::date = '2026-06-01'::date)</code>, about 26,667 buffers. The range: <code>Index Only Scan using o_created</code>, 5760 rows, about 20 buffers. The <code>CREATE INDEX</code> fails with <code>ERROR: functions in index expression must be marked IMMUTABLE</code>: the date of a <code>timestamptz</code> depends on the session's time zone.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part F: HOT updates and the index on a busy column</h3>
+<ol class="lab-steps" id="dx-lab-f">
+        <li class="lab-step">
+          <h3 class="lab-t">A table with room on each page</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>CREATE TABLE accounts (
+  id        int PRIMARY KEY,
+  balance   int NOT NULL,
+  last_seen timestamptz NOT NULL,
+  payload   text NOT NULL
+) WITH (fillfactor = 90, autovacuum_enabled = off);
+INSERT INTO accounts SELECT g, 0, timestamptz '2026-12-01 00:00+00', repeat('x', 60) FROM generate_series(1, 200000) g;
+VACUUM ANALYZE accounts;
+SELECT pg_current_wal_lsn() AS wal0 \gset
+SELECT pg_relation_size('accounts') / 8192 AS heap_pages;</code></pre>
+          <p class="lab-look"><code>heap_pages</code> 2942. <code>\gset</code> stores the current WAL position in the psql variable <code>wal0</code> and prints nothing.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">50,000 updates of a column with no index</h3>
+          <p class="lab-where">A second terminal on your laptop</p>
+          <pre class="lab-cmd"><code>printf '\\set id random(1, 200000)\nUPDATE accounts SET balance = balance + 1 WHERE id = :id;\n' | docker exec -i dx-lab sh -c 'cat &gt; /tmp/balance.sql'
+docker exec dx-lab pgbench -U postgres -n -c 4 -j 4 -t 12500 -f /tmp/balance.sql postgres</code></pre>
+          <p class="lab-look"><code>number of transactions actually processed: 50000/50000</code> and a <code>tps</code> line (we saw about 17,000 to 20,000).</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Count the HOT updates and the WAL</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>SELECT n_tup_upd, n_tup_hot_upd,
+       pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), :'wal0')) AS wal,
+       pg_relation_size('accounts') / 8192 AS heap_pages
+FROM pg_stat_user_tables WHERE relname = 'accounts';</code></pre>
+          <p class="lab-look"><code>50000 | 50000 | 8455 kB | 2942</code>: every update was HOT, no index was written, and the table did not grow. If a checkpoint happened after the setup step, the WAL is larger (up to about 30 MB), because the first change to each page after a checkpoint writes the whole page; run the steps without long pauses to compare.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Index last_seen, then update it</h3>
+          <p class="lab-where">Terminal P, then the second terminal</p>
+          <pre class="lab-cmd"><code>CREATE INDEX acc_seen ON accounts (last_seen);
+SELECT pg_stat_reset_single_table_counters('accounts'::regclass);
+SELECT pg_relation_size('acc_seen') / 8192 AS index_pages;
+SELECT pg_current_wal_lsn() AS wal0 \gset</code></pre>
+          <pre class="lab-cmd"><code>printf '\\set id random(1, 200000)\nUPDATE accounts SET last_seen = now() WHERE id = :id;\n' | docker exec -i dx-lab sh -c 'cat &gt; /tmp/seen.sql'
+docker exec dx-lab pgbench -U postgres -n -c 4 -j 4 -t 12500 -f /tmp/seen.sql postgres</code></pre>
+          <p class="lab-look"><code>index_pages</code> 171 in terminal P; then pgbench reports 50,000 transactions. The <code>tps</code> barely changes at this size (we saw 16,000 to 18,000 with the index and 17,000 to 20,000 without it), because everything fits in memory.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">No HOT updates any more</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>SELECT n_tup_upd, n_tup_hot_upd,
+       pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), :'wal0')) AS wal,
+       pg_relation_size('acc_seen') / 8192 AS seen_pages,
+       pg_relation_size('accounts_pkey') / 8192 AS pkey_pages
+FROM pg_stat_user_tables WHERE relname = 'accounts';</code></pre>
+          <p class="lab-look"><code>50000 | 0 | 15 MB</code>, <code>seen_pages</code> about 307 and <code>pkey_pages</code> 551. Every update wrote a new entry into both indexes; the primary key did not grow because bottom-up deletion removed the entries of dead versions before its pages had to split.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part G: the same design in MySQL</h3>
+<ol class="lab-steps" id="dx-lab-g">
+        <li class="lab-step">
+          <h3 class="lab-t">Start MySQL</h3>
+          <p class="lab-where">Your laptop</p>
+          <pre class="lab-cmd"><code>docker run --name dx-my -e MYSQL_ROOT_PASSWORD=my -d mysql:8.4
+docker logs dx-my 2&gt;&amp;1 | grep "port: 3306"</code></pre>
+          <p class="lab-look">repeat the second command until it prints a line with <code>ready for connections</code> and <code>port: 3306</code>; it took us about 20 s. The image starts a temporary server first, which does not listen on 3306.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">One million orders, two indexes</h3>
+          <p class="lab-where">Terminal M: <code>docker exec -it dx-my mysql -uroot -pmy</code></p>
+          <pre class="lab-cmd"><code>CREATE DATABASE lab;
+USE lab;
+SET SESSION cte_max_recursion_depth = 1000000;
+CREATE TABLE orders (
+  id          bigint AUTO_INCREMENT PRIMARY KEY,
+  customer_id int NOT NULL,
+  status      varchar(16) NOT NULL,
+  created_at  datetime NOT NULL,
+  total_cents int NOT NULL
+);
+INSERT INTO orders (customer_id, status, created_at, total_cents)
+WITH RECURSIVE g(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM g WHERE n &lt; 1000000)
+SELECT 1 + (n * 7919) % 100000,
+       CASE WHEN n &gt; 990000 THEN IF(n % 2 = 0, 'pending', 'paid')
+            WHEN (n * 104729) % 1000 &lt; 800 THEN 'delivered'
+            WHEN (n * 104729) % 1000 &lt; 900 THEN 'shipped'
+            WHEN (n * 104729) % 1000 &lt; 995 THEN 'cancelled' ELSE 'refunded' END,
+       '2026-01-01 00:00:00' + INTERVAL n * 30 SECOND,
+       (n * 15485863) % 100000
+FROM g;
+CREATE INDEX idx_status ON orders (status);
+CREATE INDEX idx_status_created ON orders (status, created_at);
+ANALYZE TABLE orders;</code></pre>
+          <p class="lab-look"><code>Query OK, 1000000 rows affected</code> after a few seconds, then the two indexes and <code>analyze | status | OK</code>. The data has the same shape as in PostgreSQL, built from arithmetic instead of <code>random()</code>: 4950 refunded orders, pending and paid only in the newest 10,000.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">The hook query with one index and with the composite</h3>
+          <p class="lab-where">Terminal M</p>
+          <pre class="lab-cmd"><code>EXPLAIN SELECT id, created_at, total_cents FROM orders IGNORE INDEX (idx_status_created)
+WHERE status = 'refunded' AND created_at &gt; '2026-03-01' ORDER BY created_at LIMIT 50;
+FLUSH STATUS;
+SELECT count(*) FROM (SELECT id, created_at, total_cents FROM orders IGNORE INDEX (idx_status_created)
+WHERE status = 'refunded' AND created_at &gt; '2026-03-01' ORDER BY created_at LIMIT 50) t;
+SHOW SESSION STATUS LIKE 'Handler_read_next';
+EXPLAIN SELECT id, created_at, total_cents FROM orders
+WHERE status = 'refunded' AND created_at &gt; '2026-03-01' ORDER BY created_at LIMIT 50;
+FLUSH STATUS;
+SELECT count(*) FROM (SELECT id, created_at, total_cents FROM orders
+WHERE status = 'refunded' AND created_at &gt; '2026-03-01' ORDER BY created_at LIMIT 50) t;
+SHOW SESSION STATUS LIKE 'Handler_read_next';</code></pre>
+          <p class="lab-look">with <code>idx_status</code>: <code>type ref</code>, <code>key_len 66</code>, <code>Using where; Using filesort</code>, then <code>Handler_read_next 4950</code>: every refunded order was read and sorted. With the composite: <code>type range</code>, <code>key idx_status_created</code>, <code>key_len 71</code>, <code>Using index condition</code> and no filesort, then <code>Handler_read_next 49</code>: one seek and 49 more entries.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Skip scan and an invisible index</h3>
+          <p class="lab-where">Terminal M</p>
+          <pre class="lab-cmd"><code>EXPLAIN SELECT id, created_at FROM orders WHERE created_at &gt;= '2026-06-01' AND created_at &lt; '2026-06-01 01:00:00';
+ALTER TABLE orders ALTER INDEX idx_status_created INVISIBLE;
+EXPLAIN SELECT id, created_at FROM orders WHERE created_at &gt;= '2026-06-01' AND created_at &lt; '2026-06-01 01:00:00';
+ALTER TABLE orders ALTER INDEX idx_status_created VISIBLE;</code></pre>
+          <p class="lab-look">first <code>EXPLAIN</code>: <code>key idx_status_created</code> with <code>Using where; Using index for skip scan</code>. With the index invisible: <code>type ALL</code>, <code>key NULL</code>, a scan of about a million rows. An invisible index is still updated on every write, so making it visible again is instant: the safe way to test a drop.</p>
+        </li>
+      </ol>
+<div class="callout"><b>Things to try next</b>Repeat part F with a BRIN index instead (<code>DROP INDEX acc_seen; CREATE INDEX acc_seen ON accounts USING brin (last_seen);</code>, reset the counters, rerun the <code>last_seen</code> pgbench): every update is HOT again (we saw 50,000 of 50,000 and about 12.6 MB of WAL: more than the balance updates, because each BRIN summary is updated too), because BRIN is a summarizing index. Then rebuild <code>accounts</code> with the default <code>fillfactor = 100</code> and rerun the balance updates: about 93% are HOT, and the table grows by about 50 pages. In MySQL, add <code>AND total_cents &gt; 50000</code> to the hook query and watch <code>key_len</code> stay at 71. Clean up with <code>docker rm -f dx-lab dx-my</code>.</div>
+</div>
+</section>
+
+<section class="sec dx-lesson" id="cheats" data-title="Flip cards">
+<div class="slide"><h2 id="h-cards">Flip cards</h2><div class="prose"><p>Say the answer out loud before you flip. Click or press Enter on a card.</p></div><div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div><div class="cards" id="cards"></div></div>
+</section>
+<section class="sec dx-lesson" id="quiz" data-title="Quiz">
+<div class="slide"><h2 id="h-quiz">Quiz</h2><div class="prose"><p>Ten questions, most built on the numbers recorded in this lesson. Results are saved in this browser.</p></div><div class="quiz-summary"><div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div><div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div><p class="muted small" style="flex:1 1 240px">Every option has an explanation, shown after you check.</p><button class="btn sm" type="button" id="qsReset">Reset answers</button></div></div><div class="qlist" id="qlist"></div>
+</section>
+<section class="sec dx-lesson" id="interview" data-title="Interview answers">
+<div class="slide"><h2 id="h-iv">Interview answers</h2><div class="prose"><p>Answer each question aloud first, then open the model answer. The Middle answer is what passes; the Senior points add the mechanisms, the numbers and how you would check them.</p></div></div><div class="qlist" id="oelist"></div>
+</section>
+<section class="sec dx-lesson" id="mistakes" data-title="Common wrong answers">
+<div class="slide">
+<h2 id="h-wrong">Common wrong answers</h2>
+<div class="wrong-list" id="wrong"></div>
+</div>
+<div class="slide">
+<h3>Where this goes next</h3>
+<div class="bridge">
+  <a href="#m02-l03"><span class="eyebrow">II.3 &middot; Indexes</span><b>How the planner chooses a plan</b><span class="muted small">Statistics, cost estimates, and why it believed pending orders were spread evenly</span></a>
+  <a href="#m02-l04"><span class="eyebrow">II.4 &middot; Indexes</span><b>Query performance troubleshooting playbook</b><span class="muted small">Finding the queries worth an index, keyset pagination and plan regressions</span></a>
+  <a href="#m03-l03"><span class="eyebrow">III.3 &middot; Transactions</span><b>MVCC in PostgreSQL and InnoDB</b><span class="muted small">Row versions, HOT chains, pruning and vacuum from the inside</span></a>
+  <a href="#m05-l06"><span class="eyebrow">V.6 &middot; NoSQL</span><b>MongoDB indexes and query execution</b><span class="muted small">Compound indexes and the ESR guideline in a document store</span></a>
+</div>
+<div class="prose small"><p><b>Sources.</b> PostgreSQL 18 documentation: <a href="https://www.postgresql.org/docs/18/indexes-multicolumn.html" target="_blank" rel="noopener">multicolumn indexes</a> (the leading-column rule and skip scan), <a href="https://www.postgresql.org/docs/18/indexes-index-only-scans.html" target="_blank" rel="noopener">index-only scans and covering indexes</a> (<code>INCLUDE</code>, suffix truncation), <a href="https://www.postgresql.org/docs/18/indexes-partial.html" target="_blank" rel="noopener">partial indexes</a>, <a href="https://www.postgresql.org/docs/18/indexes-expressional.html" target="_blank" rel="noopener">indexes on expressions</a>, <a href="https://www.postgresql.org/docs/18/btree.html" target="_blank" rel="noopener">B-tree implementation</a> (deduplication and its exceptions, bottom-up deletion, skip support), <a href="https://www.postgresql.org/docs/18/storage-hot.html" target="_blank" rel="noopener">heap-only tuples</a>, <a href="https://www.postgresql.org/docs/18/sql-prepare.html" target="_blank" rel="noopener">PREPARE</a> (custom and generic plans), <a href="https://www.postgresql.org/docs/18/runtime-config-query.html#GUC-PLAN-CACHE-MODE" target="_blank" rel="noopener">plan_cache_mode</a>, <a href="https://www.postgresql.org/docs/current/release-18.html" target="_blank" rel="noopener">release notes for 18</a>; MySQL 8.4 reference manual: <a href="https://dev.mysql.com/doc/refman/8.4/en/multiple-column-indexes.html" target="_blank" rel="noopener">multiple-column indexes</a>, <a href="https://dev.mysql.com/doc/refman/8.4/en/range-optimization.html#range-access-skip-scan" target="_blank" rel="noopener">skip scan range access</a>, <a href="https://dev.mysql.com/doc/refman/8.4/en/invisible-indexes.html" target="_blank" rel="noopener">invisible indexes</a>, <a href="https://dev.mysql.com/doc/refman/8.4/en/create-index.html#create-index-functional-key-parts" target="_blank" rel="noopener">functional key parts</a>; MongoDB manual, <a href="https://www.mongodb.com/docs/manual/tutorial/equality-sort-range-guideline/" target="_blank" rel="noopener">the ESR (equality, sort, range) guideline</a>. Book: Markus Winand, <i>SQL Performance Explained</i> (2012), also at use-the-index-luke.com: concatenated indexes, functions in predicates, partial results with <code>LIMIT</code>.</p></div>
+</div>
+</section>
