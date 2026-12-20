@@ -1,0 +1,565 @@
+<!-- Lesson I.4: SQL vs NoSQL, choosing on purpose. Widgets, cards, quiz and interview answers live in m01-l04.js.
+     Recorded numbers come from PostgreSQL 18.7 (docker postgres:18), MongoDB 8.0.40 (docker mongo:8.0), Cassandra 5.0.9
+     (docker cassandra:5.0) and Redis 8.12.2 (docker redis:8) runs on 2026-12-19, on a 4 vCPU VM; the lab at the end repeats them. -->
+<section class="sec sn-lesson" id="intro" data-title="Introduction"><div class="slide hero">
+      <div class="eyebrow">Lesson I.4 &middot; Foundations</div>
+      <h1>SQL vs NoSQL: choosing on purpose</h1>
+      <p class="lede">"SQL or NoSQL?" is a trap question. There is no single NoSQL: a key-value store, a document store and a wide-column store make different promises, and PostgreSQL now stores documents too. What interviewers want is a choice argued from the workload: which queries must be cheap, which rules must never break, how the data will grow, and what each option gives up to get there. This lesson gives you that argument, with every claim tried on PostgreSQL 18, MongoDB 8.0, Cassandra 5.0 and Redis 8.</p>
+      <div class="meta">
+        <span class="pill">About 70 min</span>
+        <span class="pill">PostgreSQL 18</span>
+        <span class="pill">MongoDB 8.0</span>
+        <span class="pill">Cassandra 5.0</span>
+        <span class="pill">Redis 8</span>
+        <span class="pill pri-important">Interview weight: high</span>
+      </div>
+    </div></section>
+<section class="sec sn-lesson" id="hook" data-title="Interview hook">
+<div class="slide">
+<h2 id="h-hook">Interview hook</h2>
+<div class="prose"><p>This question opens many system design rounds, and it is graded on reasoning, not on the name you pick. Weak answers list slogans ("NoSQL scales, SQL is consistent"). Strong answers name the access patterns, the invariants, the growth path and the price of each option.</p></div>
+<ul class="hook">
+        <li>What are the pros and cons of relational vs non-relational databases?</li>
+        <li>When would you not use Postgres?</li>
+        <li>Your team wants MongoDB because "schemaless is faster". What do you ask before agreeing?</li>
+      </ul>
+<div class="prose"><p><b>Depth tiers in this lesson.</b> <i>Middle:</i> name the four data models, what ACID and BASE mean, and the difference between schema-on-write and schema-on-read. <i>Senior:</i> choose from access patterns and invariants; state each engine's unit of atomicity; say what sharding takes away (joins, cross-shard transactions, ad-hoc queries). <i>Senior+:</i> the exceptions that break the slogans (MongoDB transactions, Cassandra's Paxos writes and storage-attached indexes, PostgreSQL's JSONB), and how to measure each claim.</p></div>
+</div>
+</section>
+<section class="sec sn-lesson" id="frame" data-title="The question behind the question">
+<div class="slide">
+<h2 id="h-frame">The question behind the question</h2>
+<div class="prose">
+        <p>"SQL" names a family with one data model (tables of rows, related by keys) and one query language. "NoSQL" names everything else, which is why the comparison is loose. In this course "NoSQL" means the three models the course covers: <b>key-value</b> (Redis, DynamoDB at its simplest), <b>document</b> (MongoDB) and <b>wide-column</b> (Cassandra, DynamoDB with sort keys), plus a search engine (Elasticsearch) that sits next to a primary database.</p>
+        <p>Four questions decide the choice, and they are the same for every engine:</p>
+        <ol>
+          <li><b>Access patterns.</b> Which reads and writes run most, and how fast must they be? Are the queries known up front, or will product and analysts ask new ones every month?</li>
+          <li><b>Invariants.</b> Which rules must never break, even under concurrency: a balance never negative, an email unique, a seat sold once? Do those rules span several records?</li>
+          <li><b>Shape of growth.</b> How large will the data and the write rate get, and do writes have to be accepted in several regions at once?</li>
+          <li><b>Operations.</b> Who runs it, with what tools, and what does a second database cost the team in backups, monitoring, on-call and keeping two copies in sync?</li>
+        </ol>
+        <p>Relational databases answer question 2 best and question 1 most flexibly. The NoSQL models trade some of that for a cheaper answer to question 3, and each trades something different. The rest of the lesson makes "something" concrete.</p>
+      </div>
+</div>
+<div class="slide">
+<figure class="diagram">
+        <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram (scrolls sideways on small screens)"><svg viewBox="0 0 760 400" role="img" aria-label="The same order stored four ways. Relational: three tables, customer, orders and order_line, joined by keys. Key-value: one key, order:1001, whose value is an opaque blob the store cannot look inside. Document: one orders document with the customer's name copied in and an embedded items array. Wide-column: a partition per customer, holding that customer's orders as rows sorted by date, newest first.">
+          <rect class="p1" x="10" y="10" width="365" height="182" rx="8"/>
+          <text class="sv-head" x="24" y="34" style="fill:currentColor">Relational (PostgreSQL, MySQL)</text>
+          <rect class="soft-box" x="24" y="48" width="100" height="62" rx="5"/>
+          <text class="sv-mono" x="32" y="66">customer</text><text class="sv-tiny" x="32" y="84">17 &middot; Ana Ruiz</text><text class="sv-tiny" x="32" y="100">18 &middot; Ben Ode</text>
+          <rect class="soft-box" x="140" y="48" width="100" height="62" rx="5"/>
+          <text class="sv-mono" x="148" y="66">orders</text><text class="sv-tiny" x="148" y="84">1001 &middot; cust 17</text><text class="sv-tiny" x="148" y="100">1003 &middot; cust 17</text>
+          <rect class="soft-box" x="256" y="48" width="106" height="62" rx="5"/>
+          <text class="sv-mono" x="264" y="66">order_line</text><text class="sv-tiny" x="264" y="84">1001 &middot; KB-01 &times;1</text><text class="sv-tiny" x="264" y="100">1001 &middot; MS-02 &times;2</text>
+          <path class="arrow" d="M124,80 L136,80"/><path class="arrow" d="M240,80 L252,80"/>
+          <text class="sv-small" x="24" y="132">Each fact once; rows joined by keys at read time.</text>
+          <text class="sv-small" x="24" y="150">Any column can be filtered, joined or indexed later.</text>
+          <text class="sv-small" x="24" y="168">Transactions span any rows and tables.</text>
+          <text class="sv-tiny" x="24" y="184">Price: joins and transactions get hard once data is split across machines.</text>
+
+          <rect class="p2" x="385" y="10" width="365" height="182" rx="8"/>
+          <text class="sv-head" x="399" y="34" style="fill:currentColor">Key-value (Redis, DynamoDB get/put)</text>
+          <rect class="soft-box" x="399" y="48" width="90" height="30" rx="5"/><text class="sv-mono" x="408" y="68">order:1001</text>
+          <path class="arrow" d="M489,63 L505,63"/>
+          <rect class="soft-box" x="509" y="48" width="226" height="30" rx="5"/><text class="sv-mono" x="518" y="68">&lt;serialized order, opaque&gt;</text>
+          <rect class="soft-box" x="399" y="86" width="90" height="30" rx="5"/><text class="sv-mono" x="408" y="106">cart:17</text>
+          <path class="arrow" d="M489,101 L505,101"/>
+          <rect class="soft-box" x="509" y="86" width="226" height="30" rx="5"/><text class="sv-mono" x="518" y="106">&lt;serialized cart, opaque&gt;</text>
+          <text class="sv-small" x="399" y="138">One lookup by exact key; the store does not read the value.</text>
+          <text class="sv-small" x="399" y="156">Splits across machines by hashing the key.</text>
+          <text class="sv-small" x="399" y="174">Atomic per key (Redis: per command or script).</text>
+          <text class="sv-tiny" x="399" y="188">Price: no query by anything inside the value.</text>
+
+          <rect class="p1" x="10" y="206" width="365" height="186" rx="8"/>
+          <text class="sv-head" x="24" y="230" style="fill:currentColor">Document (MongoDB)</text>
+          <rect class="soft-box" x="24" y="242" width="338" height="78" rx="5"/>
+          <text class="sv-mono" x="32" y="260" style="white-space:pre">{ _id: 1001, status: "new", placed_at: 2026-11-02,</text>
+          <text class="sv-mono" x="32" y="278" style="white-space:pre">  customer: { id: 17, name: "Ana Ruiz" },</text>
+          <text class="sv-mono" x="32" y="296" style="white-space:pre">  items: [ { sku: "KB-01", qty: 1 },</text>
+          <text class="sv-mono" x="32" y="314" style="white-space:pre">           { sku: "MS-02", qty: 2 } ] }</text>
+          <text class="sv-small" x="24" y="340">One read returns the whole order; one write updates it atomically.</text>
+          <text class="sv-small" x="24" y="358">Fields can be indexed, including inside arrays.</text>
+          <text class="sv-small" x="24" y="376">Copied data (the customer's name) must be kept in sync by you.</text>
+          <text class="sv-tiny" x="24" y="388">Price: data shared by many documents is copied or joined by hand.</text>
+
+          <rect class="p2" x="385" y="206" width="365" height="186" rx="8"/>
+          <text class="sv-head" x="399" y="230" style="fill:currentColor">Wide-column (Cassandra, DynamoDB)</text>
+          <text class="sv-mono" x="399" y="254">partition customer_id = 17</text>
+          <rect class="soft-box" x="399" y="262" width="336" height="22" rx="4"/><text class="sv-mono" x="407" y="278">2026-11-05 &middot; 1003 &middot; shipped &middot; 246.50</text>
+          <rect class="soft-box" x="399" y="288" width="336" height="22" rx="4"/><text class="sv-mono" x="407" y="304">2026-11-02 &middot; 1001 &middot; new &middot; 87.00</text>
+          <text class="sv-small" x="399" y="332">Built for one query: a customer's orders, newest first.</text>
+          <text class="sv-small" x="399" y="350">Partitions spread over nodes by the partition key's hash.</text>
+          <text class="sv-small" x="399" y="368">A second query usually means a second, copied table.</text>
+          <text class="sv-tiny" x="399" y="384">Price: a filter on a non-key column is refused, or scans all.</text>
+        </svg></div>
+        <figcaption>One order from lesson I.3, four ways. The model decides which questions are cheap. The "One order, four models" widget below runs six real questions against each.</figcaption>
+      </figure>
+</div>
+</section>
+<section class="sec sn-lesson" id="models" data-title="Four data models">
+<div class="slide">
+<h2 id="h-models">Four data models, four units of work</h2>
+<div class="prose">
+        <p>The most useful way to compare models is by their <b>unit</b>: the thing the database stores, finds, and changes atomically in one step. Everything else follows from it.</p>
+      </div>
+<div class="tbl-wrap"><table class="cmp">
+        <thead><tr><th>Model</th><th>Unit you read and write</th><th>How you find it</th><th>Atomic in one step</th><th>Fits</th></tr></thead>
+        <tbody>
+          <tr><th>Relational</th><td>a row, joined with others at read time</td><td>any column; indexes added when queries appear</td><td>any set of rows, in a transaction</td><td>many entities with relationships; rules across records; queries not all known</td></tr>
+          <tr><th>Key-value</th><td>one value per key, opaque to the store</td><td>exact key only</td><td>one key (Redis: one command or script)</td><td>cache, sessions, counters, rate limits, leader leases</td></tr>
+          <tr><th>Document</th><td>a JSON-like document with nested objects and arrays</td><td>any field, with indexes, including array elements</td><td>one document; several with a multi-document transaction</td><td>aggregates read and written as one piece (an order, a product page, a profile)</td></tr>
+          <tr><th>Wide-column</th><td>a partition of rows sorted by a clustering key</td><td>partition key, then a range of the clustering key</td><td>writes inside one partition</td><td>huge write volume, known queries, time-ordered data per key</td></tr>
+        </tbody>
+      </table></div>
+<div class="prose">
+        <p>Two consequences come up in almost every interview:</p>
+        <ul>
+          <li><b>The aggregate decides the model.</b> A document store is a good fit when most operations read or write one aggregate (an order with its lines) and few need to cut across many of them. It is a poor fit when the same data is shared and updated from many directions, like a social graph or an inventory that every order decrements.</li>
+          <li><b>Who knows the queries decides the schema.</b> Relational and document models let you add an index for a new question. Wide-column and key-value models want you to design one table per question in advance; a new question usually means a new table that you fill and keep in sync.</li>
+        </ul>
+      </div>
+</div>
+<div class="slide">
+<div class="bench" id="fm">
+  <header><h3>One order, four models</h3><span class="eyebrow">Records touched per question</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Question</span><div class="seg" id="fmQ"><button type="button" data-v="0">Show order 1001</button><button type="button" data-v="1">Customer's last 10 orders</button><button type="button" data-v="2">Rename a customer</button><button type="button" data-v="3">Revenue per product</button><button type="button" data-v="4">All orders with status "new"</button><button type="button" data-v="5">Order + stock in one step</button></div></div>
+      <label class="ctl"><span>Orders in the shop</span><input type="range" id="fmN" min="3" max="9" step="1" value="6"><output id="fmNo"></output></label>
+    </div>
+    <div class="fm-grid" id="fmGrid" aria-live="polite"></div>
+    <p class="figcap">Counts assume each customer has 10 orders of 2 lines, the relational and document models have the indexes the question needs, and the wide-column store has only the <code>orders_by_customer</code> table from the diagram. "Records" are rows, documents, keys or partitions read or written.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> "Show order 1001" is one record for key-value and document, four for relational (one order, a customer, two lines); joins cost a few index probes, not a scan. Slide to 1 billion orders: nothing changes for the first three questions, because each touches only a few records whatever the table size. "Revenue per product" and "status new" grow with the whole data set everywhere, but only the relational and document models can answer them with an ordinary query; wide-column refuses without <code>ALLOW FILTERING</code>, and key-value cannot look inside values at all. "Rename a customer" is where copied data costs: one row in relational, every copy in the others.</div>
+</div>
+</div>
+</section>
+<section class="sec sn-lesson" id="acid" data-title="ACID vs BASE">
+<div class="slide">
+<h2 id="h-acid">ACID vs BASE</h2>
+<div class="prose">
+        <p><b>ACID</b> describes what a transaction guarantees: <i>atomicity</i> (all of its changes happen or none do; the WAL from lesson I.1 makes this survive a crash), <i>consistency</i> (it moves the data from one valid state to another; constraints help, the application writes the rest), <i>isolation</i> (concurrent transactions do not see each other's half-done work; lesson III.2) and <i>durability</i> (once committed, it survives a crash).</p>
+        <p><b>BASE</b>, "basically available, soft state, eventually consistent", was coined by Dan Pritchett of eBay in 2008 as the opposite design philosophy: give up multi-record transactions and immediate consistency across replicas, so each partition of data can keep accepting writes on its own and replicas converge later. It is a philosophy, not a feature list. In 2026 most engines sit somewhere between the two, and the useful interview question is not "ACID or BASE?" but <b>"what is the unit of atomicity, and what happens across units?"</b></p>
+      </div>
+<div class="tbl-wrap"><table class="cmp">
+        <thead><tr><th>Engine</th><th>Atomic unit by default</th><th>Across units</th><th>Read after a write</th></tr></thead>
+        <tbody>
+          <tr><th>PostgreSQL, MySQL</th><td>any transaction</td><td>full transactions; constraints checked inside them</td><td>the primary always shows your commit; async replicas can lag (IV.1)</td></tr>
+          <tr><th>MongoDB</th><td>one document, including its nested arrays</td><td>multi-document transactions on replica sets (4.0) and sharded clusters (4.2); not on a standalone; default limit under 60 s</td><td>configurable with read and write concerns (V.7)</td></tr>
+          <tr><th>Cassandra</th><td>writes to one partition</td><td>logged batches are applied all-or-nothing eventually, but not isolated; <code>IF</code> conditions (lightweight transactions) use Paxos, per partition</td><td>tunable per query: <code>ONE</code>, <code>QUORUM</code>, <code>ALL</code> (V.11)</td></tr>
+          <tr><th>Redis</th><td>one command (single-threaded execution) or one Lua script</td><td><code>MULTI/EXEC</code> runs commands together but never rolls back; <code>WATCH</code> for optimistic checks</td><td>replicas are asynchronous</td></tr>
+          <tr><th>DynamoDB</th><td>one item</td><td>transactions of up to 100 actions (raised from 25 in 2022)</td><td>eventually consistent reads by default; strongly consistent on request</td></tr>
+          <tr><th>Elasticsearch</th><td>one document</td><td>none; a search sees a write after the next refresh (1 s by default)</td><td>a get by id is real time; search is near real time</td></tr>
+        </tbody>
+      </table></div>
+<div class="prose"><p>The pattern: when a store splits data across machines by key, its atomic unit is what lives on one machine (a document, a partition, an item). Anything wider needs a coordination protocol (two-phase commit, Paxos), which costs round trips and availability during failures. That is the trade BASE describes, and it is why the slogans are half true: MongoDB and DynamoDB <i>have</i> transactions, but you pay for them, and the models are designed so you rarely need them.</p></div>
+</div>
+<div class="slide">
+<div class="bench" id="tr">
+  <header><h3>Move money from account 1 to account 2</h3><span class="eyebrow">Behavior recorded in the lab</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Store</span><div class="seg" id="trS"><button type="button" data-v="0">PostgreSQL transaction</button><button type="button" data-v="1">MongoDB, two updates</button><button type="button" data-v="2">MongoDB transaction</button><button type="button" data-v="3">Redis MULTI/EXEC</button><button type="button" data-v="4">Cassandra logged batch</button></div></div>
+      <div class="ctl"><span>What goes wrong</span><div class="seg" id="trF"><button type="button" data-v="0">Nothing</button><button type="button" data-v="1">Balance would go negative</button><button type="button" data-v="2">Crash between the writes</button><button type="button" data-v="3">A reader looks halfway</button></div></div>
+    </div>
+    <div class="tr-body">
+      <ol class="tr-steps" id="trSteps"></ol>
+      <div class="tr-acc" id="trAcc"></div>
+    </div>
+    <div class="nf-why" id="trWhy" aria-live="polite"></div>
+  </div>
+  <div class="note"><b>What to notice.</b> Account 1 holds 100. "Nothing" moves 60; "Balance would go negative" tries to move 150, so the transfer should fail. PostgreSQL's <code>CHECK (balance &gt;= 0)</code> fails the second update and the whole transaction rolls back; the MongoDB transaction with a schema validator does the same (both recorded in lab part D). Without a transaction, MongoDB applies the first update and rejects the second, leaving 250 in the system instead of 100. Redis has no constraints at all, so the balance goes to &minus;50; and when a command inside <code>MULTI</code> does fail, the others still apply. Cassandra's logged batch survives a crash (it replays) but a reader can see one row updated and not the other.</div>
+</div>
+</div>
+</section>
+<section class="sec sn-lesson" id="schema" data-title="Schema-on-write vs schema-on-read">
+<div class="slide">
+<h2 id="h-schema">Schema-on-write vs schema-on-read</h2>
+<div class="prose">
+        <p>Every system has a schema; the question is <b>who checks it, and when</b>.</p>
+        <ul>
+          <li><b>Schema-on-write:</b> the database checks each write against declared types and constraints and rejects what does not fit. Readers can trust every row. Changing the shape needs a migration.</li>
+          <li><b>Schema-on-read:</b> the database stores what it is given; each reader interprets the data and must cope with every shape that was ever written. Changing the shape needs no migration, but old shapes live on until something rewrites them.</li>
+        </ul>
+        <p>The lab makes the difference visible with five product rows. PostgreSQL rejected three of them at once: <code>invalid input syntax for type numeric: "19,00"</code>, <code>null value in column "price" &hellip; violates not-null constraint</code> and <code>violates check constraint "product_price_check"</code>. MongoDB stored all five. Then <code>find({ price: { $gt: 10 } })</code> returned only the keyboard: the mouse with a string price, the monitor with no price and the headset with a misspelled <code>prise</code> field all silently dropped out of the result, and a <code>$type</code> count showed three different shapes of one field (double 2, missing 2, string 1). Nothing failed; the report was just wrong.</p>
+        <p>Neither side is absolute. MongoDB can validate with <code>$jsonSchema</code>, and PostgreSQL can store free-form <code>jsonb</code>. The difference that remains is about <b>existing data</b>: adding a <code>CHECK</code> in PostgreSQL failed with <code>check constraint "price_is_number" &hellip; is violated by some row</code> until the bad row was fixed, while MongoDB accepted the validator immediately and left the four invalid documents in place, where only a query could find them.</p>
+      </div>
+</div>
+<div class="slide">
+<div class="bench" id="sd">
+  <header><h3>Schema drift: who catches the bad record?</h3><span class="eyebrow">Outcomes recorded in lab part A</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Enforcement</span><div class="seg" id="sdE"><button type="button" data-v="0">PostgreSQL columns</button><button type="button" data-v="1">PostgreSQL jsonb, no check</button><button type="button" data-v="2">MongoDB, no validator</button><button type="button" data-v="3">MongoDB validator, added later</button><button type="button" data-v="4">MongoDB validator, from the start</button></div></div>
+      <div class="sim-buttons"><button class="btn sm primary" type="button" id="sdNext">Next record</button><button class="btn sm" type="button" id="sdAll">All records</button><button class="btn sm" type="button" id="sdReset">Reset</button></div>
+    </div>
+    <div class="tbl-wrap"><table class="cmp sd-table" id="sdTable"></table></div>
+    <div class="kpis" id="sdOut"></div>
+  </div>
+  <div class="note"><b>What to notice.</b> With PostgreSQL columns, bad records fail at the write, where the code that produced them is still on the stack and the user can be told. With no validator, every record is stored and the damage shows up at read time: <code>price &gt; 10</code> finds only the keyboard, though the mouse and the headset cost more than 10 too. In a <code>jsonb</code> column with no check, the reader that casts the price fails outright on <code>"19,00"</code>. "Validator, added later" is the common real story: the validator catches new bad writes, but the four old ones stay, and with the default <code>strict</code> level even a harmless rename of the old mouse document fails. Schema-on-read moves the checking cost, it does not remove it.</div>
+</div>
+</div>
+<div class="slide">
+<h3>Changing the shape later</h3>
+<div class="prose">
+        <p>"Schemaless is faster to develop" is mostly a claim about migrations. Measured on 10 million orders in PostgreSQL 18 (lab part B):</p>
+        <ul>
+          <li><code>ADD COLUMN status text NOT NULL DEFAULT 'new'</code> took <b>3&nbsp;ms</b> (2.9 and 3.4 ms in two runs). Since PostgreSQL 11 a constant default is stored once in the catalog and old rows are not touched; the table's file did not change.</li>
+          <li><code>ADD COLUMN created_at timestamptz NOT NULL DEFAULT clock_timestamp()</code> took <b>6.6&ndash;7.6 s</b> and wrote a new 575 MB file (it was 498 MB). A volatile default must be computed per row, so the whole table and its indexes are rewritten under an <code>ACCESS EXCLUSIVE</code> lock: no reads or writes for those seconds.</li>
+        </ul>
+        <p>On 1 million orders in MongoDB, adding <code>status</code> needed no command at all. But afterwards <code>countDocuments({ status: "new" })</code> returned 1 while 1,000,000 documents had no status, so every query had to treat "missing" as "new", or a backfill had to run: <code>updateMany</code> over the million documents took about <b>4.1&ndash;4.2 s</b>. The migration still happened; it moved into the application or into a background job.</p>
+        <p><b>Interview line:</b> schema-on-read is a good fit when the data's shape is genuinely not yours to control (events from many producers, third-party payloads, per-tenant custom fields). When the shape is yours, a declared schema with cheap, well-planned migrations (IV.5) is usually less work over the life of the system.</p>
+      </div>
+</div>
+</section>
+<section class="sec sn-lesson" id="scale" data-title="What each gives up at scale">
+<div class="slide">
+<h2 id="h-scale">What each model gives up at scale</h2>
+<div class="prose">
+        <p>A single PostgreSQL primary scales up (a bigger machine), out for reads (replicas, IV.1), and in size (partitioning, IV.3) before it needs sharding. Sharding a relational database is possible (Citus, Vitess, application-level, IV.4), but it is something you build and operate. MongoDB, Cassandra, DynamoDB and Redis Cluster split data across machines by key as a built-in feature. The built-in part is real, and so is its price: once data is split by key, everything that crosses keys gets harder.</p>
+      </div>
+<div class="tbl-wrap"><table class="cmp">
+        <thead><tr><th>What crosses keys</th><th>Relational, one primary</th><th>Document (sharded)</th><th>Wide-column</th><th>Key-value</th></tr></thead>
+        <tbody>
+          <tr><th>Joins</th><td>any join</td><td><code>$lookup</code>, but avoid across shards; embed or copy instead</td><td>none; copy into a table per query</td><td>none</td></tr>
+          <tr><th>Transactions</th><td>any rows</td><td>multi-document and cross-shard, at a latency cost</td><td>per partition; Paxos for conditions</td><td>per key; scripts per node (Redis Cluster needs keys in one hash slot)</td></tr>
+          <tr><th>New query on a non-key field</th><td>add an index</td><td>add an index; without the shard key it asks every shard</td><td>refused without <code>ALLOW FILTERING</code>; a secondary index still asks every node</td><td>impossible; keep your own index keys</td></tr>
+          <tr><th>Unique constraint on a non-key field</th><td><code>UNIQUE</code></td><td>only if it includes the shard key</td><td>none; claim the value in its own table with <code>IF NOT EXISTS</code></td><td><code>SET &hellip; NX</code> on a key named after the value</td></tr>
+          <tr><th>Writes in several regions at once</th><td>one writable primary; others replicate</td><td>one primary per shard; zones pin data to regions</td><td>any node in any region accepts writes</td><td>DynamoDB global tables, Redis Enterprise active-active</td></tr>
+        </tbody>
+      </table></div>
+<div class="prose"><p>Lab part C shows the wide-column column of this table on one Cassandra node. A query by <code>status</code> was refused with <code>Cannot execute this query as it might involve data filtering</code>. With <code>ALLOW FILTERING</code>, counting 20,001 "new" orders read all 100,003 rows and took 150&ndash;420 ms, against 10 rows and 1&ndash;3 ms for one customer's partition. Writing the same row twice raised no error; the second write silently replaced the first. Claiming a seat with <code>IF NOT EXISTS</code> refused the second claim, but each claim's median latency rose from 310&ndash;372 &micro;s to 924 &micro;s (in a run with other traffic, 149 to 642 &micro;s): about 2.5 to 4 times, on a single node with no network between replicas. On a real cluster a lightweight transaction needs four round trips between replicas.</p></div>
+</div>
+</section>
+<section class="sec sn-lesson" id="choose" data-title="Choosing on purpose">
+<div class="slide">
+<h2 id="h-choose">Choosing on purpose</h2>
+<div class="prose">
+        <p>A good default for a new backend service is a relational database, usually PostgreSQL: it enforces invariants, answers questions nobody planned, and stretches a long way (JSONB for flexible attributes, replicas for reads, partitioning for size). Choose something else when a requirement names what the default cannot do cheaply. The widget makes those requirements explicit.</p>
+      </div>
+<div class="bench" id="ch">
+  <header><h3>Requirements in, candidates out</h3><span class="eyebrow">Rules written out under each result</span></header>
+  <div class="bench-body">
+    <div class="controls ch-controls" id="chCtl"></div>
+    <div class="ch-out" id="chOut" aria-live="polite"></div>
+  </div>
+  <div class="note"><b>What to notice.</b> With no boxes ticked, PostgreSQL wins: nothing in the requirements needs anything else. Tick "writes accepted in several regions at once" and "write volume beyond what one primary server can take": Cassandra (or DynamoDB) rises, and the cost lines show what you give up: joins, cross-partition transactions and ad-hoc queries. Then tick "invariants across records": no candidate gives both, which is the real answer to many design questions: split the workload (an ordering core in PostgreSQL, an event or timeline store in Cassandra). "Sub-millisecond reads of hot keys" adds Redis <i>next to</i> a primary, never instead of one.</div>
+</div>
+</div>
+<div class="slide">
+<h3>"When would you not use Postgres?"</h3>
+<div class="prose">
+        <p>Answer with requirements, not with brands. Each line names the requirement, the better fit, and what you give up for it.</p>
+        <ul>
+          <li><b>Writes in several regions at once, or a write rate beyond one primary.</b> PostgreSQL has one writable primary per database. Cassandra or DynamoDB (global tables) accept writes everywhere and scale writes by adding nodes. You give up joins, cross-partition transactions and ad-hoc queries, and you design one table per query (V.12).</li>
+          <li><b>Sub-millisecond reads of hot data, counters, rate limits, leases.</b> Redis keeps data in memory and answers in microseconds. It sits next to the primary database as a cache or coordination tool (V.1&ndash;V.4); its asynchronous replicas and optional persistence make it a poor system of record for money.</li>
+          <li><b>Relevance-ranked full-text search with facets over large text.</b> PostgreSQL's full-text search and <code>pg_trgm</code> handle a lot; past that, Elasticsearch adds analyzers, scoring and distributed search. You give up transactions and real-time search (refresh interval), and you keep it in sync from the primary (V.13).</li>
+          <li><b>Aggregates that are documents and change shape often.</b> Product catalogs with per-category attributes, CMS content, event payloads. MongoDB fits; so does PostgreSQL with JSONB columns. Choose MongoDB when the team also wants its built-in sharding and document-native drivers, and accept per-document thinking for invariants.</li>
+          <li><b>Huge append-only analytics.</b> Scanning billions of rows for aggregates belongs in a columnar warehouse (one sentence is enough in this course).</li>
+        </ul>
+        <p>And name the cost of a second database: another backup and restore plan, another on-call skill, and above all keeping two stores consistent. Writing to both from the application (a dual write) loses updates when one write fails; use an outbox table or change data capture instead (VI.4).</p>
+      </div>
+</div>
+</section>
+<section class="sec sn-lesson" id="production" data-title="Production signals">
+<div class="slide">
+<h2 id="h-prod">Production signals</h2>
+<div class="prose">
+        <ul>
+          <li><b>Shape drift in a document store.</b> Run a <code>$type</code> count per important field (the lab's <code>$group</code> on <code>{ $type: "$price" }</code>); more than one type, or a growing "missing", means readers are silently skipping data. A validator in <code>warn</code> mode logs violations without rejecting them, which is a safe first step on an existing collection.</li>
+          <li><b>Filtering scans in Cassandra.</b> Any query that needs <code>ALLOW FILTERING</code> in production; range-read latency (<code>nodetool proxyhistograms</code>, "Range Latency") far above single-partition read latency; partitions that grow without bound (<code>nodetool tablestats</code>, maximum partition size).</li>
+          <li><b>Lightweight-transaction contention.</b> "CAS Write Latency" in <code>proxyhistograms</code>, and Paxos contention or timeouts in the client metrics, rising when many clients compete for the same partition.</li>
+          <li><b>Transactions in MongoDB.</b> Aborted transactions with write conflicts (<code>serverStatus().transactions</code>), and transactions approaching the 60-second limit: signs the model was designed relationally and is fighting the document boundary.</li>
+          <li><b>Dual-write drift.</b> A reconciliation job (row counts and checksums by key range) between the primary and a cache, search index or second store; it should find nothing.</li>
+          <li><b>Rewrite migrations.</b> An <code>ALTER TABLE</code> that rewrites a large table holds <code>ACCESS EXCLUSIVE</code> for its whole run: in PostgreSQL, watch <code>pg_stat_activity</code> for sessions waiting on a lock behind it, and set <code>lock_timeout</code> on migrations.</li>
+        </ul>
+      </div>
+</div>
+</section>
+<section class="sec sn-lesson" id="lab" data-title="Lab: four engines, four promises">
+<div class="slide">
+<h2 id="h-lab">Lab: four engines, four promises</h2>
+<div class="prose"><p>You need Docker and about 4 GB of free memory: the lab runs PostgreSQL 18, MongoDB 8.0, Cassandra 5.0 and Redis 8 side by side. Each part takes a few minutes; part B needs about 1.5 GB of disk. Timings depend on your machine; the errors, counts and ratios should not.</p></div>
+</div>
+<div class="slide">
+<h3>Part A: schema-on-write vs schema-on-read</h3>
+<ol class="lab-steps" id="sn-lab-a">
+        <li class="lab-step">
+          <h3 class="lab-t">Start PostgreSQL and MongoDB</h3>
+          <p class="lab-where">Your laptop</p>
+          <pre class="lab-cmd"><code>docker run --name pg-lab -e POSTGRES_PASSWORD=pg -d postgres:18
+docker run --name mongo-lab -d mongo:8.0</code></pre>
+          <p class="lab-look">two container ids.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">PostgreSQL: a typed table rejects bad rows</h3>
+          <p class="lab-where">Terminal P: <code>docker exec -it pg-lab psql -U postgres</code></p>
+          <pre class="lab-cmd"><code>CREATE TABLE product (
+  sku   text PRIMARY KEY,
+  name  text NOT NULL,
+  price numeric(10,2) NOT NULL CHECK (price &gt;= 0)
+);
+INSERT INTO product VALUES ('KB-01', 'Keyboard', 49.90);
+INSERT INTO product VALUES ('MS-02', 'Mouse', '19,00');
+INSERT INTO product (sku, name) VALUES ('MN-27', 'Monitor');
+INSERT INTO product VALUES ('CB-05', 'Cable', -3.5);</code></pre>
+          <p class="lab-look"><code>INSERT 0 1</code> for the keyboard, then three errors: <code>invalid input syntax for type numeric: "19,00"</code>, <code>null value in column "price" of relation "product" violates not-null constraint</code> and <code>new row for relation "product" violates check constraint "product_price_check"</code>.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">MongoDB: the same five products, all stored</h3>
+          <p class="lab-where">Terminal M: <code>docker exec -it mongo-lab mongosh shop</code></p>
+          <pre class="lab-cmd"><code>db.product.insertMany([
+  { sku: "KB-01", name: "Keyboard", price: 49.90 },
+  { sku: "MS-02", name: "Mouse", price: "19,00" },
+  { sku: "MN-27", name: "Monitor" },
+  { sku: "CB-05", name: "Cable", price: -3.5 },
+  { sku: "HS-09", name: "Headset", prise: 59.90 }
+]);
+db.product.find({ price: { $gt: 10 } }, { _id: 0 });
+db.product.aggregate([{ $group: { _id: { $type: "$price" }, n: { $sum: 1 } } }, { $sort: { _id: 1 } }]);</code></pre>
+          <p class="lab-look"><code>acknowledged: true</code> with five ids; the price filter returns only <code>{ sku: 'KB-01', name: 'Keyboard', price: 49.9 }</code>; the type count shows <code>double</code> 2, <code>missing</code> 2, <code>string</code> 1.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">MongoDB: add a validator afterwards</h3>
+          <p class="lab-where">Terminal M (mongosh)</p>
+          <pre class="lab-cmd"><code>db.runCommand({ collMod: "product", validator: { $jsonSchema: {
+  bsonType: "object", required: ["sku", "name", "price"],
+  properties: { price: { bsonType: ["double", "int", "decimal"], minimum: 0 } } } } });
+db.product.insertOne({ sku: "MS-03", name: "Mouse", price: "19,00" });</code></pre>
+          <p class="lab-look"><code>{ ok: 1 }</code> at once, then <code>MongoServerError: Document failed validation</code>, with <code>consideredValue: '19,00'</code> and <code>consideredType: 'string'</code> in the details.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">MongoDB: the old documents are still there</h3>
+          <p class="lab-where">Terminal M (mongosh)</p>
+          <pre class="lab-cmd"><code>db.product.find({ $nor: [db.getCollectionInfos({ name: "product" })[0].options.validator] }, { _id: 0, sku: 1 });
+db.product.updateOne({ sku: "MS-02" }, { $set: { name: "Wireless mouse" } });</code></pre>
+          <p class="lab-look">four documents that break the validator: <code>MS-02</code>, <code>MN-27</code>, <code>CB-05</code>, <code>HS-09</code>. The rename fails with <code>Document failed validation</code>: under the default <code>strict</code> level, updating an invalid document requires fixing it first.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">PostgreSQL: a document column, and a check on existing rows</h3>
+          <p class="lab-where">Terminal P (psql)</p>
+          <pre class="lab-cmd"><code>CREATE TABLE product_doc (sku text PRIMARY KEY, doc jsonb NOT NULL);
+INSERT INTO product_doc VALUES ('KB-01', '{"name": "Keyboard", "price": 49.90}'), ('MS-02', '{"name": "Mouse", "price": "19,00"}');
+SELECT sku, doc-&gt;'price' AS price, jsonb_typeof(doc-&gt;'price') AS type FROM product_doc;
+ALTER TABLE product_doc ADD CONSTRAINT price_is_number CHECK (jsonb_typeof(doc-&gt;'price') = 'number');
+DELETE FROM product_doc WHERE sku = 'MS-02';
+ALTER TABLE product_doc ADD CONSTRAINT price_is_number CHECK (jsonb_typeof(doc-&gt;'price') = 'number');
+INSERT INTO product_doc VALUES ('MS-03', '{"name": "Mouse", "price": "19,00"}');</code></pre>
+          <p class="lab-look">both documents stored (types <code>number</code> and <code>string</code>); the first <code>ALTER</code> fails with <code>check constraint "price_is_number" of relation "product_doc" is violated by some row</code>; after the delete it succeeds, and the last insert fails the check.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part B: changing the shape of existing data</h3>
+<ol class="lab-steps" id="sn-lab-b">
+        <li class="lab-step">
+          <h3 class="lab-t">PostgreSQL: 10 million orders</h3>
+          <p class="lab-where">Terminal P (psql)</p>
+          <pre class="lab-cmd"><code>\timing on
+CREATE TABLE orders (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, customer_id int NOT NULL, total numeric(10,2) NOT NULL);
+INSERT INTO orders (customer_id, total) SELECT g % 100000, (g % 500) + 0.99 FROM generate_series(1, 10000000) g;
+SELECT pg_size_pretty(pg_table_size('orders')) AS table_size, pg_relation_filenode('orders') AS file;</code></pre>
+          <p class="lab-look">the insert takes 10&ndash;20 s (we saw 13.0 and 13.3 s); the table is 498 MB. Note the file number.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Add a column with a constant default</h3>
+          <p class="lab-where">Terminal P (psql)</p>
+          <pre class="lab-cmd"><code>ALTER TABLE orders ADD COLUMN status text NOT NULL DEFAULT 'new';
+SELECT pg_relation_filenode('orders') AS file;</code></pre>
+          <p class="lab-look">a few milliseconds (we saw 2.9 and 3.4 ms) and the same file number: the default is stored once in the catalog.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Add a column with a per-row default</h3>
+          <p class="lab-where">Terminal P (psql)</p>
+          <pre class="lab-cmd"><code>ALTER TABLE orders ADD COLUMN created_at timestamptz NOT NULL DEFAULT clock_timestamp();
+SELECT pg_size_pretty(pg_table_size('orders')) AS table_size, pg_relation_filenode('orders') AS file;
+\timing off</code></pre>
+          <p class="lab-look">several seconds (we saw 6.6 and 7.6 s), a new file number and 575 MB: the table was rewritten, and no other session could read it meanwhile.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">MongoDB: 1 million orders, then a new field</h3>
+          <p class="lab-where">Terminal M (mongosh)</p>
+          <pre class="lab-cmd"><code>const t0 = Date.now();
+(function () { for (let b = 0; b &lt; 100; b++) { const docs = []; for (let i = 1; i &lt;= 10000; i++) { const g = b * 10000 + i; docs.push({ _id: g, customer_id: g % 100000, total: (g % 500) + 0.99 }); } db.orders.insertMany(docs); } return Date.now() - t0; })();
+db.orders.insertOne({ _id: 1000001, customer_id: 7, total: 12.99, status: "new" });
+[db.orders.countDocuments({ status: "new" }), db.orders.countDocuments({ status: { $exists: false } })];</code></pre>
+          <p class="lab-look">the load time in milliseconds (we saw 2,353 and 2,547), then <code>[ 1, 1000000 ]</code>: one order has the new field, a million do not. Every reader must now handle both shapes.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">MongoDB: the backfill is the migration</h3>
+          <p class="lab-where">Terminal M (mongosh)</p>
+          <pre class="lab-cmd"><code>const t1 = Date.now();
+db.orders.updateMany({ status: { $exists: false } }, { $set: { status: "new" } }).modifiedCount + " documents in " + (Date.now() - t1) + " ms";</code></pre>
+          <p class="lab-look"><code>1000000 documents in &hellip; ms</code>: we saw 4,141 and 4,168 ms.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part C: Cassandra, one table per query</h3>
+<ol class="lab-steps" id="sn-lab-c">
+        <li class="lab-step">
+          <h3 class="lab-t">Start Cassandra and wait for it</h3>
+          <p class="lab-where">Your laptop</p>
+          <pre class="lab-cmd"><code>docker run --name cass-lab -d cassandra:5.0
+docker exec cass-lab nodetool status</code></pre>
+          <p class="lab-look">repeat the second command until a line starts with <code>UN</code> (up, normal); it took us about 45 s. Before that it prints a connection error. cqlsh can need a few more seconds after that: if it says <code>Unable to connect to any servers</code>, try again.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">A table designed for "orders of a customer, newest first"</h3>
+          <p class="lab-where">Terminal C: <code>docker exec -it cass-lab cqlsh</code></p>
+          <pre class="lab-cmd"><code>CREATE KEYSPACE shop WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1};
+USE shop;
+CREATE TABLE orders_by_customer (
+  customer_id int,
+  placed_at timestamp,
+  order_id int,
+  status text,
+  total decimal,
+  PRIMARY KEY ((customer_id), placed_at, order_id)
+) WITH CLUSTERING ORDER BY (placed_at DESC, order_id ASC);
+INSERT INTO orders_by_customer (customer_id, placed_at, order_id, status, total) VALUES (17, '2026-11-02 10:00:00+0000', 1001, 'new', 87.00);
+INSERT INTO orders_by_customer (customer_id, placed_at, order_id, status, total) VALUES (17, '2026-11-05 09:30:00+0000', 1003, 'shipped', 246.50);
+INSERT INTO orders_by_customer (customer_id, placed_at, order_id, status, total) VALUES (18, '2026-11-03 16:45:00+0000', 1002, 'new', 19.00);
+SELECT order_id, placed_at, status, total FROM orders_by_customer WHERE customer_id = 17;</code></pre>
+          <p class="lab-look">customer 17's two orders, 1003 before 1001: the partition is stored sorted newest first.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Ask a question the table was not designed for</h3>
+          <p class="lab-where">Terminal C (cqlsh)</p>
+          <pre class="lab-cmd"><code>SELECT order_id FROM orders_by_customer WHERE status = 'new';
+SELECT order_id FROM orders_by_customer WHERE order_id = 1002;</code></pre>
+          <p class="lab-look"><code>InvalidRequest &hellip; Cannot execute this query as it might involve data filtering and thus may have unpredictable performance. If you want to execute this query despite the performance unpredictability, use ALLOW FILTERING</code>, then <code>PRIMARY KEY column "order_id" cannot be restricted as preceding column "placed_at" is not restricted</code>.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Insert is an upsert; IF NOT EXISTS is a check</h3>
+          <p class="lab-where">Terminal C (cqlsh)</p>
+          <pre class="lab-cmd"><code>INSERT INTO orders_by_customer (customer_id, placed_at, order_id, status, total) VALUES (17, '2026-11-02 10:00:00+0000', 1001, 'cancelled', 0);
+SELECT order_id, status, total FROM orders_by_customer WHERE customer_id = 17;
+INSERT INTO orders_by_customer (customer_id, placed_at, order_id, status, total) VALUES (17, '2026-11-02 10:00:00+0000', 1001, 'new', 87.00) IF NOT EXISTS;
+CREATE TABLE seat (seat_no int PRIMARY KEY, order_id int);</code></pre>
+          <p class="lab-look">no error for the second write of order 1001: it now shows <code>cancelled</code> and <code>0</code>. The conditional insert returns <code>[applied] False</code> with the existing row.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">What the check costs: 2,000 seat claims, plain and conditional</h3>
+          <p class="lab-where">Your laptop</p>
+          <pre class="lab-cmd"><code>docker exec cass-lab sh -c "seq 1 2000 | sed 's/.*/INSERT INTO shop.seat (seat_no, order_id) VALUES (&amp;, &amp;);/' &gt; /tmp/plain.cql"
+docker exec cass-lab sh -c "sed 's/;\$/ IF NOT EXISTS;/' /tmp/plain.cql &gt; /tmp/lwt.cql"
+docker exec cass-lab cqlsh -f /tmp/plain.cql &gt; /dev/null
+docker exec cass-lab cqlsh -e "TRUNCATE shop.seat"
+docker exec cass-lab cqlsh -f /tmp/lwt.cql &gt; /dev/null
+docker exec cass-lab nodetool proxyhistograms</code></pre>
+          <p class="lab-look">in the <code>50%</code> row, <code>CAS Write Latency</code> about 2.5 to 4 times <code>Write Latency</code>: we saw 924 vs 310 and 924 vs 372 microseconds (in a run with other traffic, 642 vs 149). The values are histogram buckets, so they move in steps.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Load 100,000 orders</h3>
+          <p class="lab-where">Your laptop</p>
+          <pre class="lab-cmd"><code>docker exec -i cass-lab sh -c 'cat &gt; /tmp/gen.awk' &lt;&lt;'EOF'
+BEGIN { split("new paid shipped delivered cancelled", s, " ") }
+{ c = int(($1 - 1) / 10) + 1; k = ($1 - 1) % 10
+  printf "%d,2026-%02d-%02d %02d:00:00+0000,%d,%s,%.2f\n", c, k + 1, (c % 28) + 1, k, 2000 + $1, s[($1 % 5) + 1], ($1 % 500) + 5 }
+EOF
+docker exec cass-lab sh -c 'seq 1 100000 | awk -f /tmp/gen.awk &gt; /tmp/orders.csv'
+docker exec cass-lab cqlsh -e "COPY shop.orders_by_customer (customer_id, placed_at, order_id, status, total) FROM '/tmp/orders.csv'"</code></pre>
+          <p class="lab-look"><code>100000 rows imported from 1 files</code> in about 2 s: 10,000 customers with 10 orders each.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">One partition vs a filtering scan, traced</h3>
+          <p class="lab-where">Terminal C (cqlsh)</p>
+          <pre class="lab-cmd"><code>TRACING ON;
+SELECT count(*) FROM shop.orders_by_customer WHERE customer_id = 4242;
+SELECT count(*) FROM shop.orders_by_customer WHERE status = 'new' ALLOW FILTERING;
+TRACING OFF;</code></pre>
+          <p class="lab-look">first query: <code>10</code>, a trace with <code>Read 10 live rows</code> and <code>Request complete</code> after 1&ndash;3 ms (13&ndash;20 ms the very first time). Second: <code>20001</code>, then a trace of about 200 range reads of 400&ndash;550 rows each, all 100,003 rows in total, and <code>Request complete</code> after 150&ndash;420 ms.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part D: atomicity across records</h3>
+<ol class="lab-steps" id="sn-lab-d">
+        <li class="lab-step">
+          <h3 class="lab-t">PostgreSQL: a transfer that would overdraw</h3>
+          <p class="lab-where">Terminal P (psql)</p>
+          <pre class="lab-cmd"><code>CREATE TABLE account (id int PRIMARY KEY, balance numeric(10,2) NOT NULL CHECK (balance &gt;= 0));
+INSERT INTO account VALUES (1, 100), (2, 0);
+BEGIN;
+UPDATE account SET balance = balance + 150 WHERE id = 2;
+UPDATE account SET balance = balance - 150 WHERE id = 1;
+COMMIT;
+SELECT * FROM account ORDER BY id;</code></pre>
+          <p class="lab-look">the second update fails with <code>violates check constraint "account_balance_check"</code>; <code>COMMIT</code> answers <code>ROLLBACK</code>; balances are still 100 and 0.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">MongoDB standalone: no transactions</h3>
+          <p class="lab-where">Terminal M: exit, then <code>docker exec -it mongo-lab mongosh bank</code></p>
+          <pre class="lab-cmd"><code>db.account.insertMany([{ _id: 1, balance: 100 }, { _id: 2, balance: 0 }]);
+const s = db.getMongo().startSession();
+s.startTransaction();
+s.getDatabase("bank").account.updateOne({ _id: 2 }, { $inc: { balance: 150 } });</code></pre>
+          <p class="lab-look">an error: <code>This MongoDB deployment does not support retryable writes. Please add retryWrites=false to your connection string.</code> The driver turns the server's refusal into this message; the real reason is that a standalone server has no transactions (or retryable writes): both need a replica set.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Start a one-node replica set and Redis</h3>
+          <p class="lab-where">Your laptop</p>
+          <pre class="lab-cmd"><code>docker run --name mongo-rs -d mongo:8.0 --replSet rs0
+docker run --name redis-lab -d redis:8
+docker exec mongo-rs mongosh --quiet --eval "rs.initiate().ok"</code></pre>
+          <p class="lab-look"><code>1</code>. If you get a connection error, wait a few seconds and repeat the second line. A one-node replica set is enough to try transactions; production uses three members.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">MongoDB transaction with a validator</h3>
+          <p class="lab-where">Terminal R: <code>docker exec -it mongo-rs mongosh bank</code></p>
+          <pre class="lab-cmd"><code>db.createCollection("account", { validator: { $jsonSchema: { properties: { balance: { bsonType: ["int", "double", "decimal"], minimum: 0 } } } } });
+db.account.insertMany([{ _id: 1, balance: 100 }, { _id: 2, balance: 0 }]);
+const s = db.getMongo().startSession();
+const acc = s.getDatabase("bank").account;
+s.startTransaction();
+try { acc.updateOne({ _id: 2 }, { $inc: { balance: 150 } }); acc.updateOne({ _id: 1 }, { $inc: { balance: -150 } }); s.commitTransaction(); print("committed"); } catch (e) { print(e.message.split("\n")[0]); s.abortTransaction(); }
+db.account.find();</code></pre>
+          <p class="lab-look">the prompt reads <code>rs0 [direct: primary] bank&gt;</code>; then <code>Document failed validation</code>, and balances 100 and 0: the first update was rolled back with the transaction.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">The same two updates without a transaction</h3>
+          <p class="lab-where">Terminal R (mongosh)</p>
+          <pre class="lab-cmd"><code>db.account.updateOne({ _id: 2 }, { $inc: { balance: 150 } });
+db.account.updateOne({ _id: 1 }, { $inc: { balance: -150 } });
+db.account.find();</code></pre>
+          <p class="lab-look"><code>modifiedCount: 1</code>, then <code>Document failed validation</code>, then balances 100 and 150: 250 in the system where there was 100.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Redis: MULTI/EXEC never rolls back</h3>
+          <p class="lab-where">Your laptop</p>
+          <pre class="lab-cmd"><code>printf 'SET balance:1 100\nSET balance:2 0\nSET note:1 "first order"\nMULTI\nINCRBY balance:2 150\nINCRBY note:1 -150\nINCRBY balance:1 -150\nEXEC\nMGET balance:1 balance:2\n' | docker exec -i redis-lab redis-cli</code></pre>
+          <p class="lab-look">three <code>OK</code>, <code>OK</code> for <code>MULTI</code>, three <code>QUEUED</code>; then <code>EXEC</code> returns <code>150</code>, <code>ERR value is not an integer or out of range</code>, <code>-50</code>: the failed command did not stop the others, and nothing stopped the balance going negative. <code>MGET</code> shows <code>-50</code> and <code>150</code>.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<div class="callout"><b>Things to try next</b>Clean up with <code>docker rm -f pg-lab mongo-lab mongo-rs cass-lab redis-lab</code>. In part C, give Cassandra an index for the status query: <code>CREATE INDEX orders_status_sai ON shop.orders_by_customer (status) USING 'sai';</code> (storage-attached indexing, new in Cassandra 5.0). The query then runs without <code>ALLOW FILTERING</code>, but on our node counting all 20,001 matches took 0.47&ndash;1.2 s, slower than the filtering scan, because each match is a separate row lookup; restricted to one customer (<code>WHERE customer_id = 4242 AND status = 'new'</code>) it took 2&ndash;4 ms. An index fixes the error message, not the cost of a query that crosses partitions. In part A, switch the validator to <code>validationLevel: "moderate"</code> with another <code>collMod</code> and retry the rename: updates to already-invalid documents are then allowed.</div>
+</div>
+</section>
+<section class="sec sn-lesson" id="cheats" data-title="Flip cards">
+<div class="slide"><h2 id="h-cards">Flip cards</h2><div class="prose"><p>Say the answer out loud before you flip. Click or press Enter on a card.</p></div><div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div><div class="cards" id="cards"></div></div>
+</section>
+<section class="sec sn-lesson" id="quiz" data-title="Quiz">
+<div class="slide"><h2 id="h-quiz">Quiz</h2><div class="prose"><p>Ten questions, several built on the numbers recorded in this lesson. Results are saved in this browser.</p></div><div class="quiz-summary"><div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div><div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div><p class="muted small" style="flex:1 1 240px">Every option has an explanation, shown after you check.</p><button class="btn sm" type="button" id="qsReset">Reset answers</button></div></div><div class="qlist" id="qlist"></div>
+</section>
+<section class="sec sn-lesson" id="interview" data-title="Interview answers">
+<div class="slide"><h2 id="h-iv">Interview answers</h2><div class="prose"><p>Answer each question aloud first, then open the model answer. The Middle answer is what passes; the Senior points add mechanisms, numbers and the exceptions that break the slogans.</p></div></div><div class="qlist" id="oelist"></div>
+</section>
+<section class="sec sn-lesson" id="mistakes" data-title="Common wrong answers">
+<div class="slide">
+<h2 id="h-wrong">Common wrong answers</h2>
+<div class="wrong-list" id="wrong"></div>
+</div>
+<div class="slide">
+<h3>Where this goes next</h3>
+<div class="bridge">
+  <a href="#m02-l01"><span class="eyebrow">II.1 &middot; Indexes</span><b>Index structures</b><span class="muted small">B-tree, hash, GIN for JSONB, GiST, BRIN, and clustered vs secondary indexes</span></a>
+  <a href="#m05-l05"><span class="eyebrow">V.5 &middot; NoSQL</span><b>Document modeling</b><span class="muted small">Embed or reference, and how to keep copied data correct</span></a>
+  <a href="#m05-l12"><span class="eyebrow">V.12 &middot; NoSQL</span><b>Query-first modeling and DynamoDB comparison</b><span class="muted small">One table per query, done properly</span></a>
+  <a href="#m06-l05"><span class="eyebrow">VI.5 &middot; Design</span><b>Choosing and combining databases</b><span class="muted small">Polyglot persistence, the outbox and change data capture</span></a>
+</div>
+<div class="prose small"><p><b>Sources.</b> Pritchett, <a href="https://queue.acm.org/detail.cfm?id=1394128" target="_blank" rel="noopener">"BASE: An Acid Alternative"</a>, <i>ACM Queue</i> 6(3), 2008; PostgreSQL 18 documentation: <a href="https://postgresql.org/docs/18/sql-altertable.html" target="_blank" rel="noopener">ALTER TABLE</a> (notes on defaults and table rewrites, lock levels); MongoDB 8 manual: <a href="https://www.mongodb.com/docs/manual/core/schema-validation/specify-validation-level/" target="_blank" rel="noopener">schema validation levels</a>, <a href="https://www.mongodb.com/docs/v8.2/core/transactions-production-consideration/" target="_blank" rel="noopener">transactions in production</a>, <a href="https://www.mongodb.com/docs/v8.3/reference/limits/" target="_blank" rel="noopener">limits and thresholds</a> (16 MiB documents); Apache Cassandra: <a href="https://cassandra.apache.org/doc/latest/cassandra/developing/cql/indexing/sai/sai-faq.html" target="_blank" rel="noopener">storage-attached indexing FAQ</a>; DataStax: <a href="https://docs.datastax.com/en/cassandra/3.0/cassandra/dml/dmlLtwtTransactions.html" target="_blank" rel="noopener">lightweight transactions</a> (four round trips); Redis: <a href="https://redis.io/docs/latest/develop/using-commands/transactions/" target="_blank" rel="noopener">transactions</a> (no rollbacks); AWS: <a href="https://aws.amazon.com/about-aws/whats-new/2022/09/amazon-dynamodb-supports-100-actions-per-transaction" target="_blank" rel="noopener">DynamoDB supports up to 100 actions per transaction</a> (2022). Book: Kleppmann, <i>Designing Data-Intensive Applications</i> (2017), chapter 2, "Data Models and Query Languages".</p></div>
+</div>
+</section>

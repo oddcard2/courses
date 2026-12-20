@@ -19,12 +19,23 @@ Status: todo · Owner: you · From: T-005
 What: the old hub had things the shared course map doesn't: a search box, filters by status and by engine, a topics line and engine tags per lesson, Redis / MongoDB / Cassandra / Elasticsearch subheadings in Part V, and a "How every lesson is built" box. The topics and engines are still in `assets/course-data.js` (and will be lost with T-009). Pick which to keep; anything kept becomes a shared-engine feature (CV could use it too) or goes into `PLAN.md` only.
 Done when: you've decided, and the chosen items are tasks (or the topics are saved in `PLAN.md`).
 
-## T-012 · Review lesson I.3 (data modeling)
-Status: todo · Lesson: I.3 → m01-l03 · Owner: you · From: —
-What: the lesson is new. Read it, try the four widgets (normalization stepper, key-order simulator, tree layouts, tenant cost table) and, if you like, the Docker lab. Approve it or add entries to `FEEDBACK.md`.
-Done when: I.3 is `done` in `PLAN.md` or has feedback entries.
+## T-013 · Review lesson I.4 (SQL vs NoSQL)
+Status: todo · Lesson: I.4 → m01-l04 · Owner: you · From: —
+What: the lesson is new. Read it, try the four widgets (one order in four models, transfer outcomes, schema drift, requirements chooser) and, if you like, the Docker lab. Approve it or add entries to `FEEDBACK.md`.
+Done when: I.4 is `done` in `PLAN.md` or has feedback entries.
+
+## T-014 · Spread the correct quiz answers in I.2 and I.3
+Status: todo · Lessons: I.2 → m01-l02, I.3 → m01-l03 · Owner: agent · From: —
+What: the shared quiz shows options in the order given, and every single-answer question in I.2 (6) and I.3 (7) has the correct option first, so a reader can learn the pattern. Reorder the options (or move them at load time, as `m01-l04.js` does) so the correct one sits in different positions; keep each option's explanation with it.
+Done when: correct answers in both lessons are spread over positions, checked in a browser, catalog version bumped.
 
 ## Done
+
+## T-012 · Review lesson I.3 (data modeling)
+Status: done (2026-12-19, PR #95 merged; approval recorded in PR #101) · Lesson: I.3 → m01-l03 · Owner: you · From: —
+What: the lesson is new. Read it, try the four widgets (normalization stepper, key-order simulator, tree layouts, tenant cost table) and, if you like, the Docker lab. Approve it or add entries to `FEEDBACK.md`.
+Done when: I.3 is `done` in `PLAN.md` or has feedback entries.
+Result (2026-12-19): Dmitrii approved it in chat ("Both previous lessons you’ve done in the Databases course look good", about I.2 and I.3). I.3 is `done` in `PLAN.md`; no feedback entries.
 
 ## T-011 · Review lesson I.2 (B-tree vs LSM-tree)
 Status: done (2026-12-19, PR #94 merged; approval recorded in the I.3 PR) · Lesson: I.2 → m01-l02 · Owner: you · From: —
