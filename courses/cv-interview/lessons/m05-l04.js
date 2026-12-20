@@ -374,7 +374,7 @@ const Cz = (function () {
     txt(svg, { x: X(best.a) + 4, y: y0 + 12, style: `fill:${css("--good")}` }, `best ${best.a.toFixed(2)}σ`);
     const mmx = X(D.max);
     svgEl("line", { x1: mmx, y1: y0, x2: mmx, y2: y1, stroke: css("--bad"), "stroke-width": 1.5, "stroke-dasharray": "2 3" }, svg);
-    txt(svg, { x: mmx - 4, y: y0 + 26, "text-anchor": "end", style: `fill:${css("--bad")}` }, D.max > XM ? `min–max at ${D.max.toFixed(1)}σ →` : `min–max ${D.max.toFixed(2)}σ`);
+    txt(svg, { x: mmx - 4, y: y0 + 40, "text-anchor": "end", style: `fill:${css("--bad")}` }, D.max > XM ? `min–max at ${D.max.toFixed(1)}σ →` : `min–max ${D.max.toFixed(2)}σ`);
     svgEl("line", { x1: X(a), y1: y0, x2: X(a), y2: y1, stroke: css("--ink"), "stroke-width": 1, "stroke-dasharray": "3 3" }, svg);
     svgEl("circle", { cx: X(a), cy: Y(here.meas), r: 5, fill: css("--ink") }, svg);
     const leg = [["rounding term", "--accent", "5 3"], ["clipping term", "--hot", "5 3"], ["sum (M3)", "--ink", ""], ["measured", "--good", "dot"]];
