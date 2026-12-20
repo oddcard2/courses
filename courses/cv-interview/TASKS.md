@@ -16,7 +16,7 @@ Done when: every widget's text is readable at 390 px, and `tools/screens.py` sho
 
 ## T-019 · Write module 11 (Self-supervised representation learning), 5 lessons
 Status: todo · Lesson: m11-l01 to m11-l05 · Owner: agent · From: T-004
-What: step 5 of the rewrite order (phase 3), see `PLAN.md` → Decisions. Start after T-018. First propose outlines for all 5 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. New lessons: add them to `ready` in the catalog when they reach `review`. Module 10 (decision 2026-12-07) already teaches ViT architecture practice (registers, QK-norm, FlexiViT, NaViT) in 10.3, DeiT's distillation token in 10.4 and Hiera in 10.5: 11.3, 11.4 and 11.5 link back to them and teach only the self-supervised objectives.
+What: step 5 of the rewrite order (phase 3), see `PLAN.md` → Decisions. Start after T-022 (module 5, brought forward on 2026-12-19). First propose outlines for all 5 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. New lessons: add them to `ready` in the catalog when they reach `review`. Module 10 (decision 2026-12-07) already teaches ViT architecture practice (registers, QK-norm, FlexiViT, NaViT) in 10.3, DeiT's distillation token in 10.4 and Hiera in 10.5: 11.3, 11.4 and 11.5 link back to them and teach only the self-supervised objectives.
 Done when: all 5 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
 
 ## T-020 · Write module 12 (Vision–language and open-vocabulary models), 6 lessons
@@ -30,13 +30,13 @@ What: step 7 of the rewrite order (phase 4), see `PLAN.md` → Decisions. Start 
 Done when: all 7 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
 
 ## T-022 · Rewrite module 5 (Efficient networks and deployment), 5 lessons
-Status: todo · Lesson: m05-l01 to m05-l05 · Owner: agent · From: T-004
-What: step 8 of the rewrite order (phase 5), see `PLAN.md` → Decisions. Start after T-021. First propose outlines for all 5 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson.
+Status: doing · Lesson: m05-l01 to m05-l05 · Owner: agent · From: T-004
+What: step 8 of the rewrite order (phase 5), brought forward on 2026-12-19 at your request to run before T-019 (see `PLAN.md` → Decisions). Outlines approved 2026-12-19, recorded in `outlines/module-05.md`. First propose outlines for all 5 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson.
 Done when: all 5 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
 
 ## T-023 · Rewrite module 8 (Metric learning, faces and retrieval), 5 lessons
 Status: todo · Lesson: m08-l01 to m08-l05 · Owner: agent · From: T-004
-What: step 9 of the rewrite order (phase 5), see `PLAN.md` → Decisions. Start after T-022. First propose outlines for all 5 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson.
+What: step 9 of the rewrite order (phase 5), see `PLAN.md` → Decisions. Start after T-021 (module 5, T-022, was brought forward before T-019 on 2026-12-19). First propose outlines for all 5 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson.
 Done when: all 5 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
 
 ## T-024 · Rewrite module 9 (Interpretability, robustness and failure modes), 4 lessons
