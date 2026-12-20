@@ -1,0 +1,484 @@
+    <!-- ===================== QUANTIZATION ===================== -->
+    <section class="sec" id="quant" data-title="Quantization: the affine scheme">
+      <div class="slide">
+        <h2>Quantization: the affine scheme</h2>
+        <div class="prose">
+          <p><b>The mapping.</b> Quantization represents a real number \(r\) by an integer \(q\) through two parameters: a <b>scale</b> \(S\) (a positive real, the size of one integer step) and a <b>zero-point</b> \(Z\) (the integer that stands for real 0):</p>
+          \[ r = S\,(q - Z). \]
+          <p>To quantize, divide by the scale, round, shift and clamp to the integer range: \(q = \text{clamp}(\text{round}(r/S) + Z,\ q_{\min},\ q_{\max})\). For a real range \([r_{\min}, r_{\max}]\) and 8 unsigned bits (0…255), \(S = (r_{\max} - r_{\min})/255\) and \(Z = \text{round}(-r_{\min}/S)\).</p>
+          <div class="eg"><p><b>Example.</b> Activations in \([-1, 3]\): \(S = 4/255 = 0.01569\), \(Z = \text{round}(63.75) = 64\). The value 1.3 becomes \(q = \text{round}(1.3/0.01569) + 64 = 147\), which reads back as \(0.01569 \cdot (147 - 64) = 1.3020\): an error of 0.002, within half a step (0.0078). Real 0 becomes exactly 64.</p></div>
+          <p><b>Why \(Z\) is an integer.</b> Zero must be exact. Zero padding fills borders with real 0, ReLU outputs are full of zeros, and pruned weights are zero. If 0 were represented with an error \(\varepsilon\), every padded position would add \(\varepsilon\) times a weight to its output: a systematic bias at every border of every layer, not a random error that averages out. Rounding \(Z\) moves the range by less than half a step to make that happen.</p>
+          <p><b>Symmetric quantization</b> fixes \(Z = 0\) and uses signed integers: \(S = \max\lvert r\rvert/127\), values in \([-127, 127]\) (Jacob et al. never use −128, which keeps the range symmetric and helps their ARM kernels). It wastes half the range on data that is all positive, such as ReLU outputs, but it makes the arithmetic cheaper (the next slide). The common choice: <b>symmetric weights, asymmetric activations</b>.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why symmetric for weights and asymmetric for activations?</summary><div class="why-body">
+          <p><b>Weights</b> of a trained layer are roughly centred on zero, so a symmetric range loses almost nothing, and \(Z_w = 0\) removes a correction term from every dot product (M2): with \(Z_w \ne 0\) the kernel needs the sum of the input values for every output position, an extra pass over the activations.</p>
+          <p><b>Activations</b> after ReLU are all non-negative. A symmetric range would spend the 128 negative levels on nothing and leave 7 bits for the real data: twice the step, four times the rounding-error power, 6 dB of signal-to-noise lost. An asymmetric range \([0, r_{\max}]\) with \(Z = 0\) in unsigned integers uses all 256 levels. For activations that are not one-signed (after an addition, or before a ReLU), asymmetric ranges follow the data.</p>
+          <p><b>The cost of \(Z_a \ne 0\)</b> is small because it multiplies the sum of each weight row, which is a constant computed once at conversion time.</p>
+          <p class="tip"><b>In an interview:</b> "Symmetric weights make the zero-point term with the activations vanish; asymmetric activations use all 256 levels for one-sided data, and their zero-point correction is precomputed from the weights."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why INT8 pays: bytes, energy and the Pixel 2 numbers</summary><div class="why-body">
+          <p><b>Bytes.</b> ResNet-50's 25.6 M weights take 102 MB in FP32 and 25.6 MB in INT8. For a small network at batch 1, most layers are limited by memory traffic (lesson <a href="#m05-l05">5.5</a>), so 4 times fewer bytes is close to 4 times less time in those layers, and the weights are more likely to fit in on-chip caches.</p>
+          <p><b>Arithmetic.</b> Integer multiply-accumulate units are smaller and use less energy than floating-point ones, so a chip of a given size and power has many more of them. That is why phone NPUs, DSPs and most edge accelerators are built around INT8, and why some run nothing else.</p>
+          <p><b>Measured.</b> Krishnamoorthi's table, on a Pixel 2: MobileNet v1 took 155 ms in float and 68 ms in 8-bit on one large CPU core (2.3×), and 16 ms on the Hexagon DSP through the Android NN API; ResNet-50 v1 took 874 ms and 440 ms on the CPU. The DSP number is the real argument: the fastest unit on the phone was only usable with integers.</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Integer-only matrix multiplication.</b> Write each tensor in its own scheme: inputs \(r_1 = S_1(q_1 - Z_1)\), weights \(r_2 = S_2(q_2 - Z_2)\), output \(r_3 = S_3(q_3 - Z_3)\). One output of a matrix product is \(r_3 = \sum_j r_{1,j}\, r_{2,j}\), which gives (M2)</p>
+          \[ q_3 = Z_3 + M \sum_j (q_{1,j} - Z_1)(q_{2,j} - Z_2), \]
+          \[ M = \frac{S_1 S_2}{S_3}. \]
+          <p>The sum is pure integer arithmetic: 8-bit products accumulated in 32 bits. The only real number left is \(M\), and Jacob et al. found it always lies between 0 and 1, so it is stored as \(M = M_0 \cdot 2^{-n}\) with \(M_0 \in [0.5, 1)\) held as a 32-bit fixed-point integer. Rescaling becomes an integer multiply and a right shift. The bias is stored in 32 bits with scale \(S_1 S_2\) and zero-point 0, so it adds straight into the accumulator, and a ReLU becomes a clamp at \(Z_3\). This step from the 32-bit accumulator back to 8 bits is called <b>requantization</b>.</p>
+          <div class="eg"><p><b>Example.</b> \(S_1 = 0.02\), \(S_2 = 0.005\), \(S_3 = 0.1\) give \(M = 0.001\). Doubling until it reaches \([0.5, 1)\): \(M = 0.512 \cdot 2^{-9}\), and \(M_0\) is stored as round(0.512 · 2³¹) = 1,099,511,628. An accumulator value of 12,345 becomes (12,345 × 1,099,511,628) shifted right by 31 + 9 bits = 12, the integer part of 12.345.</p></div>
+          <p><b>Per-tensor and per-channel scales.</b> The weight scale \(S_2\) can be one number for the whole tensor or one per output channel. Per-channel weights cost nothing extra in the kernel: each output channel is a separate dot product with its own \(M\). Per-channel <i>activation</i> scales are different: they vary along the summation index \(j\), so they cannot be pulled out of the sum, and most integer kernels do not support them.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why the INT32 accumulator does not overflow, and when it can</summary><div class="why-body">
+          <p>The largest product of an unsigned 8-bit activation and a signed 8-bit weight is 255 × 127 = 32,385. A signed 32-bit accumulator holds up to 2³¹ ≈ 2.15 × 10⁹, so it can absorb about 66,000 worst-case products of the same sign. A 3×3 convolution over 512 channels sums 4,608 products, far below that, and real products have mixed signs and smaller magnitudes.</p>
+          <p><b>When it matters.</b> With narrower accumulators (16-bit, used on some DSPs and in some low-bit kernels) the limit is about two worst-case products, so those kernels need special care: smaller ranges, splitting the sum, or training with the accumulator width in mind. It is also why a "w8a8" layer still produces a 32-bit intermediate that must be requantized before the next layer.</p>
+        </div></details>
+        <details class="why"><summary data-k="Detail">Layers that do not fit the scheme: normalization, softmax, concatenation</summary><div class="why-body">
+          <ul>
+            <li><b>Batch norm</b> folds into the preceding convolution before quantization, so it costs nothing (lesson <a href="#m03-l04">3.4</a>, and M4 below).</li>
+            <li><b>Group norm and layer norm</b> divide by a standard deviation computed from the data at run time. That needs a square root and a division on every input, which integer pipelines handle poorly, so these layers usually run in floating point (or in a special fixed-point routine) between quantized layers (lesson <a href="#m04-l03">4.3</a>).</li>
+            <li><b>Softmax and exponentials</b> run in higher precision or with lookup tables; this is one reason transformers are harder to quantize than CNNs.</li>
+            <li><b>Concatenation and addition</b> combine tensors with different scales. The inputs must be requantized to a common scale first, or the runtime forces one scale for all inputs, which can starve the branch with the smaller range. Detector necks (FPN, YOLO's PAN) are full of these, which is a common source of accuracy loss (the debug question in Interview practice).</li>
+            <li><b>Bounded activations help.</b> Jacob et al. reported Inception v3 at 75.4% top-1 in 8-bit with ReLU6 against 74.2% with ReLU, although the float models were nearly equal (78.4% and 78.3%): ReLU6 gives every layer the same known range [0, 6]. This is the low-precision rationale for ReLU6 in MobileNetV2 (lesson <a href="#m05-l02">5.2</a>).</li>
+          </ul>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Why MobileNet broke.</b> Krishnamoorthi quantized weights and activations to 8 bits after training (post-training quantization, PTQ). ResNet-50 v1 kept 75.0% top-1 against 75.2% in float with one scale per weight tensor; Inception v3 lost nothing. MobileNet v1 fell from 70.9% to 0.1%, and MobileNet v2 from 71.9% to 0.1%. With one scale per output channel (asymmetric), MobileNet v1 came back to 70.3%.</p>
+          <p>The cause is batch-norm folding (lesson <a href="#m03-l04">3.4</a>). Folding multiplies each output channel's weights by its own \(\gamma/\sigma\). In a depthwise layer, each channel sees just one input channel, and some channels have tiny running variances, so their folded weights become huge, while others stay small. Nagel et al.'s plot of the first depthwise layer of MobileNetV2 shows per-channel weight ranges spread from about −50 to 100 for some channels while others are near zero. One scale sized for the largest channel gives the small channels a step larger than all their weights: they round to zero entirely.</p>
+          <div class="eg"><p><b>Example.</b> Two channels of one layer, with largest weights 2.0 and 0.02. Per-tensor 8-bit: step 2.0/127 = 0.0157, so the small channel's largest weight is 1.27 steps: its weights collapse to the values −1, 0 and 1. At 4 bits the step is 2.0/7 = 0.286, and every weight of the small channel rounds to 0. Per-channel: the small channel gets its own step, 0.02/127.</p></div>
+          <p><b>Two fixes.</b> Per-channel weight scales, now the usual choice for convolution weights. Or <b>cross-layer equalization</b> (Nagel et al., 2019): with ReLU between two layers, scaling channel \(i\) of the first layer down by \(s_i\) and the matching input of the second layer up by \(s_i\) computes the same function (ReLU commutes with a positive scale). Choosing \(s_i = \sqrt{r^{(1)}_i r^{(2)}_i}\,/\,r^{(2)}_i\) makes both layers' channel ranges equal. On MobileNetV2, per-tensor INT8 went from 0.12% to 69.91% with equalization alone, and to 71.19% with two further corrections, against 71.72% in float and 70.65% with per-channel scales.</p>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="bench" id="qz">
+          <header><h3>Quantization playground</h3><span class="eyebrow">Interactive · real computation on synthetic tensors</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><label for="qzB">Bits: <output id="qzBOut">8</output></label><input type="range" id="qzB" min="2" max="8" step="1" value="8"></div>
+              <div class="ctl"><span>Scales</span><div class="seg" id="qzG"><button type="button" data-v="0">per tensor</button><button type="button" data-v="1">per channel</button></div></div>
+              <div class="ctl"><span>Scheme</span><div class="seg" id="qzZ"><button type="button" data-v="0">symmetric</button><button type="button" data-v="1">asymmetric</button></div></div>
+              <div class="ctl"><span>Range</span><div class="seg" id="qzC"><button type="button" data-v="0">min–max</button><button type="button" data-v="1">99.9th pct</button><button type="button" data-v="2">MSE</button><button type="button" data-v="3">entropy (KL)</button></div></div>
+              <div class="ctl"><span>Tensor</span><div class="seg" id="qzW"><button type="button" data-v="0">similar channels</button><button type="button" data-v="1">uneven (BN folded)</button><button type="button" data-v="2">depthwise 3×3</button><button type="button" data-v="3">with outliers</button><button type="button" data-v="4">ReLU activations</button></div></div>
+            </div>
+            <div class="scroll-x"><svg class="diag" id="svgQz" viewBox="0 0 680 300" role="img" aria-label="Histogram of one channel with its quantization levels, and the signal-to-noise ratio of every channel"></svg></div>
+            <div class="results" id="qzRes"></div>
+            <p class="figcap" id="qzCap">Weights: 16 output channels × 256 weights, generated with a fixed seed. "Uneven" spreads channel scales over a factor of 50, as BN folding does; "depthwise 3×3" has 32 channels of 9 weights with scales spread over a factor of 100; "with outliers" adds 4 weights 8–12× larger than the rest. "ReLU activations" are 16 channels × 256 non-negative values with a long tail and rare spikes (activations get one scale per tensor in integer kernels, so the per-channel button does not apply). Left: histogram of the channel with the smallest values, with the levels its scale allows (each tick is one level; at most the first 300 are drawn). Right: signal-to-quantization-noise ratio, SQNR = 10·log₁₀(signal power / error power), per channel. The entropy method picks the clipping threshold that minimizes the KL divergence between the histogram of the values and that of their quantized version.</p>
+          </div>
+          <div class="note" id="qzNote"><b>What to notice.</b> …</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== CALIBRATION ===================== -->
+    <section class="sec" id="calib" data-title="Calibration and PTQ">
+      <div class="slide">
+        <h2>Calibration: choosing the range</h2>
+        <div class="prose">
+          <p><b>Post-training quantization (PTQ)</b> converts a trained float model without training it further. Weights are known, so their ranges are computed directly. Activations depend on the input, so their ranges are estimated by running a few hundred representative images through the float model and recording statistics: this is <b>calibration</b>.</p>
+          <p><b>The trade-off.</b> A wide range \([-\alpha, \alpha]\) never clips but has a large step, so every value carries a large rounding error. A narrow range has a small step but clips the values beyond it, each with an error that grows with its distance past α. With \(b\) bits and a symmetric range, the step is \(S = \alpha/(2^{b-1}-1)\), and (M3)</p>
+          \[ \text{MSE}(\alpha) \approx \underbrace{\tfrac{S^2}{12}\,P(\lvert r\rvert \le \alpha)}_{\text{rounding}} + \underbrace{\mathbb{E}\big[(\lvert r\rvert - \alpha)^2;\ \lvert r\rvert &gt; \alpha\big]}_{\text{clipping}}. \]
+          <p>Rounding error falls as α shrinks; clipping error rises. The best α sits where they balance, and it depends on the shape of the distribution and on the number of bits.</p>
+          <p><b>The usual methods:</b></p>
+          <ul>
+            <li><b>Min–max:</b> α = the largest value seen. No clipping, but one outlier sets the step for everyone. Fine at 8 bits for well-behaved tensors.</li>
+            <li><b>Percentile:</b> α = the 99.9th or 99.99th percentile. Clips a fixed small fraction.</li>
+            <li><b>MSE:</b> search α to minimize the squared error between the tensor and its quantized version.</li>
+            <li><b>Entropy (KL):</b> choose the threshold that minimizes the KL divergence between the histogram of the float values and that of the quantized ones. This is the default "entropy" calibrator in TensorRT's implicit-quantization API; TensorRT's own documentation prefers its min–max calibrator for NLP models. (TensorRT 10.1 deprecated these calibrators in favour of explicit quantize–dequantize nodes; lesson <a href="#m05-l05">5.5</a> covers the workflow.)</li>
+          </ul>
+          <p><b>The numbers at low precision.</b> Nagel et al. quantized only the weights of ResNet-18 to 4 bits: min–max gave 0.12% top-1, MSE 18.82%. Quantizing only its activations to 4 bits: min–max 18.82%, MSE 31.40%, and 59.07% when the last layer's range was chosen to minimize the cross-entropy instead (float 69.68%). At 8 bits, all methods were within 0.4 points of each other.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why the best clipping range grows with the number of bits</summary><div class="why-body">
+          <p><b>The rounding term shrinks fast with bits; the clipping term does not depend on them.</b> Rounding error is \(S^2/12\) with \(S \propto \alpha / 2^{b-1}\), so each extra bit divides it by 4. Clipping error depends only on α and the tails. With many bits, rounding is cheap, so it pays to widen α and stop clipping. With few bits, rounding is expensive, so it pays to clip harder and shrink the step.</p>
+          <div class="eg"><p><b>Worked numbers</b> (computed from M3 for unit-variance data, symmetric range, 2<sup>b−1</sup>−1 positive levels): for a Gaussian the best α is 1.24σ at 2 bits, 1.95σ at 3 bits, 2.47σ at 4 bits and 3.92σ at 8 bits. For a Laplace distribution with scale 1 (standard deviation 1.41), whose tails are heavier, it is 1.87, 3.43, 4.80 and 9.88. Min–max on 20,000 Gaussian samples would set α near 4σ: almost right at 8 bits, and far too wide at 4.</p></div>
+          <p class="tip"><b>In an interview:</b> "Min–max optimizes clipping error only. At 8 bits the rounding error is small enough that it hardly matters; at 4 bits the optimal range clips noticeably, and heavy-tailed tensors need it more."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="cz">
+          <header><h3>Rounding against clipping</h3><span class="eyebrow">Interactive · formula M3 and measured error on 20,000 samples</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Data</span><div class="seg" id="czD"><button type="button" data-v="0">Gaussian</button><button type="button" data-v="1">Laplace</button><button type="button" data-v="2">Gaussian + 0.5% outliers</button></div></div>
+              <div class="ctl"><label for="czB">Bits: <output id="czBOut">4</output></label><input type="range" id="czB" min="2" max="8" step="1" value="4"></div>
+              <div class="ctl"><label for="czA">Clip at α = <output id="czAOut">3.0</output> σ</label><input type="range" id="czA" min="0.25" max="12" step="0.05" value="3"></div>
+            </div>
+            <div class="scroll-x"><svg class="diag" id="svgCz" viewBox="0 0 680 280" role="img" aria-label="Rounding, clipping and total quantization error as functions of the clipping range"></svg></div>
+            <div class="results" id="czRes"></div>
+            <p class="figcap">20,000 samples with unit standard deviation, generated with a fixed seed. Lines: the two terms of M3 and their sum, evaluated on the samples. Dots: the measured mean squared error of really quantizing the samples with a symmetric \(b\)-bit range \([-\alpha, \alpha]\). The vertical marks show the minimum of the measured error and the min–max range (the largest |value|). The y-axis is logarithmic. The outlier data mixes 99.5% unit Gaussian values with 0.5% Gaussian values of standard deviation 8, rescaled to unit standard deviation overall.</p>
+          </div>
+          <div class="note" id="czNote"><b>What to notice.</b> …</div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Rounding to nearest is not optimal.</b> Rounding each weight to its nearest level minimizes each weight's own error, but the network cares about the layer's output, where the errors of many weights add up. AdaRound (Nagel et al., ICML 2020) showed it with a simple experiment: quantize only the first layer of ResNet-18 to 4 bits. Rounding to nearest gave 52.29% top-1. Rounding each weight up or down at random, 100 times, gave 52.06% on average, but 48 of the 100 random choices beat rounding to nearest and the best reached 63.06%.</p>
+          <p>AdaRound therefore learns, for each weight, whether to round up or down, by minimizing the layer's output error \(\lVert W x - \widetilde W x\rVert^2\) on unlabeled data, one layer at a time, with a soft relaxation of the binary choice that is annealed to 0 or 1. It needs about 1,024 unlabeled images and, for ResNet-18, about 10 minutes on one GPU. With 4-bit weights (float activations), ResNet-18 went from 23.99% with rounding to nearest to 68.71% (float 69.68%), and MobileNetV2 from 8.09% to 69.78% (float 71.72%).</p>
+          <p><b>Bias correction</b> (Nagel et al., 2019) is the cheapest fix of all. Quantization error in the weights shifts the <i>mean</i> of each output channel by \(\mathbb{E}[\varepsilon x] = \varepsilon\,\mathbb{E}[x]\), where \(\varepsilon\) is the weight error. That shift is a constant per channel, so subtract it from the bias. \(\mathbb{E}[x]\) comes from calibration data, or from the previous layer's BN parameters when no data is available.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why can random rounding beat rounding to nearest?</summary><div class="why-body">
+          <p>Take the layer's output error for an input \(x\): \(e = \sum_j \varepsilon_j x_j\), where \(\varepsilon_j\) is the rounding error of weight \(j\). Its expected square is</p>
+          \[ \mathbb{E}[e^2] = \textstyle\sum_{j,k} \varepsilon_j \varepsilon_k\, \mathbb{E}[x_j x_k]. \]
+          <p>If inputs were uncorrelated, only the \(j = k\) terms would count and rounding to nearest (which minimizes each \(\lvert\varepsilon_j\rvert\)) would be optimal. But neighbouring pixels and channels are strongly correlated, so the cross terms matter: two weights whose errors have the same sign on correlated inputs add up, while errors of opposite sign cancel. Rounding one of them the "wrong" way can cancel more error than it adds. This is the same second-order structure as OBS: the matrix \(\mathbb{E}[x x^\top]\) is the Hessian of the layer's reconstruction loss.</p>
+          <p class="tip"><b>In an interview:</b> "Nearest rounding minimizes each weight's error, not the layer output's. With correlated inputs the cross terms matter; AdaRound optimizes the up-or-down choice per weight against the layer's output on a thousand unlabeled images."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== QAT ===================== -->
+    <section class="sec" id="qat" data-title="Quantization-aware training">
+      <div class="slide">
+        <h2>Quantization-aware training</h2>
+        <div class="prose">
+          <p><b>The idea.</b> If the deployed model will round its weights and activations, let training see the rounding. <b>Fake quantization</b> inserts quantize-then-dequantize operations into the float training graph: \(\tilde w = S\cdot\text{clamp}(\text{round}(w/S), q_{\min}, q_{\max})\). The forward pass computes with exactly the values the integer model will use, in floating point, so the loss reflects the rounding error, and the optimizer can move weights to where rounding hurts less.</p>
+          <p><b>The gradient problem.</b> Rounding is a staircase: its derivative is zero almost everywhere, so no gradient would reach the weights. The <b>straight-through estimator</b> (STE) pretends rounding is the identity in the backward pass: \(\partial \tilde w/\partial w = 1\) inside the clipping range and 0 outside. The float weights \(w\) are kept and updated; the network always computes with their quantized versions.</p>
+          <p><b>Batch norm in QAT.</b> The integer model has BN folded into the convolutions, so QAT should quantize the <i>folded</i> weights \(\gamma w/\sigma\). During training σ changes with every batch, which would make the quantized weights jitter. Krishnamoorthi's recipe folds with the running statistics, corrects the output by \(\sigma_B/\sigma\) so the forward pass still behaves like batch norm, and after some steps freezes the BN statistics altogether, because continuing to update them made training unstable (M4).</p>
+          <p><b>What it buys.</b> On MobileNet v1 with per-tensor scales, QAT reached 70.0% top-1 where PTQ gave 0.1% (float 70.9%); with per-channel scales 70.7%. At 4-bit weights and 8-bit activations, QAT kept MobileNet v1 at 65% and ResNet-50 v1 at 73.2% (float 70.9% and 75.2%); losses were larger for smaller networks. In Nagel et al.'s pipelines, EfficientDet-D1 with 4-bit weights fell to 0.31 mAP with PTQ and kept 35.34 with QAT (float 40.08).</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does the straight-through estimator work at all?</summary><div class="why-body">
+          <p><b>It is a biased gradient, but a useful one.</b> The true gradient of the loss with respect to \(w\) is zero almost everywhere and infinite at the jumps: useless. The STE uses the gradient with respect to \(\tilde w\), the value the network actually computed with, and applies it to \(w\). Since \(\lvert \tilde w - w\rvert \le S/2\), the two are close, and the gradient at \(\tilde w\) points in a sensible direction for \(w\).</p>
+          <p><b>What it gets wrong.</b> A weight sitting just below a rounding threshold gets the same gradient as one just above, so small updates can make it flip back and forth between two levels every step ("oscillation"). Low learning rates near the end of QAT, and freezing weights that oscillate, are the standard remedies.</p>
+          <p><b>Why the clip matters.</b> Outside the range, the quantized value is constant whatever \(w\) does, so the STE passes zero gradient there; otherwise a clipped weight would keep receiving gradients that never change the output, and drift.</p>
+          <p class="tip"><b>In an interview:</b> "The STE treats round() as the identity in the backward pass inside the clipping range: the gradient is computed at the quantized value and applied to the float shadow weight. It is biased, which is why QAT uses small learning rates and short schedules."</p>
+        </div></details>
+        <details class="why"><summary data-k="Detail">Learned step size (LSQ): let the scale train too</summary><div class="why-body">
+          <p>Esser et al. (ICLR 2020) made each layer's step size \(s\) a trained parameter. With \(\bar v = \text{round}(\text{clip}(v/s, -Q_N, Q_P))\) and \(\hat v = \bar v\, s\), the STE gives</p>
+          \[ \frac{\partial \hat v}{\partial s} = \begin{cases} -v/s + \text{round}(v/s) &amp; \text{inside the range,} \\ -Q_N \text{ or } Q_P &amp; \text{when clipped.} \end{cases} \]
+          <p>Inside the range the gradient is the rounding error measured in steps, so the scale learns where rounding hurts; at the clip it is large, so the scale grows if clipping hurts. They also scale the step-size gradient by \(1/\sqrt{N\,Q_P}\) (N = weights in the layer, or features for activations): without it, step-size updates were two to three orders of magnitude larger, relative to their size, than weight updates. The step starts at \(2\langle\lvert v\rvert\rangle/\sqrt{Q_P}\).</p>
+          <p><b>Results.</b> ResNet-50 at 4 bits: 76.7% top-1 against 76.9% in float; at 3 bits 75.8%, and 76.9% when also distilled from the full-precision model. ResNet-18 at 2 bits: 67.6% against 70.5%. See M4 for the derivation.</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="cl">
+          <header><h3>Live lab: PTQ, QAT and pruning on a tiny CNN</h3><span class="eyebrow">Interactive · real training in your browser</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <button class="btn sm primary" type="button" id="clRun">Train</button>
+              <button class="btn sm" type="button" id="clSeed">New seed</button>
+              <div class="ctl"><span>Show</span><div class="seg" id="clV"><button type="button" data-v="0">quantization</button><button type="button" data-v="1">pruning</button></div></div>
+            </div>
+            <div class="cz-grid">
+              <div><svg class="diag" id="svgClA" viewBox="0 0 360 240" role="img" aria-label="Test accuracy of the float, quantized, quantization-aware trained and pruned models"></svg></div>
+              <div><svg class="diag" id="svgClB" viewBox="0 0 360 240" role="img" aria-label="Largest weight of each depthwise channel after batch-norm folding, or weights left per layer after pruning"></svg></div>
+            </div>
+            <div class="rs-legend" id="clLeg"></div>
+            <div class="results" id="clRes"></div>
+            <p class="figcap">The task: 10×10 images of a short bar (3 to 5 pixels, brightness 0.7–1.3) in one of four orientations at a random place, in Gaussian noise of standard deviation 0.35. The network is a miniature MobileNet: 3×3 convolution (1 → 8 channels), BN, ReLU, 2×2 max pooling, 3×3 depthwise convolution (8 channels), BN, ReLU, 1×1 convolution (8 → 16), BN, ReLU, global average pooling, linear layer to 4 classes (about 400 weights). Adam, learning rate 0.01, 1,000 steps of 16 fresh images. Then BN is folded and everything is evaluated on the same 600 test images. <b>PTQ:</b> symmetric weights at 8, 4, 3 or 2 bits, one scale per tensor or per output channel; activations 8-bit asymmetric, min–max over 128 calibration images. <b>QAT:</b> 150 steps (learning rate 0.002) with fake-quantized weights (straight-through estimator) and 8-bit activations, starting from the folded float model. <b>Pruning:</b> the smallest weights of the depthwise, pointwise and linear layers, the same fraction in each (the first convolution stays dense), with and without 150 fine-tuning steps.</p>
+          </div>
+          <div class="note" id="clNote"><b>What to notice.</b> …</div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Reading the lab.</b> Three lessons from five seeds, each the same pattern as in the papers.</p>
+          <ol>
+            <li><b>8 bits is free; 4 bits per tensor is not.</b> In three of the five seeds, 4-bit per-tensor PTQ collapsed, as MobileNet did at 8 bits in the white paper. In those three, the largest weights of the folded depthwise channels differed by 18×, 122× and 512×; in the two seeds that survived, by 5× and 19×. A large spread is the precondition, but which channels end up rounded to zero, and how much the network relies on them, decides the rest. Per-channel scales fixed every case.</li>
+            <li><b>QAT recovers what rounding takes, not what a bad scale takes.</b> At 2 bits with per-channel scales, QAT brought every seed to within 6 points of float, where PTQ lost up to 24. In the seed where the depthwise spread was 512×, QAT with one scale per tensor stayed near chance: when a channel's weights all round to zero, the forward pass sees nothing to correct. (Krishnamoorthi's per-tensor QAT did recover MobileNet v1, to 70.0%. A likely reason for the difference: his QAT kept batch norm in the training graph, so training could change γ and shrink the spread, while this lab trains already-folded weights with a scale fixed by the largest channel.)</li>
+            <li><b>A control matters.</b> QAT is also extra training. Fine-tuning the float model for the same 150 steps changed float accuracy by −0.8 to +1.0 points and its 2-bit PTQ result stayed far below QAT's, so the QAT gain is not just more steps.</li>
+          </ol>
+        </div>
+        <details class="why"><summary data-k="Why">Why does the tiny network need 2 or 3 bits to show what ImageNet models show at 4?</summary><div class="why-body">
+          <p><b>Errors accumulate with depth and width.</b> Each quantized layer adds noise, and the next layer amplifies it. The lab's network has 3 convolutions; MobileNetV2 has more than 50 layers. A 4-bit rounding error that a 3-layer network shrugs off compounds over 50.</p>
+          <p><b>The task is easy and the margins are wide.</b> Four well-separated classes leave room for a lot of noise before the argmax flips. ImageNet's 1,000 classes have small margins between similar classes, so the same relative error flips more decisions.</p>
+          <p><b>What carries over.</b> The mechanisms: per-tensor failure from channel-range spread after folding, recovery with per-channel scales, QAT recovering rounding damage, and fine-tuning recovering moderate pruning but not the loss of a whole layer's capacity. The bit-widths at which each appears do not carry over.</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== LOW BIT ===================== -->
+    <section class="sec" id="lowbit" data-title="Mixed precision, INT4, FP8, transformers">
+      <div class="slide">
+        <h2>Mixed precision, INT4, FP8 and transformers</h2>
+        <div class="prose">
+          <p><b>Mixed precision by sensitivity.</b> Layers differ in how much quantization noise they tolerate, just as they differ in pruning sensitivity. The standard procedure: quantize one layer at a time (everything else in float) and measure the accuracy drop, or compare each layer's quantized output with the float output (SQNR or cosine similarity) on calibration data. Keep the few most sensitive layers in 16-bit, typically the first convolution, the last classifier or detection head, and layers with outlier activations. Search methods automate the choice of bit-width per layer under a latency or size budget, using measured costs on the device.</p>
+          <p><b>INT4 for CNNs.</b> Four-bit weights with 8-bit activations (W4A8) are within reach with good methods: Nagel et al.'s PTQ pipeline kept ResNet-18 at 68.62% and MobileNetV2 at 69.21% (float 69.68% and 71.72%); with QAT, ResNet-18 kept 68.32% even with 4-bit activations. The gain is mainly memory: half the bytes of INT8. The speed gain depends on whether the hardware has 4-bit arithmetic; many accelerators unpack 4-bit weights to 8 bits before multiplying.</p>
+          <p><b>FP8 inference.</b> The FP8 formats (E4M3 and E5M2, lesson <a href="#m04-l07">4.7</a>) trade mantissa bits for exponent bits: their relative error is roughly constant across a wide range, which suits tensors with outliers. Recent datacenter GPUs run FP8 matrix multiplies about twice as fast as FP16. For inference on dedicated hardware, van Baalen et al. (Qualcomm, 2023) estimated floating-point units at 50–180% less efficient than integer ones and concluded that FP8 does not justify replacing INT8 for efficient inference; it is attractive where the hardware already has it and for training.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why INT8 suits CNN weights and FP8 suits outliers</summary><div class="why-body">
+          <p><b>Uniform levels.</b> INT8 spaces its 255 levels evenly. For a bell-shaped tensor with a known range, that is close to optimal: most values sit where the levels are dense enough.</p>
+          <p><b>Logarithmic levels.</b> E4M3 has 3 mantissa bits, so its relative step is about 2⁻³ = 12.5% at every magnitude, from about 2⁻⁹ up to 448. A tensor with most values near 1 and a few at 100 keeps all of them to 12.5% relative error; INT8 with a range of ±100 would give the values near 1 a step of 0.79, so rounding errors of up to 0.39: nearly 40% of the value.</p>
+          <p><b>The cost.</b> A floating-point multiply must align exponents and normalize the result, which takes more logic and energy than an integer multiply. CNN weights rarely need FP8's dynamic range once scales are per channel, so INT8 wins on efficient inference hardware.</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Transformers: outliers in the activations</b> (a map of the territory; quantizing large models is covered in lesson <a href="#m12-l04">12.4</a>). CNN activations are well behaved after per-channel weight scaling. Large transformers are different: a few feature dimensions carry values far larger than the rest, in the same dimensions for every token.</p>
+          <ul>
+            <li><b>LLM.int8()</b> (Dettmers et al., NeurIPS 2022) found that these outlier features (magnitude 6 or more, up to 20 times the typical values) appear systematically in language models from about 6.7 B parameters, in every layer. Their fix: keep the roughly 0.1% of feature dimensions that contain outliers in 16-bit and multiply the other 99.9% in 8-bit, with one scale per row of the activations and per column of the weights. Inference at up to 175 B parameters showed no degradation.</li>
+            <li><b>SmoothQuant</b> (Xiao et al., ICML 2023) moves the difficulty from activations to weights. Because \(Y = XW = (X\,\text{diag}(s)^{-1})(\text{diag}(s)\,W)\) for any positive \(s\), divide each outlier channel of \(X\) by \(s_j\) and multiply the matching row of \(W\) by it. With \(s_j = \max\lvert X_j\rvert^{\alpha} / \max\lvert W_j\rvert^{1-\alpha}\) and α = 0.5, both become quantizable in plain W8A8; the paper reports up to 1.56× speed-up and 2× less memory with negligible accuracy loss on models up to 530 B parameters.</li>
+            <li><b>Vision transformers</b> show milder versions of the same problem in LayerNorm outputs, the softmax and the GELU, which is why ViT quantization keeps those operations in higher precision or uses special quantizers.</li>
+          </ul>
+          <p>SmoothQuant is the same algebra as cross-layer equalization in CNNs: a per-channel scale that cancels between two linear operations, chosen to balance their ranges.</p>
+        </div>
+        <details class="why"><summary data-k="Example">SmoothQuant with numbers</summary><div class="why-body">
+          <p>One token's activations over two input channels: \(x = (40,\ 1)\), and the largest |x| over the calibration data is 40 for channel 1 and 1 for channel 2. The largest |w| in the matching weight rows is 0.5 and 0.5.</p>
+          <ul>
+            <li><b>Without smoothing,</b> per-tensor INT8 on x uses a step of 40/127 = 0.315: channel 2's values near 1 get about 3 levels.</li>
+            <li><b>With α = 0.5:</b> \(s_1 = \sqrt{40}/\sqrt{0.5} = 8.94\), \(s_2 = \sqrt{1}/\sqrt{0.5} = 1.41\). Smoothed activation maxima: 40/8.94 = 4.47 and 1/1.41 = 0.71, so the step becomes 4.47/127 = 0.035 and channel 2 gets about 20 levels instead of 3.</li>
+            <li><b>The weights pay for it.</b> Their row maxima become 0.5 × 8.94 = 4.47 and 0.5 × 1.41 = 0.71. An output channel's single scale must cover both rows, so row 2's weights also get about 20 levels instead of 127. Per-output-channel scales cannot fix a spread across input rows. α = 0.5 splits the difficulty evenly between the two tensors.</li>
+          </ul>
+          <p>The product is unchanged: \(4.47 \cdot (w_1 \cdot 8.94) = 40\,w_1\).</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== DISTILLATION ===================== -->
+    <section class="sec" id="distill" data-title="Distillation for compression">
+      <div class="slide">
+        <h2>Distillation for compression</h2>
+        <div class="prose">
+          <p><b>The basics are in lesson <a href="#m04-l06">4.6</a>:</b> soft targets carry the teacher's view of which classes are similar, a temperature \(T\) makes the small probabilities visible to the loss, and the soft term is multiplied by \(T^2\) because its gradient shrinks as \(1/T^2\). Here distillation is a compression tool: the student is the small architecture you can afford on the device, and the teacher is the large model you cannot.</p>
+          <p><b>Matching features, not only outputs.</b> The teacher's final probabilities are a narrow channel: for 10 classes, 10 numbers per image. Its intermediate feature maps say much more about how it sees the image.</p>
+          <ul>
+            <li><b>FitNets (Romero et al., ICLR 2015)</b> add a "hint" loss: the student's middle layer, passed through a small learned regressor (a convolution that maps its channels to the teacher's), should match the teacher's middle layer, \(\tfrac12\lVert u_\text{teacher}(x) - r(v_\text{student}(x))\rVert^2\). Training first fits the student's lower half to the hint, then trains the whole student with the usual distillation loss. On CIFAR-10, a deeper and thinner student with about 10.4 times fewer parameters (862 K against about 9 M) reached 91.06% against the teacher's 90.18%, and ran 4.6 times faster.</li>
+            <li><b>Attention transfer (Zagoruyko and Komodakis, ICLR 2017)</b> matches only <i>where</i> the networks look: each layer's activations are summarized as a spatial map, the sum over channels of their squares, normalized, and the student's maps must match the teacher's at several depths. No regressor is needed, because the maps have no channel dimension. ResNet-18 distilled from ResNet-34 on ImageNet went from 30.4% to 29.3% top-1 error; on CIFAR-10, WRN-16-1 went from 8.77% error alone to 7.93% with attention transfer and 7.41% with output distillation (teacher WRN-16-2, 6.31%).</li>
+            <li><b>Embedding distillation</b> is the same idea at the encoder output: MobileSAM trains a small image encoder to reproduce SAM's image embedding with a squared error, so SAM's decoder works with it unchanged (lesson <a href="#m07-l07">7.7</a>).</li>
+          </ul>
+        </div>
+        <details class="why"><summary data-k="Why">Why FitNets need a regressor and attention transfer does not</summary><div class="why-body">
+          <p><b>Shapes differ.</b> A thin student's middle layer may have 64 channels where the teacher's has 192. A squared error needs the same shape, so a learned map \(r\) projects the student's features into the teacher's space. FitNets used a convolutional regressor to keep its parameter count down.</p>
+          <p><b>The regressor absorbs part of the task.</b> It can rotate and mix channels freely, so the student only has to learn features from which the teacher's can be computed linearly, not the teacher's features themselves. That is the right amount of constraint: the student keeps its own internal basis.</p>
+          <p><b>Attention maps sidestep the issue.</b> Summing \(\lvert A_c\rvert^2\) over channels gives an \(H\times W\) map whatever the channel count, and normalizing it removes scale. The constraint is weaker (only the spatial focus is matched) but needs no extra parameters and works across very different architectures.</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>A better teacher is not always a better teacher.</b> Mirzadeh et al. (AAAI 2020) distilled a 2-layer CNN student from teachers of 4 to 10 layers on CIFAR. As the teacher grew, the student's accuracy first rose and then fell, although each larger teacher was itself more accurate. Their fix, the <b>teacher assistant</b> (TAKD): distill the large teacher into a medium-sized network first, then the medium network into the student. On CIFAR-10 the plain CNN student went from 70.16% without distillation to 72.57% with ordinary distillation and 73.51% through an assistant; on ImageNet a ResNet student went from 65.20% to 66.60% and 67.36%.</p>
+          <p><b>Why the gap hurts.</b> A very large teacher computes functions the student cannot represent, so the student wastes capacity on details it cannot fit. Large teachers are also more confident, so their soft targets are closer to one-hot and carry less similarity information (lesson 4.6 shows the same effect for label-smoothed teachers).</p>
+          <p><b>Distillation combines with the other two.</b> Distill into the pruned or quantized student during its fine-tuning: the teacher's targets give the damaged network more signal per image than labels alone. LSQ closed its last gap at 3 bits this way (76.9% for ResNet-50, equal to float). And because the teacher labels any image, the student can fine-tune on large amounts of unlabeled in-domain data.</p>
+        </div>
+        <details class="why"><summary data-k="How">The order: architecture, distill, prune, quantize</summary><div class="why-body">
+          <ol>
+            <li><b>Choose the architecture for the device first</b> (lessons 5.1–5.3): a model designed to the latency budget beats a big model squeezed into it, and its operators must be supported by the target runtime.</li>
+            <li><b>Distill into it</b> from the best teacher you have, in float. Distillation changes the weights a lot; doing it after quantization would waste the calibration.</li>
+            <li><b>Prune structurally</b> if latency is still too high, with fine-tuning (and the teacher still in the loss). Pruning changes weight distributions and ranges, so it goes before quantization.</li>
+            <li><b>Quantize last:</b> PTQ first; QAT if the drop is too large, starting from the final float weights, with the teacher's targets. Ranges must be computed on the weights that will ship.</li>
+            <li><b>Measure after every step</b> on the target device and on the full validation set, per class and per slice (next slide). Steps interact: a pruned network often has fewer redundant channels to absorb quantization noise.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Float changes first, rounding last: distill and prune in float with fine-tuning, quantize at the end with ranges computed on the final weights, QAT if needed, and validate on the device after each step."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Validating a compressed model.</b> Top-line accuracy hides where the damage lands. Hooker et al. (2019) compared compressed and dense models with almost the same top-1 accuracy and found that their errors differed on a small set of images, which they called pruning-identified exemplars: mostly atypical, ambiguous or rare cases from the long tail of the data. Compression takes its accuracy from the examples the model was least sure about, which are often the ones that matter.</p>
+          <p>What to check before shipping:</p>
+          <ul>
+            <li><b>Per class and per slice:</b> rare classes, small objects, night images, unusual devices or scanners. A 0.3-point drop in mean average precision can hide a 10-point drop on cyclists at night.</li>
+            <li><b>Agreement with the float model:</b> the fraction of inputs where the top prediction changes, and for detectors the boxes that appear or disappear. This is more sensitive than accuracy and needs no labels.</li>
+            <li><b>Calibration and thresholds:</b> quantization shifts scores slightly, so operating points (a detector's score threshold, a medical model's referral threshold) must be re-checked.</li>
+            <li><b>The deployed artifact on the deployed runtime:</b> the exported, quantized graph on the target chip, not the fake-quantized PyTorch model. Kernels and fusions can differ in rounding, and unsupported operators may silently fall back to float (lesson <a href="#m05-l05">5.5</a>).</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== MATH ===================== -->
+    <section class="sec" id="math" data-title="Math deep-dive">
+      <div class="slide">
+        <h2>Math deep-dive</h2>
+        <div class="prose"><p>Affine quantization and its error, integer-only matrix multiplication, the clipping trade-off, fake quantization with the straight-through estimator, BN folding and LSQ's gradient, and the second-order saliency of Optimal Brain Damage and Surgeon.</p></div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M1</span> Affine quantization and its error</h3>
+          <ol class="steps">
+            <li><div><p>For a real range \([r_{\min}, r_{\max}]\) containing 0 and \(b\) bits with integers \(0 \ldots 2^b - 1\):</p>
+            \[ S = \frac{r_{\max} - r_{\min}}{2^b - 1}, \]
+            \[ Z = \text{round}\!\left(-\frac{r_{\min}}{S}\right), \]
+            \[ q = \text{clamp}\big(\text{round}(r/S) + Z,\ 0,\ 2^b - 1\big), \]
+            \[ \hat r = S\,(q - Z). \]</div></li>
+            <li><div><p>Inside the range, the error \(\hat r - r\) lies in \([-S/2, S/2]\). If values are spread over many steps, the error is close to uniform on that interval, so its mean is 0 and its variance is</p>
+            \[ \frac{1}{S}\int_{-S/2}^{S/2} e^2\, de = \frac{S^2}{12}. \]</div></li>
+            <li><div><p>One more bit halves \(S\) and divides the error power by 4. In decibels: \(10\log_{10} 4 = 6.02\) dB of signal-to-quantization-noise ratio per bit. From 8 to 4 bits, the error power grows \(4^4 = 256\) times: 24 dB.</p></div></li>
+            <li><div><p><b>Example.</b> \([-1, 3]\) at 8 bits: \(S = 4/255 = 0.0157\), \(Z = 64\), error standard deviation \(S/\sqrt{12} = 0.0045\). A value uniformly spread over the range has standard deviation \(4/\sqrt{12} = 1.155\), so the SQNR is \(20\log_{10}(1.155/0.0045) = 48.1\) dB, which is \(6.02 \times 8 = 48.2\) dB, as expected for data that fills the range exactly.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M2</span> Integer-only matrix multiplication</h3>
+          <ol class="steps">
+            <li><div><p>One output of a matrix product, \(r_3 = \sum_j r_{1,j}\, r_{2,j}\), with every tensor in its own affine scheme:</p>
+            \[ S_3(q_3 - Z_3) = S_1 S_2 \sum_j (q_{1,j} - Z_1)(q_{2,j} - Z_2). \]</div></li>
+            <li><div><p>Solve for the output integer:</p>
+            \[ q_3 = Z_3 + M \sum_j (q_{1,j} - Z_1)(q_{2,j} - Z_2), \]
+            \[ M = \frac{S_1 S_2}{S_3}. \]</div></li>
+            <li><div><p>Expand the sum over \(N\) terms:</p>
+            \[ \sum_j q_{1,j} q_{2,j} - Z_2 \sum_j q_{1,j} \]
+            \[ - Z_1 \sum_j q_{2,j} + N Z_1 Z_2 . \]
+            <p>The first term is the integer dot product, the only part that costs \(N\) multiplies per output. The third and fourth are constants of the weights, computed once. The second needs the sum of the inputs, once per input position; with symmetric weights (\(Z_2 = 0\)) it disappears.</p></div></li>
+            <li><div><p>The products of 8-bit numbers are accumulated in 32 bits. The bias is stored as \(\text{round}(b / (S_1 S_2))\) in 32 bits with zero-point 0 and added to the accumulator, which is already in units of \(S_1 S_2\).</p></div></li>
+            <li><div><p>\(M\) is a real number in \((0, 1)\). Write \(M = M_0 \cdot 2^{-n}\) with \(M_0 \in [0.5, 1)\), store \(M_0\) as a 32-bit fixed-point integer \(\text{round}(M_0 \cdot 2^{31})\), multiply, and shift right by \(31 + n\) bits with rounding. Add \(Z_3\), clamp to \([0, 255]\) (a fused ReLU or ReLU6 just raises the lower or lowers the upper clamp). Per-channel weight scales give one \(M\) per output channel. No floating point anywhere.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M3</span> The clipping trade-off</h3>
+          <ol class="steps">
+            <li><div><p>Clip to \([-\alpha, \alpha]\) with \(b\) bits, symmetric: \(S = \alpha/(2^{b-1} - 1)\). Split the expected squared error by whether a value falls inside or outside the range:</p>
+            \[ \mathbb{E}[(r - \hat r)^2] = \mathbb{E}[\,\cdot\,;\ \lvert r\rvert \le \alpha] + \mathbb{E}[\,\cdot\,;\ \lvert r\rvert &gt; \alpha]. \]</div></li>
+            <li><div><p>Inside, the error is rounding error with variance \(S^2/12\) (M1). Outside, the value is replaced by \(\pm\alpha\), so the error is \(\lvert r\rvert - \alpha\) (plus a negligible rounding at the end level):</p>
+            \[ \text{MSE}(\alpha) \approx \frac{\alpha^2}{12\,(2^{b-1}-1)^2}\, P(\lvert r\rvert \le \alpha) \]
+            \[ \quad + \int_{\lvert r\rvert &gt; \alpha} (\lvert r\rvert - \alpha)^2\, p(r)\, dr. \]</div></li>
+            <li><div><p>Differentiate. The first term grows like \(\alpha^2\); the second falls, with derivative \(-2\int_{\lvert r\rvert&gt;\alpha}(\lvert r\rvert-\alpha)\,p(r)\,dr\), which is large while many values are clipped and fades in the tails. The optimum is where the rounding term's growth equals the clipping term's decrease, roughly</p>
+            \[ \frac{\alpha}{6\,(2^{b-1}-1)^2} \approx 2\,\mathbb{E}\big[(\lvert r\rvert - \alpha)^+\big] \]
+            <p>(ignoring the small change of \(P(\lvert r\rvert \le \alpha)\)).</p></div></li>
+            <li><div><p>Consequences. Each extra bit divides the left side by about 4, so the optimum moves outward: for a unit Gaussian it is 1.95σ at 3 bits, 2.47σ at 4 bits, 3.92σ at 8 bits (computed numerically from step 2). Heavier tails make the right side larger at a given α, so the optimum moves further out (4.80 at 4 bits for a Laplace with scale 1), but min–max, set by the single largest value, moves out much faster still. The widget plots both terms.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M4</span> Fake quantization, the straight-through estimator, BN folding and LSQ</h3>
+          <ol class="steps">
+            <li><div><p>Forward: \(\tilde w = Q(w) = S\cdot\text{clamp}(\text{round}(w/S), q_{\min}, q_{\max})\). The true derivative of round() is 0 almost everywhere. The straight-through estimator replaces it by 1:</p>
+            \[ \frac{\partial \tilde w}{\partial w} \approx \mathbb{1}\big[q_{\min} S \le w \le q_{\max} S\big], \]
+            \[ \frac{\partial L}{\partial w} \approx \frac{\partial L}{\partial \tilde w}\, \mathbb{1}[\,w \text{ in range}\,]. \]</div></li>
+            <li><div><p>BN folding (lesson 3.4): with running statistics \(\mu, \sigma\), the deployed convolution uses</p>
+            \[ w' = \frac{\gamma}{\sigma}\, w, \qquad b' = \beta + \frac{\gamma\,(b - \mu)}{\sigma}. \]
+            <p>The factor \(\gamma/\sigma\) differs per output channel: this is where per-channel weight scales come from.</p></div></li>
+            <li><div><p>QAT must quantize \(w'\), but in training BN normalizes with the batch statistic \(\sigma_B\). Krishnamoorthi's recipe: quantize \(\tfrac{\gamma}{\sigma}w\) (running σ, so the quantized weights do not jitter), then multiply the convolution's output by \(c = \sigma/\sigma_B\) so that the result still equals batch-normalized training. After a set number of steps, stop updating the statistics and drop the correction: the training graph becomes exactly the inference graph.</p></div></li>
+            <li><div><p>LSQ trains the step \(s\). With \(\bar v = \text{round}(\text{clip}(v/s, -Q_N, Q_P))\) and \(\hat v = \bar v s\): inside the range, \(\hat v = s\,\text{round}(v/s)\), and by the product rule with the STE for round (\(\partial\,\text{round}(u)/\partial u \approx 1\), \(\partial u/\partial s = -v/s^2\)),</p>
+            \[ \frac{\partial \hat v}{\partial s} = \text{round}(v/s) + s\cdot\left(-\frac{v}{s^2}\right) = -\frac{v}{s} + \text{round}\!\left(\frac{v}{s}\right). \]
+            <p>When clipped, \(\hat v = -Q_N s\) or \(Q_P s\), so the derivative is \(-Q_N\) or \(Q_P\).</p></div></li>
+            <li><div><p><b>Example.</b> \(s = 0.1\), \(v = 0.237\): \(v/s = 2.37\) rounds to 2, \(\hat v = 0.2\), and \(\partial \hat v/\partial s = -2.37 + 2 = -0.37\). Increasing \(s\) slightly would move \(\hat v = 2s\) up toward \(v\), and the gradient says how fast, in units of steps. Summed over all values in the layer (and scaled by \(1/\sqrt{N Q_P}\)), these terms move \(s\) to where rounding and clipping errors balance in the loss, not merely in the MSE.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M5</span> OBD and OBS: saliency from the second-order Taylor expansion</h3>
+          <ol class="steps">
+            <li><div><p>Expand the training loss around trained weights \(w\):</p>
+            \[ \delta L = g^\top \delta w + \tfrac12\,\delta w^\top H\,\delta w + O(\lVert\delta w\rVert^3). \]
+            <p>At a minimum \(g = 0\) (OBD's "extremal" approximation); drop the cubic term (the "quadratic" approximation).</p></div></li>
+            <li><div><p><b>OBD</b> also assumes \(H\) is diagonal. Deleting weight \(k\) means \(\delta w = -w_k e_k\), so</p>
+            \[ \delta L = \tfrac12\, h_{kk}\, w_k^2 \;=:\; s_k . \]
+            <p>Deleting a set of weights costs the sum of their saliencies, because the diagonal assumption removes all interactions.</p></div></li>
+            <li><div><p><b>OBS</b> keeps the full \(H\) and lets every other weight move. Minimize \(\tfrac12 \delta w^\top H \delta w\) subject to \(e_q^\top \delta w + w_q = 0\) (weight \(q\) ends at zero). The Lagrangian is</p>
+            \[ \mathcal{L} = \tfrac12\,\delta w^\top H\,\delta w + \lambda\,(e_q^\top \delta w + w_q). \]</div></li>
+            <li><div><p>Setting the gradient in \(\delta w\) to zero: \(H\delta w + \lambda e_q = 0\), so \(\delta w = -\lambda H^{-1} e_q\). The constraint gives \(-\lambda [H^{-1}]_{qq} + w_q = 0\), so \(\lambda = w_q/[H^{-1}]_{qq}\):</p>
+            \[ \delta w = -\frac{w_q}{[H^{-1}]_{qq}}\, H^{-1} e_q . \]</div></li>
+            <li><div><p>Substitute back:</p>
+            \[ L_q = \tfrac12\,\lambda^2\, e_q^\top H^{-1} H H^{-1} e_q = \tfrac12\,\lambda^2 [H^{-1}]_{qq} \]
+            \[ = \frac{w_q^2}{2\,[H^{-1}]_{qq}} . \]
+            <p>For a positive definite \(H\), \(1/[H^{-1}]_{qq} \le h_{qq}\), so \(L_q \le s_q\): compensation never hurts, and with correlated weights it helps a lot. In the two-weight example of part 1, OBD's 0.405 became OBS's 0.039. If \(H\) is diagonal, \([H^{-1}]_{qq} = 1/h_{qq}\) and OBS reduces to OBD.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== DOMAIN ===================== -->
+    <section class="sec" id="domains" data-title="Domain lens">
+      <div class="slide">
+        <h2>Domain lens</h2>
+        <div class="domains">
+          <article class="domain">
+            <span class="code">MOB · Phones</span>
+            <h4>INT8 by default, per-channel from the start</h4>
+            <p class="small">Phone NPUs and DSPs run INT8 several times faster than the CPU runs float, and some run nothing else (the Pixel 2 DSP ran MobileNet v1 in 16 ms against 155 ms in float on a CPU core). Design for it: per-channel weight scales, bounded activations, no operators the NPU cannot run in integers, and validation of the converted model on the phone, not of the float model on a desktop.</p>
+          </article>
+          <article class="domain">
+            <span class="code">SEC · Edge cameras and retail</span>
+            <h4>Distill the cloud detector</h4>
+            <p class="small">A large detector in the cloud labels unlimited unlabeled footage from the store or the street; a small on-camera student learns from those labels and is then quantized. Small and distant objects suffer first from every step, so track recall by object size, and keep the detection head in higher precision if it is the sensitive part.</p>
+          </article>
+          <article class="domain">
+            <span class="code">AV · Driving</span>
+            <h4>Average metrics hide rare classes</h4>
+            <p class="small">A compressed perception model can keep its mean AP and lose recall on rare classes and conditions (cyclists at night, unusual vehicles), exactly the long-tail examples that compression hurts most. Compare per class and per condition against the float model, measure agreement on unlabeled fleet data, and re-check score thresholds.</p>
+          </article>
+          <article class="domain">
+            <span class="code">MED · Regulated devices</span>
+            <h4>The validated model is the deployed artifact</h4>
+            <p class="small">Clinical validation applies to the exact quantized model on the exact hardware and runtime. Compression shifts scores slightly, and a referral threshold set on the float model can change sensitivity at the operating point. Re-run the validation study on the deployed artifact, and lock the toolchain version.</p>
+          </article>
+          <article class="domain">
+            <span class="code">GEN · Large models</span>
+            <h4>Memory, not arithmetic, decides</h4>
+            <p class="small">For vision–language and large transformer models, weight memory and bandwidth dominate, so 8- and 4-bit weights, outlier-aware methods (LLM.int8, SmoothQuant) and 2:4 sparsity on GPUs matter more than for CNNs. Lesson <a href="#m12-l04">12.4</a> covers them in full.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== SENIOR ===================== -->
+    <section class="sec" id="senior" data-title="Senior discussion">
+      <div class="slide">
+        <h2>Senior discussion points</h2>
+        <div class="senior">
+          <div><h4>Ask what the hardware accelerates</h4><p>Before choosing a technique, find out what the target runtime runs fast: INT8 everywhere, 4-bit on some accelerators, 2:4 sparsity only on recent NVIDIA GPUs, unstructured sparsity almost nowhere. A 90%-sparse model that runs at dense speed is a storage optimization, not a latency one.</p></div>
+          <div><h4>Smaller file is not faster model</h4><p>Report what each step changes: bytes on disk, bytes moved per inference, MACs, and measured latency on the device. Deep Compression's 35× was file size; its speed-ups were for batch-1 fully connected layers. Structured pruning and quantization change latency; unstructured pruning usually does not.</p></div>
+          <div><h4>Debug quantization layer by layer</h4><p>Run float and quantized models on the same inputs and compare each layer's output (SQNR or cosine similarity). The first layer where the error jumps is the suspect: a missing per-channel scale, an unfolded BN, an outlier activation, a concatenation with mismatched scales, or an operator that fell back to a different implementation.</p></div>
+          <div><h4>PTQ first, QAT when needed</h4><p>PTQ with per-channel weights and a good calibration method costs minutes and is enough for most CNNs at 8 bits. QAT costs a training pipeline and is worth it below 8 bits, for small models, and for sensitive heads. Mixed precision for the few layers that will not cooperate is often cheaper than either.</p></div>
+          <div><h4>Train small or prune big?</h4><p>For structured pruning to a known architecture, training that architecture from scratch with the same compute is a strong baseline ("Rethinking"). Pruning earns its keep by discovering per-layer widths, and at high unstructured sparsity by inheriting trained weights. Say which one you are claiming.</p></div>
+          <div><h4>Compression changes behaviour</h4><p>Compressed models fail differently: rare classes, atypical inputs and calibration suffer first. Validate per class and per slice, measure agreement with the float model, and re-check thresholds. In regulated domains, the deployed artifact is the one that must be validated.</p></div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="optional">
+          <span class="eyebrow">Optional practice</span>
+          <p>Take torchvision's MobileNetV2 and quantize it with PyTorch's post-training static quantization twice: once with a per-tensor weight observer and once with a per-channel one, calibrating on 500 ImageNet validation images. Compare top-1 accuracy on another 5,000 images, the model size and the CPU latency against the float model. Then print, for the first depthwise layer, the largest absolute weight of each channel after BN folding, and relate the spread to the per-tensor result.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== CHEATS ===================== -->
+    <section class="sec" id="cheats" data-title="Cheat sheet">
+      <div class="slide">
+        <h2>Cheat sheet</h2>
+        <p class="muted">Click a card to flip it. Try to answer before flipping.</p>
+        <div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div>
+        <div class="cards" id="cards"></div>
+      </div>
+    </section>
+
+    <!-- ===================== QUIZ ===================== -->
+    <section class="sec" id="quiz" data-title="Check yourself">
+      <div class="slide">
+        <h2>Check yourself</h2>
+        <div class="quiz-summary">
+          <div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div>
+          <div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div>
+          <p class="muted small" style="flex:1 1 240px">Multiple-choice, numeric, code-reading and ordering questions. Every option has an explanation, shown after you check. Results are saved in this browser.</p>
+          <button class="btn sm" type="button" id="qsReset">Reset answers</button>
+        </div>
+      </div>
+      <div class="qlist" id="qlist"></div>
+    </section>
+
+    <!-- ===================== PRACTICE ===================== -->
+    <section class="sec" id="practice" data-title="Interview practice">
+      <div class="slide">
+        <h2>Interview practice</h2>
+        <div class="prose"><p>Answer out loud or in writing first, as you would in an interview. Then reveal the model answer, tick the checklist items your answer covered, and read the follow-up questions an interviewer would ask next.</p></div>
+      </div>
+      <div class="qlist" id="oelist"></div>
+    </section>
+
+    <!-- ===================== NEXT ===================== -->
+    <section class="sec" id="next" data-title="What comes next">
+      <div class="slide">
+        <h2>What comes next</h2>
+        <div class="prose"><p>A compressed model still has to run fast inside a real system. The last lesson of the module covers what happens between the model file and the measured latency: the roofline and why FLOPs are not latency, operator fusion, TensorRT and other runtimes (including INT8 calibration in practice), batching, and the pre- and post-processing that often costs more than the network. Quantizing and serving models with billions of parameters, where the outliers of this lesson become the main problem, comes back in lesson 12.4.</p></div>
+        <div class="bridge">
+          <a href="#m05-l05"><span class="eyebrow">5.5</span><b>Inference engineering</b><span class="muted small">Roofline, fusion, runtimes, batching</span></a>
+          <a href="#m10-l01"><span class="eyebrow">10.1</span><b>Attention from scratch</b><span class="muted small">Head pruning and FP16 attention on device</span></a>
+          <a href="#m12-l04"><span class="eyebrow">12.4</span><b>Vision encoders for LLMs</b><span class="muted small">Quantizing and serving VLM-sized models</span></a>
+        </div>
+      </div>
+    </section>
