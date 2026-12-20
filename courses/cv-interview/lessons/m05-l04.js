@@ -320,7 +320,7 @@ const Qz = (function () {
 
 /* ================= rounding against clipping ================= */
 const Cz = (function () {
-  const N = 20000, AL = []; for (let a = 0.25; a <= 12.0001; a += 0.05) AL.push(+a.toFixed(2));
+  const N = 20000, AL = [], XMS = [8, 12, 18]; for (let a = 0.25; a <= 18.0001; a += 0.05) AL.push(+a.toFixed(2));
   let dist = 0;
   const DATA = [0, 1, 2].map(d => {
     const R = mulberry32(100 + d), g = gaussFrom(R), x = new Float64Array(N);
@@ -358,12 +358,12 @@ const Cz = (function () {
     const b = +$("#czB").value, a = +$("#czA").value; $("#czBOut").textContent = b; $("#czAOut").textContent = a.toFixed(2);
     const D = DATA[dist], cv = curves(dist, b), qm = Math.pow(2, b - 1) - 1, here = point(D, a, qm);
     const svg = $("#svgCz"); svg.innerHTML = "";
-    const x0 = 56, x1 = 664, y0 = 14, y1 = 230, XM = 12;
+    const x0 = 56, x1 = 664, y0 = 14, y1 = 230, XM = XMS[dist];
     const all = cv.out.flatMap(p => [p.rnd, p.clip, p.meas]).filter(v => v > 0);
     const lmin = Math.floor(Math.log10(Math.max(1e-7, Math.min(...all)))), lmax = Math.ceil(Math.log10(Math.max(...all)));
     const X = v => x0 + Math.min(v, XM) / XM * (x1 - x0), Y = v => { const l = Math.log10(Math.max(v, Math.pow(10, lmin))); return y1 - (l - lmin) / (lmax - lmin) * (y1 - y0); };
     for (let l = lmin; l <= lmax; l++) { svgEl("line", { x1: x0, y1: Y(Math.pow(10, l)), x2: x1, y2: Y(Math.pow(10, l)), stroke: css("--line"), "stroke-width": 0.5 }, svg); txt(svg, { x: x0 - 6, y: Y(Math.pow(10, l)) + 4, "text-anchor": "end", class: "rs-n" }, "1e" + l); }
-    for (let v = 0; v <= 12; v += 2) txt(svg, { x: X(v), y: y1 + 15, "text-anchor": "middle", class: "rs-n" }, v + "σ");
+    for (let v = 0; v <= XM; v += 2) txt(svg, { x: X(v), y: y1 + 15, "text-anchor": "middle", class: "rs-n" }, v + "σ");
     txt(svg, { x: x1, y: y1 + 30, "text-anchor": "end", class: "rs-n" }, "clipping range α →");
     txt(svg, { x: 12, y: (y0 + y1) / 2, "text-anchor": "middle", transform: `rotate(-90 12 ${(y0 + y1) / 2})`, class: "rs-n" }, "mean squared error");
     const line = (key, col, dash) => { let d = ""; cv.out.forEach((p, i) => { if (p[key] > 0) d += (d ? "L" : "M") + X(p.a).toFixed(1) + " " + Y(p[key]).toFixed(1); }); svgEl("path", { d, fill: "none", stroke: css(col), "stroke-width": 2, "stroke-dasharray": dash || "" }, svg); };
