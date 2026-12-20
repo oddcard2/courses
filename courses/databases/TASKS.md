@@ -44,6 +44,11 @@ Status: todo · Lesson: II.1 → m02-l01 · Owner: agent · From: —
 What: the table "What the two layouts cost" in `m02-l01.html` says an update that changes an indexed column writes every index "(unless HOT applies)". HOT cannot apply when a column of a non-summarizing index changes (PostgreSQL docs, heap-only tuples); only BRIN-indexed columns are exempt (PostgreSQL 16+). II.2 measured it: 0 of 50,000 updates HOT after indexing the updated column. Reword the cell, for example "every index gets a new entry; HOT is impossible unless the column is only in BRIN indexes".
 Done when: the cell is corrected, checked in a browser, catalog version bumped.
 
+## T-018 · Review lesson II.3 (how the planner chooses a plan)
+Status: todo · Lesson: II.3 → m02-l03 · Owner: you · From: —
+What: the lesson is new. Read it, try the five widgets (estimate builder from pg_stats, seq scan vs index crossover, plan reader, join algorithms by size, diagnose an ignored index) and, if you like, the Docker lab. Approve it or add entries to `FEEDBACK.md`.
+Done when: II.3 is `done` in `PLAN.md` or has feedback entries.
+
 ## Done
 
 ## T-012 · Review lesson I.3 (data modeling)
