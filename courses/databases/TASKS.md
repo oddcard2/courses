@@ -49,6 +49,11 @@ Status: todo · Lesson: II.3 → m02-l03 · Owner: you · From: —
 What: the lesson is new. Read it, try the five widgets (estimate builder from pg_stats, seq scan vs index crossover, plan reader, join algorithms by size, diagnose an ignored index) and, if you like, the Docker lab. Approve it or add entries to `FEEDBACK.md`.
 Done when: II.3 is `done` in `PLAN.md` or has feedback entries.
 
+## T-019 · Review lesson II.4 (query performance troubleshooting playbook)
+Status: todo · Lesson: II.4 → m02-l04 · Owner: you · From: —
+What: the lesson is new. Read it, try the five widgets (top queries before and after each fix, wait-event profiles, N+1 vs batched vs join, OFFSET vs keyset, the playbook run on a data-load incident) and, if you like, the Docker lab. Approve it or add entries to `FEEDBACK.md`.
+Done when: II.4 is `done` in `PLAN.md` or has feedback entries.
+
 ## Done
 
 ## T-012 · Review lesson I.3 (data modeling)
