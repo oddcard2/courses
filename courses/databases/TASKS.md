@@ -121,6 +121,11 @@ Status: todo · Lesson: V.2 → m05-l02 · Owner: you · From: —
 What: the lesson is new. Read it, try the eight widgets (what the hit ratio does to the database, one million keys expire at once, hit ratio by eviction policy, five stampede defences, same TTL vs jittered TTL, requests for missing ids, step through the race, stale keys under load) and, if you like, the Docker lab (PostgreSQL 18.7 and Redis 8.12). Approve it or add entries to `FEEDBACK.md`.
 Done when: V.2 is `done` in `PLAN.md` or has feedback entries.
 
+## T-036 · Review lesson V.3 (Redis persistence, replication and cluster)
+Status: todo · Lesson: V.3 → m05-l03 · Owner: you · From: —
+What: the lesson is new. Read it, try the eleven widgets (what a crash loses, throughput by persistence setting, probe writes while the disk is slow, restart time per file, fork and copy-on-write, failover data loss, a Sentinel failover step by step, split brain, which slot a key goes to, a cluster losing a primary, moving a slot) and, if you like, the Docker lab (Redis 8.12, 11 containers). Approve it or add entries to `FEEDBACK.md`.
+Done when: V.3 is `done` in `PLAN.md` or has feedback entries.
+
 ## Done
 
 ## T-021 · Review lesson III.1 (ACID, letter by letter)
