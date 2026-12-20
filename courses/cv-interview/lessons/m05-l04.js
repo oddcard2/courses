@@ -287,7 +287,7 @@ const Qz = (function () {
     for (let q = P.qmin; q <= P.qmax; q++) { const v = P.S * (q - P.Z); if (v < A || v > B) continue; nLev++; if (nLev > 300) break; svgEl("line", { x1: X(v), y1: y1, x2: X(v), y2: y1 + 8, stroke: css("--hot"), "stroke-width": nLev > 120 ? 0.4 : 1 }, svg); }
     svgEl("line", { x1: x0, y1, x2: x1, y2: y1, stroke: css("--line") }, svg);
     txt(svg, { x: x0, y: 16, class: "ks-t" }, `${acts ? "Channel" : "Channel"} ${ci + 1} (smallest ${acts ? "values" : "weights"})`);
-    txt(svg, { x: x0, y: y1 + 24 }, `${nLev > 300 ? "300+" : nLev} quantization levels fall inside this channel's range`);
+    txt(svg, { x: x0, y: y1 + 24 }, `${nLev > 300 ? "300+" : nLev} level${nLev === 1 ? "" : "s"} inside this channel's range`);
     txt(svg, { x: x0, y: y1 + 40 }, `channel SQNR ${sq[ci].db > 90 ? "∞" : sq[ci].db.toFixed(1) + " dB"}`);
     const X0 = 380, X1 = 664, Yt = 30, Yb = 230, top = 60, bw = (X1 - X0) / C, Yq = d => Yb - Math.max(0, Math.min(top, d)) / top * (Yb - Yt);
     [0, 20, 40, 60].forEach(v => { svgEl("line", { x1: X0, y1: Yq(v), x2: X1, y2: Yq(v), stroke: css("--line"), "stroke-width": 0.5 }, svg); txt(svg, { x: X0 - 5, y: Yq(v) + 4, "text-anchor": "end" }, v + " dB"); });
@@ -366,9 +366,9 @@ const Cz = (function () {
     for (let v = 0; v <= XM; v += 2) txt(svg, { x: X(v), y: y1 + 15, "text-anchor": "middle", class: "rs-n" }, v + "σ");
     txt(svg, { x: x1, y: y1 + 30, "text-anchor": "end", class: "rs-n" }, "clipping range α →");
     txt(svg, { x: 12, y: (y0 + y1) / 2, "text-anchor": "middle", transform: `rotate(-90 12 ${(y0 + y1) / 2})`, class: "rs-n" }, "mean squared error");
-    const line = (key, col, dash) => { let d = ""; cv.out.forEach((p, i) => { if (p[key] > 0) d += (d ? "L" : "M") + X(p.a).toFixed(1) + " " + Y(p[key]).toFixed(1); }); svgEl("path", { d, fill: "none", stroke: css(col), "stroke-width": 2, "stroke-dasharray": dash || "" }, svg); };
+    const line = (key, col, dash) => { let d = ""; cv.out.forEach((p, i) => { if (p[key] > 0 && p.a <= XM) d += (d ? "L" : "M") + X(p.a).toFixed(1) + " " + Y(p[key]).toFixed(1); }); svgEl("path", { d, fill: "none", stroke: css(col), "stroke-width": 2, "stroke-dasharray": dash || "" }, svg); };
     line("rnd", "--accent", "5 3"); line("clip", "--hot", "5 3"); line("tot", "--ink");
-    cv.out.forEach((p, i) => { if (i % 6 === 0) svgEl("circle", { cx: X(p.a), cy: Y(p.meas), r: 2.4, fill: css("--good") }, svg); });
+    cv.out.forEach((p, i) => { if (i % 6 === 0 && p.a <= XM) svgEl("circle", { cx: X(p.a), cy: Y(p.meas), r: 2.4, fill: css("--good") }, svg); });
     const best = cv.out[cv.best];
     svgEl("line", { x1: X(best.a), y1: y0, x2: X(best.a), y2: y1, stroke: css("--good"), "stroke-width": 1.5 }, svg);
     txt(svg, { x: X(best.a) + 4, y: y0 + 12, style: `fill:${css("--good")}` }, `best ${best.a.toFixed(2)}σ`);
@@ -710,7 +710,6 @@ const Cl = (function () {
       axes(svg, x0, x1, y0, y1, Y);
       if (res.float !== undefined) { svgEl("line", { x1: x0, y1: Y(res.float), x2: x1, y2: Y(res.float), stroke: css("--ink"), "stroke-dasharray": "4 3" }, svg); }
       svgEl("line", { x1: x0, y1: Y(0.25), x2: x1, y2: Y(0.25), stroke: css("--bad"), "stroke-dasharray": "2 3" }, svg);
-      txt(svg, { x: x1, y: Y(0.25) - 4, "text-anchor": "end", class: "rs-n" }, "chance");
       const gw = (x1 - x0) / 4, bw = gw * 0.24;
       BITS.forEach((b, i) => {
         const gx = x0 + i * gw + gw * 0.12;
@@ -720,7 +719,6 @@ const Cl = (function () {
         });
         txt(svg, { x: x0 + i * gw + gw / 2, y: y1 + 15, "text-anchor": "middle", class: "rs-n" }, b + " bits");
       });
-      txt(svg, { x: x1, y: y1 + 30, "text-anchor": "end", class: "rs-n" }, b8note());
       /* right: depthwise channel ranges */
       txt(svg2, { x: 4, y: 13, class: "rs-t" }, "depthwise channels after BN folding");
       if (dwRange) {
@@ -730,14 +728,12 @@ const Cl = (function () {
         const half = mx / 7 / 2, bw2 = (x1 - x0) / dwRange.length;
         dwRange.forEach((v, c) => { svgEl("rect", { x: x0 + c * bw2 + 3, y: YL(v), width: bw2 - 6, height: y1 - YL(v), fill: v < half ? css("--bad") : css("--accent"), rx: 1.5 }, svg2); txt(svg2, { x: x0 + c * bw2 + bw2 / 2, y: y1 + 15, "text-anchor": "middle", class: "rs-n" }, String(c + 1)); });
         svgEl("line", { x1: x0, y1: YL(half), x2: x1, y2: YL(half), stroke: css("--hot"), "stroke-dasharray": "4 3" }, svg2);
-        txt(svg2, { x: x1, y: YL(half) - 4, "text-anchor": "end", class: "rs-n" }, "half a 4-bit per-tensor step");
         txt(svg2, { x: x1, y: y1 + 30, "text-anchor": "end", class: "rs-n" }, `largest |w| per channel · spread ${(mx / mn).toFixed(0)}×`);
       } else txt(svg2, { x: 4, y: 40, class: "rs-n" }, "available after training");
     } else {
       txt(svg, { x: 4, y: 13, class: "rs-t" }, "test accuracy after pruning");
       axes(svg, x0, x1, y0, y1, Y);
       svgEl("line", { x1: x0, y1: Y(0.25), x2: x1, y2: Y(0.25), stroke: css("--bad"), "stroke-dasharray": "2 3" }, svg);
-      txt(svg, { x: x0 + 4, y: Y(0.25) - 4, class: "rs-n" }, "chance");
       const SP = [0, 50, 70, 90], X = v => x0 + 10 + v / 90 * (x1 - x0 - 20);
       SP.forEach(v => txt(svg, { x: X(v), y: y1 + 15, "text-anchor": "middle", class: "rs-n" }, v + "%"));
       txt(svg, { x: x1, y: y1 + 30, "text-anchor": "end", class: "rs-n" }, "weights removed (layers 2–4) →");
@@ -758,8 +754,8 @@ const Cl = (function () {
     }
     const key = (c, l, bar, dash) => `<span class="rs-key"><i style="${bar ? `border-top:8px solid ${c};width:10px` : `border-top:2px ${dash ? "dashed" : "solid"} ${c}`}"></i>${l}</span>`;
     $("#clLeg").innerHTML = view === 0
-      ? [key(cols.t, "PTQ, scale per tensor", 1), key(cols.c, "PTQ, scale per channel", 1), key(cols.q, "QAT, scale per channel", 1), key(css("--ink"), "float", 0, 1)].join("")
-      : [key(cols.raw, "pruned, no fine-tuning", 0, 1), key(cols.ft, "pruned, then 150 fine-tuning steps", 0)].join("");
+      ? [key(cols.t, "PTQ, scale per tensor", 1), key(cols.c, "PTQ, scale per channel", 1), key(cols.q, "QAT, scale per channel", 1), key(css("--ink"), "float", 0, 1), key(css("--bad"), "chance (25%)", 0, 1), key(css("--hot"), "half a 4-bit per-tensor step (right)", 0, 1), key(css("--bad"), "channel rounded to zero at 4 bits", 1)].join("")
+      : [key(cols.raw, "pruned, no fine-tuning", 0, 1), key(cols.ft, "pruned, then 150 fine-tuning steps", 0), key(css("--bad"), "chance (25%)", 0, 1)].join("");
     const p = k => pct(res[k]);
     let status;
     if (phase === "idle") status = "press Train";
@@ -778,7 +774,6 @@ const Cl = (function () {
       ["90% pruned", `${p("S90")} → ${p("S90f")}`, "depthwise keeps 7 of 72 weights"]
     ]);
   }
-  function b8note() { return "bars: PTQ per tensor · PTQ per channel · QAT per channel"; }
   function init() {
     $("#clRun").addEventListener("click", () => { if (!running) run(); });
     $("#clSeed").addEventListener("click", () => { seed++; reset(); run(); });
