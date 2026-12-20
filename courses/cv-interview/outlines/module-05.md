@@ -56,3 +56,13 @@ Approved by you in chat on 2026-12-19 (T-022, brought forward ahead of T-019 at 
 - **Widgets:** Roofline explorer (kept; add per-layer points for MobileNetV2 and ResNet-50, several device classes, and the effect of fusion and batching); Dynamic batching simulator (kept; add p99 latency, the max-wait setting, and the queue blow-up as utilization nears 1). New: end-to-end latency budget (decode, preprocess, copy, model, NMS, postprocess; serial against pipelined). New: fusion counter (bytes moved and kernel launches before and after fusing conv, BN, activation and add).
 - **Math:** M1 the roofline bound (kept). M2 arithmetic intensity, and what batching changes (kept). M3 the batching curve (kept). M4 Little's law and the M/M/1 wait growing as 1/(1−ρ) (kept, extended). M5 cost and energy per inference (kept, extended).
 - **Boundaries:** quantization methods are 5.4; mixed-precision training is 4.7; FlashAttention is 10.1; NMS algorithms are 6.x and 7.5; system design and production monitoring are 16.x.
+
+## Changes during writing (2026-12-20)
+
+The lessons follow the outlines above, with these deviations reported by the writing agents (see also `PLAN.md` → Decisions, 2026-12-20):
+
+- 5.1: the live lab adds a third mode, "same widths", and a checkbox for a ReLU between the depthwise and pointwise steps (Xception's ablation); a run takes 13–20 s on a CPU slowed 4×, accepted in chat.
+- 5.2: the channel split is its own widget in part 2, next to the ShuffleNet V2 unit, not a mode of the part-1 shuffle widget; the block explorer computes the expanded tensor in slices for its peak-memory figure.
+- 5.3: the explorer's "RegNet path" is Dollár et al.'s fast compound scaling (RegNet fixes resolution and defines no scaling path); the "ResNet-RS path" is a labelled illustration (70% of the growth to depth, 30% to resolution), kept as decided in chat; a short section "What FLOPs hide" carries the critiques of compound scaling.
+- 5.4: QAT's benefit is shown at 2 bits (4-bit per-channel PTQ is already near float in a 3-layer network; a Why block explains this); entropy calibration is taught as a method, because TensorRT 11 removed its built-in calibrators.
+- 5.5: INT8 in TensorRT is taught as the explicit Q/DQ workflow (TensorRT 11 removed implicit quantization); the roofline's devices are official spec-sheet figures and use a laptop NPU (Snapdragon X Elite) instead of a phone NPU, with no CPU; in the latency budget, post-processing is NMS plus the copy back to the CPU.

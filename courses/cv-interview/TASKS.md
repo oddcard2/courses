@@ -29,11 +29,6 @@ Status: todo · Lesson: m16-l01 to m16-l07 · Owner: agent · From: T-004
 What: step 7 of the rewrite order (phase 4), see `PLAN.md` → Decisions. Start after T-020. First propose outlines for all 7 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. New lessons: add them to `ready` in the catalog when they reach `review`.
 Done when: all 7 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
 
-## T-022 · Rewrite module 5 (Efficient networks and deployment), 5 lessons
-Status: doing · Lesson: m05-l01 to m05-l05 · Owner: agent · From: T-004
-What: step 8 of the rewrite order (phase 5), brought forward on 2026-12-19 at your request to run before T-019 (see `PLAN.md` → Decisions). Outlines approved 2026-12-19, recorded in `outlines/module-05.md`. First propose outlines for all 5 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson.
-Done when: all 5 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
-
 ## T-023 · Rewrite module 8 (Metric learning, faces and retrieval), 5 lessons
 Status: todo · Lesson: m08-l01 to m08-l05 · Owner: agent · From: T-004
 What: step 9 of the rewrite order (phase 5), see `PLAN.md` → Decisions. Start after T-021 (module 5, T-022, was brought forward before T-019 on 2026-12-19). First propose outlines for all 5 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson.
@@ -135,7 +130,28 @@ Status: todo · Lesson: m10-l01 to m10-l06 · Owner: you · From: T-018
 What: read the six rewritten lessons of module 10 (PRs #71 10.1, #70 10.2, #73 10.3, #74 10.4, #72 10.5, #75 10.6, merged with the wrap-up PR #76) and approve the module or write feedback in `FEEDBACK.md`. Answered in chat on 2026-12-07: 10.1 keeps RoPE's partial extrapolation as measured. Open questions from the agents (recommendations in brackets): 10.3's lab length of 900 steps, about 9–15 s per training-set size on the agents' slow test machine (keep; time it on a real phone); whether 10.3's conv-stem ViT should be cut to exactly equal parameters (keep: the lesson states the 17% difference); whether a toy teacher is acceptable in 10.4's label-against-teacher widget (yes, it is labelled as a toy). You will also check, and add tasks if needed: the live labs of 10.1 (about 3 s on a desktop) and 10.3 on a real phone (target under 15 s), and the rendered MathJax equations (split for phones by hand, never seen rendered by the agents). For information, stated in the lessons: 10.2 labels CCNet's FLOPs as our reconstruction (the paper does not state the module's channel settings) and quotes EfficientViT's 3.3–4.5× ReLU-against-softmax latency only, because its Cityscapes speedups differ between versions; 10.2 tells readers to compare stand-alone self-attention's ablation rows only with each other; 10.3 gives ViT-L/16 as 307 M (paper) and 304 M (our count); 10.5's and 10.6's stage and block FLOPs are our arithmetic, labelled as such; 10.6 calls ConvNeXt's +0.31 GFLOPs at the BatchNorm → LayerNorm step bookkeeping (the paper does not comment), and its effective-receptive-field explorer is a linear model with uniform weights, as its caption says.
 Done when: the module 10 lessons are `done` in `PLAN.md`, or have feedback entries.
 
+## T-043 · Review module 5
+Status: todo · Lesson: m05-l01 to m05-l05 · Owner: you · From: T-022
+What: read the five rewritten lessons of module 5 (PRs #98 5.1, #97 5.2, #96 5.3, #108 5.4, #107 5.5, merged with the wrap-up PR #109) and approve the module or write feedback in `FEEDBACK.md`. Answered in chat on 2026-12-20: 5.3 keeps its illustrative ResNet-RS path; 5.1's live lab at 13–20 s per run is acceptable. Open questions from the agents (recommendations in brackets): 5.4 runs about 14,900 words, the long end of the module, at 120 min (keep; trim two named Why blocks only if it reads long); 5.4's live lab takes about 25 s in total on a CPU slowed 4×, of which training is about 10 s, with results shown as they finish (keep); 5.5's host-to-device copy speeds in the latency budget (12 GB/s pinned, 6 GB/s pageable) are labelled assumptions (keep). You will also check, and add tasks if needed: the live labs of 5.1 and 5.4 on a real phone (target under 15 s per run), and the rendered MathJax equations. For information, stated in the lessons: 5.1 notes that MobileNet's table 2 lists the first convolution at 1.19% of MACs while recomputing gives 1.91%; 5.2 says the linear-bottleneck gain is shown only as curves in the paper, and that layer by layer MobileNetV2 needs more activation memory than V1 (3.01 MB against 2.41 MB at 224 px in FP16) unless the block is fused and sliced; 5.3 says NASNet's "2,000 GPU-hours" footnote is 500 GPUs × 4 days = 2,000 GPU-days, and that MnasNet's target latency only rescales every reward under the soft constraint; 5.5 uses NVIDIA's product-page T4 bandwidth (320 GB/s) and mentions the datasheet's 300 GB/s.
+Done when: the module 5 lessons are `done` in `PLAN.md`, or have feedback entries.
+
+## T-044 · Check LR-ASPP's numbers in lesson 7.4
+Status: todo · Lesson: m07-l04 · Owner: agent · From: T-022
+What: 7.4 quotes LR-ASPP as 72.37 mIoU at 10.33 B MACs; the 5.2 agent read 72.36 mIoU at 9.74 B MACs in the MobileNetV3 paper's table 7 for the configuration it checked. Find which row 7.4 quotes and correct the number or name the row.
+Done when: 7.4's figures match a named row of the paper's table 7.
+
+## T-045 · Fix 4.7's bridge description of lesson 5.5
+Status: todo · Lesson: m04-l07 · Owner: agent · From: T-022
+What: the bridge at the end of 4.7 describes 5.5 as "Quantization, batching and serving"; after the module 5 rewrite, quantization is taught in 5.4 and 5.5 is about latency, runtimes and serving. Change the line (for example to "Latency, runtimes and serving") and check other bridges into module 5 against the new lessons.
+Done when: every bridge into 5.1–5.5 describes the rewritten lesson.
+
 ## Done
+
+## T-022 · Rewrite module 5 (Efficient networks and deployment), 5 lessons
+Status: done (2026-12-20, PR #109) · Lesson: m05-l01 to m05-l05 · Owner: agent · From: T-004
+What: step 8 of the rewrite order (phase 5), brought forward on 2026-12-19 at your request to run before T-019 (see `PLAN.md` → Decisions). Outlines approved 2026-12-19, recorded in `outlines/module-05.md`. First propose outlines for all 5 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson.
+Done when: all 5 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
+Result: all five lessons rewritten in two parts (PRs #98 5.1, #97 5.2, #96 5.3, #108 5.4, #107 5.5) and set to `review`; catalog version 26; module hours 7 → 10; module review task T-043.
 
 ## T-018 · Rewrite module 10 (Attention and transformers in vision), 6 lessons
 Status: done (2026-12-07, PR #76) · Lesson: m10-l01 to m10-l06 · Owner: agent · From: T-004
