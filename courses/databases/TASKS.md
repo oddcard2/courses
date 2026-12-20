@@ -101,6 +101,16 @@ Status: todo · Lesson: IV.6 → m04-l06 · Owner: you · From: —
 What: the lesson is new. Read it, try the six widgets (which copy saves you, backup and restore times, choose the recovery target, replay the binary log three ways, estimate RPO and RTO, what does this broken backup do) and, if you like, the Docker lab (PostgreSQL 18 point-in-time recovery, broken backups, MySQL 8.4 with mysqlbinlog). Approve it or add entries to `FEEDBACK.md`.
 Done when: IV.6 is `done` in `PLAN.md` or has feedback entries.
 
+## T-032 · Review lesson IV.7 (PostgreSQL vs MySQL: the comparison round)
+Status: todo · Lesson: IV.7 → m04-l07 · Owner: you · From: —
+What: the lesson is new. Read it, try the six widgets (what one query reads, what an UPDATE writes, same transcript two engines, feature check, JSON queries and their indexes, pick for this workload) and, if you like, the Docker lab (PostgreSQL 18 and MySQL 8.4 side by side). Approve it or add entries to `FEEDBACK.md`.
+Done when: IV.7 is `done` in `PLAN.md` or has feedback entries.
+
+## T-033 · I.1 points to IV.7 for point-in-time recovery
+Status: todo · Lesson: I.1 → m01-l01 · Owner: agent · From: —
+What: I.1's WAL section says the WAL is "the basis of point-in-time recovery (lessons IV.1 and IV.7)". Point-in-time recovery is taught in IV.6 (`m04-l06`); IV.7 is the PostgreSQL vs MySQL comparison. Change the link to IV.6 (keep IV.1 for replication).
+Done when: the sentence links IV.1 and IV.6, catalog version bumped, page checked at 390 and 1280 px.
+
 ## Done
 
 ## T-021 · Review lesson III.1 (ACID, letter by letter)
