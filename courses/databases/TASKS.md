@@ -91,6 +91,11 @@ Status: todo · Lesson: IV.4 → m04-l04 · Owner: you · From: —
 What: the lesson is new. Read it, try the six widgets (do you need to shard yet, pick a shard key, add a node: how many keys move, where does this query go, one transaction two shards, add a worker while writes keep coming) and, if you like, the Docker lab (Citus). Approve it or add entries to `FEEDBACK.md`.
 Done when: IV.4 is `done` in `PLAN.md` or has feedback entries.
 
+## T-030 · Review lesson IV.5 (zero-downtime schema migrations)
+Status: todo · Lesson: IV.5 → m04-l05 · Owner: you · From: —
+What: the lesson is new. Read it, try the six widgets (what does this ALTER do, an index build under write traffic, rename a column under traffic, backfill 10 million rows while the application writes, how long will the backfill take, int to bigint while the application writes in MySQL) and, if you like, the Docker lab (PostgreSQL 18, MySQL 8.4, Percona Toolkit). Approve it or add entries to `FEEDBACK.md`.
+Done when: IV.5 is `done` in `PLAN.md` or has feedback entries.
+
 ## Done
 
 ## T-021 · Review lesson III.1 (ACID, letter by letter)
