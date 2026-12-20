@@ -24,10 +24,6 @@ Status: todo · Lesson: I.4 → m01-l04 · Owner: you · From: —
 What: the lesson is new. Read it, try the four widgets (one order in four models, transfer outcomes, schema drift, requirements chooser) and, if you like, the Docker lab. Approve it or add entries to `FEEDBACK.md`.
 Done when: I.4 is `done` in `PLAN.md` or has feedback entries.
 
-## T-014 · Spread the correct quiz answers in I.2 and I.3
-Status: todo · Lessons: I.2 → m01-l02, I.3 → m01-l03 · Owner: agent · From: —
-What: the shared quiz shows options in the order given, and every single-answer question in I.2 (6) and I.3 (7) has the correct option first, so a reader can learn the pattern. Reorder the options (or move them at load time, as `m01-l04.js` does) so the correct one sits in different positions; keep each option's explanation with it.
-Done when: correct answers in both lessons are spread over positions, checked in a browser, catalog version bumped.
 
 ## T-015 · Review lesson II.1 (index structures)
 Status: todo · Lesson: II.1 → m02-l01 · Owner: you · From: —
@@ -39,10 +35,6 @@ Status: todo · Lesson: II.2 → m02-l02 · Owner: you · From: —
 What: the lesson is new. Read it, try the six widgets (leftmost prefix, five indexes for the hook query, covering indexes, the LIMIT trap, HOT update meter, index design review) and, if you like, the Docker lab. Approve it or add entries to `FEEDBACK.md`.
 Done when: II.2 is `done` in `PLAN.md` or has feedback entries.
 
-## T-017 · Correct the "update that changes an indexed column" row in II.1
-Status: todo · Lesson: II.1 → m02-l01 · Owner: agent · From: —
-What: the table "What the two layouts cost" in `m02-l01.html` says an update that changes an indexed column writes every index "(unless HOT applies)". HOT cannot apply when a column of a non-summarizing index changes (PostgreSQL docs, heap-only tuples); only BRIN-indexed columns are exempt (PostgreSQL 16+). II.2 measured it: 0 of 50,000 updates HOT after indexing the updated column. Reword the cell, for example "every index gets a new entry; HOT is impossible unless the column is only in BRIN indexes".
-Done when: the cell is corrected, checked in a browser, catalog version bumped.
 
 ## T-018 · Review lesson II.3 (how the planner chooses a plan)
 Status: todo · Lesson: II.3 → m02-l03 · Owner: you · From: —
@@ -54,7 +46,26 @@ Status: todo · Lesson: II.4 → m02-l04 · Owner: you · From: —
 What: the lesson is new. Read it, try the five widgets (top queries before and after each fix, wait-event profiles, N+1 vs batched vs join, OFFSET vs keyset, the playbook run on a data-load incident) and, if you like, the Docker lab. Approve it or add entries to `FEEDBACK.md`.
 Done when: II.4 is `done` in `PLAN.md` or has feedback entries.
 
+## T-020 · Spread the correct quiz answers in III.2
+Status: todo · Lesson: III.2 → m03-l02 · Owner: agent · From: T-014
+What: 7 of the 9 single-answer questions in `m03-l02.js` have the correct option second (positions 1, 1, 2, 1, 1, 1, 1, 3, 1), the same kind of pattern T-014 fixed in I.2 and I.3. Reorder at load time as `m01-l02.js` does, renaming moved ids so saved answers are cleared. Mind T-009: the map may show a carried-over best score until the reader answers the new quiz.
+Done when: correct answers in III.2 are spread over positions, checked in a browser, catalog version bumped.
+
 ## Done
+
+## T-017 · Correct the "update that changes an indexed column" row in II.1
+Status: done (2026-12-20, PR #106) · Lesson: II.1 → m02-l01 · Owner: agent · From: —
+What: the table "What the two layouts cost" in `m02-l01.html` says an update that changes an indexed column writes every index "(unless HOT applies)". HOT cannot apply when a column of a non-summarizing index changes (PostgreSQL docs, heap-only tuples); only BRIN-indexed columns are exempt (PostgreSQL 16+). II.2 measured it: 0 of 50,000 updates HOT after indexing the updated column. Reword the cell, for example "every index gets a new entry; HOT is impossible unless the column is only in BRIN indexes".
+Done when: the cell is corrected, checked in a browser, catalog version bumped.
+
+Result (2026-12-20): the cell now reads "every index gets a new entry: HOT is impossible unless the changed columns are only in BRIN indexes (PostgreSQL 16+)", linked to the PostgreSQL 18 docs on heap-only tuples. Checked against the docs for 15 (no BRIN exemption), 16 and 18 (summarizing indexes excluded; BRIN is the only one in core). Not checked in a browser (no browser available in this session). Catalog version 12.
+
+## T-014 · Spread the correct quiz answers in I.2 and I.3
+Status: done (2026-12-20, PR #106) · Lessons: I.2 → m01-l02, I.3 → m01-l03 · Owner: agent · From: —
+What: the shared quiz shows options in the order given, and every single-answer question in I.2 (6) and I.3 (7) has the correct option first, so a reader can learn the pattern. Reorder the options (or move them at load time, as `m01-l04.js` does) so the correct one sits in different positions; keep each option's explanation with it.
+Done when: correct answers in both lessons are spread over positions, checked in a browser, catalog version bumped.
+
+Result (2026-12-20): options are reordered at load time, as in `m01-l04.js`. Correct positions (0 = first): I.2 single 2, 1, 3, 0, 3, 1 and multi bt-4 1, 2, 4; I.3 single 1, 3, 2, 0, 3, 1, 2 and multi dm-4 1, 3. Moved questions get the id suffix `-r` so answers saved under the old order are cleared (see PLAN.md decisions). Checked by running both lesson scripts in Node: each correct position holds the option whose explanation starts "Correct". Not checked in a browser (no browser available in this session). Catalog version 12.
 
 ## T-012 · Review lesson I.3 (data modeling)
 Status: done (2026-12-19, PR #95 merged; approval recorded in PR #101) · Lesson: I.3 → m01-l03 · Owner: you · From: —
