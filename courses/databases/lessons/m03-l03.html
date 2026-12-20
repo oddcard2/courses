@@ -1,0 +1,665 @@
+<!-- Lesson III.3: MVCC in PostgreSQL and InnoDB. Widgets, cards, quiz and interview answers live in m03-l03.js.
+     Recorded numbers come from PostgreSQL 18.7 (docker postgres:18) and MySQL 8.4.13 (docker mysql:8.4) runs on 2026-12-20,
+     on a 4 vCPU VM with default settings; the lab at the end repeats them. -->
+<section class="sec mv-lesson" id="intro" data-title="Introduction"><div class="slide hero">
+      <div class="eyebrow">Lesson III.3 &middot; Transactions and concurrency</div>
+      <h1>MVCC in PostgreSQL and InnoDB</h1>
+      <p class="lede">Multi-version concurrency control is why a long report does not block your writes and your writes do not block the report: every reader sees a snapshot, built from old versions of the rows it reads. PostgreSQL and InnoDB keep those old versions in opposite places, and that one design choice explains VACUUM and table bloat, why a forgotten transaction slows down a hot table, why VACUUM almost never gives disk space back, what transaction ID wraparound is, and why InnoDB's "history list length" matters. This lesson opens the pages and measures each effect on PostgreSQL 18 and MySQL 8.4.</p>
+      <div class="meta">
+        <span class="pill">About 75 min</span>
+        <span class="pill">PostgreSQL 18</span>
+        <span class="pill">MySQL 8.4</span>
+        <span class="pill pri-core">Interview weight: very high</span>
+      </div>
+    </div></section>
+<section class="sec mv-lesson" id="hook" data-title="Interview hook">
+<div class="slide">
+<h2 id="h-hook">Interview hook</h2>
+<div class="prose"><p>"How does MVCC work?" is a favourite because a short answer is easy and a good one is not. The short answer is "readers see a snapshot, writers create new versions". The good answer says where the old versions live, how a snapshot decides which version to show, who cleans the old versions up and when they can't, and what that costs in production.</p></div>
+<ul class="hook">
+        <li>How does MVCC work in PostgreSQL? And in MySQL InnoDB?</li>
+        <li>Does VACUUM return space to the operating system?</li>
+        <li>Why is a long-running transaction dangerous, even one that only reads?</li>
+        <li>What is transaction ID wraparound, and how do you prevent it?</li>
+      </ul>
+<div class="prose"><p><b>Depth tiers in this lesson.</b> <i>Middle:</i> explain snapshots and row versions, name <code>xmin</code>/<code>xmax</code> and the undo log, say what VACUUM and purge do. <i>Senior:</i> explain the cleanup horizon and why a long or idle transaction holds it back in both engines (with what it costs: bloat, slower updates, a growing history list), why VACUUM keeps the space, how autovacuum decides when to run, and what freezing is for. <i>Senior+:</i> read a snapshot (<code>xmin:xmax:xip</code>), know that a Read Committed transaction that only read does not hold the horizon but one that wrote does, other horizon holders (replication slots, <code>hot_standby_feedback</code>, prepared transactions, backups), the wraparound limits and how to recover from the stop, and which engine makes which reader pay for old versions.</p></div>
+</div>
+</section>
+<section class="sec mv-lesson" id="idea" data-title="One idea, two designs">
+<div class="slide">
+<h2 id="h-idea">One idea, two designs</h2>
+<div class="prose">
+        <p>Without MVCC, a database that wants readers to see only committed data has to make them wait: a reader that reaches a row someone is changing blocks until that writer commits or rolls back. That was the classic locking design. <b>MVCC</b> keeps the previous committed version of a changed row around, so the reader can use it and nobody waits. Writers still lock rows against other writers (lesson <a href="#m03-l04">III.4</a>); readers take no row locks at all.</p>
+        <p>Two pieces make it work:</p>
+        <ul>
+          <li><b>Versions.</b> An update or delete does not destroy the old version straight away. Each version records which transaction created it.</li>
+          <li><b>Snapshots.</b> A reader carries a snapshot: a record of which transactions had committed when it was taken. For every row it meets, it picks the newest version created by a transaction its snapshot counts as committed. When the snapshot is taken is what the isolation level decides (lesson <a href="#m03-l02">III.2</a>): per statement under Read Committed, once per transaction under Repeatable Read.</li>
+        </ul>
+        <p>The engines disagree on where the old version goes:</p>
+        <ul>
+          <li><b>PostgreSQL</b> writes the new version as a new row in the table (the <i>heap</i>) and leaves the old one where it was, marked with the id of the transaction that replaced it. The table holds every version until <code>VACUUM</code> removes the ones nobody can see.</li>
+          <li><b>InnoDB</b> changes the row in place in the clustered index and first copies the old values into the <b>undo log</b>. A reader that needs the old version rebuilds it by applying undo records to the current row. A background <b>purge</b> discards undo that no snapshot needs.</li>
+        </ul>
+      </div>
+</div>
+<div class="slide">
+<figure class="diagram">
+        <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram (scrolls sideways on small screens)"><svg viewBox="0 0 760 330" role="img" aria-label="Left, PostgreSQL: a heap page holds three versions of Alice's row in a chain: balance 400 created by transaction 774 and replaced by 775, balance 300 created by 775 and replaced by 790, balance 250 created by 790 and current. The index points to the first version; readers follow the chain from old to new. VACUUM removes versions no snapshot can see. Right, InnoDB: the clustered index holds only the current row, balance 250, last changed by transaction 790, with a roll pointer to the undo log. The undo log holds a chain from new to old: balance was 300 before 790, balance was 400 before 775. A reader with an old snapshot starts at the current row and applies undo records until it reaches a version its read view can see. Purge discards undo no read view needs.">
+          <text class="sv-head" x="14" y="24" style="fill:currentColor">PostgreSQL: old versions stay in the table</text>
+          <rect class="soft-box" x="14" y="40" width="340" height="190" rx="8"/>
+          <text class="sv-tiny" x="26" y="58">heap page (the table itself)</text>
+          <rect class="warn-box" x="26" y="68" width="316" height="38" rx="6"/>
+          <text class="sv-mono" x="36" y="85">alice 400   xmin 774  xmax 775</text>
+          <text class="sv-tiny" x="36" y="99">dead once no snapshot needs it</text>
+          <rect class="warn-box" x="26" y="118" width="316" height="38" rx="6"/>
+          <text class="sv-mono" x="36" y="135">alice 300   xmin 775  xmax 790</text>
+          <text class="sv-tiny" x="36" y="149">dead once no snapshot needs it</text>
+          <rect class="p1" x="26" y="168" width="316" height="38" rx="6"/>
+          <text class="sv-mono" x="36" y="185">alice 250   xmin 790  xmax 0</text>
+          <text class="sv-tiny" x="36" y="199">current version</text>
+          <path class="arrow-acc" d="M342,87 C366,95 366,128 342,135"/>
+          <path class="arrow-acc" d="M342,137 C366,145 366,178 342,185"/>
+          <text class="sv-small" x="14" y="252">Index entry points at the oldest version; a reader</text>
+          <text class="sv-small" x="14" y="268">walks the chain old &#8594; new and keeps the one its</text>
+          <text class="sv-small" x="14" y="284">snapshot can see. VACUUM removes dead versions;</text>
+          <text class="sv-small" x="14" y="300">the space is reused, not returned.</text>
+          <text class="sv-head" x="406" y="24" style="fill:currentColor">InnoDB: old versions live in the undo log</text>
+          <rect class="soft-box" x="406" y="40" width="340" height="64" rx="8"/>
+          <text class="sv-tiny" x="418" y="58">clustered index page</text>
+          <rect class="p2" x="418" y="64" width="316" height="32" rx="6"/>
+          <text class="sv-mono" x="428" y="85">alice 250  DB_TRX_ID 790  roll_ptr</text>
+          <path class="arrow-warn" d="M700,96 L700,124"/>
+          <rect class="warn-box" x="406" y="124" width="340" height="106" rx="8"/>
+          <text class="sv-tiny" x="418" y="142">undo log (separate undo tablespaces)</text>
+          <text class="sv-mono" x="418" y="166">before 790: balance was 300</text>
+          <text class="sv-mono" x="418" y="186">  &#8595; roll_ptr</text>
+          <text class="sv-mono" x="418" y="206">before 775: balance was 400</text>
+          <text class="sv-small" x="406" y="252">A reader starts at the current row and applies</text>
+          <text class="sv-small" x="406" y="268">undo new &#8594; old until its read view can see the</text>
+          <text class="sv-small" x="406" y="284">version. Purge discards undo no read view needs;</text>
+          <text class="sv-small" x="406" y="300">the table itself holds one version per row.</text>
+        </svg></div>
+        <figcaption>The same three updates in both engines. PostgreSQL pays for MVCC in table space and VACUUM; InnoDB pays in undo space, in purge, and in the work an old reader does to rebuild old versions.</figcaption>
+      </figure>
+<details class="deeper"><summary>Other engines</summary>
+        <p>Oracle uses undo segments like InnoDB (its classic error for a snapshot whose undo was overwritten is <code>ORA-01555: snapshot too old</code>). SQL Server keeps versions in a version store in tempdb when snapshot isolation is on. MongoDB's WiredTiger keeps version chains in memory and limits how long a snapshot may live (60 seconds by default for a transaction). The two designs here are the two families.</p>
+      </details>
+</div>
+</section>
+<section class="sec mv-lesson" id="pg" data-title="PostgreSQL: xmin, xmax, snapshots">
+<div class="slide">
+<h2 id="h-pg">PostgreSQL: versions, xmin, xmax and snapshots</h2>
+<div class="prose">
+        <p>Every row version (PostgreSQL calls it a <b>tuple</b>) has a header with two transaction ids. <code>xmin</code> is the transaction that created the version. <code>xmax</code> is the transaction that deleted it or replaced it with a newer version (0 if none). An <code>UPDATE</code> is a delete of the old version plus an insert of the new one: it sets <code>xmax</code> on the old version and writes a new version whose <code>xmin</code> is the same transaction. A third field, <code>ctid</code>, is the version's address (page, item) and, on an old version, points to its successor.</p>
+        <p>You can see all three as hidden columns (<code>SELECT xmin, xmax, ctid, * FROM t</code>), but a query shows only the versions your snapshot can see. The <code>pageinspect</code> extension shows everything on the page. Recorded after alice was updated from 400 to 300 by transaction 775 and bob was deleted by 777:</p>
+      </div>
+<pre class="mv-out">postgres=# SELECT lp, t_xmin, t_xmax, t_ctid FROM heap_page_items(get_raw_page('acct', 0));
+ lp | t_xmin | t_xmax | t_ctid
+----+--------+--------+--------
+  1 |    774 |    775 | (0,3)     alice 400: replaced by 775, successor at (0,3)
+  2 |    774 |    777 | (0,2)     bob 600: deleted by 777
+  3 |    775 |      0 | (0,3)     alice 300: current
+  4 |    776 |      0 | (0,4)     carol 500: current</pre>
+<div class="prose">
+        <p>Four versions on the page, two rows visible to a new query. Whether a version counts depends on whether 774, 775, 776 and 777 committed, and from whose point of view.</p>
+        <p><b>Commit status</b> lives in <code>pg_xact</code> (two bits per transaction), not in the row. Looking it up for every row would be slow, so the first reader that finds out a version's creator committed sets a <b>hint bit</b> in the tuple header (the recorded page showed <code>xmin_committed</code> turning from false to true after a read). That is why a plain <code>SELECT</code> right after a big load can dirty pages and cause writes.</p>
+      </div>
+</div>
+<div class="slide">
+<h3>What a snapshot is</h3>
+<div class="prose">
+        <p>A snapshot is three things, printed by <code>pg_current_snapshot()</code> as <code>xmin:xmax:xip</code>:</p>
+        <ul>
+          <li><code>xmin</code>: the oldest transaction still running when the snapshot was taken. Everything below it is finished: committed or aborted, and <code>pg_xact</code> says which.</li>
+          <li><code>xmax</code>: one past the newest <i>finished</i> transaction. Everything at or above it counts as not yet committed, whatever happens later.</li>
+          <li><code>xip</code>: the list of transactions between the two that were still in progress.</li>
+        </ul>
+        <p>A transaction id is <b>visible</b> to the snapshot if it is below <code>xmax</code>, not in <code>xip</code>, and committed. A version is visible if its <code>xmin</code> is visible and its <code>xmax</code> is 0, aborted, or not visible. (Your own transaction's changes are always visible to you.)</p>
+      </div>
+<figure class="diagram">
+        <svg viewBox="0 0 400 170" role="img" aria-label="A number line of transaction ids from 770 to 780. The snapshot 775:777:775 marks xmin at 775 and xmax at 777. Ids below 775 are finished, so their status in pg_xact decides. 775 is in the in-progress list, so it is invisible. 776 is between xmin and xmax and not in the list, so it is visible if committed. 777 and above are invisible: they started or finished after the snapshot.">
+          <line class="sv-axis" x1="20" y1="70" x2="380" y2="70"/>
+          <rect class="ok-box" x="20" y="54" width="150" height="32" rx="4"/>
+          <rect class="bad-box" x="170" y="54" width="36" height="32" rx="4"/>
+          <rect class="ok-box" x="206" y="54" width="36" height="32" rx="4"/>
+          <rect class="warn-box" x="242" y="54" width="138" height="32" rx="4"/>
+          <text class="sv-mono" x="40" y="75">&#8804;774</text>
+          <text class="sv-mono" x="176" y="75">775</text>
+          <text class="sv-mono" x="212" y="75">776</text>
+          <text class="sv-mono" x="270" y="75">&#8805;777</text>
+          <text class="sv-tiny" x="160" y="46">xmin 775</text>
+          <text class="sv-tiny" x="232" y="46">xmax 777</text>
+          <path class="arrow" d="M170,48 L170,54"/>
+          <path class="arrow" d="M242,48 L242,54"/>
+          <text class="sv-small" x="20" y="108">finished: pg_xact</text>
+          <text class="sv-small" x="20" y="122">decides</text>
+          <text class="sv-small" x="150" y="108">in xip:</text>
+          <text class="sv-small" x="150" y="122">invisible</text>
+          <text class="sv-small" x="206" y="140">visible</text>
+          <text class="sv-small" x="206" y="154">if committed</text>
+          <text class="sv-small" x="276" y="108">not started or not</text>
+          <text class="sv-small" x="276" y="122">finished: invisible</text>
+          <text class="sv-head" x="20" y="22" style="fill:currentColor">Snapshot 775:777:775</text>
+        </svg>
+        <figcaption>The snapshot taken while 775 (alice's update) was open and 776 (carol's insert) had just committed. Recorded on PostgreSQL 18.7.</figcaption>
+      </figure>
+<details class="deeper"><summary>Senior+: why xmax can be lower than the next id</summary>
+        <p>While transaction 761 was open, a new snapshot printed <code>761:761:</code>, not <code>761:762:761</code>. <code>xmax</code> is one past the newest <i>completed</i> transaction, and 761 had not completed, so it is simply at or above <code>xmax</code> and invisible without being listed. The list only needs the ids below <code>xmax</code> that were still running. Note also that reading <code>pg_current_xact_id()</code> assigns an id to a transaction that had none; normally an id is assigned only at the first write, which is why read-only transactions don't use up ids.</p>
+      </details>
+</div>
+<div class="slide">
+<div class="bench" id="vis">
+  <header><h3>Who sees which version?</h3><span class="eyebrow">Recorded with pageinspect</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Step</span><div class="seg" id="visS"></div></div>
+      <div class="ctl"><span>Reader</span><div class="seg" id="visR"><button type="button" data-v="0">R: Repeatable Read, opened at step 2</button><button type="button" data-v="1">New statement now</button></div></div>
+    </div>
+    <div class="nf-why" id="visE"></div>
+    <div class="tbl-wrap"><table class="cmp mv-page" id="visT"></table></div>
+    <p class="readout" id="visSnap"></p>
+    <div class="nf-why" id="visWhy"></div>
+    <p class="figcap">Table <code>acct (id, owner, balance)</code> with no index, four sessions, PostgreSQL 18.7. Transaction ids, snapshots, the page contents and each reader's result are as recorded; the reasons apply the rules above to them.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Go to step 4 and compare the two readers: R still sees alice at 400 because 775 is newer than its snapshot, and the new statement sees 400 too, because 775 has not committed. At step 5 only the new statement moves to 300. At step 6 bob is deleted, yet R keeps seeing him and never sees carol: four versions sit on the page while each reader picks its own two or three. Step 7 shows why VACUUM had to wait for R.</div>
+</div>
+</div>
+</section>
+<section class="sec mv-lesson" id="vacuum" data-title="VACUUM and where the space goes">
+<div class="slide">
+<h2 id="h-vacuum">VACUUM and where the space goes</h2>
+<div class="prose">
+        <p>A version whose <code>xmax</code> committed is not garbage yet: a snapshot taken before that commit may still need it. It becomes <b>dead</b> when no snapshot anywhere could see it, that is, when its <code>xmax</code> is older than the oldest snapshot or running transaction in the cluster. That boundary is called the <b>xmin horizon</b> (VACUUM VERBOSE prints it as <code>removable cutoff</code>).</p>
+        <p>Plain <code>VACUUM</code> on a table:</p>
+        <ol>
+          <li>scans the pages that may hold dead versions (the <b>visibility map</b> lets it skip pages known to be all-visible) and removes dead versions, keeping only a small line pointer that indexes may still reference;</li>
+          <li>removes the index entries that point to those line pointers, then marks the line pointers unused;</li>
+          <li>records the free space in the <b>free space map</b>, so later inserts and updates fill the gaps;</li>
+          <li>sets all-visible and all-frozen bits in the visibility map (index-only scans depend on them; lesson <a href="#m02-l01">II.1</a>), freezes old versions (below) and updates statistics counters;</li>
+          <li>if whole pages at the <i>end</i> of the table are empty and it can briefly get an exclusive lock, truncates the file.</li>
+        </ol>
+        <p>It takes a lock that lets reads and writes continue. In the recorded step 7, VACUUM ran while R was open and reported <code>tuples: 0 removed, 4 remain, 2 are dead but not yet removable</code>, <code>removable cutoff: 775</code>; after R committed, <code>2 removed, 2 remain</code>.</p>
+        <p>Updates of non-indexed columns are often <b>HOT</b> updates (lesson <a href="#m02-l02">II.2</a>): the new version goes on the same page and no index entry is added. Any query that visits a nearly full page can then <i>prune</i> the dead versions of that page on the spot, without VACUUM. In the recorded page, the old alice slot became a redirect pointer to the current version (<code>lp_flags = 2</code>) so that index entries still lead to the right place.</p>
+      </div>
+</div>
+<div class="slide">
+<h3>Does VACUUM give the space back?</h3>
+<div class="prose">
+        <p>Almost never. The PostgreSQL documentation: plain VACUUM marks the space available for reuse and "will not return the space to the operating system, except in the special case where one or more pages at the end of a table become entirely free". A table that grew to 135 MB stays 135 MB after you delete half its rows and vacuum it; the next 500,000 inserts go into the holes. That is usually what you want: a table that grew to a size will grow to it again, and reusing pages is cheaper than extending the file.</p>
+        <p>The space comes back only by <b>rewriting</b> the table: <code>VACUUM FULL</code>, <code>CLUSTER</code> or a rewriting <code>ALTER TABLE</code>. Each builds a new copy of the table and its indexes, needs room for both copies, and holds an <code>ACCESS EXCLUSIVE</code> lock that blocks even reads for the whole run. On a busy table people use the third-party extensions <b>pg_repack</b> or <b>pg_squeeze</b>, which copy the table in the background and lock it only briefly at the end.</p>
+      </div>
+</div>
+<div class="slide">
+<div class="bench" id="vac">
+  <header><h3>Does VACUUM give the space back?</h3><span class="eyebrow">Recorded, two runs each</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Change</span><div class="seg" id="vacC"><button type="button" data-v="0">Delete every second row</button><button type="button" data-v="1">Delete the newest half</button><button type="button" data-v="2">Update every row</button><button type="button" data-v="3">Delete 99%</button></div></div>
+      <div class="ctl"><span>Then</span><div class="seg" id="vacT"><button type="button" data-v="0">Right after the change</button><button type="button" data-v="1">After VACUUM</button><button type="button" data-v="2">After VACUUM FULL</button></div></div>
+    </div>
+    <div class="mv-pages" id="vacP" role="img" aria-label="The table's pages"></div>
+    <div class="kpis" id="vacK"></div>
+    <div class="nf-why" id="vacWhy"></div>
+    <p class="figcap">Each case starts from a fresh table: <code>id bigint PRIMARY KEY, payload text</code> (100 characters), 1,000,000 rows, 134.7 MB heap and 21.4 MB index, autovacuum off for the table. "Pages read" is what <code>count(payload)</code> with a sequential scan read (parallel query off). The bar draws the heap at 1 cell per 2% of the original 17,242 pages. Sizes and page counts were identical in both runs; times are the range.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> "Delete every second row" then "After VACUUM": the size does not move and a full scan still reads all 17,242 pages, half of them empty space. "Delete 99%" is the extreme: 10,000 rows spread over 17,242 pages, and 97.9% of the table is free space that only a rewrite can return (to 1.35 MB). "Delete the newest half" is the case VACUUM handles on its own, because the empty pages are at the end. And "Update every row" doubles the table, permanently: the old versions are gone after VACUUM, but their pages are still part of the file.</div>
+</div>
+</div>
+<div class="slide">
+<h3>Bloat: when free space becomes a problem</h3>
+<div class="prose">
+        <p><b>Bloat</b> is space inside tables and indexes that holds no live data: dead versions not yet removed, or free space far beyond what the workload will reuse. Some free space is healthy (a table that is updated needs room for the new versions). It becomes a problem when it costs you: full scans read empty pages, fewer live rows fit in memory, backups and replicas carry the dead weight.</p>
+        <ul>
+          <li><b>Measure it</b> with <code>pgstattuple('t')</code> (exact, reads the whole table; <code>free_percent</code> and <code>dead_tuple_percent</code>) or <code>pgstattuple_approx</code>; <code>n_dead_tup</code> in <code>pg_stat_user_tables</code> is a cheap estimate of versions waiting for VACUUM.</li>
+          <li><b>Indexes bloat too and shrink less.</b> In every recorded case the primary key stayed 21.4 MB after VACUUM, even with 99% of the rows gone; VACUUM can recycle empty index pages but does not shrink the file. <code>REINDEX INDEX CONCURRENTLY</code> rebuilds one without blocking writes.</li>
+          <li><b>Prevent rather than cure:</b> let autovacuum keep up (next section), keep the horizon moving (no long transactions), keep updates HOT where you can, and delete in a way that empties whole regions, such as dropping old partitions instead of deleting old rows (lesson <a href="#m04-l03">IV.3</a>).</li>
+        </ul>
+      </div>
+</div>
+</section>
+<section class="sec mv-lesson" id="autovacuum" data-title="Autovacuum and freezing">
+<div class="slide">
+<h2 id="h-autovac">Autovacuum: when cleanup runs</h2>
+<div class="prose">
+        <p>The <b>autovacuum launcher</b> checks every database once a minute (<code>autovacuum_naptime</code>) and starts workers (3 by default) for tables that need it. A table is vacuumed when its dead tuples, as counted by the statistics system, pass</p>
+        <p class="mv-formula">threshold = min(<code>autovacuum_vacuum_max_threshold</code>, <code>autovacuum_vacuum_threshold</code> + <code>autovacuum_vacuum_scale_factor</code> &times; rows)</p>
+        <p>with defaults 100,000,000, 50 and 0.2. PostgreSQL 18 added the maximum; before it, a billion-row table waited for 200 million dead rows. Inserts trigger a vacuum too (to set visibility-map bits and freeze), past 1,000 + 0.2 &times; rows &times; the fraction of the table not yet frozen. ANALYZE has its own threshold (50 + 0.1 &times; rows).</p>
+        <p>Two consequences matter in practice. First, the <b>scale factor makes big tables wait</b>: 20% of 50 million rows is 10 million dead versions before the first run. For large, busy tables set per-table values: <code>ALTER TABLE orders SET (autovacuum_vacuum_scale_factor = 0.01)</code> or a fixed threshold. Second, autovacuum is <b>throttled</b>: it sleeps 2 ms after every 200 units of cost (<code>autovacuum_vacuum_cost_delay</code>, <code>vacuum_cost_limit</code>) so it doesn't hurt foreground work. On fast storage that is often too slow; raise the cost limit before you add workers, because workers share it.</p>
+        <p>Autovacuum cannot remove anything behind the horizon. If a transaction holds the horizon, autovacuum runs, removes nothing, and runs again: the log shows it busy while bloat grows. Check the horizon before tuning autovacuum.</p>
+      </div>
+</div>
+<div class="slide">
+<h3>Transaction ID wraparound and freezing</h3>
+<div class="prose">
+        <p>Transaction ids are 32-bit counters that wrap around: after about 4.29 billion comes 3 again. Comparisons are done modulo 2<sup>32</sup>: for any transaction, the 2<sup>31</sup> (about 2.1 billion) ids before it are "in the past" and the 2<sup>31</sup> after it are "in the future". A version created by transaction 100 would, after 2.1 billion more transactions, suddenly appear to be in the future: invisible. Rows would vanish.</p>
+        <p><b>Freezing</b> prevents it. VACUUM marks versions old enough that every snapshot sees them (older than <code>vacuum_freeze_min_age</code>, 50 million) as <b>frozen</b>: a flag in the header that means "created infinitely long ago". A frozen version's <code>xmin</code> no longer matters, so it never wraps. Each table records the oldest unfrozen id it may contain in <code>pg_class.relfrozenxid</code>, and each database the oldest of its tables in <code>pg_database.datfrozenxid</code>; <code>age()</code> of those is how many transactions ago that was.</p>
+        <p>The safety net is layered:</p>
+        <ul>
+          <li><b>200 million</b> (<code>autovacuum_freeze_max_age</code>): autovacuum starts an aggressive "to prevent wraparound" vacuum on the table, even if autovacuum is turned off, and it is not cancelled by conflicting locks.</li>
+          <li><b>1.6 billion</b> (<code>vacuum_failsafe_age</code>): VACUUM switches to failsafe mode, skipping index cleanup and throttling to finish sooner.</li>
+          <li><b>40 million ids left</b> before wraparound: every transaction that gets an id logs <code>WARNING: database "..." must be vacuumed within N transactions</code>.</li>
+          <li><b>3 million left</b>: <code>ERROR: database is not accepting commands that assign new transaction IDs to avoid wraparound data loss</code>. Reads still work; writes don't, until a database-wide VACUUM advances <code>datfrozenxid</code>. Since PostgreSQL 14 you can run that VACUUM normally; single-user mode is not needed.</li>
+        </ul>
+        <p>The lab reproduces the last two. With the next id moved to 4,000 short of the stop point, the first insert warned <code>must be vacuumed within 3004000 transactions</code>, 3,999 inserts later writes stopped, <code>SELECT count(*)</code> still answered, and autovacuum's anti-wraparound runs cleared the three (empty) databases in about 80 seconds. On a multi-terabyte database the same VACUUM takes hours or days, which is why wraparound is an outage story and not a curiosity.</p>
+      </div>
+</div>
+<div class="slide">
+<div class="bench" id="av">
+  <header><h3>When will autovacuum run, and how close is wraparound?</h3><span class="eyebrow">Computed from the documented formulas</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <label class="ctl"><span>Rows in the table</span><input type="range" id="avRows" min="0" max="8" step="1"><output id="avRowsO"></output></label>
+      <label class="ctl"><span>Rows updated or deleted per second</span><input type="range" id="avRate" min="0" max="6" step="1"><output id="avRateO"></output></label>
+      <div class="ctl"><span>Scale factor</span><div class="seg" id="avSf"><button type="button" data-v="0">0.2 (default)</button><button type="button" data-v="1">0.05</button><button type="button" data-v="2">0.01</button></div></div>
+      <label class="ctl"><span>Transaction ids used per second (cluster)</span><input type="range" id="avX" min="0" max="5" step="1"><output id="avXO"></output></label>
+    </div>
+    <div class="kpis" id="avK"></div>
+    <div class="nf-why" id="avWhy"></div>
+    <p class="figcap">PostgreSQL 18 defaults: threshold 50, max threshold 100,000,000, freeze max age 200,000,000; warning at 2<sup>31</sup> &minus; 40,000,000 and stop at 2<sup>31</sup> &minus; 3,000,000 ids since the oldest unfrozen id. Only transactions that write use an id. "Time to the stop" assumes freezing never succeeds, for example because a transaction or a replication slot holds the horizon.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Set 50 million rows and 1,000 changes a second: with the default scale factor the table collects 10 million dead versions, almost three hours of changes, before autovacuum touches it; at 0.01 it runs every 8 minutes. Then look at the second row: at 2,000 write transactions per second, the forced freeze comes every 28 hours and the stop is 12 days away if freezing is blocked. A transaction left open over a long weekend is enough on a busy system.</div>
+</div>
+</div>
+</section>
+<section class="sec mv-lesson" id="innodb" data-title="InnoDB: undo, read views, purge">
+<div class="slide">
+<h2 id="h-innodb">InnoDB: undo log, read views and purge</h2>
+<div class="prose">
+        <p>Every row in InnoDB's clustered index carries two hidden fields: <code>DB_TRX_ID</code> (6 bytes), the last transaction that inserted or updated it, and <code>DB_ROLL_PTR</code> (7 bytes), a pointer to the undo record that can rebuild the version before that change. A delete is an update that sets a delete mark; the row stays until purge removes it.</p>
+        <ul>
+          <li><b>Insert undo</b> only needs to undo the insert on rollback, so it is discarded at commit.</li>
+          <li><b>Update undo</b> (updates and deletes) is also what consistent reads use to rebuild old versions. The manual: it can be discarded only when no transaction has a snapshot that might need it.</li>
+        </ul>
+        <p>A <b>read view</b> is InnoDB's snapshot. It records the ids of the transactions active when it was created, the smallest of them (any change by an older transaction is visible) and the next id to be assigned (any change by that id or later is invisible). To read a row, InnoDB checks <code>DB_TRX_ID</code> against the read view; if it is invisible, it follows <code>DB_ROLL_PTR</code>, applies the undo record to get the previous version, and checks again, until it reaches a visible version or finds the row did not exist yet. Under Repeatable Read (InnoDB's default) the read view is created at the first consistent read and kept until the transaction ends (<code>START TRANSACTION WITH CONSISTENT SNAPSHOT</code> creates it at once); under Read Committed each statement gets a new one.</p>
+        <p><b>Purge</b> is InnoDB's VACUUM: background threads (1 by default on up to 16 CPUs) that walk the <b>history list</b>, the list of committed transactions' update undo logs, in commit order. For each log older than the oldest read view, purge removes delete-marked rows and index entries for good and frees the undo. The length of that list, <code>History list length</code> in <code>SHOW ENGINE INNODB STATUS</code> (or <code>trx_rseg_history_len</code> in <code>information_schema.innodb_metrics</code>), is the number of transactions' worth of undo waiting. The manual calls it "typically a low value, usually less than a few thousand".</p>
+      </div>
+</div>
+<div class="slide">
+<h3>What InnoDB does differently</h3>
+<div class="prose">
+        <ul>
+          <li><b>The table stays compact.</b> One version per row in the clustered index; old versions live in undo tablespaces (<code>undo_001</code>, <code>undo_002</code> by default). An update-heavy table does not double in size the way PostgreSQL's did.</li>
+          <li><b>Secondary indexes are not versioned.</b> Their entries carry no transaction ids. When an indexed column changes, the old entry is delete-marked and a new one inserted; a reader that meets a delete-marked entry, or a page changed by a newer transaction, must go to the clustered row (and maybe the undo) to decide, so covering-index reads lose their shortcut until purge catches up.</li>
+          <li><b>Undo space comes back only by truncation.</b> Undo tablespaces grow while purge is held back. In the recorded run they grew from 32 MB to 96 MB and stayed there after purge. InnoDB truncates an undo tablespace once it passes <code>innodb_max_undo_log_size</code> (1 GB) with <code>innodb_undo_log_truncate</code> on, which is the default.</li>
+          <li><b>No wraparound.</b> Transaction ids are 48-bit (<code>DB_TRX_ID</code> is 6 bytes) and never reused, so there is no freezing. The cost is the space for the ids in every row.</li>
+          <li><b>Old readers pay.</b> Rebuilding a version means applying one undo record per change since the read view was made. A fresh reader takes the current row directly.</li>
+        </ul>
+      </div>
+<div class="callout"><b>Say it in this shape</b>"Both engines keep old versions so that readers see a snapshot without locks. PostgreSQL stores new versions in the table and marks old ones with xmax; VACUUM removes versions older than the oldest snapshot. InnoDB updates in place and keeps old values in the undo log; a reader with an old read view rebuilds the version from undo, and purge drops undo no read view needs. In both, the oldest open snapshot decides how much history must be kept."</div>
+</div>
+</section>
+<section class="sec mv-lesson" id="longtx" data-title="Long transactions hold everyone back">
+<div class="slide">
+<h2 id="h-longtx">Long transactions hold everyone back</h2>
+<div class="prose">
+        <p>Cleanup in both engines stops at the oldest snapshot that might still need an old version. One transaction that stays open keeps every version created since it started, across <i>all</i> tables in the database (PostgreSQL) or instance (InnoDB), not only the tables it touched. The experiment: one row, <code>UPDATE counters SET n = n + 1 WHERE id = 1</code> from 4 clients for 60 seconds, once with nothing else running and once with a second session that opened a Repeatable Read transaction, read once and went idle.</p>
+        <ul>
+          <li><b>PostgreSQL</b>: none of the versions can be removed, not by VACUUM, not by page pruning. Each new update has to find the current version at the end of a growing chain. Updates fell from about 5,700 per second in the first 10 seconds to about 1,800 in the last 10; without the old transaction they held at 8,000 to 10,000. After 60 seconds a single-row lookup by primary key read 914 to 974 pages instead of 2, and VACUUM reported <code>177048 are dead but not yet removable</code>, <code>removable cutoff ... which was 177050 XIDs old</code>.</li>
+          <li><b>InnoDB</b>: writers did not slow down (about 2,150 updates per second either way; that rate is set by the commit flush). The history list grew by about 21,000 transactions every 10 seconds to 130,000, and the undo tablespaces tripled. A fresh <code>SELECT</code> of the row took 0.2 ms. The idle transaction's own <code>SELECT</code> took 58 to 70 ms, because it rebuilt the version it is allowed to see by applying about 130,000 undo records.</li>
+        </ul>
+      </div>
+</div>
+<div class="slide">
+<div class="bench" id="lt">
+  <header><h3>One hot row, one forgotten transaction</h3><span class="eyebrow">Recorded on both engines</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Engine</span><div class="seg" id="ltE"><button type="button" data-v="0">PostgreSQL 18</button><button type="button" data-v="1">MySQL 8.4</button></div></div>
+      <div class="ctl"><span>The other session</span><div class="seg" id="ltM"><button type="button" data-v="0">Nothing open</button><button type="button" data-v="1">Repeatable Read, read once, idle</button><button type="button" data-v="2">Read Committed, read once, idle</button><button type="button" data-v="3">Read Committed, wrote once, idle</button></div></div>
+    </div>
+    <div class="ap-rows" id="ltRows"></div>
+    <div class="kpis" id="ltK"></div>
+    <div class="nf-why" id="ltWhy"></div>
+    <p class="figcap">PostgreSQL: pgbench, 4 clients, 60 s (30 s for the two Read Committed cases), autovacuum at defaults; bars are updates per second in each 10 s (5 s) interval. MySQL: 4 Python clients in autocommit for 60 s (30 s); its rate is limited by flushing the redo and binary logs at every commit, so compare it with itself, not with PostgreSQL. Values from the first of two or three runs; the others are within the ranges in the text.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Under PostgreSQL, switch between "Nothing open" and "Repeatable Read": the bars fall every interval, and the lookup cost grows from 2 to 959 pages for everyone. Then try "Read Committed, read once": no effect at all, because between statements such a transaction holds no snapshot. "Wrote once" brings the damage back: a transaction with an id holds the horizon until it ends. Under MySQL the bars stay flat in every case; the cost appears in the history list and in the idle transaction's own read, and only when it holds a read view: the Read Committed transaction that wrote held nothing back there.</div>
+</div>
+</div>
+<div class="slide">
+<h3>What holds the horizon</h3>
+<div class="prose">
+        <p>In PostgreSQL the horizon is the oldest of these, and each shows up in a different view:</p>
+        <ul>
+          <li><b>An open transaction with a snapshot or an id.</b> Repeatable Read and Serializable hold their snapshot until they end; any transaction that has written holds its id; a long query holds its snapshot while it runs. <code>pg_stat_activity</code>: <code>backend_xmin</code>, <code>backend_xid</code>, <code>xact_start</code>, and <code>state = 'idle in transaction'</code> for the forgotten ones. A Read Committed transaction that has only read holds nothing between statements: in the recorded case <code>backend_xmin</code> was empty and updates ran at full speed.</li>
+          <li><b>A long backup or export.</b> <code>pg_dump</code> runs in one Repeatable Read transaction for its whole duration.</li>
+          <li><b>A replication slot</b> whose consumer is behind or gone (<code>pg_replication_slots.xmin</code>, <code>catalog_xmin</code>). A logical slot for a CDC pipeline that was switched off holds the horizon forever, and also keeps WAL on disk.</li>
+          <li><b>A standby with <code>hot_standby_feedback = on</code></b> reports its oldest query back to the primary, so a 2-hour report on a replica holds back VACUUM on the primary. With it off, the replica cancels conflicting queries instead (lesson <a href="#m04-l01">IV.1</a>).</li>
+          <li><b>A prepared transaction</b> (two-phase commit) that nobody committed or rolled back: <code>pg_prepared_xacts</code>. It survives restarts.</li>
+        </ul>
+        <p>In InnoDB the equivalent is the oldest read view: <code>information_schema.innodb_trx</code> ordered by <code>trx_started</code>, including transactions that only read. An open transaction without a read view does not stop purge: a Read Committed transaction that inserted a row and went idle left the history list under 310, where PostgreSQL held every version back for the same pattern. The manual recommends committing regularly, "including transactions that issue only consistent reads".</p>
+      </div>
+<div class="callout"><b>Guard rails</b>PostgreSQL: <code>idle_in_transaction_session_timeout</code> ends sessions that sit idle inside a transaction, <code>transaction_timeout</code> (version 17+) caps a whole transaction, <code>statement_timeout</code> caps a query; set them per role for application users, and alert on <code>age(backend_xmin)</code> and on slots. MySQL: <code>max_execution_time</code> for SELECTs, alert on the history list length and on the oldest <code>trx_started</code>, and <code>innodb_max_purge_lag</code> (off by default) to slow writers when purge falls behind.</div>
+</div>
+</section>
+<section class="sec mv-lesson" id="compare" data-title="PostgreSQL vs InnoDB">
+<div class="slide">
+<h2 id="h-compare">PostgreSQL vs InnoDB, side by side</h2>
+<div class="tbl-wrap"><table class="cmp">
+        <thead><tr><th scope="col">Question</th><th scope="col">PostgreSQL 18</th><th scope="col">MySQL 8.4 (InnoDB)</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Where old versions live</th><td>In the table, next to the current one</td><td>In undo tablespaces; the table holds the current row</td></tr>
+          <tr><th scope="row">Version stamps</th><td><code>xmin</code>, <code>xmax</code> (32-bit) in every tuple header</td><td><code>DB_TRX_ID</code> (48-bit) and <code>DB_ROLL_PTR</code> in each clustered row</td></tr>
+          <tr><th scope="row">Snapshot</th><td><code>xmin:xmax:xip</code>; per statement in Read Committed, per transaction in Repeatable Read</td><td>Read view; per statement in Read Committed, per transaction (from the first read) in Repeatable Read</td></tr>
+          <tr><th scope="row">Cleanup</th><td>VACUUM and autovacuum, plus page pruning by queries</td><td>Purge threads, continuously</td></tr>
+          <tr><th scope="row">Space after cleanup</th><td>Reused inside the table; returned only from the end of the file or by a rewrite</td><td>Table stays compact; undo tablespaces are truncated past 1 GB</td></tr>
+          <tr><th scope="row">Who pays for history</th><td>Every reader and writer of the affected rows walks dead versions (lookup 2 &#8594; 959 pages)</td><td>The old reader rebuilds versions from undo (0.2 &#8594; 60 ms); writers and fresh readers don't</td></tr>
+          <tr><th scope="row">Secondary indexes</th><td>Point to tuples; HOT updates add no index entry</td><td>Not versioned; delete-mark and insert on change</td></tr>
+          <tr><th scope="row">ID wraparound</th><td>Yes: freezing required, writes stop 3 million ids before the limit</td><td>No: 48-bit ids are never reused</td></tr>
+          <tr><th scope="row">Watch</th><td><code>n_dead_tup</code>, <code>age(backend_xmin)</code>, slots, <code>age(datfrozenxid)</code></td><td>History list length, oldest <code>trx_started</code>, undo tablespace size</td></tr>
+        </tbody>
+      </table></div>
+<div class="prose"><p>Rollback cost follows from the same split (lesson <a href="#m03-l01">III.1</a>): PostgreSQL aborts by flipping a status and leaves dead versions to VACUUM; InnoDB must apply its undo at once.</p></div>
+</div>
+</section>
+<section class="sec mv-lesson" id="production" data-title="Production signals">
+<div class="slide">
+<h2 id="h-prod">Trade-offs and production signals</h2>
+<div class="prose">
+        <ul>
+          <li><b>A table keeps growing although its row count doesn't</b>: check <code>n_dead_tup</code> and <code>last_autovacuum</code>, then the horizon. <code>VACUUM VERBOSE</code> answers the key question in one line: "N are dead but not yet removable" with the cutoff's age means something holds the horizon; a large "removed" count with no growth stop means autovacuum runs too rarely.</li>
+          <li><b>Find the horizon holder</b>: <code>SELECT pid, state, xact_start, age(backend_xmin), age(backend_xid), query FROM pg_stat_activity ORDER BY greatest(age(backend_xmin), age(backend_xid)) DESC</code>, then <code>pg_replication_slots</code> and <code>pg_prepared_xacts</code>. On a replica cluster, also the standbys' oldest queries if <code>hot_standby_feedback</code> is on.</li>
+          <li><b>Hot rows get slower over the day</b> (queue tables, counters, session rows): the classic symptom of a held horizon. In the recording, one idle Repeatable Read session cut throughput by 80% in a minute.</li>
+          <li><b>Disk does not come back after a big delete</b>: expected. Decide whether the space will be reused; if not, schedule <code>pg_repack</code> or <code>VACUUM FULL</code> (blocks reads and writes for the whole run) and <code>REINDEX CONCURRENTLY</code>. For data you delete by age, partition and drop partitions.</li>
+          <li><b>Autovacuum "always running" on one table</b>: either it can't remove anything (horizon) or it is throttled on a big table. Raise <code>autovacuum_vacuum_cost_limit</code> and lower the table's scale factor; set <code>log_autovacuum_min_duration</code> (10 minutes by default) lower to see what each run removed.</li>
+          <li><b>Wraparound</b>: alert on <code>age(datfrozenxid)</code> well before 200 million turns into a problem (many teams alert at 500 million to 1 billion) and on autovacuum runs labelled <code>(to prevent wraparound)</code> that last for days. Never cancel those runs in a panic: they come back and start over.</li>
+          <li><b>InnoDB history list in the hundreds of thousands</b>: find the oldest transaction in <code>information_schema.innodb_trx</code> (often an idle connection from a pool, or a reporting job). Symptoms are slow old snapshots, slower secondary-index reads, growing undo tablespaces, and longer shutdowns while purge catches up.</li>
+          <li><b>Backups and reports on the primary</b> are long transactions too. Run them on a replica, and in PostgreSQL decide consciously between <code>hot_standby_feedback</code> (protects the replica's queries, bloats the primary) and query cancellations on the replica.</li>
+        </ul>
+      </div>
+</div>
+</section>
+<section class="sec mv-lesson" id="lab" data-title="Lab: watch versions pile up">
+<div class="slide">
+<h2 id="h-lab">Lab: watch versions pile up and go away</h2>
+<div class="prose"><p>You need Docker, about 2 GB of free disk and 2 GB of memory. Terminal S is a shell on your laptop. Terminal P is psql in the PostgreSQL 18 container; part A opens a second psql, terminal Q. Terminal M is the MySQL 8.4 client and part D opens a second one, M2. Paste each block as a whole. Transaction ids, timings and rates depend on your machine; the patterns do not.</p></div>
+</div>
+<div class="slide">
+<h3>Part A: versions and snapshots</h3>
+<ol class="lab-steps" id="mv-lab-a" data-ticks>
+        <li class="lab-step">
+          <h3 class="lab-t">Start PostgreSQL and open psql</h3>
+          <p class="lab-where">Terminal S</p>
+          <pre class="lab-cmd"><code>docker run --name mv-lab -e POSTGRES_PASSWORD=pg -d postgres:18
+sleep 5
+docker exec -it mv-lab psql -U postgres</code></pre>
+          <p class="lab-look">a container id, then a <code>postgres=#</code> prompt. This window is terminal P from now on.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Two rows, one transaction id</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>CREATE EXTENSION pageinspect;
+CREATE TABLE acct (id int, owner text, balance int);
+INSERT INTO acct VALUES (1, 'alice', 400), (2, 'bob', 600) RETURNING xmin;</code></pre>
+          <p class="lab-look">both rows with the same <code>xmin</code>, the id of the inserting transaction (we saw 753 and 754 in two runs; call it X).</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Open a Repeatable Read snapshot and keep it</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT pg_current_snapshot(), xmin, xmax, ctid, * FROM acct;</code></pre>
+          <p class="lab-look">a snapshot such as <code>754:754:</code> (X + 1 twice, empty list), alice 400 and bob 600 at <code>(0,1)</code> and <code>(0,2)</code>, <code>xmax</code> 0. Leave this transaction open.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Update alice in a second session, without committing</h3>
+          <p class="lab-where">a new terminal (Q)</p>
+          <pre class="lab-cmd"><code>docker exec -it mv-lab psql -U postgres</code></pre>
+          <p class="lab-look">a prompt. Then run <code>BEGIN;</code> and <code>UPDATE acct SET balance = 300 WHERE id = 1 RETURNING xmin, ctid;</code>: the new version's <code>xmin</code> is X + 1 and it lives at <code>(0,3)</code>. Leave it open.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Insert carol and look from a fresh session</h3>
+          <p class="lab-where">Terminal S</p>
+          <pre class="lab-cmd"><code>docker exec mv-lab psql -U postgres -c "INSERT INTO acct VALUES (3, 'carol', 500)" -c "SELECT pg_current_snapshot(), xmin, xmax, ctid, * FROM acct" -c "SELECT lp, t_xmin, t_xmax, t_ctid FROM heap_page_items(get_raw_page('acct', 0))"</code></pre>
+          <p class="lab-look">a snapshot like <code>755:757:755</code>: Q's transaction is in progress, so it is listed. The query shows alice <b>400</b> with <code>xmax</code> set to Q's id, bob, and carol. The page holds 4 versions: alice 400 (<code>t_xmax</code> = Q's id, pointing to <code>(0,3)</code>), bob, alice 300, carol.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Commit the update and delete bob</h3>
+          <p class="lab-where">Terminal Q</p>
+          <pre class="lab-cmd"><code>COMMIT;
+DELETE FROM acct WHERE id = 2 RETURNING xmax;</code></pre>
+          <p class="lab-look"><code>COMMIT</code>, then <code>DELETE 1</code> with a new transaction id.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">The old snapshot hasn't moved</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>SELECT pg_current_snapshot(), xmin, xmax, ctid, * FROM acct;</code></pre>
+          <p class="lab-look">the same snapshot as in step 3, alice <b>400</b> and bob <b>600</b> (now both with an <code>xmax</code>), and no carol.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">VACUUM can't remove what P might still read</h3>
+          <p class="lab-where">Terminal S</p>
+          <pre class="lab-cmd"><code>docker exec mv-lab psql -U postgres -c "SELECT xmin, xmax, ctid, * FROM acct" -c "VACUUM (VERBOSE) acct"</code></pre>
+          <p class="lab-look">alice 300 and carol 500. In VACUUM's output: <code>tuples: 0 removed, 4 remain, 2 are dead but not yet removable</code> and a <code>removable cutoff</code> equal to the first number of P's snapshot.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">End P's transaction and vacuum again</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>COMMIT;
+VACUUM (VERBOSE) acct;
+SELECT lp, lp_flags, t_xmin, t_xmax, t_ctid FROM heap_page_items(get_raw_page('acct', 0));</code></pre>
+          <p class="lab-look"><code>tuples: 2 removed, 2 remain, 0 are dead but not yet removable</code>. On the page: item 1 has <code>lp_flags</code> 2 (a redirect to item 3, so the chain's entry point stays valid), item 2 has <code>lp_flags</code> 0 (unused), items 3 and 4 are the live rows.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part B: where the space goes</h3>
+<ol class="lab-steps" id="mv-lab-b" data-ticks>
+        <li class="lab-step">
+          <h3 class="lab-t">A million rows</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>CREATE EXTENSION pgstattuple;
+CREATE TABLE s (id bigint PRIMARY KEY, payload text) WITH (autovacuum_enabled = off);
+INSERT INTO s SELECT g, repeat('x', 100) FROM generate_series(1, 1000000) g;
+VACUUM ANALYZE s;
+SELECT pg_size_pretty(pg_relation_size('s')) AS heap, pg_size_pretty(pg_relation_size('s_pkey')) AS idx;</code></pre>
+          <p class="lab-look"><code>135 MB</code> heap, <code>21 MB</code> index. Autovacuum is off for this table so that only your VACUUMs run.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Delete every second row and vacuum</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>DELETE FROM s WHERE id % 2 = 0;
+VACUUM s;
+SELECT pg_size_pretty(pg_relation_size('s')) AS heap, pg_size_pretty(pg_relation_size('s_pkey')) AS idx;
+SELECT tuple_count, dead_tuple_count, round(free_percent::numeric, 1) AS free_pct FROM pgstattuple('s');</code></pre>
+          <p class="lab-look">still <code>135 MB</code> and <code>21 MB</code>; 500,000 tuples, 0 dead, <code>48.8</code>% free. The space is free inside the file, not returned.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">New rows fill the holes</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>INSERT INTO s SELECT g, repeat('x', 100) FROM generate_series(1000001, 1500000) g;
+SELECT pg_size_pretty(pg_relation_size('s')) AS heap, pg_size_pretty(pg_relation_size('s_pkey')) AS idx;</code></pre>
+          <p class="lab-look">heap still <code>135 MB</code> with 1,000,000 rows again; the index grew to <code>32 MB</code>, because the new keys are all larger than the old ones and can't use the free slots in old index pages.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Empty the end of the table</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>DELETE FROM s WHERE id &gt; 500000;
+VACUUM (VERBOSE) s;
+SELECT pg_size_pretty(pg_relation_size('s')) AS heap, pg_size_pretty(pg_relation_size('s_pkey')) AS idx;</code></pre>
+          <p class="lab-look"><code>INFO: table "s": truncated 17242 to 8621 pages</code>; heap <code>67 MB</code>, index still <code>32 MB</code>. The rows left (odd ids up to 500,000) all sit in the first half of the file, so the second half could be cut off.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Rewrite the table</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>\timing on
+VACUUM FULL s;
+\timing off
+SELECT pg_size_pretty(pg_relation_size('s')) AS heap, pg_size_pretty(pg_relation_size('s_pkey')) AS idx;</code></pre>
+          <p class="lab-look">a fraction of a second (we saw 231 to 330 ms), then <code>34 MB</code> and about <code>5.5 MB</code>: the 250,000 rows packed densely and a fresh index. While it ran, the table was locked against reads too.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part C: a forgotten transaction in PostgreSQL</h3>
+<ol class="lab-steps" id="mv-lab-c" data-ticks>
+        <li class="lab-step">
+          <h3 class="lab-t">A counter and a baseline</h3>
+          <p class="lab-where">Terminal P, then terminal S</p>
+          <pre class="lab-cmd"><code>CREATE TABLE counters (id int PRIMARY KEY, n bigint NOT NULL);
+INSERT INTO counters VALUES (1, 0);</code></pre>
+          <p class="lab-look"><code>CREATE TABLE</code>, <code>INSERT 0 1</code>. Then in terminal S run <code>docker exec mv-lab sh -c "echo 'UPDATE counters SET n = n + 1 WHERE id = 1;' &gt; /tmp/upd.sql"</code> once, to create the pgbench script.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Hammer the counter for 30 seconds</h3>
+          <p class="lab-where">Terminal S</p>
+          <pre class="lab-cmd"><code>docker exec mv-lab pgbench -U postgres -d postgres -n -f /tmp/upd.sql -c 4 -j 4 -T 30 -P 10</code></pre>
+          <p class="lab-look">three <code>progress:</code> lines with roughly the same rate (we saw 8,000 to 10,000 tps), and the summary.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Open a snapshot and walk away</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT n FROM counters;</code></pre>
+          <p class="lab-look">the current count. Leave the transaction open.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">The same load again</h3>
+          <p class="lab-where">Terminal S</p>
+          <pre class="lab-cmd"><code>docker exec mv-lab pgbench -U postgres -d postgres -n -f /tmp/upd.sql -c 4 -j 4 -T 30 -P 10</code></pre>
+          <p class="lab-look">the rate falls in every interval (we saw about 5,900, then 3,500, then 2,700 tps).</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Find the culprit and the damage</h3>
+          <p class="lab-where">Terminal S</p>
+          <pre class="lab-cmd"><code>docker exec mv-lab psql -U postgres -c "SELECT pid, state, backend_xmin, age(backend_xmin), now() - xact_start AS open_for FROM pg_stat_activity WHERE backend_xmin IS NOT NULL AND pid &lt;&gt; pg_backend_pid()" -c "EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) SELECT n FROM counters WHERE id = 1" -c "VACUUM (VERBOSE) counters"</code></pre>
+          <p class="lab-look">one row: <code>idle in transaction</code>, an age of about 90,000 transactions, open for a minute or so. The lookup reads hundreds of buffers (<code>Buffers: shared hit=</code>) for one row. VACUUM: <code>0 removed, ... are dead but not yet removable</code>.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Release it</h3>
+          <p class="lab-where">Terminal P, then terminal S</p>
+          <pre class="lab-cmd"><code>COMMIT;
+VACUUM (VERBOSE) counters;
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) SELECT n FROM counters WHERE id = 1;</code></pre>
+          <p class="lab-look">all the dead versions removed, and the lookup back to <code>shared hit=2</code>. The table file stays the same size, because the one live row sits on the last page.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">A Read Committed reader doesn't hold the horizon</h3>
+          <p class="lab-where">Terminal P, then terminal S</p>
+          <pre class="lab-cmd"><code>BEGIN;
+SELECT n FROM counters;</code></pre>
+          <p class="lab-look">the count. Then in terminal S run the <code>pg_stat_activity</code> query from step 5 again: no rows, because between statements a Read Committed transaction that has not written holds neither a snapshot nor an id. Run <code>COMMIT;</code> in P.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part D: undo and the history list in MySQL</h3>
+<ol class="lab-steps" id="mv-lab-d" data-ticks>
+        <li class="lab-step">
+          <h3 class="lab-t">Start MySQL</h3>
+          <p class="lab-where">Terminal S</p>
+          <pre class="lab-cmd"><code>docker run --name mv-my -e MYSQL_ROOT_PASSWORD=my -e MYSQL_DATABASE=lab -d mysql:8.4
+sleep 30
+docker logs mv-my 2&gt;&amp;1 | grep 'port: 3306 '</code></pre>
+          <p class="lab-look">a line ending in <code>ready for connections. ... port: 3306  MySQL Community Server - GPL.</code> If there is none yet, wait and run the last line again.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Open the client; make a counter and a loop</h3>
+          <p class="lab-where">Terminal S (it becomes terminal M)</p>
+          <pre class="lab-cmd"><code>docker exec -it mv-my mysql -uroot -pmy lab</code></pre>
+          <p class="lab-look">a <code>mysql&gt;</code> prompt. Then paste the block in the next step.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Counter table and a procedure that updates it in separate transactions</h3>
+          <p class="lab-where">Terminal M</p>
+          <pre class="lab-cmd"><code>CREATE TABLE counters (id int PRIMARY KEY, n bigint NOT NULL);
+INSERT INTO counters VALUES (1, 0);
+SET GLOBAL innodb_flush_log_at_trx_commit = 2;
+SET GLOBAL sync_binlog = 0;
+DELIMITER //
+CREATE PROCEDURE bump(IN k int) BEGIN DECLARE i int DEFAULT 0; WHILE i &lt; k DO UPDATE counters SET n = n + 1 WHERE id = 1; SET i = i + 1; END WHILE; END //
+DELIMITER ;</code></pre>
+          <p class="lab-look"><code>Query OK</code> for each. In autocommit mode every UPDATE inside the procedure is its own transaction. The two settings skip the flush at commit so the loop runs fast; never use them where you need durability (lesson <a href="#m01-l01">I.1</a>).</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Open an old read view in a second client</h3>
+          <p class="lab-where">a new terminal (M2)</p>
+          <pre class="lab-cmd"><code>docker exec -it mv-my mysql -uroot -pmy lab</code></pre>
+          <p class="lab-look">a prompt. Run <code>START TRANSACTION WITH CONSISTENT SNAPSHOT;</code> and <code>SELECT n FROM counters WHERE id = 1;</code>: 0. Leave it open.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">100,000 committed updates</h3>
+          <p class="lab-where">Terminal M</p>
+          <pre class="lab-cmd"><code>CALL bump(100000);
+SELECT n FROM counters WHERE id = 1;
+SELECT count FROM information_schema.innodb_metrics WHERE name = 'trx_rseg_history_len';</code></pre>
+          <p class="lab-look">the loop takes some seconds; then <code>100000</code> in about a millisecond, and a history list length near 100,000: none of those undo logs can be purged.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">The old read view pays</h3>
+          <p class="lab-where">Terminal M2</p>
+          <pre class="lab-cmd"><code>SELECT n FROM counters WHERE id = 1;
+SELECT n FROM counters WHERE id = 1;</code></pre>
+          <p class="lab-look"><code>0</code> both times, each taking tens of milliseconds (the client prints the time, such as <code>(0.04 sec)</code>): InnoDB applied about 100,000 undo records to rebuild the version this read view may see.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Commit and watch purge catch up</h3>
+          <p class="lab-where">Terminal M2, then terminal M</p>
+          <pre class="lab-cmd"><code>COMMIT;</code></pre>
+          <p class="lab-look"><code>Query OK</code>. Then run the <code>innodb_metrics</code> query in M again: within a second or two the history list is back to a few hundred or less. Quit both clients and run <code>docker rm -f mv-my</code> in terminal S.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part E (Senior+): reach the wraparound stop on purpose</h3>
+<div class="prose"><p>This part moves a throwaway server's transaction counter close to the wraparound limit with <code>pg_resetwal</code>, a recovery tool you should never point at real data. It uses its own container and volume.</p></div>
+<ol class="lab-steps" id="mv-lab-e" data-ticks>
+        <li class="lab-step">
+          <h3 class="lab-t">A fresh server with its data on a volume</h3>
+          <p class="lab-where">Terminal S</p>
+          <pre class="lab-cmd"><code>docker run --name xid-lab -e POSTGRES_PASSWORD=pg -v xidlab:/var/lib/postgresql -d postgres:18
+sleep 5
+docker exec xid-lab psql -U postgres -c "CREATE TABLE t (id int)" -c "SELECT datname, datfrozenxid, age(datfrozenxid) FROM pg_database"</code></pre>
+          <p class="lab-look"><code>CREATE TABLE</code> and three databases with the same small <code>datfrozenxid</code> (we saw 745) and an age under 20.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Jump to 4,000 ids before the stop</h3>
+          <p class="lab-where">Terminal S</p>
+          <pre class="lab-cmd"><code>F=$(docker exec xid-lab psql -U postgres -Atc "SELECT min(datfrozenxid::text::bigint) FROM pg_database")
+T=$((F + 2147483647 - 3000000 - 4000)); SEG=$(printf '%04X' $((T / 1048576))); echo "next xid $T, pg_xact segment $SEG"
+docker stop xid-lab
+docker run --rm -u postgres -v xidlab:/var/lib/postgresql postgres:18 sh -c "pg_resetwal -x $T /var/lib/postgresql/18/docker &amp;&amp; dd if=/dev/zero of=/var/lib/postgresql/18/docker/pg_xact/$SEG bs=8192 count=32"
+docker start xid-lab; sleep 3</code></pre>
+          <p class="lab-look"><code>next xid 2144480392, pg_xact segment 07FD</code> (with 745), <code>Write-ahead log reset</code>, <code>32+0 records in</code>. The zero-filled file is the commit-status segment the new ids will need.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Write until PostgreSQL refuses</h3>
+          <p class="lab-where">Terminal S</p>
+          <pre class="lab-cmd"><code>docker exec xid-lab psql -U postgres -c "INSERT INTO t VALUES (1)"
+docker exec xid-lab sh -c "echo 'INSERT INTO t VALUES (2);' &gt; /tmp/i.sql; pgbench -U postgres -d postgres -n -f /tmp/i.sql -c 1 -t 5000 2&gt;&amp;1 | tail -4"
+docker exec xid-lab psql -U postgres -c "INSERT INTO t VALUES (3)" -c "SELECT count(*) FROM t"</code></pre>
+          <p class="lab-look"><code>WARNING: database "template1" must be vacuumed within 3004000 transactions</code> on the first insert; pgbench stops after about 3,999 transactions (<code>Run was aborted</code>); the last insert fails with <code>ERROR: database is not accepting commands that assign new transaction IDs to avoid wraparound data loss</code>, while <code>SELECT count(*)</code> still answers. Run it within half a minute of the restart: autovacuum is already on its way.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Let autovacuum freeze its way out</h3>
+          <p class="lab-where">Terminal S</p>
+          <pre class="lab-cmd"><code>sleep 90
+docker exec xid-lab psql -U postgres -c "SELECT datname, age(datfrozenxid) FROM pg_database" -c "INSERT INTO t VALUES (4)"</code></pre>
+          <p class="lab-look">every age now in the thousands (or 0) instead of about 2.1 billion, and <code>INSERT 0 1</code>: anti-wraparound autovacuum froze the three databases in about 80 seconds. If an age is still huge, wait and run the second line again. Clean up with <code>docker rm -f mv-lab xid-lab</code> and <code>docker volume rm xidlab</code>.</p>
+        </li>
+      </ol>
+<div class="callout"><b>Things to try next</b>In part C, replace the Repeatable Read transaction with <code>BEGIN; INSERT INTO counters VALUES (2, 0);</code> left open: a Read Committed transaction that wrote holds the horizon through its id (<code>backend_xid</code>). In part B, run <code>UPDATE s SET payload = repeat('y', 100);</code> on a fresh table and vacuum it: the table doubles and stays doubled, and a second full update reuses the space. In part D, open the old read view with Read Committed instead (<code>SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED; START TRANSACTION;</code>): the history list stays small, because no read view is kept between statements.</div>
+</div>
+</section>
+<section class="sec mv-lesson" id="cheats" data-title="Flip cards">
+<div class="slide"><h2 id="h-cards">Flip cards</h2><div class="prose"><p>Say the answer out loud before you flip. Click or press Enter on a card.</p></div><div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div><div class="cards" id="cards"></div></div>
+</section>
+<section class="sec mv-lesson" id="quiz" data-title="Quiz">
+<div class="slide"><h2 id="h-quiz">Quiz</h2><div class="prose"><p>Ten questions, most built on the pages and numbers recorded in this lesson. Results are saved in this browser.</p></div><div class="quiz-summary"><div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div><div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div><p class="muted small" style="flex:1 1 240px">Every option has an explanation, shown after you check.</p><button class="btn sm" type="button" id="qsReset">Reset answers</button></div></div><div class="qlist" id="qlist"></div>
+</section>
+<section class="sec mv-lesson" id="interview" data-title="Interview answers">
+<div class="slide"><h2 id="h-iv">Interview answers</h2><div class="prose"><p>Answer each question aloud first, then open the model answer. The Middle answer is what passes; the Senior points add the mechanisms, the engine differences and the failure cases.</p></div></div><div class="qlist" id="oelist"></div>
+</section>
+<section class="sec mv-lesson" id="mistakes" data-title="Common wrong answers">
+<div class="slide">
+<h2 id="h-wrong">Common wrong answers</h2>
+<div class="prose"><p>What weak candidates say about MVCC, and the fact from this lesson that answers each.</p></div>
+<div class="wrong-list" id="wrong"></div>
+</div>
+<div class="slide">
+<h3>Where to go next</h3>
+<div class="bridge">
+        <a href="#m03-l04"><span class="eyebrow">III.4 &middot; Transactions and concurrency</span><b>Locks and deadlocks</b><span class="muted small">What writers do to each other, since MVCC only frees the readers</span></a>
+        <a href="#m03-l02"><span class="eyebrow">III.2 &middot; Transactions and concurrency</span><b>Isolation levels and anomalies</b><span class="muted small">When the snapshot is taken, and what that allows</span></a>
+        <a href="#m04-l01"><span class="eyebrow">IV.1 &middot; Running and scaling</span><b>Replication</b><span class="muted small">Standby queries, hot_standby_feedback and replication slots</span></a>
+      </div>
+</div>
+</section>
