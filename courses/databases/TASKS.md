@@ -96,6 +96,11 @@ Status: todo · Lesson: IV.5 → m04-l05 · Owner: you · From: —
 What: the lesson is new. Read it, try the six widgets (what does this ALTER do, an index build under write traffic, rename a column under traffic, backfill 10 million rows while the application writes, how long will the backfill take, int to bigint while the application writes in MySQL) and, if you like, the Docker lab (PostgreSQL 18, MySQL 8.4, Percona Toolkit). Approve it or add entries to `FEEDBACK.md`.
 Done when: IV.5 is `done` in `PLAN.md` or has feedback entries.
 
+## T-031 · Review lesson IV.6 (backup, restore and disaster recovery)
+Status: todo · Lesson: IV.6 → m04-l06 · Owner: you · From: —
+What: the lesson is new. Read it, try the six widgets (which copy saves you, backup and restore times, choose the recovery target, replay the binary log three ways, estimate RPO and RTO, what does this broken backup do) and, if you like, the Docker lab (PostgreSQL 18 point-in-time recovery, broken backups, MySQL 8.4 with mysqlbinlog). Approve it or add entries to `FEEDBACK.md`.
+Done when: IV.6 is `done` in `PLAN.md` or has feedback entries.
+
 ## Done
 
 ## T-021 · Review lesson III.1 (ACID, letter by letter)

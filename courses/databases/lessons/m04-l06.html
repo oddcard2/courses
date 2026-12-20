@@ -1,0 +1,635 @@
+<!-- Lesson IV.6: Backup, restore and disaster recovery. Widgets, cards, quiz and interview answers live in m04-l06.js.
+     Recorded numbers come from PostgreSQL 18.7 (docker postgres:18.7) and MySQL 8.4.13 (docker mysql:8.4.13), default settings
+     unless named, runs on 2026-12-20 on one 4 vCPU VM with 16 GB of memory. PostgreSQL data set: pgbench scale 100 plus an orders
+     table of 5 million rows with three secondary indexes (2,426 MB, of which 632 MB indexes). MySQL data set: shop.orders, 2 million
+     rows with three secondary indexes (370 MB). mysqlbinlog and xtrabackup from docker percona/percona-xtrabackup:8.4 (8.4.0-8).
+     The lab at the end repeats the key behaviour on 1 million rows (PostgreSQL) and 100,000 rows (MySQL). -->
+<section class="sec bk-lesson" id="intro" data-title="Introduction"><div class="slide hero">
+      <div class="eyebrow">Lesson IV.6 &middot; Running and scaling relational databases</div>
+      <h1>Backup, restore and disaster recovery</h1>
+      <p class="lede">A backup is only worth the restore it allows. This lesson separates the copies that protect you from a lost server (replicas) from the copies that protect you from a lost decision (backups), compares logical and physical backups by what their restore costs, and walks through point-in-time recovery from a base backup plus the write-ahead log in PostgreSQL and from a dump plus the binary log in MySQL. The central exercise is the interview classic: someone deleted every row of a table, recover it. Then RPO and RTO as numbers you can compute, and the ways a backup that was never restored turns out to be empty. Every number and error message comes from runs on PostgreSQL 18 and MySQL 8.4.</p>
+      <div class="meta">
+        <span class="pill">About 80 min</span>
+        <span class="pill">PostgreSQL 18</span>
+        <span class="pill">MySQL 8.4 + mysqlbinlog</span>
+        <span class="pill pri-important">Interview weight: high</span>
+      </div>
+    </div></section>
+<section class="sec bk-lesson" id="hook" data-title="Interview hook">
+<div class="slide">
+<h2 id="h-hook">Interview hook</h2>
+<div class="prose"><p>Backup questions sort candidates who have restored a database from candidates who have only configured a backup job. The weak answer is "we take nightly snapshots" or "we have replicas". The strong answer starts from what has to be survived and how much data and downtime are acceptable, picks the kind of backup that meets those numbers, explains how to restore to an exact moment, and ends with how the restore is tested.</p></div>
+<ul class="hook">
+        <li>Someone ran DELETE without WHERE at 14:03. Recover the data.</li>
+        <li>We have three replicas. Do we still need backups?</li>
+        <li>What are RPO and RTO, and what are they for your database?</li>
+        <li>How do you know your backups work?</li>
+      </ul>
+<div class="prose"><p><b>Depth tiers in this lesson.</b> <i>Middle:</i> logical (pg_dump, mysqldump) vs physical (file copy) backups; a replica copies mistakes, so it isn't a backup; point-in-time recovery replays the log on top of a base backup; RPO is how much data you may lose and RTO how long you may be down; test restores. <i>Senior:</i> finding the exact bad transaction in the WAL or binlog and stopping just before it; restoring to a separate server and copying the rows back instead of rewinding the whole database; what logical restores spend their time on (index builds); archive monitoring, retention and copies outside the blast radius; RTO as fetch plus restore plus replay; delayed replicas; incremental backups. <i>Senior+:</i> <code>recovery_target_inclusive</code> and why the default replays the bad transaction; MySQL binlog events stamped with the statement's start time, so <code>--stop-datetime</code> can replay a delete that committed later; a gap in the WAL archive makes recovery open with silently missing data; <code>max_allowed_packet</code> during binlog replay; a long <code>pg_dump</code> holding back vacuum and blocking DDL.</p></div>
+</div>
+</section>
+<section class="sec bk-lesson" id="survive" data-title="What a backup must survive">
+<div class="slide">
+<h2 id="h-survive">What a backup must survive</h2>
+<div class="prose">
+        <p>Start from the failure, not the tool. Losing data has a few distinct causes, and each needs a different kind of copy:</p>
+        <ul>
+          <li><b>Hardware or server loss.</b> A disk dies, an instance is terminated, a node's storage is corrupted. Any up-to-date copy on another machine saves you: a replica is the fastest.</li>
+          <li><b>A bad write.</b> <code>DELETE</code> without <code>WHERE</code>, a migration that drops the wrong column, a bug that overwrites prices for three days. The database did exactly what it was told, so every replica did it too. Only a copy of the <i>past</i> helps.</li>
+          <li><b>Site or region loss.</b> A data centre or cloud region is down. Copies in the same place go with it.</li>
+          <li><b>Someone with your credentials.</b> An attacker or a mistaken script with admin rights deletes the database <i>and</i> the backups next to it. Only a copy they can't reach or delete helps.</li>
+        </ul>
+        <p>Two numbers turn "we need backups" into a design:</p>
+        <ul>
+          <li><b>RPO, recovery point objective:</b> how much recent data you may lose, measured in time. RPO = 24 hours means a nightly dump is enough; RPO = 1 minute means the log has to leave the server continuously.</li>
+          <li><b>RTO, recovery time objective:</b> how long the service may be down (or degraded) while you restore. It covers the whole recovery: noticing, deciding, fetching the backup, restoring, replaying the log, checking, pointing the application at it.</li>
+        </ul>
+        <p><b>A replica is not a backup.</b> Replication (lesson <a href="#m04-l01">IV.1</a>) copies every change within milliseconds, including the bad one. In our run a <code>DELETE</code> of 1,101,000 rows on the primary had reached a streaming replica a second later: the replica had 0 rows too. Replicas cover the first failure and do nothing for the second. A <b>delayed replica</b> (<code>recovery_min_apply_delay = '10min'</code>) is the exception: it receives the WAL at once but applies each commit only after the delay. One second after the same <code>DELETE</code> it still had all 1,101,000 rows, and <code>pg_wal_replay_pause()</code> froze it there so the rows could be copied out. It protects only against mistakes noticed within the delay.</p>
+      </div>
+<div class="bench" id="sv">
+  <header><h3>Which copy saves you?</h3><span class="eyebrow">Reasoning table, two rows recorded</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <label class="ctl"><span>What went wrong</span><select id="svF"></select></label>
+    </div>
+    <div class="tbl-wrap bk-mx-wide"><table class="bk-mx" id="svT"></table></div>
+    <div class="ap-rows bk-mx-narrow" id="svL"></div>
+    <div class="nf-why" id="svWhy"></div>
+    <p class="figcap">Columns are the copies a typical setup has: a streaming replica in the same region, a replica delayed by one hour, a nightly <code>pg_dump</code> kept for 7 days in the same cloud account, base backups plus a WAL archive kept for 14 days in the same account, and a copy of those backups in another account and region that can't be deleted before its retention ends (object lock). The two replica cells for "DELETE without WHERE" are recorded (0 rows on the replica a second later, all rows on the delayed one); the rest follows from how each copy works.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Pick each failure in turn. Only the locked copy in another account says "yes" in every row, and it is the slowest way back: the replica wins for a lost server (no restore at all), the delayed replica is the quickest fix for a mistake noticed in time, and the copies in the same account are the fast restore for everything else. That is why real setups combine replicas with backups, and backups with an off-site, delete-protected copy.</div>
+</div>
+</div>
+</section>
+<section class="sec bk-lesson" id="kinds" data-title="Logical and physical backups">
+<div class="slide">
+<h2 id="h-kinds">Logical and physical backups</h2>
+<div class="prose">
+        <p>There are two ways to copy a database, and they differ most in what the <i>restore</i> has to do.</p>
+        <ul>
+          <li><b>Logical backup:</b> the data as statements or rows. <code>pg_dump</code> and <code>mysqldump</code> read every table inside one consistent snapshot and write <code>CREATE TABLE</code>, the rows (<code>COPY</code> or <code>INSERT</code>), then indexes and constraints. Restoring means running all of that: loading every row and <b>building every index again</b>. The output is portable across major versions and architectures, can be restored table by table, and is small when compressed. It is a single point in time: you can't apply later changes to it in PostgreSQL.</li>
+          <li><b>Physical backup:</b> the data files themselves, plus the log needed to make them consistent. <code>pg_basebackup</code>, Percona XtraBackup or MySQL's clone, or a storage snapshot. Restoring means copying files back and replaying a little log: no rows are inserted, no index is built. It only works on the same major version and platform, it is all-or-nothing for the whole server (PostgreSQL) or instance, and it is the starting point for point-in-time recovery.</li>
+        </ul>
+        <p>On our 2.4 GB PostgreSQL database (632 MB of it indexes), restoring the custom-format dump with one job took 28.3 s: 13.6 s to load the rows and 14.6 s for the <code>post-data</code> section, which is index builds and constraints. Four jobs brought it to 14.1 s. The physical copy restored in about 2 s, because it was a file copy on the same disk followed by a 0.2 s start. On real hardware the physical restore is bound by how fast you can move bytes from backup storage; the logical restore is bound by CPU and memory for index builds, and it grows faster than the data once indexes no longer fit in memory.</p>
+      </div>
+<figure class="diagram">
+<div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram of what a logical and a physical restore do, scrolls sideways on small screens">
+<svg viewBox="0 0 760 270" role="img" aria-label="Two lanes. Logical restore: create tables, load 5 million rows into orders and 10 million into accounts, build 6 indexes and constraints, analyze. Recorded: 13.6 s loading rows and 14.6 s building indexes on 2.4 GB. Physical restore: copy data files, replay the WAL written during the backup, open. Recorded: 1.7 s copy and 0.2 s start on the same disk.">
+  <text x="20" y="28" class="sv-head" fill="currentColor">Logical restore (pg_restore, mysql &lt; dump.sql)</text>
+  <rect x="20" y="42" width="110" height="46" rx="6" class="soft-box"/><text x="75" y="62" text-anchor="middle" class="sv-text">CREATE</text><text x="75" y="78" text-anchor="middle" class="sv-small">0.1 s</text>
+  <rect x="140" y="42" width="250" height="46" rx="6" class="p1"/><text x="265" y="62" text-anchor="middle" class="sv-text">load every row</text><text x="265" y="78" text-anchor="middle" class="sv-small">13.6 s, 15 million rows</text>
+  <rect x="400" y="42" width="270" height="46" rx="6" class="warn-box"/><text x="535" y="62" text-anchor="middle" class="sv-text">build every index, constraints</text><text x="535" y="78" text-anchor="middle" class="sv-small">14.6 s, 632 MB of indexes</text>
+  <rect x="680" y="42" width="60" height="46" rx="6" class="soft-box"/><text x="710" y="70" text-anchor="middle" class="sv-small">ANALYZE</text>
+  <text x="20" y="114" class="sv-small">CPU-bound; parallel jobs help (-j 4: 14.1 s); index builds grow faster than the data once they spill to disk</text>
+  <text x="20" y="160" class="sv-head" fill="currentColor">Physical restore (base backup)</text>
+  <rect x="20" y="174" width="330" height="46" rx="6" class="p1"/><text x="185" y="194" text-anchor="middle" class="sv-text">copy data files back</text><text x="185" y="210" text-anchor="middle" class="sv-small">1.7 s here (same disk); bytes / throughput in real life</text>
+  <rect x="360" y="174" width="120" height="46" rx="6" class="ok-box"/><text x="420" y="194" text-anchor="middle" class="sv-text">replay WAL</text><text x="420" y="210" text-anchor="middle" class="sv-small">from backup start</text>
+  <rect x="490" y="174" width="80" height="46" rx="6" class="soft-box"/><text x="530" y="202" text-anchor="middle" class="sv-text">open</text>
+  <text x="20" y="246" class="sv-small">I/O-bound; no index is rebuilt; same major version only; replaying more WAL turns it into point-in-time recovery</text>
+</svg>
+</div>
+<figcaption>What each restore does, with the times recorded on the 2.4 GB PostgreSQL database.</figcaption>
+</figure>
+</div>
+<div class="slide">
+<div class="bench" id="bt">
+  <header><h3>Backup and restore times</h3><span class="eyebrow">Recorded on 2.4 GB and 370 MB</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Show</span><div class="seg" id="btM"><button type="button" data-v="0">Taking the backup</button><button type="button" data-v="1">Restoring it</button><button type="button" data-v="2">Size on disk</button></div></div>
+    </div>
+    <div class="ap-rows" id="btRows"></div>
+    <div class="nf-why" id="btWhy"></div>
+    <p class="figcap">PostgreSQL 18.7: pgbench scale 100 plus a 5-million-row <code>orders</code> table with three secondary indexes, 2,426 MB in total, of which 632 MB indexes. Backups written to a Docker volume on the same disk, restores into an empty database or a new container on the same machine. MySQL 8.4.13: <code>shop.orders</code>, 2 million rows with three secondary indexes, 370 MB, default 128 MB buffer pool. One run each, nothing else running. On a real system the physical rows are limited by network and storage throughput, which this test doesn't have.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> In "Taking the backup", compression dominates: the plain SQL dump took 6.3 s and the compressed custom format 22.5 s; the uncompressed base backup 3.0 s and the gzipped one 46.4 s. Then switch to "Restoring it": the logical restores pay for index builds (half of the 28.3 s), and MySQL's dump that took under a second to write took 73.5 s to load. The backup you can take fastest isn't the one you can restore fastest.</div>
+</div>
+</div>
+<div class="slide">
+<h3>Consistency, locks and the long snapshot</h3>
+<div class="prose">
+        <p>A logical dump is consistent because it reads everything in one snapshot: <code>pg_dump</code> opens a <code>REPEATABLE READ</code> transaction (parallel jobs share it with synchronized snapshots), <code>mysqldump --single-transaction</code> starts a consistent-snapshot transaction. That is cheap for the application, with two costs that grow with the database:</p>
+        <ul>
+          <li><b>Locks.</b> <code>pg_dump</code> takes ACCESS SHARE on every table it dumps. Reads and writes are fine, but any <code>ALTER TABLE</code> waits for the dump to finish, and the queue behind a waiting <code>ALTER</code> (lesson <a href="#m04-l05">IV.5</a>) blocks everyone. <code>mysqldump --single-transaction</code> takes no table locks, but the MySQL manual warns that <code>ALTER</code>, <code>CREATE</code>, <code>DROP</code>, <code>RENAME</code> or <code>TRUNCATE TABLE</code> during the dump can make it inconsistent. Schedule migrations and dumps apart.</li>
+          <li><b>A long-running snapshot.</b> A dump of a 2 TB database runs for hours, and for all of them its snapshot holds back vacuum (PostgreSQL) or purge (InnoDB): dead rows can't be removed and tables bloat (lesson <a href="#m03-l03">III.3</a>). Taking the dump from a replica moves the read load but not this problem if the replica reports its snapshot back (<code>hot_standby_feedback</code>).</li>
+        </ul>
+        <p>A physical backup needs no snapshot. <code>pg_basebackup</code> copies files while the database keeps changing them, so the copy is inconsistent ("fuzzy") on its own. It records in <code>backup_label</code> the WAL position where the copy started, and the WAL written during the copy (included by default, <code>-X stream</code>) brings every file to one consistent state when it is replayed on restore. A storage snapshot works the same way if the whole data directory, WAL included, is captured atomically: restoring it looks like a crash, and crash recovery fixes it. If data and WAL live on different volumes snapshotted at different moments, use <code>pg_backup_start()</code> and <code>pg_backup_stop()</code> around the snapshots.</p>
+      </div>
+<details class="deeper"><summary>What a "backup" includes, and the parts people forget</summary>
+<p><code>pg_dump</code> dumps one database. Roles, their passwords and tablespaces belong to the whole cluster and are not in it: they come from <code>pg_dumpall --globals-only</code>. In our run, a dump of a table owned by role <code>app</code>, restored into a fresh server, gave <code>ERROR: role "app" does not exist</code> on <code>ALTER TABLE public.orders OWNER TO app</code>, <code>pg_restore</code> exited with status 1 and the table came back owned by <code>postgres</code>. Grants to that role were lost the same way.</p>
+<p>Also outside a database dump: server configuration (<code>postgresql.conf</code>, <code>pg_hba.conf</code>, <code>my.cnf</code>), extensions' shared libraries, TLS certificates, the encryption key for encrypted backups, and the scripts that know how to restore. <code>mysqldump</code> leaves out stored routines and events unless you pass <code>--routines --events</code> (triggers are included by default), and with GTIDs on it writes <code>SET @@GLOBAL.GTID_PURGED</code> into the dump, which a partial dump then forces onto the target server (our run printed the warning about it).</p>
+</details>
+</div>
+</section>
+<section class="sec bk-lesson" id="pitr" data-title="Point-in-time recovery">
+<div class="slide">
+<h2 id="h-pitr">Point-in-time recovery: a base backup plus the log</h2>
+<div class="prose">
+        <p>Every change is written to the WAL before it reaches the data files (lesson <a href="#m01-l01">I.1</a>). Keep every WAL segment since a base backup, and you can rebuild the database as of <i>any moment</i> after that backup: restore the files, then replay the log and stop where you choose. This is point-in-time recovery (PITR), and it is what turns a nightly backup (RPO 24 hours) into an RPO of seconds to a minute.</p>
+        <p>The pieces in PostgreSQL:</p>
+        <ul>
+          <li><b>Archiving.</b> <code>archive_mode = on</code> and an <code>archive_command</code> that copies each finished 16 MB WAL segment somewhere safe (<code>test ! -f /archive/%f &amp;&amp; cp %p /archive/%f</code> in the lab; pgBackRest, Barman or WAL-G in production, which also compress, encrypt, upload and verify). A segment is archived only when it is full or when <code>archive_timeout</code> forces a switch, so the last, partly filled segment is what you lose with archiving alone. <code>pg_receivewal</code> or a tool's streaming mode sends WAL continuously, like a replica, and cuts that loss to about a second.</li>
+          <li><b>Base backups</b> taken regularly, because recovery replays everything since the base: a week of WAL is a week of replay.</li>
+          <li><b>Restore:</b> copy a base backup into an empty data directory, create <code>recovery.signal</code>, set <code>restore_command</code> (how to fetch a segment from the archive) and a <b>recovery target</b>, start the server. It replays segment by segment and stops at the target.</li>
+        </ul>
+        <p>The targets: <code>recovery_target_time</code> (a timestamp, compared with commit times), <code>recovery_target_xid</code> (a transaction id), <code>recovery_target_lsn</code> (a WAL position) and <code>recovery_target_name</code> (a point you created earlier with <code>pg_create_restore_point()</code>, for example before every migration). Two settings matter as much as the target:</p>
+        <ul>
+          <li><b><code>recovery_target_inclusive</code></b>, default <code>on</code>: stop <i>after</i> the target transaction. For "undo this transaction" you want <code>off</code>. With the default, our recovery to the DELETE's xid logged <code>recovery stopping after commit of transaction 271523</code> and the table was empty again.</li>
+          <li><b><code>recovery_target_action</code></b>, default <code>pause</code>: stop, accept read-only queries and wait. You can check the result, copy rows out, or move the target and continue. <code>promote</code> opens the server for writes on a new <b>timeline</b> (lesson <a href="#m04-l01">IV.1</a>), so its future WAL can't be confused with the original history.</li>
+        </ul>
+      </div>
+<figure class="diagram">
+<div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram of point-in-time recovery, scrolls sideways on small screens">
+<svg viewBox="0 0 760 300" role="img" aria-label="Timeline. A base backup at 16:39. WAL segments flow to an archive. At 16:41:27 a DELETE starts; it commits at 16:41:29.54. The primary keeps writing afterwards. Recovery: copy the base backup to a new server, replay archived WAL, stop just before the DELETE's commit, pause read-only. Copy the deleted rows from the recovered server back into the primary, which keeps the writes made after the DELETE.">
+  <text x="20" y="26" class="sv-head" fill="currentColor">Primary</text>
+  <line x1="90" y1="40" x2="740" y2="40" class="sv-axis"/>
+  <rect x="96" y="28" width="56" height="24" rx="4" class="acc-box"/><text x="124" y="44" text-anchor="middle" class="sv-mono">base</text>
+  <text x="124" y="68" text-anchor="middle" class="sv-tiny">16:39</text>
+  <rect x="480" y="28" width="40" height="24" rx="4" class="bad-box"/><text x="500" y="44" text-anchor="middle" class="sv-mono">DEL</text>
+  <text x="500" y="68" text-anchor="middle" class="sv-tiny">16:41:27 to :29.54</text>
+  <text x="630" y="58" class="sv-tiny">writes go on</text>
+  <text x="20" y="104" class="sv-head" fill="currentColor">WAL archive</text>
+  <g class="sv-mono"></g>
+  <rect x="96" y="90" width="44" height="20" rx="3" class="p1"/><rect x="146" y="90" width="44" height="20" rx="3" class="p1"/><rect x="196" y="90" width="44" height="20" rx="3" class="p1"/><rect x="246" y="90" width="44" height="20" rx="3" class="p1"/><rect x="296" y="90" width="44" height="20" rx="3" class="p1"/><rect x="346" y="90" width="44" height="20" rx="3" class="p1"/><rect x="396" y="90" width="44" height="20" rx="3" class="p1"/><rect x="446" y="90" width="44" height="20" rx="3" class="p1"/><rect x="496" y="90" width="44" height="20" rx="3" class="p1"/><rect x="546" y="90" width="44" height="20" rx="3" class="p1"/>
+  <rect x="596" y="90" width="44" height="20" rx="3" class="soft-box"/><text x="618" y="128" text-anchor="middle" class="sv-tiny">not archived yet</text>
+  <text x="20" y="176" class="sv-head" fill="currentColor">New server</text>
+  <line x1="90" y1="190" x2="500" y2="190" class="arrow-acc"/>
+  <rect x="96" y="178" width="56" height="24" rx="4" class="acc-box"/><text x="124" y="194" text-anchor="middle" class="sv-mono">copy</text>
+  <text x="300" y="182" text-anchor="middle" class="sv-small">replay archived WAL</text>
+  <line x1="496" y1="168" x2="496" y2="214" stroke="var(--bad)" stroke-width="2" stroke-dasharray="4 3"/>
+  <text x="504" y="208" class="sv-small">stop before the DELETE's commit, pause read-only</text>
+  <text x="20" y="250" class="sv-head" fill="currentColor">Repair</text>
+  <path d="M 470 214 C 470 250, 660 250, 680 70" class="arrow-warn"/>
+  <text x="520" y="272" class="sv-small">copy the deleted rows back into the primary</text>
+  <text x="96" y="272" class="sv-small">the primary keeps every write made after the DELETE</text>
+</svg>
+</div>
+<figcaption>Point-in-time recovery to just before one transaction, as run in this lesson: restore beside the primary, then copy the missing rows back.</figcaption>
+</figure>
+</div>
+</section>
+<section class="sec bk-lesson" id="delete" data-title="Recover the DELETE at 14:03">
+<div class="slide">
+<h2 id="h-delete">Recover the DELETE at 14:03</h2>
+<div class="prose">
+        <p>The recorded incident: a base backup at 16:39 (read our 16:41 as the interview's 14:03); then 60 s of pgbench writes (269,147 transactions) and an application inserting 20 orders a second; at 16:41:27.21 someone ran <code>DELETE FROM orders</code>. It deleted 5,001,515 rows and committed at 16:41:29.54. The application kept inserting; 348 new orders arrived after the commit before anyone noticed. The goal is all 5,001,515 rows back <i>and</i> the 348 new orders kept.</p>
+        <ol>
+          <li><b>Stop the damage, keep the evidence.</b> Make sure the job or person isn't repeating it. Don't restore over the primary: it holds the writes made since the DELETE. Note the time, and check that the archive has the WAL up to now (<code>pg_switch_wal()</code>, then <code>pg_stat_archiver</code>).</li>
+          <li><b>Find the exact transaction.</b> A time from a message ("around 14:03") is a minute wide. The WAL knows the transaction: <code>pg_waldump -r Heap</code> over the archive shows the first <code>desc: DELETE</code> record on the table with its <code>tx</code>, and <code>pg_waldump -r Transaction</code> shows that transaction's <code>COMMIT 2026-12-20 16:41:29.542997 UTC</code> and its LSN. Ours was transaction 271523.</li>
+          <li><b>Restore a copy beside the primary</b> from the last base backup before the DELETE, with <code>recovery_target_xid = 271523</code> and <code>recovery_target_inclusive = off</code>, and let it pause. It logged <code>recovery stopping before commit of transaction 271523, time 2026-12-20 16:41:29.542997+00</code> and had 5,001,561 orders.</li>
+          <li><b>Copy the rows back.</b> Read the missing rows from the paused copy and insert them into the primary: <code>COPY (SELECT * FROM orders WHERE id &lt;= 5001515) TO STDOUT</code> piped into <code>COPY orders FROM STDIN</code> on the primary took 81 s for 5 million rows with four indexes to maintain. The primary ended with 5,001,909 orders: every old row and every new one. With conflicts (rows changed since, not deleted), compare and decide row by row.</li>
+          <li><b>Find out why,</b> and prevent it: a <code>WHERE</code> check in the tool, <code>sql_safe_updates</code> in MySQL clients, fewer people with write access to production.</li>
+        </ol>
+        <p>Rewinding the whole primary to 16:41:29 instead would have been simpler and lost the 348 orders and everything else written since, which is a second incident. It is the right call only when the bad change is everywhere (a corrupting bug) and nothing written since can be trusted.</p>
+      </div>
+<div class="bench" id="rt">
+  <header><h3>Choose the recovery target</h3><span class="eyebrow">Recorded: six recoveries of the same backup</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <label class="ctl"><span>Recovery target</span><select id="rtS"></select></label>
+    </div>
+    <pre class="bk-out" id="rtSql"></pre>
+    <div class="kpis" id="rtKpi"></div>
+    <pre class="bk-out" id="rtLog"></pre>
+    <div class="nf-why" id="rtWhy"></div>
+    <p class="figcap">Each recovery started from the same base backup (WAL position 2/96000028, taken at 16:39) in a new container, with <code>restore_command</code> reading the archive and <code>recovery_target_action = pause</code>. 2,159 MB of WAL lay between the backup and the DELETE's commit. "Orders before the DELETE" counts the 5,001,561 orders that existed just before the DELETE committed; 46 orders inserted while the DELETE ran were not deleted by it, because they were not in its snapshot. Times are from container start to the pause.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Try the minute someone remembers (16:41:00): 574 orders gone and 52,651 other transactions lost. Then the statement's start time from a log (16:41:27): 50 orders still lost, because transactions that committed during the DELETE's 2.3 seconds count by their commit time. The xid with the default <code>inclusive = on</code> replays the DELETE itself. Only the xid or LSN with <code>inclusive = off</code> gets every row back.</div>
+</div>
+</div>
+</section>
+<section class="sec bk-lesson" id="mysql" data-title="MySQL: a dump plus the binary log">
+<div class="slide">
+<h2 id="h-mysql">MySQL: a dump plus the binary log</h2>
+<div class="prose">
+        <p>MySQL's equivalent of the WAL archive is the <b>binary log</b>, which the server writes anyway for replication (on by default in 8.x, <code>ROW</code> format, kept for <code>binlog_expire_logs_seconds</code> = 30 days by default). Point-in-time recovery restores a backup and then replays the binary log from the backup's position up to the target. Unlike PostgreSQL, this works on top of a <b>logical</b> dump, because <code>mysqldump --single-transaction --source-data=2</code> records where in the binary log its snapshot was taken:</p>
+      </div>
+<pre class="bk-out">SET @@GLOBAL.GTID_PURGED=/*!80000 '+'*/ 'a028302d-fc96-11f1-8417-9aade63d21dd:1-8';
+-- CHANGE REPLICATION SOURCE TO SOURCE_LOG_FILE='binlog.000002', SOURCE_LOG_POS=135377982;</pre>
+<div class="prose">
+        <p>The tool is <code>mysqlbinlog</code>, which turns binary log files into statements that you pipe into <code>mysql</code>. (The official <code>mysql:8.4</code> Docker image doesn't ship it; we used the one in <code>percona/percona-xtrabackup:8.4</code>.) To find the bad transaction, decode the row events with <code>mysqlbinlog --base64-output=decode-rows -v</code> and look for <code>### DELETE FROM `shop`.`orders`</code>; the transaction's GTID is in the <code>SET @@SESSION.GTID_NEXT</code> line before it and its position in the <code>#&nbsp;at</code> line before that. Then there are three ways to stop:</p>
+        <ul>
+          <li><b><code>--stop-position</code></b> at the start of the bad transaction: replay everything before it. Exact, like PostgreSQL's xid with <code>inclusive = off</code>.</li>
+          <li><b><code>--exclude-gtids</code></b> with the bad transaction's GTID: replay everything <i>except</i> it, including what came after. PostgreSQL has nothing like it. It works when later transactions don't depend on the skipped one; for a deleted table that later writes only added to, it gave back every old row and every new one.</li>
+          <li><b><code>--stop-datetime</code></b>: stop at the first event with a timestamp at or after the given time. The trap: row events carry the time the <i>statement started</i>. Our <code>DELETE</code> started at 17:02:21 and committed at 17:06:15; replaying to <code>--stop-datetime "17:05:00"</code> applied it and left an empty table.</li>
+        </ul>
+        <p>Two details from the run. The DELETE of 2 million rows was a single 135 MB transaction in the binary log (row format logs every deleted row), so the replay sent statements bigger than the server's default <code>max_allowed_packet</code> of 64 MB and failed with <code>ERROR 2013 (HY000): Lost connection to MySQL server during query</code> until we raised it. And because row events contain every deleted row, the binary log itself holds the data you lost: tools that invert those events into <code>INSERT</code>s (MariaDB's <code>mysqlbinlog --flashback</code>, third-party binlog2sql) can recover a bad DELETE without any restore.</p>
+        <p>For bigger databases the base is a physical backup: Percona XtraBackup copies InnoDB files while the server runs and applies its redo log in a <code>--prepare</code> step (our 2-million-row database: 521 MB, prepared in 2.7 s), MySQL Enterprise Backup does the same, and the clone plugin copies a running instance to another server. Each records the binary log position to replay from.</p>
+      </div>
+<div class="bench" id="bl">
+  <header><h3>Replay the binary log three ways</h3><span class="eyebrow">Recorded on MySQL 8.4.13</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Stop rule</span><div class="seg" id="blM"><button type="button" data-v="0">--stop-position</button><button type="button" data-v="1">--exclude-gtids</button><button type="button" data-v="2">--stop-datetime</button><button type="button" data-v="3">--stop-datetime, default packet size</button></div></div>
+    </div>
+    <pre class="bk-out" id="blSql"></pre>
+    <div class="kpis" id="blKpi"></div>
+    <div class="nf-why" id="blWhy"></div>
+    <p class="figcap">Timeline of the run: dump at binlog.000002 position 135377982; 300 single-row inserts (GTIDs 9 to 308) from 17:02:06; <code>DELETE FROM shop.orders</code> started 17:02:21 and returned at 17:06:15 (2,000,300 rows, GTID 309, binlog.000003 position 99798); 50 more inserts afterwards (GTIDs 310 to 359). Each replay went into a fresh server restored from the dump (73.5 s); the <code>--exclude-gtids</code> replay ran on the server from the first one, where GTIDs already applied were skipped automatically.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> <code>--stop-position</code> and <code>--exclude-gtids</code> both bring the 2,000,300 rows back; only <code>--exclude-gtids</code> also keeps the 50 later orders, without a separate merge. <code>--stop-datetime</code> at 17:05, a minute <i>before</i> the table was found empty, still replays the DELETE, because its events are stamped 17:02:21.</div>
+</div>
+</div>
+</section>
+<section class="sec bk-lesson" id="rporto" data-title="RPO and RTO in numbers">
+<div class="slide">
+<h2 id="h-rporto">RPO and RTO in numbers</h2>
+<div class="prose">
+        <p><b>RPO</b> is set by how often data leaves the server. A nightly dump: up to 24 hours. Base backups plus WAL archiving: the unarchived tail, at most one segment or <code>archive_timeout</code>. Under the pgbench load in this lesson the primary wrote 893 MB of WAL in 30 s, so a 16 MB segment filled every half second; a quiet database can take hours to fill one, which is why <code>archive_timeout</code> (a minute or so, per the PostgreSQL docs; each forced switch still archives a full-size 16 MB file) bounds the loss. Streaming WAL to the backup system with <code>pg_receivewal</code> brings RPO to about a second; zero needs synchronous replication to a second site (lesson <a href="#m04-l01">IV.1</a>), paid for in commit latency.</p>
+        <p><b>RTO</b> is a sum, and the parts are measurable:</p>
+        <ul>
+          <li><b>Detect and decide:</b> often the largest part. Somebody has to notice, find the right person and agree what to restore to.</li>
+          <li><b>Fetch:</b> backup size divided by the throughput from backup storage (object storage, another region).</li>
+          <li><b>Restore:</b> a file copy for physical backups; row loading plus index builds for logical ones.</li>
+          <li><b>Replay:</b> WAL since the base backup divided by replay speed. PostgreSQL replays in one process; ours replayed 2.2 GB in 15 to 26 s in five runs out of six (about 85 to 140 MB/s, one run took 64 s), and it slows down when the pages it touches aren't in memory. With weekly base backups, a restore late in the week replays six days of WAL.</li>
+          <li><b>Check and switch:</b> row counts, application smoke tests, repointing connection strings or DNS.</li>
+        </ul>
+        <p><b>Incremental backups</b> attack the replay term. PostgreSQL 17 and later can take a backup of only the blocks changed since a previous one (<code>summarize_wal = on</code>, <code>pg_basebackup --incremental=&lt;previous manifest&gt;</code>) and merge a chain into a full one with <code>pg_combinebackup</code>. On our 3.1 GB database, an incremental after 30 s of pgbench updates was 867 MB (random updates touch many blocks), and after 30 s of 570 inserts it was 39 MB in 0.4 s; combining the chain took 2 to 5 s and <code>pg_verifybackup</code> accepted the result. pgBackRest and Barman have offered differential and incremental backups for longer.</p>
+      </div>
+<div class="bench" id="rc">
+  <header><h3>Estimate RPO and RTO</h3><span class="eyebrow">Arithmetic on recorded rates</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Database size</span><div class="seg" id="rcS"><button type="button" data-v="0">100 GB</button><button type="button" data-v="1">500 GB</button><button type="button" data-v="2">2 TB</button><button type="button" data-v="3">10 TB</button></div></div>
+      <div class="ctl"><span>WAL per day</span><div class="seg" id="rcW"><button type="button" data-v="0">20 GB</button><button type="button" data-v="1">200 GB</button><button type="button" data-v="2">1 TB</button></div></div>
+      <div class="ctl"><span>Strategy</span><div class="seg" id="rcP"><button type="button" data-v="0">Nightly dump</button><button type="button" data-v="1">Weekly base + WAL</button><button type="button" data-v="2">Daily base + WAL</button><button type="button" data-v="3">Weekly full, daily incremental + WAL</button></div></div>
+      <div class="ctl"><span>Fetch from backup storage</span><div class="seg" id="rcF"><button type="button" data-v="0">100 MB/s</button><button type="button" data-v="1">500 MB/s</button><button type="button" data-v="2">2 GB/s</button></div></div>
+    </div>
+    <div class="kpis" id="rcKpi"></div>
+    <div class="nf-why" id="rcWhy"></div>
+    <p class="figcap">Worst case: the failure comes just before the next full or incremental backup, so the most WAL has to be replayed. Replay at 100 MB/s, the middle of our recorded runs. Logical restore at the recorded 2.4 GB in 14.1 s (four jobs), scaled linearly; that is optimistic for big databases, where index builds no longer fit in memory. Incremental backups: one day's changed blocks taken as a quarter of the day's WAL volume, also fetched. Detection, decision and the switch-over are not included: add your own.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Set 2 TB and 200 GB of WAL a day. With weekly base backups, replay dominates: in the worst case 1.4 TB of WAL at 100 MB/s, almost 4 hours, after an hour of fetching. Daily bases cut replay to 33 minutes and leave fetching the 2 TB as the main cost. The nightly dump has the worst of both: up to 24 hours of lost data and a restore that rebuilds every index.</div>
+</div>
+</div>
+</section>
+<section class="sec bk-lesson" id="tested" data-title="An untested backup is not a backup">
+<div class="slide">
+<h2 id="h-tested">An untested backup is not a backup</h2>
+<div class="prose">
+        <p>A backup job that exits with status 0 proves only that it wrote something. What fails in practice is the restore: missing WAL, a backup that never had what it needed, a setting nobody wrote down. Each case below happened in our runs, and most of them looked fine until the restore.</p>
+      </div>
+<div class="bench" id="bb">
+  <header><h3>What does this broken backup do?</h3><span class="eyebrow">Recorded on PostgreSQL 18.7 and MySQL 8.4.13</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <label class="ctl"><span>Case</span><select id="bbS"></select></label>
+    </div>
+    <pre class="bk-out" id="bbSql"></pre>
+    <pre class="bk-out bk-in" id="bbOut"></pre>
+    <div class="nf-why" id="bbWhy"></div>
+    <p class="figcap">The PostgreSQL cases used a small database (<code>shop.items</code>, up to 501,000 rows) with archiving to a Docker volume; the archive gap was made by copying the archive without one 16 MB segment. Messages are copied from the server logs and tool output.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Open the first case: with a WAL segment missing and no recovery target, PostgreSQL replays up to the gap, says <code>archive recovery complete</code> and opens for writes with 201,000 of 501,000 rows. Nothing failed. Setting a target turns the same gap into a FATAL error. The others fail loudly, but most of them only when someone tries to restore.</div>
+</div>
+</div>
+<div class="slide">
+<h3>What testing a backup means</h3>
+<div class="prose">
+        <ul>
+          <li><b>Restore regularly, automatically, to a real server.</b> A scheduled job restores the latest backup into a scratch environment, replays WAL to a recent point, starts the server, runs checks (row counts of key tables against the source at that moment, <code>pg_amcheck</code>, a few application queries) and records how long each step took. That measured duration <i>is</i> your RTO; track it as the database grows.</li>
+          <li><b>Verify between restores.</b> <code>pg_verifybackup</code> checks every file against the backup manifest and that the needed WAL parses: two changed bytes in one file gave <code>checksum mismatch for file "base/5/1259"</code>. Data checksums (<code>initdb --data-checksums</code>, the default from PostgreSQL 18) catch corruption in the source before it is backed up.</li>
+          <li><b>Monitor the archive, not only the backup job.</b> Alert on <code>pg_stat_archiver.failed_count</code> rising, on the age of <code>last_archived_time</code>, and on WAL piling up in <code>pg_wal</code>. In MySQL, check that <code>binlog_expire_logs_seconds</code> keeps logs longer than the interval between backups, and copy them off the server.</li>
+          <li><b>Rehearse the incident.</b> The first time you look for a transaction id with <code>pg_waldump</code> should not be during the incident. A written runbook with the exact commands, practised, makes the "decide" part of RTO shorter than the restore.</li>
+        </ul>
+        <p><b>Where the copies live</b> decides which failures they survive. The usual rule is 3-2-1: three copies of the data, on two kinds of storage, one of them off-site. Today that means at least one copy in another region <i>and another account</i>, written with object lock or a similar retention lock so that nobody, including an attacker with your admin credentials, can delete it before it expires. Encrypt backups, and keep the key somewhere that survives the same disasters, backed up separately: a backup you can't decrypt is not a backup either.</p>
+      </div>
+<figure class="diagram">
+<div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram of where backup copies live, scrolls sideways on small screens">
+<svg viewBox="0 0 760 250" role="img" aria-label="Two boxes. Production account, region A: primary, streaming replica, delayed replica, and a backup bucket with base backups and the WAL archive. Arrows: WAL streams to the replicas and is archived to the bucket. Backup account, region B: a copy of the bucket with object lock, written by replication, readable only by the restore role. A note: a lost server is covered by the replica, a bad write by the delayed replica and the archive, a lost region or stolen credentials by the locked copy.">
+  <rect x="20" y="20" width="460" height="210" rx="10" class="soft-box"/>
+  <text x="36" y="42" class="sv-head" fill="currentColor">Production account, region A</text>
+  <rect x="40" y="60" width="120" height="44" rx="6" class="acc-box"/><text x="100" y="86" text-anchor="middle" class="sv-text">primary</text>
+  <rect x="200" y="56" width="120" height="30" rx="6" class="p1"/><text x="260" y="76" text-anchor="middle" class="sv-small">replica</text>
+  <rect x="200" y="94" width="120" height="30" rx="6" class="p1"/><text x="260" y="114" text-anchor="middle" class="sv-small">delayed replica</text>
+  <rect x="200" y="150" width="250" height="56" rx="6" class="warn-box"/><text x="325" y="174" text-anchor="middle" class="sv-text">backup bucket</text><text x="325" y="192" text-anchor="middle" class="sv-small">base backups + WAL archive, 14 days</text>
+  <line x1="160" y1="78" x2="198" y2="72" class="arrow"/><line x1="160" y1="86" x2="198" y2="108" class="arrow"/>
+  <path d="M 100 104 L 100 178 L 198 178" class="arrow-acc"/>
+  <text x="44" y="200" class="sv-tiny">archive_command / pg_receivewal</text>
+  <rect x="520" y="20" width="220" height="210" rx="10" class="ok-box"/>
+  <text x="536" y="42" class="sv-head" fill="currentColor">Backup account, region B</text>
+  <text x="536" y="70" class="sv-small">copy of the bucket</text>
+  <text x="536" y="88" class="sv-small">object lock: can't be deleted</text>
+  <text x="536" y="106" class="sv-small">before retention ends</text>
+  <text x="536" y="134" class="sv-small">production can write,</text>
+  <text x="536" y="152" class="sv-small">but not delete</text>
+  <text x="536" y="190" class="sv-small">restore drills read from here</text>
+  <path d="M 450 178 L 518 178" class="arrow-acc"/>
+</svg>
+</div>
+<figcaption>Each failure from the first section needs a copy outside its blast radius: the replica for a lost server, the delayed replica and the archive for a bad write, the locked copy in another account for a lost region or stolen credentials.</figcaption>
+</figure>
+</div>
+</section>
+<section class="sec bk-lesson" id="compare" data-title="PostgreSQL and MySQL side by side">
+<div class="slide">
+<h2 id="h-compare">PostgreSQL and MySQL side by side</h2>
+<div class="tbl-wrap"><table class="cmp">
+<thead><tr><th></th><th>PostgreSQL 18</th><th>MySQL 8.4</th></tr></thead>
+<tbody>
+<tr><th>Logical backup</th><td><code>pg_dump</code> per database (custom or directory format, parallel with <code>-j</code>), <code>pg_dumpall --globals-only</code> for roles</td><td><code>mysqldump --single-transaction</code>; MySQL Shell's dump utilities for parallel dumps</td></tr>
+<tr><th>Physical backup</th><td><code>pg_basebackup</code>, storage snapshots, pgBackRest / Barman / WAL-G</td><td>Percona XtraBackup, MySQL Enterprise Backup, clone plugin, storage snapshots</td></tr>
+<tr><th>Continuous log</th><td>WAL, archived with <code>archive_command</code> or streamed with <code>pg_receivewal</code></td><td>Binary log, written anyway for replication; copy it off the server</td></tr>
+<tr><th>PITR base</th><td>Physical base backup only; WAL can't be applied to a dump</td><td>A dump or a physical backup, both record a binlog position</td></tr>
+<tr><th>Stop at</th><td>time, xid, LSN or named restore point; <code>inclusive</code> on or off; pause, promote or shut down</td><td><code>--stop-position</code>, <code>--stop-datetime</code> (statement start times), <code>--exclude-gtids</code></td></tr>
+<tr><th>Skip one bad transaction, keep the rest</th><td>No; restore beside the primary and copy rows back</td><td><code>--exclude-gtids</code>, when later transactions don't depend on it</td></tr>
+<tr><th>Find the bad transaction</th><td><code>pg_waldump -r Heap</code> / <code>-r Transaction</code></td><td><code>mysqlbinlog --base64-output=decode-rows -v</code></td></tr>
+<tr><th>Incremental</th><td>Built in from 17 (<code>--incremental</code>, <code>pg_combinebackup</code>); tools for older versions</td><td>XtraBackup incremental, Enterprise Backup</td></tr>
+<tr><th>Verify</th><td><code>pg_verifybackup</code> against the manifest; data checksums</td><td>Test restores; <code>xtrabackup --prepare</code> as part of every restore</td></tr>
+<tr><th>Trap seen in this lesson</th><td>Default <code>recovery_target_inclusive = on</code> replays the target; a WAL gap with no target opens with missing data</td><td><code>--stop-datetime</code> uses start times; a big transaction exceeds <code>max_allowed_packet</code> on replay</td></tr>
+</tbody></table></div>
+</div>
+</section>
+<section class="sec bk-lesson" id="production" data-title="Production signals">
+<div class="slide">
+<h2 id="h-production">Production signals</h2>
+<div class="prose">
+        <ul>
+          <li><b>Archiving is failing.</b> <code>pg_stat_archiver.failed_count</code> rising, <code>last_archived_time</code> older than a few minutes, <code>.ready</code> files piling up in <code>pg_wal/archive_status</code>. In our run an unwritable archive directory logged <code>archive command failed with exit code 1</code> every second, nine failures in 70 s, then backed off; the database and the application noticed nothing. Every minute of that is RPO lost, and if it lasts, <code>pg_wal</code> fills the disk and the primary stops.</li>
+          <li><b>Backups are getting old.</b> Alert on the age of the newest successful base backup and on its duration trend; a backup that starts taking longer than its interval quietly turns into one backup every two intervals.</li>
+          <li><b>Restore drills are slowing down.</b> The measured restore time is the real RTO. When it creeps past the target, add incremental backups, take base backups more often, or restore from a closer copy.</li>
+          <li><b>A long dump is hurting the database.</b> <code>pg_stat_activity</code> shows the <code>pg_dump</code> backend with an old <code>backend_xmin</code>, dead tuples climb, and an <code>ALTER TABLE</code> waits on its ACCESS SHARE lock. Dump from a replica without feedback, or switch to physical backups.</li>
+          <li><b>Binary logs expire before the next backup.</b> If <code>binlog_expire_logs_seconds</code> is shorter than the gap between backups, there is a window you can't recover into. Purge only after the logs are copied off the server.</li>
+          <li><b>A delayed replica stops being delayed.</b> Monitor its replay delay like any lag, and its pause state: one left paused after a drill silently stops protecting you, and one that catches up after a restart no longer holds the past.</li>
+        </ul>
+      </div>
+</div>
+</section>
+<section class="sec bk-lesson" id="lab" data-title="Lab: recover a deleted table">
+<div class="slide">
+<h2 id="h-lab">Lab: archive WAL, take a base backup, delete a table, find the transaction, recover it beside the primary, break a few backups, and replay a MySQL binary log</h2>
+<div class="prose"><p>You need Docker, about 2 GB of free memory and disk, and two terminals: <i>Terminal A</i> for psql and mysql sessions, <i>Terminal B</i> for shell commands. Steps marked <i>psql</i> run at the <code>postgres=#</code> prompt opened in step A2. Parts D and E use a shell variable (<code>XID</code>), and Part G another (<code>GTID</code>), so run each part's Terminal B steps in the same terminal window. Transaction ids, positions and times will differ on your machine; the outcomes won't.</p></div>
+</div>
+<div class="slide">
+<h3>Part A: PostgreSQL with WAL archiving</h3>
+<ol class="lab-steps" id="bk-lab-a" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Start PostgreSQL with an archive volume</h3>
+    <p class="lab-where">Terminal B</p>
+    <pre class="lab-cmd"><code>docker volume create bk-archive
+docker volume create bk-backup
+docker run -d --name bk-pg -e POSTGRES_PASSWORD=pg -v bk-archive:/archive -v bk-backup:/backup postgres:18 -c archive_mode=on -c "archive_command=test ! -f /archive/%f &amp;&amp; cp %p /archive/%f" -c archive_timeout=60
+sleep 5
+docker exec bk-pg chown postgres /archive /backup</code></pre>
+    <p class="lab-look"><code>bk-archive</code>, <code>bk-backup</code> and a container id. The <code>archive_command</code> copies each finished WAL segment into the volume and refuses to overwrite one that is already there.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Open psql</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>docker exec -it bk-pg psql -U postgres</code></pre>
+    <p class="lab-look">the <code>postgres=#</code> prompt.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Create a table with a million orders</h3>
+    <p class="lab-where">psql</p>
+    <pre class="lab-cmd"><code>CREATE TABLE orders (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  customer_id int NOT NULL,
+  total numeric(10,2) NOT NULL,
+  note text,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+INSERT INTO orders (customer_id, total, note)
+SELECT 1 + g % 50000, round((random() * 500)::numeric, 2), 'old'
+FROM generate_series(1, 1000000) g;</code></pre>
+    <p class="lab-look"><code>CREATE TABLE</code> and <code>INSERT 0 1000000</code> after a few seconds.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Check that archiving works</h3>
+    <p class="lab-where">psql</p>
+    <pre class="lab-cmd"><code>SELECT pg_switch_wal();
+SELECT pg_sleep(2);
+SELECT archived_count, last_archived_wal, failed_count FROM pg_stat_archiver;</code></pre>
+    <p class="lab-look">a WAL position such as <code>0/AE13A20</code>, then about ten segments archived (ours: <code>10 | 00000001000000000000000A | 0</code>) and <code>failed_count</code> 0. <code>pg_switch_wal()</code> closes the current segment so the archiver picks it up at once.</p>
+  </li>
+</ol>
+</div>
+<div class="slide">
+<h3>Part B: a base backup</h3>
+<ol class="lab-steps" id="bk-lab-b" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Take and verify a base backup</h3>
+    <p class="lab-where">Terminal B</p>
+    <pre class="lab-cmd"><code>docker exec -u postgres bk-pg pg_basebackup -D /backup/base -c fast -P
+docker exec -u postgres bk-pg pg_verifybackup /backup/base</code></pre>
+    <p class="lab-look"><code>waiting for checkpoint</code>, a progress line ending in about <code>104749/104749 kB (100%), 1/1 tablespace</code>, then <code>backup successfully verified</code>. <code>-c fast</code> asks for an immediate checkpoint instead of waiting for the next one.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Read the backup label</h3>
+    <p class="lab-where">Terminal B</p>
+    <pre class="lab-cmd"><code>docker exec bk-pg cat /backup/base/backup_label</code></pre>
+    <p class="lab-look"><code>START WAL LOCATION: 0/B000028 (file 00000001000000000000000B)</code>, <code>CHECKPOINT LOCATION</code>, <code>BACKUP METHOD: streamed</code> and the start time. Recovery starts replaying at the start location; everything you can recover to comes after it.</p>
+  </li>
+</ol>
+</div>
+<div class="slide">
+<h3>Part C: the incident</h3>
+<ol class="lab-steps" id="bk-lab-c" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Write, delete everything, write again</h3>
+    <p class="lab-where">psql</p>
+    <pre class="lab-cmd"><code>INSERT INTO orders (customer_id, total, note) VALUES (1, 10, 'before 1'), (2, 20, 'before 2'), (3, 30, 'before 3');
+SELECT pg_sleep(2);
+DELETE FROM orders;
+SELECT pg_sleep(2);
+INSERT INTO orders (customer_id, total, note) VALUES (4, 40, 'after 1'), (5, 50, 'after 2');
+SELECT note, count(*) FROM orders GROUP BY note;
+SELECT pg_switch_wal();</code></pre>
+    <p class="lab-look"><code>INSERT 0 3</code>, <code>DELETE 1000003</code>, <code>INSERT 0 2</code>, and only the two <code>after</code> rows left. The goal: get the 1,000,003 rows back without losing <code>after 1</code> and <code>after 2</code>.</p>
+  </li>
+</ol>
+</div>
+<div class="slide">
+<h3>Part D: find the transaction in the WAL</h3>
+<ol class="lab-steps" id="bk-lab-d" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">The first DELETE record after the backup</h3>
+    <p class="lab-where">Terminal B</p>
+    <pre class="lab-cmd"><code>docker exec -u postgres bk-pg sh -c 'pg_waldump -p /archive -s $(awk "/START WAL/ {print \$4}" /backup/base/backup_label) -r Heap 2&gt;/dev/null | grep -m1 "desc: DELETE"'</code></pre>
+    <p class="lab-look">one line like <code>rmgr: Heap ... tx: 756, lsn: 0/0C004848, ... desc: DELETE xmax: 756, off: 1 ...</code>. <code>pg_waldump</code> decodes the archived WAL from the backup's start position; <code>tx</code> is the transaction that deleted the row.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Keep the transaction id and find its commit</h3>
+    <p class="lab-where">Terminal B</p>
+    <pre class="lab-cmd"><code>XID=$(docker exec -u postgres bk-pg sh -c 'pg_waldump -p /archive -s $(awk "/START WAL/ {print \$4}" /backup/base/backup_label) -r Heap 2&gt;/dev/null | grep -m1 "desc: DELETE"' | sed -E 's/.*tx: +([0-9]+),.*/\1/')
+echo $XID
+docker exec -u postgres bk-pg sh -c "pg_waldump -p /archive -s \$(awk '/START WAL/ {print \$4}' /backup/base/backup_label) -r Transaction 2&gt;/dev/null | grep 'tx: *$XID,'"</code></pre>
+    <p class="lab-look">the id (ours: <code>756</code>) and its commit record: <code>rmgr: Transaction ... tx: 756, lsn: 0/12F843A0, ... desc: COMMIT 2026-12-20 17:25:59.668140 UTC</code>. That timestamp is the moment the rows disappeared for everyone else.</p>
+  </li>
+</ol>
+</div>
+<div class="slide">
+<h3>Part E: recover beside the primary and copy the rows back</h3>
+<ol class="lab-steps" id="bk-lab-e" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Copy the base backup into a new data directory</h3>
+    <p class="lab-where">Terminal B</p>
+    <pre class="lab-cmd"><code>docker volume create bk-restore
+docker run --rm -v bk-backup:/backup -v bk-restore:/var/lib/postgresql postgres:18 sh -c 'mkdir -p /var/lib/postgresql/18 &amp;&amp; cp -a /backup/base /var/lib/postgresql/18/docker &amp;&amp; touch /var/lib/postgresql/18/docker/recovery.signal &amp;&amp; chown -R postgres /var/lib/postgresql'</code></pre>
+    <p class="lab-look"><code>bk-restore</code>. The empty <code>recovery.signal</code> file tells PostgreSQL to start in archive recovery instead of as a normal server.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Recover to just before the DELETE's commit</h3>
+    <p class="lab-where">Terminal B</p>
+    <pre class="lab-cmd"><code>docker run -d --name bk-pitr -v bk-restore:/var/lib/postgresql -v bk-archive:/archive:ro postgres:18 postgres -c "restore_command=cp /archive/%f %p" -c recovery_target_xid=$XID -c recovery_target_inclusive=false
+sleep 10
+docker logs bk-pitr 2&gt;&amp;1 | grep "point-in-time\|recovery stopping\|pausing"</code></pre>
+    <p class="lab-look"><code>starting point-in-time recovery to XID 756</code>, <code>recovery stopping before commit of transaction 756, time 2026-12-20 17:25:59.66814+00</code> and <code>pausing at the end of recovery</code>. If the last line is missing, wait a few seconds and run the <code>docker logs</code> line again.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Look at the recovered copy</h3>
+    <p class="lab-where">Terminal B</p>
+    <pre class="lab-cmd"><code>docker exec bk-pitr psql -U postgres -c "SELECT note, count(*) FROM orders GROUP BY note ORDER BY note" -c "SELECT pg_is_in_recovery(), pg_get_wal_replay_pause_state()"</code></pre>
+    <p class="lab-look"><code>before 1</code>, <code>before 2</code>, <code>before 3</code> with 1 each and <code>old</code> with 1000000; then <code>t | paused</code>. The copy is read-only and frozen just before the DELETE, which is all you need to read rows from it.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Copy the rows into the primary</h3>
+    <p class="lab-where">Terminal B</p>
+    <pre class="lab-cmd"><code>docker exec bk-pitr psql -U postgres -Atc "COPY (SELECT * FROM orders) TO STDOUT" | docker exec -i bk-pg psql -U postgres -c "COPY orders FROM STDIN"
+docker exec bk-pg psql -U postgres -c "SELECT note, count(*) FROM orders GROUP BY note ORDER BY note"</code></pre>
+    <p class="lab-look"><code>COPY 1000003</code>, then six groups on the primary: <code>after 1</code>, <code>after 2</code>, the three <code>before</code> rows and 1,000,000 <code>old</code>. Nothing written after the DELETE was lost. (Here every recovered row was missing from the primary; in real life, select only the rows that are.)</p>
+  </li>
+</ol>
+</div>
+<div class="slide">
+<h3>Part F: three backups that fail only at restore</h3>
+<ol class="lab-steps" id="bk-lab-f" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">A base backup without its WAL</h3>
+    <p class="lab-where">Terminal B</p>
+    <pre class="lab-cmd"><code>docker exec -u postgres bk-pg pg_basebackup -D /backup/nowal -X none -c fast
+docker exec -u postgres bk-pg pg_verifybackup /backup/nowal</code></pre>
+    <p class="lab-look"><code>NOTICE: all required WAL segments have been archived</code> (the backup itself worked), then <code>pg_waldump: error: could not find any WAL file</code> and <code>pg_verifybackup: error: WAL parsing failed for timeline 1</code>. <code>-X none</code> leaves out the WAL written during the copy; the files alone are inconsistent.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Try to start it</h3>
+    <p class="lab-where">Terminal B</p>
+    <pre class="lab-cmd"><code>docker volume create bk-nowal
+docker run --rm -v bk-backup:/backup -v bk-nowal:/var/lib/postgresql postgres:18 sh -c 'mkdir -p /var/lib/postgresql/18 &amp;&amp; cp -a /backup/nowal /var/lib/postgresql/18/docker &amp;&amp; chown -R postgres /var/lib/postgresql'
+docker run -d --name bk-nowal -v bk-nowal:/var/lib/postgresql postgres:18
+sleep 5
+docker logs bk-nowal 2&gt;&amp;1 | grep "FATAL\|HINT"</code></pre>
+    <p class="lab-look"><code>FATAL: could not locate required checkpoint record at 0/1C000080</code> and a <code>HINT</code> to create <code>recovery.signal</code> and add recovery options. The WAL is in the archive, so this backup is usable with a <code>restore_command</code>; on its own, it is not.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">A dump without its roles</h3>
+    <p class="lab-where">Terminal B</p>
+    <pre class="lab-cmd"><code>docker exec bk-pg psql -U postgres -c "CREATE ROLE app LOGIN" -c "ALTER TABLE orders OWNER TO app"
+docker exec -u postgres bk-pg pg_dump -Fc -t orders -f /backup/orders.dump postgres
+docker run -d --name bk-fresh -e POSTGRES_PASSWORD=pg -v bk-backup:/backup postgres:18
+sleep 5
+docker exec -u postgres bk-fresh pg_restore -d postgres /backup/orders.dump
+docker exec bk-fresh psql -U postgres -c "SELECT tableowner, (SELECT count(*) FROM orders) AS rows FROM pg_tables WHERE tablename = 'orders'"</code></pre>
+    <p class="lab-look"><code>pg_restore: error: could not execute query: ERROR: role "app" does not exist</code>, <code>Command was: ALTER TABLE public.orders OWNER TO app;</code>, <code>pg_restore: warning: errors ignored on restore: 1</code>, then <code>postgres | 1000005</code>: the rows came back, owned by the wrong role. Roles live outside the database; <code>pg_dumpall --globals-only</code> dumps them.</p>
+  </li>
+</ol>
+</div>
+<div class="slide">
+<h3>Part G: MySQL, a dump plus the binary log</h3>
+<ol class="lab-steps" id="bk-lab-g" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Start MySQL with GTIDs</h3>
+    <p class="lab-where">Terminal B</p>
+    <pre class="lab-cmd"><code>docker volume create bk-mybackup
+docker run -d --name bk-my -e MYSQL_ROOT_PASSWORD=my -v bk-mybackup:/backup mysql:8.4 --gtid-mode=ON --enforce-gtid-consistency=ON
+until docker logs bk-my 2&gt;&amp;1 | grep -q "port: 3306"; do sleep 2; done</code></pre>
+    <p class="lab-look">the volume name and a container id; the loop returns when the server accepts connections (10 to 30 seconds).</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Open mysql</h3>
+    <p class="lab-where">Terminal A (leave psql with <code>\q</code> first)</p>
+    <pre class="lab-cmd"><code>docker exec -it bk-my mysql -uroot -pmy</code></pre>
+    <p class="lab-look">the <code>mysql&gt;</code> prompt (and a warning about the password on the command line).</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Create 100,000 orders</h3>
+    <p class="lab-where">mysql</p>
+    <pre class="lab-cmd"><code>CREATE DATABASE shop;
+CREATE TABLE shop.orders (id bigint AUTO_INCREMENT PRIMARY KEY, total decimal(10,2), note varchar(20));
+SET SESSION cte_max_recursion_depth = 100000;
+INSERT INTO shop.orders (total, note)
+WITH RECURSIVE g(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM g WHERE n &lt; 100000)
+SELECT n % 500, 'old' FROM g;</code></pre>
+    <p class="lab-look"><code>Query OK, 100000 rows affected</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Dump it with its binary log position</h3>
+    <p class="lab-where">Terminal B</p>
+    <pre class="lab-cmd"><code>docker exec bk-my sh -c 'mysqldump -uroot -pmy --single-transaction --source-data=2 --databases shop &gt; /backup/shop.sql'
+docker exec bk-my grep -m2 "GTID_PURGED\|SOURCE_LOG_FILE" /backup/shop.sql</code></pre>
+    <p class="lab-look">two warnings (password on the command line, partial dump with GTIDs), then <code>SET @@GLOBAL.GTID_PURGED=/*!80000 '+'*/ '…:1-8';</code> and <code>-- CHANGE REPLICATION SOURCE TO SOURCE_LOG_FILE='binlog.000002', SOURCE_LOG_POS=…;</code>. That is where in the binary log the dump's snapshot was taken.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Write, delete everything, write again</h3>
+    <p class="lab-where">mysql</p>
+    <pre class="lab-cmd"><code>INSERT INTO shop.orders (total, note) VALUES (10, 'before 1'), (20, 'before 2');
+DELETE FROM shop.orders;
+INSERT INTO shop.orders (total, note) VALUES (40, 'after 1');
+FLUSH BINARY LOGS;</code></pre>
+    <p class="lab-look"><code>Query OK, 2 rows affected</code>, <code>Query OK, 100002 rows affected</code>, <code>Query OK, 1 row affected</code> and <code>Query OK, 0 rows affected</code>. <code>FLUSH BINARY LOGS</code> closes the current file, as <code>pg_switch_wal()</code> did.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Find the DELETE's GTID</h3>
+    <p class="lab-where">Terminal B</p>
+    <pre class="lab-cmd"><code>GTID=$(docker run --rm -u 0 --volumes-from bk-my percona/percona-xtrabackup:8.4 sh -c 'cd /var/lib/mysql &amp;&amp; mysqlbinlog --base64-output=decode-rows -v binlog.0* | awk "/GTID_NEXT/ {g=\$0} /### DELETE/ {print g; exit}"' | grep -o "'.*'" | tr -d "'")
+echo $GTID</code></pre>
+    <p class="lab-look">after the image downloads, the server's UUID and a number, like <code>28563792-fc99-11f1-947b-264b68466ffb:10</code>. The image is only there for <code>mysqlbinlog</code>, which the <code>mysql:8.4</code> image doesn't include; it reads the binary logs from <code>bk-my</code>'s data volume.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Restore the dump into a new server</h3>
+    <p class="lab-where">Terminal B</p>
+    <pre class="lab-cmd"><code>docker run -d --name bk-my2 -e MYSQL_ROOT_PASSWORD=my -v bk-mybackup:/backup mysql:8.4 --gtid-mode=ON --enforce-gtid-consistency=ON
+until docker logs bk-my2 2&gt;&amp;1 | grep -q "port: 3306"; do sleep 2; done
+docker exec bk-my2 sh -c 'mysql -uroot -pmy &lt; /backup/shop.sql'
+docker exec bk-my2 mysql -uroot -pmy -e "SELECT note, count(*) FROM shop.orders GROUP BY note"</code></pre>
+    <p class="lab-look">a container id, then <code>old</code> with <code>100000</code>: the state at the time of the dump, without the later rows.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Replay everything except the DELETE</h3>
+    <p class="lab-where">Terminal B</p>
+    <pre class="lab-cmd"><code>docker run --rm -u 0 --volumes-from bk-my percona/percona-xtrabackup:8.4 sh -c "cd /var/lib/mysql &amp;&amp; mysqlbinlog --exclude-gtids=$GTID binlog.0*" | docker exec -i bk-my2 mysql -uroot -pmy
+docker exec bk-my2 mysql -uroot -pmy -e "SELECT note, count(*) FROM shop.orders GROUP BY note"</code></pre>
+    <p class="lab-look"><code>old 100000</code>, <code>before 1</code>, <code>before 2</code> and <code>after 1</code> with 1 each. All binary logs were replayed from the start: transactions already in the dump were skipped because their GTIDs were in <code>GTID_PURGED</code>, the DELETE was skipped by <code>--exclude-gtids</code>, and the later insert was applied.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Clean up</h3>
+    <p class="lab-where">Terminal B (leave mysql with <code>exit</code> first)</p>
+    <pre class="lab-cmd"><code>docker rm -fv bk-pg bk-pitr bk-nowal bk-fresh bk-my bk-my2
+docker volume rm bk-archive bk-backup bk-restore bk-nowal bk-mybackup</code></pre>
+    <p class="lab-look">the six container names and the five volume names.</p>
+  </li>
+</ol>
+<div class="callout"><b>Things to try next</b>
+<ul>
+  <li>Repeat Part E with <code>recovery_target_inclusive</code> left at its default (in a new volume): the recovered copy has only the rows that the DELETE didn't see.</li>
+  <li>Recover to a time instead: use the commit time from Part D minus one second, and see which <code>before</code> rows you keep.</li>
+  <li>Copy the archive without one segment from after the backup (<code>find /archive -type f ! -name …</code>), recover with no target and count the rows: recovery ends at the gap and opens normally.</li>
+  <li>In Part G, replay with <code>--stop-datetime</code> set a minute after the DELETE and check whether the later insert arrives; then try <code>--stop-position</code>, using the <code># at</code> line before the DELETE's <code>GTID_NEXT</code>.</li>
+</ul></div>
+</div>
+</section>
+<section class="sec bk-lesson" id="cheats" data-title="Flip cards">
+<div class="slide"><h2 id="h-cards">Flip cards</h2><div class="prose"><p>Say the answer out loud before you flip. Click or press Enter on a card.</p></div><div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div><div class="cards" id="cards"></div></div>
+</section>
+<section class="sec bk-lesson" id="quiz" data-title="Quiz">
+<div class="slide"><h2 id="h-quiz">Quiz</h2><div class="prose"><p>Ten questions, most built on the behaviour recorded in this lesson. Results are saved in this browser.</p></div><div class="quiz-summary"><div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div><div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div><p class="muted small" style="flex:1 1 240px">Every option has an explanation, shown after you check.</p><button class="btn sm" type="button" id="qsReset">Reset answers</button></div></div><div class="qlist" id="qlist"></div>
+</section>
+<section class="sec bk-lesson" id="interview" data-title="Interview answers">
+<div class="slide"><h2 id="h-iv">Interview answers</h2><div class="prose"><p>Answer each question aloud first, then open the model answer. The Middle answer is what passes; the Senior points add the mechanism, the numbers and the failure cases.</p></div></div><div class="qlist" id="oelist"></div>
+</section>
+<section class="sec bk-lesson" id="mistakes" data-title="Common wrong answers">
+<div class="slide">
+<h2 id="h-wrong">Common wrong answers</h2>
+<div class="prose"><p>What weak candidates say about backups and recovery, and the fact from this lesson that answers each.</p></div>
+<div class="wrong-list" id="wrong"></div>
+</div>
+<div class="slide">
+<h3>Where to go next</h3>
+<div class="bridge">
+        <a href="#m04-l07"><span class="eyebrow">IV.7 &middot; Running and scaling</span><b>PostgreSQL vs MySQL: the comparison round</b><span class="muted small">Backup tooling and PITR are among the operational differences to argue</span></a>
+        <a href="#m04-l01"><span class="eyebrow">IV.1 &middot; Running and scaling</span><b>Replication</b><span class="muted small">Why replicas copy mistakes, timelines and failover</span></a>
+        <a href="#m04-l05"><span class="eyebrow">IV.5 &middot; Running and scaling</span><b>Zero-downtime schema migrations</b><span class="muted small">Make the risky change safe, then keep a restore point anyway</span></a>
+        <a href="#m01-l01"><span class="eyebrow">I.1 &middot; Foundations</span><b>How a database stores and protects data</b><span class="muted small">The WAL that point-in-time recovery replays</span></a>
+      </div>
+</div>
+</section>
