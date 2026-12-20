@@ -81,6 +81,11 @@ Status: todo · Lesson: IV.2 → m04-l02 · Owner: you · From: —
 What: the lesson is new. Read it, try the six widgets (what one connection costs, memory of N connections, throughput by busy connections, what survives transaction pooling, size the pool, where the slow call sits) and, if you like, the Docker lab. Approve it or add entries to `FEEDBACK.md`.
 Done when: IV.2 is `done` in `PLAN.md` or has feedback entries.
 
+## T-028 · Review lesson IV.3 (partitioning a large table)
+Status: todo · Lesson: IV.3 → m04-l03 · Owner: you · From: —
+What: the lesson is new. Read it, try the six widgets (where does this row go, does this query prune, purge old data, the lock queue behind a partition change, what many partitions cost, should this table be partitioned) and, if you like, the Docker lab. Approve it or add entries to `FEEDBACK.md`.
+Done when: IV.3 is `done` in `PLAN.md` or has feedback entries.
+
 ## Done
 
 ## T-021 · Review lesson III.1 (ACID, letter by letter)

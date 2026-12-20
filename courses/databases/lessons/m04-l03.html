@@ -1,0 +1,795 @@
+<!-- Lesson IV.3: Partitioning a large table. Widgets, cards, quiz and interview answers live in m04-l03.js.
+     Recorded numbers come from PostgreSQL 18.7 (docker postgres:18) and MySQL 8.4.13 (docker mysql:8.4) runs on 2026-12-20,
+     on a 4 vCPU VM, default settings unless the text says otherwise (parallel query off for the plan comparisons).
+     Main data set: 20 million events over 100 days (200,000 a day), once as a plain table and once in 122 daily partitions.
+     The lab at the end repeats the key behaviour on a smaller copy. -->
+<section class="sec pt-lesson" id="intro" data-title="Introduction"><div class="slide hero">
+      <div class="eyebrow">Lesson IV.3 &middot; Running and scaling relational databases</div>
+      <h1>Partitioning a large table</h1>
+      <p class="lede">An events table grows by 50 million rows a day, and every night a job deletes the rows older than 90 days. The delete gets slower each month, the table never shrinks, and autovacuum never catches up. Partitioning splits one logical table into many physical ones by a key, usually time, so that old data leaves with a <code>DROP TABLE</code> instead of a <code>DELETE</code>, and queries for one day read one day. This lesson shows how PostgreSQL routes rows into range, list and hash partitions, when the planner skips partitions (pruning) and when it silently doesn't, what dropping and detaching cost in time, WAL and locks, the limits partitioning puts on unique keys and indexes, what thousands of partitions cost, and when partitioning makes a table slower. Every number is recorded on PostgreSQL 18 and MySQL 8.4.</p>
+      <div class="meta">
+        <span class="pill">About 75 min</span>
+        <span class="pill">PostgreSQL 18</span>
+        <span class="pill">MySQL 8.4</span>
+        <span class="pill pri-important">Interview weight: high</span>
+      </div>
+    </div></section>
+<section class="sec pt-lesson" id="hook" data-title="Interview hook">
+<div class="slide">
+<h2 id="h-hook">Interview hook</h2>
+<div class="prose"><p>Partitioning questions test whether you know what partitioning is <i>for</i>. The weak answer is "partition it so queries are faster". The strong answer starts from the retention rule and the shape of the queries, picks the key that both use, sizes the partitions, and names what partitioning costs: every query without the key now visits every partition, a primary key must include the partition key, and dropping a partition still needs a lock on the whole table.</p></div>
+<ul class="hook">
+        <li>An events table grows by 50 million rows a day. How do you keep it fast and purge old data?</li>
+        <li>Range, list or hash partitioning: which would you use for what?</li>
+        <li>We partitioned the table and a query got slower. Why?</li>
+        <li>Partitioning, sharding, replication: what is the difference?</li>
+      </ul>
+<div class="prose"><p><b>Depth tiers in this lesson.</b> <i>Middle:</i> a partitioned table is one logical table stored as several tables split by a key; range by time, list by category, hash to spread rows evenly; the planner skips partitions the <code>WHERE</code> clause rules out; old data goes with <code>DROP TABLE</code> on a partition, not <code>DELETE</code>. <i>Senior:</i> plan-time vs run-time pruning and the conditions that defeat it (a function on the key, no key in the query), the cost of <code>DELETE</code> in WAL, time and bloat against a <code>DROP</code>, the <code>ACCESS EXCLUSIVE</code> lock that <code>DROP</code>, plain <code>DETACH</code> and <code>CREATE TABLE ... PARTITION OF</code> take on the parent and how <code>DETACH ... CONCURRENTLY</code>, <code>ATTACH</code> and <code>lock_timeout</code> avoid the queue, unique keys that must include the partition key, creating partitions ahead, and choosing partition size. <i>Senior+:</i> what thousands of partitions cost in planning time, locks and backend memory, generic plans that lock every partition, the default partition trap, autovacuum never analyzing the parent, converting a live table with <code>ATTACH</code> and a <code>NOT VALID</code> check, and MySQL's rules (every unique key includes the partition columns, no foreign keys).</p></div>
+</div>
+</section>
+<section class="sec pt-lesson" id="what" data-title="What a partitioned table is">
+<div class="slide">
+<h2 id="h-what">What a partitioned table is</h2>
+<div class="prose">
+        <p><b>Partitioning</b> splits one logical table into several physical tables, called <b>partitions</b>, by the value of one or more columns, the <b>partition key</b>. Queries and writes name the logical table; the database sends each row to the partition its key belongs to and reads only the partitions a query can need. All partitions live on the same server, which is what separates partitioning from <b>sharding</b> (lesson <a href="#m04-l04">IV.4</a>), where parts of the data live on different servers, and from <b>replication</b> (lesson <a href="#m04-l01">IV.1</a>), where each server holds a full copy.</p>
+        <p>PostgreSQL has had <b>declarative partitioning</b> since version 10. The parent is declared with <code>PARTITION BY</code> and holds no rows itself; each partition is created with <code>PARTITION OF</code> and its bounds:</p>
+      </div>
+<pre class="pt-out"><code>CREATE TABLE events (
+  id         bigint      NOT NULL,
+  created_at timestamptz NOT NULL,
+  user_id    int         NOT NULL,
+  kind       smallint    NOT NULL,
+  payload    text,
+  PRIMARY KEY (id, created_at)
+) PARTITION BY RANGE (created_at);
+
+CREATE TABLE events_20261208 PARTITION OF events
+  FOR VALUES FROM ('2026-12-08') TO ('2026-12-09');
+CREATE INDEX ON events (user_id, created_at);   -- creates one index per partition</code></pre>
+<div class="prose">
+        <p>A range partition's lower bound is <b>inclusive</b> and the upper bound <b>exclusive</b>, so day partitions meet without gaps or overlaps. Each partition is an ordinary table: it has its own heap file, its own copy of every index declared on the parent, its own statistics, and autovacuum treats it as a separate table. An <code>INSERT</code> into <code>events</code> finds the partition by the key (<b>tuple routing</b>); a row that fits no partition fails with <code>no partition of relation "events" found for row</code>, unless a <b>default partition</b> (<code>PARTITION OF events DEFAULT</code>) catches it. An <code>UPDATE</code> that changes the key moves the row: PostgreSQL deletes it from one partition and inserts it into the other.</p>
+      </div>
+<figure class="diagram">
+        <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram (scrolls sideways on small screens)"><svg viewBox="0 0 760 330" role="img" aria-label="A partitioned table. At the top, the parent table events, partitioned by range on created_at, holds no rows. An INSERT with created_at on 8 December is routed to partition events_20261208. Below the parent are four day partitions, 6, 7, 8 and 9 December, each with its own heap, its own primary key index on id and created_at, and its own index on user_id and created_at. The 9 December partition was created ahead and is still empty. A dashed box on the right is an optional default partition for rows that fit no range. A query for 8 December reads one partition; dropping the 6 December partition removes a whole day at once.">
+          <rect class="acc-box" x="230" y="20" width="300" height="58" rx="8"/>
+          <text class="sv-head" x="380" y="44" text-anchor="middle" style="fill:currentColor">events (partitioned table)</text>
+          <text class="sv-tiny" x="380" y="62" text-anchor="middle">PARTITION BY RANGE (created_at) &middot; holds no rows</text>
+          <rect class="soft-box" x="20" y="20" width="180" height="58" rx="8"/>
+          <text class="sv-text" x="110" y="42" text-anchor="middle">INSERT ... created_at</text>
+          <text class="sv-text" x="110" y="60" text-anchor="middle">= 2026-12-08 14:02</text>
+          <path class="arrow-acc" d="M200 49 H226 M219 43 l7 6 -7 6"/>
+          <path class="arrow" d="M300 78 L95 128 M310 78 L285 128 M450 78 L475 128 M460 78 L665 128"/>
+          <path class="arrow-acc" d="M420 80 L475 126 M465 124 l10 2 -2 -10"/>
+          <rect class="warn-box" x="20" y="130" width="160" height="120" rx="8"/>
+          <text class="sv-text" x="100" y="152" text-anchor="middle">events_20261206</text>
+          <text class="sv-tiny" x="100" y="168" text-anchor="middle">[Dec 6, Dec 7)</text>
+          <rect class="ok-box" x="210" y="130" width="160" height="120" rx="8"/>
+          <text class="sv-text" x="290" y="152" text-anchor="middle">events_20261207</text>
+          <text class="sv-tiny" x="290" y="168" text-anchor="middle">[Dec 7, Dec 8)</text>
+          <rect class="acc-box" x="400" y="130" width="160" height="120" rx="8"/>
+          <text class="sv-text" x="480" y="152" text-anchor="middle">events_20261208</text>
+          <text class="sv-tiny" x="480" y="168" text-anchor="middle">[Dec 8, Dec 9)</text>
+          <rect class="soft-box" x="590" y="130" width="150" height="120" rx="8"/>
+          <text class="sv-text" x="665" y="152" text-anchor="middle">events_20261209</text>
+          <text class="sv-tiny" x="665" y="168" text-anchor="middle">created ahead, empty</text>
+          <g class="sv-tiny">
+            <text x="100" y="192" text-anchor="middle">heap: 200,000 rows</text><text x="100" y="208" text-anchor="middle">PK (id, created_at)</text><text x="100" y="224" text-anchor="middle">(user_id, created_at)</text>
+            <text x="290" y="192" text-anchor="middle">heap: 200,000 rows</text><text x="290" y="208" text-anchor="middle">PK (id, created_at)</text><text x="290" y="224" text-anchor="middle">(user_id, created_at)</text>
+            <text x="480" y="192" text-anchor="middle">heap: 200,000 rows</text><text x="480" y="208" text-anchor="middle">PK (id, created_at)</text><text x="480" y="224" text-anchor="middle">(user_id, created_at)</text>
+            <text x="665" y="192" text-anchor="middle">heap: 0 rows</text><text x="665" y="208" text-anchor="middle">PK (id, created_at)</text><text x="665" y="224" text-anchor="middle">(user_id, created_at)</text>
+          </g>
+          <text class="sv-small" x="100" y="276" text-anchor="middle">oldest: DROP TABLE</text>
+          <text class="sv-small" x="480" y="276" text-anchor="middle">WHERE created_at on Dec 8:</text>
+          <text class="sv-small" x="480" y="292" text-anchor="middle">only this partition is read</text>
+          <text class="sv-small" x="665" y="276" text-anchor="middle">tomorrow's rows go here</text>
+          <text class="sv-tiny" x="20" y="318">Each partition is an ordinary table with its own heap, indexes, statistics and autovacuum runs. The parent only routes rows and plans queries.</text>
+        </svg></div>
+        <figcaption>One logical table, many physical ones. The key decides where a row lives, which partitions a query reads, and what can be removed in one step.</figcaption>
+      </figure>
+</div>
+<div class="slide">
+<h3>Three ways to split: range, list and hash</h3>
+<div class="prose">
+        <ul>
+          <li><b>Range</b> partitions hold a continuous interval of the key: a day, a month, an id range. It is the choice for time-series data (events, logs, orders, metrics) because both the queries ("last 7 days") and the retention rule ("keep 90 days") are ranges of time. New partitions are added at the high end and old ones removed at the low end.</li>
+          <li><b>List</b> partitions hold an explicit set of values: <code>FOR VALUES IN ('de', 'fr', 'nl')</code>. Use it when the data divides into a few known groups that are queried or managed separately: a region whose data must stay on its own storage, a big tenant you want to move or delete on its own, an <code>is_archived</code> flag that splits hot rows from cold ones. A value not in any list fails unless a default partition exists.</li>
+          <li><b>Hash</b> partitions take the rows whose key hashes to a remainder: <code>FOR VALUES WITH (MODULUS 4, REMAINDER 1)</code>. It spreads rows evenly when there is no natural range or list (user id, account id) and makes each partition a smaller unit for vacuum and index maintenance. It prunes only on equality (<code>user_id = 7</code> or <code>IN (7, 8)</code>), never on a range, and it gives no way to drop old data, because every partition holds rows of every age. Changing the number of partitions rewrites the table.</li>
+        </ul>
+        <p>Partitions can be partitioned again (<b>sub-partitioning</b>): by month, then by hash of the tenant inside each month, for example. Each level multiplies the number of tables, so it is worth it only when both levels do work: pruning or management.</p>
+      </div>
+<div class="bench" id="rt">
+  <header><h3>Where does this row go?</h3><span class="eyebrow">Hash placement recorded</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Scheme</span><div class="seg" id="rtS"><button type="button" data-v="0">Range by day</button><button type="button" data-v="1">List by region</button><button type="button" data-v="2">Hash of user_id, 4 ways</button></div></div>
+      <div class="ctl"><span>Row</span><div class="seg" id="rtR"></div></div>
+      <label class="check"><input type="checkbox" id="rtD"> Add a default partition</label>
+    </div>
+    <code class="pt-sql" id="rtSql"></code>
+    <div class="pt-parts" id="rtParts"></div>
+    <div class="nf-why" id="rtWhy"></div>
+    <p class="figcap">Range and list placement follow from the bounds. Hash placement is what PostgreSQL 18 chose for <code>user_id</code> 1 to 16 in a table with <code>MODULUS 4</code> (read back with <code>tableoid::regclass</code>); 1,000,000 ids landed 249,589 / 250,376 / 249,786 / 250,249 in the four partitions.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Under range and list, a row outside every bound is an error until you add a default partition, and then it lands there silently. Under hash every row has a home, and neighbours scatter: <code>user_id</code> 7 goes to <code>h3</code> and 8 to <code>h1</code>, so a range condition on a hash key (<code>BETWEEN 7 AND 9</code>) read all four partitions in the recorded plan, while <code>IN (7, 8)</code> read two.</div>
+</div>
+</div>
+</section>
+<section class="sec pt-lesson" id="pruning" data-title="Partition pruning">
+<div class="slide">
+<h2 id="h-pruning">Partition pruning: reading only what the query can need</h2>
+<div class="prose">
+        <p><b>Partition pruning</b> removes partitions a query cannot need, by comparing the query's conditions on the partition key with each partition's bounds. It is the reason a query for one day on a table of 122 day partitions reads one table. PostgreSQL prunes at three moments:</p>
+        <ul>
+          <li><b>At planning</b>, when the condition compares the key with constants: <code>created_at &gt;= '2026-12-08' AND created_at &lt; '2026-12-09'</code>. The plan lists only the surviving partitions.</li>
+          <li><b>At executor start-up</b>, when the value is known only when the query starts: a parameter of a prepared statement under a generic plan, or a stable function such as <code>now()</code> or <code>current_date</code>. The plan lists the partitions it kept and says <code>Subplans Removed: N</code>.</li>
+          <li><b>During execution</b>, when the value comes from another part of the plan: a subquery (<code>created_at &gt;= (SELECT ...)</code>) or the outer side of a nested-loop join. Partitions that the value rules out appear in <code>EXPLAIN ANALYZE</code> as <code>(never executed)</code>.</li>
+        </ul>
+        <p>Pruning needs the condition to be on the key itself, in a form the planner can compare with the bounds. <code>created_at::date = '2026-12-08'</code> and <code>date_trunc('day', created_at) = '2026-12-08'</code> mean the same day to you, but the planner sees a function of the key and cannot map it to bounds, so it scans every partition, and the partitioned table becomes slower than the plain one because it plans and opens 122 tables. The same holds for a condition on another column only (<code>id = 12345678</code>, <code>user_id = 4242</code>), and for an <code>OR</code> with a non-key column. The setting <code>enable_partition_pruning</code> (on by default) controls all three kinds.</p>
+      </div>
+<figure class="diagram">
+        <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram (scrolls sideways on small screens)"><svg viewBox="0 0 760 270" role="img" aria-label="Three moments of pruning, left to right. Planning: the condition compares created_at with constants, so the plan contains only the one matching partition. Executor start-up: the condition uses a parameter or now(); the plan contains all partitions but drops the ruled-out ones before running, shown as Subplans Removed. During execution: the value comes from a subquery or a join; all partitions are in the plan and the ruled-out ones show as never executed. Below, conditions that prevent pruning: a function or cast on the key, no condition on the key, OR with another column.">
+          <g>
+            <rect class="ok-box" x="14" y="16" width="236" height="150" rx="8"/>
+            <text class="sv-head" x="132" y="38" text-anchor="middle" style="fill:currentColor">1. At planning</text>
+            <text class="sv-mono" x="28" y="62">created_at &gt;= '2026-12-08'</text>
+            <text class="sv-mono" x="28" y="78">AND created_at &lt; '2026-12-09'</text>
+            <text class="sv-small" x="28" y="104">constants: the plan holds</text>
+            <text class="sv-small" x="28" y="120">1 of 122 partitions</text>
+            <text class="sv-tiny" x="28" y="148">planning 0.15 ms, 2,062 buffers</text>
+          </g>
+          <g>
+            <rect class="acc-box" x="262" y="16" width="236" height="150" rx="8"/>
+            <text class="sv-head" x="380" y="38" text-anchor="middle" style="fill:currentColor">2. At executor start-up</text>
+            <text class="sv-mono" x="276" y="62">created_at &gt;= $1 ...</text>
+            <text class="sv-mono" x="276" y="78">created_at &gt; now() - '12 days'</text>
+            <text class="sv-small" x="276" y="104">plan holds all partitions;</text>
+            <text class="sv-small" x="276" y="120">"Subplans Removed: 121"</text>
+            <text class="sv-tiny" x="276" y="148">generic plans and stable functions</text>
+          </g>
+          <g>
+            <rect class="soft-box" x="510" y="16" width="236" height="150" rx="8"/>
+            <text class="sv-head" x="628" y="38" text-anchor="middle" style="fill:currentColor">3. During execution</text>
+            <text class="sv-mono" x="524" y="62">created_at &gt;= (SELECT ...)</text>
+            <text class="sv-mono" x="524" y="78">nested loop: e.created_at = d.day</text>
+            <text class="sv-small" x="524" y="104">ruled-out partitions show</text>
+            <text class="sv-small" x="524" y="120">"(never executed)"</text>
+            <text class="sv-tiny" x="524" y="148">24 of 122 ran in the recorded plan</text>
+          </g>
+          <rect class="bad-box" x="14" y="184" width="732" height="72" rx="8"/>
+          <text class="sv-head" x="28" y="206" style="fill:currentColor">No pruning: every partition is planned, opened, locked and scanned</text>
+          <text class="sv-mono" x="28" y="228">created_at::date = '2026-12-08'   date_trunc('day', created_at) = ...   id = 12345678</text>
+          <text class="sv-mono" x="28" y="246">user_id = 4242 (no time bound)   created_at &gt;= '2026-12-08' OR kind = 99</text>
+        </svg></div>
+        <figcaption>Write the condition on the bare key with a value of the key's type. Anything that hides the key behind a function, or leaves it out, reads every partition.</figcaption>
+      </figure>
+</div>
+<div class="slide">
+<div class="bench" id="pq">
+  <header><h3>Does this query prune?</h3><span class="eyebrow">Recorded on PostgreSQL 18</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <label class="ctl"><span>Query</span><select id="pqQ"></select></label>
+    </div>
+    <code class="pt-sql" id="pqSql"></code>
+    <div class="pt-strip" id="pqStrip" role="img" aria-label="122 day partitions; coloured ones were read"></div>
+    <div class="pt-legend"><span class="pt-l-ok">pruned at planning</span><span class="pt-l-rt">kept after run-time pruning</span><span class="pt-l-on">every partition read</span><span>skipped</span></div>
+    <div class="kpis" id="pqKp"></div>
+    <div class="nf-why" id="pqWhy"></div>
+    <p class="figcap">20 million rows over 100 days (200,000 a day), as one plain table (indexes on <code>id</code>, <code>created_at</code>, <code>(user_id, created_at)</code>) and as 122 day partitions, 1 September to 31 December, the last 22 still empty (indexes on <code>(id, created_at)</code> and <code>(user_id, created_at)</code>). <code>EXPLAIN (ANALYZE, BUFFERS)</code>, median of 5 runs after one warm-up, <code>max_parallel_workers_per_gather = 0</code>, 128 MB shared buffers; the data fits in the operating system's page cache, so times are from memory, not disk.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> One day by its bounds reads one partition with a sequential scan, 3.6 to 4.9 times faster than the plain table's index scan. Write the same day as <code>created_at::date</code> and both tables scan everything. Look up one row by <code>id</code> alone and the partitioned table probes 122 indexes: 1.3 ms against 0.006 ms, about 200 times slower. Then pick <code>now()</code> and the subquery: the work is pruned while the query runs, but planning still covers all 122 partitions (1.8 to 2.1 ms against 0.15).</div>
+</div>
+</div>
+</section>
+<section class="sec pt-lesson" id="retention" data-title="Retention: DROP, not DELETE">
+<div class="slide">
+<h2 id="h-retention">Retention: drop a partition instead of deleting rows</h2>
+<div class="prose">
+        <p>For most time-series tables, the biggest win from partitioning is not query speed but <b>retention</b>: removing old data. Without partitions, "keep 90 days" is a nightly <code>DELETE ... WHERE created_at &lt; now() - interval '90 days'</code>. That delete does work for every row: it finds each one through an index, marks it dead (sets <code>xmax</code>, lesson <a href="#m03-l03">III.3</a>), writes a WAL record for each changed page, and leaves the dead rows for VACUUM, which then visits the same pages and every index again. The space goes back to the table's free space map, not to the operating system, so the table stays the same size. On the recorded plain table:</p>
+        <ul>
+          <li>Deleting one day (200,000 rows) took 0.27 to 0.29 s and wrote 27 MB of WAL; deleting ten days (2 million rows) took 2.7 s and 269 MB of WAL, and the VACUUM after it took 2.0 s and wrote 594 MB more (it rewrites every touched page of the table and its three indexes, the first time after a checkpoint as a full page image). The table was 3,070 MB before and 3,070 MB after.</li>
+          <li>Dropping a day partition took 13 ms and wrote 203 kB of WAL. Its files are unlinked at commit, the space goes back to the file system at once, and there is nothing to vacuum.</li>
+        </ul>
+        <p>At 50 million rows a day the delete scales with the rows, about 250 times the recorded day: on the order of a minute and 7 GB of WAL every night before VACUUM, all of it shipped to every replica and archived for point-in-time recovery. The drop stays at milliseconds whatever the size, because it removes files, not rows.</p>
+      </div>
+<div class="bench" id="pg">
+  <header><h3>Purge old data</h3><span class="eyebrow">Recorded, then multiplied out</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Rows per day</span><div class="seg" id="pgS"><button type="button" data-v="0">200,000 (recorded)</button><button type="button" data-v="1">50 million (arithmetic)</button></div></div>
+    </div>
+    <div class="ap-rows" id="pgRows"></div>
+    <div class="nf-why" id="pgWhy"></div>
+    <p class="figcap">PostgreSQL 18.7, 20 million rows; WAL from <code>pg_current_wal_lsn()</code> before and after, after a <code>CHECKPOINT</code>. The 10-day row is the delete plus the VACUUM that follows it. Times are the statement alone, with nobody else holding locks. At 50 million rows a day, delete times and WAL are the recorded per-day numbers times 250; drop and detach are not multiplied, because they don't touch rows.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Every way that removes rows one by one (DELETE on the plain table, DELETE inside one partition) writes about 140 bytes of WAL per row and returns no space. Every way that removes the partition as a unit (TRUNCATE, DROP, DETACH then DROP) writes a few hundred kB at most and returns all of it. Switch to 50 million rows a day: the row-by-row methods become a nightly job; the unit methods don't change.</div>
+</div>
+</div>
+<div class="slide">
+<h3>The lock you still need</h3>
+<div class="prose">
+        <p>A <code>DROP TABLE</code> on a partition is fast, but it changes the parent's list of partitions, so it takes an <code>ACCESS EXCLUSIVE</code> lock on the parent as well as on the partition. That lock conflicts with every other lock, including the <code>ACCESS SHARE</code> a plain <code>SELECT</code> takes. If any transaction is reading <code>events</code>, even one partition of it, the drop waits. While it waits, it sits in the lock queue ahead of everyone who comes later, so every new query on <code>events</code>, for any day, waits behind it (the lock queue from lesson <a href="#m03-l04">III.4</a>). A nightly drop behind one long report stops all traffic on the table.</p>
+        <p>The recorded statements, each run while another session held a <code>SELECT</code> on <code>events</code> open in a transaction:</p>
+        <ul>
+          <li><code>DROP TABLE</code> partition, plain <code>ALTER TABLE ... DETACH PARTITION</code>, and <code>CREATE TABLE ... PARTITION OF events</code> all asked for <code>AccessExclusiveLock</code> on <code>events</code> and waited; a query on another day, started a second later, waited behind them.</li>
+          <li><code>ALTER TABLE events DETACH PARTITION ... CONCURRENTLY</code> (PostgreSQL 14+) takes only <code>SHARE UPDATE EXCLUSIVE</code> on the parent. It waited for the open transaction, but the query on another day ran at once. It can't run inside a transaction block, and it refuses to run while the table has a default partition (<code>cannot detach partitions concurrently when a default partition exists</code>).</li>
+          <li><code>ALTER TABLE events ATTACH PARTITION</code> also takes <code>SHARE UPDATE EXCLUSIVE</code> on the parent (PostgreSQL 12+): it finished in 4 ms while the reader was still open. So the way to add a partition without a queue is to create a standalone table and attach it, not <code>CREATE TABLE ... PARTITION OF</code>.</li>
+          <li><code>TRUNCATE</code> on the partition locks only that partition, not the parent: it finished in 14 ms while the reader was open on another day. It empties the day but leaves the table in place, to be dropped later.</li>
+          <li>With <code>SET lock_timeout = '500ms'</code>, the drop gave up after 0.5 s (<code>canceling statement due to lock timeout</code>) and the other query was never blocked. The retention job retries later.</li>
+        </ul>
+      </div>
+<div class="bench" id="lq">
+  <header><h3>The lock queue behind a partition change</h3><span class="eyebrow">Recorded on PostgreSQL 18</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Session B runs</span><div class="seg" id="lqD"></div></div>
+      <div class="sim-buttons"><button class="btn sm" type="button" id="lqPrev">Back</button><button class="btn sm primary" type="button" id="lqNext">Next step</button><span class="muted small" id="lqStep"></span></div>
+    </div>
+    <div class="pt-sess" id="lqSess"></div>
+    <div class="nf-why" id="lqWhy"></div>
+    <p class="figcap">Three connections from a Python client, one second apart: A opens a transaction and reads one day, B runs the statement, C reads a different day. States and locks read from <code>pg_stat_activity</code>, <code>pg_blocking_pids()</code> and <code>pg_locks</code>; A commits 3 seconds after it started. Durations are B's and C's own, measured by the client.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> With <code>DROP</code>, plain <code>DETACH</code> or <code>CREATE TABLE ... PARTITION OF</code>, C waits 2 seconds for a day nobody is changing, because it queues behind B. With <code>DETACH ... CONCURRENTLY</code>, <code>ATTACH</code> or <code>TRUNCATE</code> of the partition, C runs in 15 to 21 ms. With <code>lock_timeout</code>, B gives up instead of blocking anyone.</div>
+</div>
+</div>
+<div class="slide">
+<h3>Running the rolling window</h3>
+<figure class="diagram">
+        <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram (scrolls sideways on small screens)"><svg viewBox="0 0 760 250" role="img" aria-label="A rolling window of day partitions on a time axis. On the left, partitions older than the 90-day retention are detached concurrently and dropped. In the middle, the 90 days kept. On the right, today's partition receives inserts and three partitions for the next days already exist, created ahead by a scheduled job. A default partition, if any, should stay empty, because rows in it block creating the partition for their range.">
+          <path class="sv-axis" d="M20 150 H740"/>
+          <text class="sv-tiny" x="740" y="168" text-anchor="end">time</text>
+          <rect class="bad-box" x="20" y="100" width="34" height="40" rx="4"/><rect class="bad-box" x="58" y="100" width="34" height="40" rx="4"/>
+          <text class="sv-small" x="56" y="90" text-anchor="middle">past retention</text>
+          <text class="sv-tiny" x="56" y="186" text-anchor="middle">DETACH ... CONCURRENTLY,</text><text class="sv-tiny" x="56" y="200" text-anchor="middle">then DROP</text>
+          <g>
+            <rect class="ok-box" x="104" y="100" width="34" height="40" rx="4"/><rect class="ok-box" x="142" y="100" width="34" height="40" rx="4"/><rect class="ok-box" x="180" y="100" width="34" height="40" rx="4"/>
+            <text class="sv-text" x="300" y="125" text-anchor="middle">. . . 90 days kept . . .</text>
+            <rect class="ok-box" x="386" y="100" width="34" height="40" rx="4"/><rect class="ok-box" x="424" y="100" width="34" height="40" rx="4"/><rect class="ok-box" x="462" y="100" width="34" height="40" rx="4"/>
+          </g>
+          <rect class="acc-box" x="500" y="94" width="40" height="52" rx="4"/>
+          <text class="sv-small" x="520" y="84" text-anchor="middle">today</text>
+          <text class="sv-tiny" x="520" y="186" text-anchor="middle">all inserts</text>
+          <rect class="soft-box" x="548" y="100" width="34" height="40" rx="4" style="stroke-dasharray:4 4"/><rect class="soft-box" x="586" y="100" width="34" height="40" rx="4" style="stroke-dasharray:4 4"/><rect class="soft-box" x="624" y="100" width="34" height="40" rx="4" style="stroke-dasharray:4 4"/>
+          <text class="sv-small" x="603" y="90" text-anchor="middle">created ahead</text>
+          <text class="sv-tiny" x="603" y="186" text-anchor="middle">CREATE TABLE + ATTACH,</text><text class="sv-tiny" x="603" y="200" text-anchor="middle">a few days before needed</text>
+          <rect class="warn-box" x="676" y="100" width="64" height="40" rx="4" style="stroke-dasharray:4 4"/>
+          <text class="sv-tiny" x="708" y="124" text-anchor="middle">default?</text>
+          <text class="sv-tiny" x="708" y="186" text-anchor="middle">keep empty</text>
+          <text class="sv-small" x="20" y="232">One scheduled job does both ends, with lock_timeout and retries; alert if fewer than N future partitions exist.</text>
+        </svg></div>
+        <figcaption>Partitioning turns retention into two cheap metadata operations a day. The job must never fall behind on the right-hand side: a missing partition makes inserts fail.</figcaption>
+      </figure>
+<div class="prose">
+        <p><b>Create partitions ahead.</b> PostgreSQL does not create partitions by itself. A row for a day without a partition fails, so a scheduled job (cron, <code>pg_cron</code>, or the <code>pg_partman</code> extension, which does both creating and dropping) must keep several future partitions in place, and monitoring should alert if it stops. Create them in short transactions: in one recorded <code>DO</code> block that created partitions in a loop, PostgreSQL failed with <code>out of shared memory</code> / <code>You might need to increase "max_locks_per_transaction"</code> after creating 3,641 partitions of one table (each with its primary key index), because a transaction keeps a lock on every table, index and TOAST table it creates until it commits.</p>
+        <p><b>The default partition trap.</b> A default partition catches rows that fit nowhere, which sounds safe and hides the real problem (the job stopped creating partitions). Worse, creating a partition later requires PostgreSQL to check that no row in the default belongs to the new range. With 1 million rows in the default, creating an unrelated partition took 107 ms of scanning under lock, and creating the partition for a day that already had rows in the default failed: <code>updated partition constraint for default partition "events_default" would be violated by some row</code>. Use a default partition only as an alarm that should stay empty, or not at all.</p>
+        <p><b>Bulk loads and backfills.</b> To load a day of data without touching the live table, load a standalone table, build its indexes, then attach it. <code>ATTACH PARTITION</code> scans the table to prove every row fits the bounds, unless a valid <code>CHECK</code> constraint already proves it: attaching 2 million rows took 183 ms with the scan and 3.6 ms with a matching <code>CHECK</code> constraint (added <code>NOT VALID</code>, then validated in 121 ms under a lock that doesn't block reads or writes).</p>
+      </div>
+</div>
+</section>
+<section class="sec pt-lesson" id="rules" data-title="Keys, indexes and other rules">
+<div class="slide">
+<h2 id="h-rules">Keys, indexes and the other rules partitioning brings</h2>
+<div class="prose">
+        <p><b>Unique keys must include the partition key.</b> PostgreSQL has no global index: each partition has its own indexes, and an index can only enforce uniqueness inside its own partition. A unique constraint is therefore allowed only if it contains every partition key column, so that two equal keys always land in the same partition:</p>
+      </div>
+<pre class="pt-out">ALTER TABLE events ADD CONSTRAINT events_id_uniq UNIQUE (id);
+ERROR:  unique constraint on partitioned table must include all partitioning columns
+DETAIL:  UNIQUE constraint on table "events" lacks column "created_at" which is part of the partition key.</pre>
+<div class="prose">
+        <p>That is why the example's primary key is <code>(id, created_at)</code>. It guarantees that no two rows share both values, not that <code>id</code> is unique: two rows with the same <code>id</code> on different days are allowed. In practice the id comes from one sequence or a UUIDv7 (lesson <a href="#m01-l03">I.3</a>) and is unique by construction; if the uniqueness of <code>id</code> alone must be enforced, it needs a separate unpartitioned table of ids, or a key that contains the time. A foreign key that references the events table must reference the whole key, <code>(id, created_at)</code>, so child rows have to carry the timestamp too. Foreign keys from a partitioned table to another table work, and so do foreign keys referencing a partitioned table (since PostgreSQL 12).</p>
+        <p><b>Indexes.</b> <code>CREATE INDEX</code> on the parent creates a matching index on every partition, and every partition created or attached later gets one too. It can't run <code>CONCURRENTLY</code> on the parent (<code>cannot create index on partitioned table "events" concurrently</code>), and building it on a big table without that blocks writes. The workaround: <code>CREATE INDEX ... ON ONLY events</code> (creates an invalid parent index and nothing else), then <code>CREATE INDEX CONCURRENTLY</code> on each partition, then <code>ALTER INDEX ... ATTACH PARTITION</code> for each; the parent index becomes valid when every partition has one. <code>REINDEX ... CONCURRENTLY</code> works on a partitioned index since PostgreSQL 14. A side effect people like: each partition's index is smaller and you can rebuild one partition at a time.</p>
+        <p><b>Statistics of the parent.</b> Autovacuum vacuums and analyzes each partition, but it never processes the partitioned parent, because the parent holds no rows. The parent's own statistics, used when a query or join spans many partitions, come only from a manual <code>ANALYZE events</code>. In the recorded database the parent's <code>last_autoanalyze</code> stayed empty. Run <code>ANALYZE</code> on the parent after big loads, or from the same job that creates partitions.</p>
+        <p><b>Updates that change the key</b> move the row to another partition, as a delete plus an insert. A concurrent transaction that tries to update or lock the old version gets <code>tuple to be locked was already moved to another partition due to concurrent update</code> rather than following the row, so the application must retry (lesson <a href="#m03-l05">III.5</a>). Time-based keys rarely change, which is one more reason they make good partition keys.</p>
+        <p><b>Partition-wise joins and aggregates.</b> When two tables are partitioned the same way, the planner can join or aggregate partition by partition (<code>enable_partitionwise_join</code>, <code>enable_partitionwise_aggregate</code>). Both are off by default because they make planning more expensive with many partitions; turn them on per query or per role where the plans benefit.</p>
+      </div>
+</div>
+</section>
+<section class="sec pt-lesson" id="count" data-title="How many partitions">
+<div class="slide">
+<h2 id="h-count">How many partitions, and how big</h2>
+<div class="prose">
+        <p>Every partition is a table the planner may have to consider, a set of files, a set of locks and entries in each backend's catalog cache. The PostgreSQL documentation puts the comfortable range at <b>up to a few thousand partitions, provided typical queries let the planner prune all but a few</b>. Queries that can't prune pay for all of them, every time, and generic plans pay for all of them even when they prune:</p>
+        <ul>
+          <li><b>Planning.</b> A query pruned to one partition planned in 0.02 to 0.03 ms at every size. A query on a non-key column took 0.02 ms on a plain table, 0.75 ms with 100 partitions, 22 ms with 1,000 and 102 ms with 4,000, on a warm connection. The first query on a new connection is worse, because the backend loads each partition's catalog entries: 89 ms at 1,000 partitions, 429 ms at 4,000.</li>
+          <li><b>Locks.</b> A query locks every relation it plans with, so one unpruned <code>SELECT</code> held 3,004 locks at 1,000 partitions with two indexes each, and 12,004 at 4,000. Only 64 fit in a backend's fast-path slots (PostgreSQL 18 sizes them from <code>max_locks_per_transaction</code>); the rest go to the shared lock table, which has room for <code>max_locks_per_transaction &times; (max_connections + max_prepared_transactions)</code> = 6,400 locks by default, shared by everyone. At 4,000 partitions the same query with parallel workers failed with <code>out of shared memory</code>, because each worker took the locks again.</li>
+          <li><b>Generic plans lock everything.</b> A prepared statement on a generic plan prunes at executor start-up, but PostgreSQL 18 still locks every partition first: 1,002 locks for a lookup that read one partition of 1,000, and 85 ms per execution at 4,000 partitions against 0.05 ms with a custom plan. This bites when <code>plan_cache_mode</code> is <code>force_generic_plan</code>, or when a driver's prepared statement switches to a generic plan after five executions.</li>
+          <li><b>Memory per connection.</b> A backend caches each relation it touches: after one unpruned query its private memory went from 3 MB to 33 MB at 1,000 partitions and 174 MB at 4,000. Multiply by every connection that runs such a query (lesson <a href="#m04-l02">IV.2</a>).</li>
+          <li><b>Inserts</b> barely notice: single-row inserts with 4 clients ran 17,000 to 18,000 per second into a plain table and 12,000 to 13,500 per second into 4,000 partitions, because routing is a binary search over the bounds.</li>
+        </ul>
+        <p>So size partitions from the retention unit and the queries, not "as small as possible". 50 million rows a day with 90 days of retention gives 90 day partitions of about 7 to 8 GB each (a recorded day of 200,000 rows took 31 MB with its two indexes): a good size. Hourly partitions would make 2,160, and every query without a time bound would plan all of them. A table of 2 million rows a month needs no partitioning at all, or monthly partitions if old months must be dropped.</p>
+      </div>
+<div class="bench" id="np">
+  <header><h3>What many partitions cost</h3><span class="eyebrow">Recorded on PostgreSQL 18</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Measure</span><div class="seg" id="npM"><button type="button" data-v="0">Planning, warm</button><button type="button" data-v="1">Planning, new connection</button><button type="button" data-v="2">Locks held</button><button type="button" data-v="3">Backend memory</button><button type="button" data-v="4">Generic plan</button><button type="button" data-v="5">Inserts per second</button></div></div>
+    </div>
+    <div class="ap-rows" id="npRows"></div>
+    <div class="nf-why" id="npWhy"></div>
+    <p class="figcap">Tables <code>m1</code> (plain), <code>m10</code>, <code>m100</code>, <code>m1000</code> and <code>m4000</code>: range-partitioned on <code>k</code>, 100 rows per partition, primary key <code>(id, k)</code> and an index on <code>v</code>; default settings, parallel query off unless named. "Pruned": <code>WHERE id = 12345 AND k = 345</code>; "not pruned": <code>WHERE v = 'nope'</code>. Planning: median of 10 runs on 5 connections; new connection: the first <code>EXPLAIN</code> on each of 5 connections. Locks: <code>pg_locks</code> of the backend inside the transaction. Memory: <code>RssAnon</code> of the backend from <code>/proc</code>. Inserts: pgbench, 4 clients, 10 s, two runs.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Pruned queries don't care how many partitions there are; unpruned ones grow roughly in proportion to the count, in planning time, locks and memory. The generic-plan row is the surprise: it prunes, yet locks every partition, so at 4,000 partitions a one-row lookup costs 85 ms. Inserts are the one thing that stays cheap.</div>
+</div>
+</div>
+</section>
+<section class="sec pt-lesson" id="nothelp" data-title="When partitioning doesn't help">
+<div class="slide">
+<h2 id="h-nothelp">When partitioning does not help</h2>
+<div class="prose">
+        <p>Partitioning is not an index. In the recorded database the plain table's primary key over 20 million rows and one day partition's key over 200,000 rows were both three levels deep (<code>bt_metap</code> level 2): an index lookup is already cheap, and splitting the table rarely saves even one level. What partitioning gives is <b>locality by the key</b>: a query bounded by the key reads only its partitions with sequential scans, and maintenance (drop, vacuum, reindex, freeze, attach) works on one partition at a time. It makes things worse whenever the key is missing:</p>
+        <ul>
+          <li><b>Lookups by another column.</b> <code>WHERE id = 12345678</code> on the day-partitioned table probed 122 indexes and read 301 buffers in 1.3 to 1.7 ms; the plain table read 4 buffers in 0.006 to 0.015 ms. <code>WHERE user_id = 4242</code> over all time: 1.7 ms and 319 buffers against 0.02 ms and 23. If the application mostly fetches rows by id, add the time to the lookup (the API can carry it, or the id can encode it, as UUIDv7 does) or don't partition by time.</li>
+          <li><b>Whole-table queries</b> gain nothing: counting all 20 million rows by kind took 3.8 to 5.1 seconds either way, slightly worse partitioned, because 122 scans and 122 sets of planning replace one.</li>
+          <li><b>Small tables.</b> Below tens of millions of rows, or when nothing is ever deleted in bulk, an index does the job and partitioning only adds planning, locks and rules.</li>
+          <li><b>A key that queries don't use.</b> Partitioning by <code>created_at</code> when the hot queries filter by <code>tenant_id</code> gives every query 122 partitions to visit.</li>
+          <li><b>Write throughput or size of one server.</b> Partitions share the server's CPU, memory, WAL and disk. When one machine can't keep up, partitioning won't help; that is sharding (lesson <a href="#m04-l04">IV.4</a>) or another engine.</li>
+        </ul>
+      </div>
+<div class="bench" id="sp">
+  <header><h3>Should this table be partitioned?</h3><span class="eyebrow">A rule of thumb, not a measurement</span></header>
+  <div class="bench-body">
+    <div class="pt-checks" id="spC"></div>
+    <div class="kpis" id="spKp"></div>
+    <div class="nf-why" id="spWhy"></div>
+    <p class="figcap">The verdict is a checklist built from this lesson's measurements and the PostgreSQL documentation's advice; it weighs reasons for and against, it doesn't model your workload. Measure on a copy before you change a production table.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Bulk deletion by time is the strongest single reason. Lookups by a column other than the key are the strongest reason against, unless the key can be added to them. Tick "the server can't keep up" and the answer changes from partitioning to sharding.</div>
+</div>
+</div>
+<div class="slide">
+<h3>Partitioning a table that already exists</h3>
+<div class="prose">
+        <p>PostgreSQL can't turn an existing table into a partitioned one in place. Copying a terabyte into a new table under live traffic is slow and needs double the space. The usual trick keeps the old table as the first partition:</p>
+        <ol>
+          <li>Create the new partitioned table <code>events_new</code> with the same columns, and its partitions from today on.</li>
+          <li>Add a constraint to the old table that proves its range, without checking it yet: <code>ALTER TABLE events ADD CONSTRAINT old_range CHECK (created_at &lt; '2026-12-21') NOT VALID</code>, then <code>ALTER TABLE events VALIDATE CONSTRAINT old_range</code>, which scans the table under a lock that doesn't block reads or writes.</li>
+          <li>In one short transaction with a <code>lock_timeout</code>: rename <code>events</code> to <code>events_old</code> and <code>events_new</code> to <code>events</code>, and <code>ATTACH</code> <code>events_old</code> as the partition <code>FROM (MINVALUE) TO ('2026-12-21')</code>; the valid constraint lets the attach skip its scan. The primary key must already include the partition key on both sides, which is usually the hard part.</li>
+          <li>New rows go to day partitions. The old partition shrinks to nothing as retention passes: delete from it in batches, or wait until all of it is past retention and drop it whole.</li>
+        </ol>
+        <p>Indexes and constraints must match between the old table and the new parent; plan the steps on a restored copy first (lesson <a href="#m04-l05">IV.5</a> covers changing a large table online in general).</p>
+      </div>
+</div>
+</section>
+<section class="sec pt-lesson" id="mysql" data-title="MySQL partitioning">
+<div class="slide">
+<h2 id="h-mysql">MySQL: partitions inside one InnoDB table</h2>
+<div class="prose">
+        <p>MySQL 8 partitions InnoDB tables natively: the table is one object in the data dictionary, and each partition is stored as its own tablespace file (<code>events#p#p20261203.ibd</code> with file-per-table). The types are <code>RANGE</code>, <code>LIST</code>, their <code>COLUMNS</code> variants (which take dates and strings directly), <code>HASH</code>, <code>LINEAR HASH</code> and <code>KEY</code>, with hash or key sub-partitions under range or list. A table can have up to 8,192 partitions. The ideas carry over from PostgreSQL; the rules are stricter:</p>
+        <ul>
+          <li><b>Every unique key, the primary key included, must contain every column of the partitioning function.</b> A table with <code>PRIMARY KEY (id)</code> partitioned by <code>created_at</code> is refused: <code>ERROR 1503: A PRIMARY KEY must include all columns in the table's partitioning function</code>. Since InnoDB clusters rows by the primary key (lesson <a href="#m02-l01">II.1</a>), the key becomes <code>(id, created_at)</code>, and every secondary index carries both columns.</li>
+          <li><b>No foreign keys.</b> A partitioned InnoDB table can neither have nor be referenced by a foreign key: <code>ERROR 1506: Foreign keys are not yet supported in conjunction with partitioning</code>. Integrity moves to the application.</li>
+          <li><b>No default partition.</b> A range table usually ends with <code>PARTITION pmax VALUES LESS THAN (MAXVALUE)</code>; new days are split out of it with <code>ALTER TABLE ... REORGANIZE PARTITION pmax INTO (...)</code>, which is instant (10 ms recorded) only while <code>pmax</code> is empty, because it copies whatever rows <code>pmax</code> holds.</li>
+          <li><b>Retention</b> is <code>ALTER TABLE events DROP PARTITION p20261201</code> (10 ms recorded for 100,000 rows) or <code>TRUNCATE PARTITION</code>; <code>EXCHANGE PARTITION</code> swaps a partition with a plain table, for archiving or bulk loads. Each is an <code>ALTER TABLE</code> that needs an exclusive metadata lock on the whole table, so it queues behind open transactions and blocks the queries that arrive after it, as in lesson <a href="#m03-l04">III.4</a>; set <code>lock_wait_timeout</code> low for the job.</li>
+          <li><b>Pruning</b> shows in the <code>partitions</code> column of <code>EXPLAIN</code>. A range on <code>created_at</code> listed one partition; <code>DATE(created_at) = '2026-12-03'</code> listed all six, and so did a lookup by <code>id</code> alone.</li>
+        </ul>
+      </div>
+<pre class="pt-out">EXPLAIN SELECT count(*) FROM events WHERE created_at &gt;= '2026-12-03' AND created_at &lt; '2026-12-04';
+partitions: p20261203                                                type: index  rows: 100035
+EXPLAIN SELECT count(*) FROM events WHERE DATE(created_at) = '2026-12-03';
+partitions: p20261201,p20261202,p20261203,p20261204,p20261205,pmax   type: index  rows: 500070</pre>
+</div>
+</section>
+<section class="sec pt-lesson" id="compare" data-title="PostgreSQL vs MySQL">
+<div class="slide">
+<h2 id="h-compare">PostgreSQL vs MySQL</h2>
+<div class="tbl-wrap"><table class="cmp">
+        <thead><tr><th scope="col"></th><th scope="col">PostgreSQL 18</th><th scope="col">MySQL 8.4 (InnoDB)</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Model</th><td>parent with no storage; each partition is a full table</td><td>one table; each partition is a tablespace inside it</td></tr>
+          <tr><th scope="row">Types</th><td>range, list, hash; multi-level</td><td>range, list (and <code>COLUMNS</code> forms), hash, linear hash, key; hash/key sub-partitions</td></tr>
+          <tr><th scope="row">Unique keys</th><td>must include all partition key columns</td><td>every unique key, PK included, must include all columns of the partitioning function</td></tr>
+          <tr><th scope="row">Global index</th><td>none; indexes are per partition</td><td>none; indexes are per partition</td></tr>
+          <tr><th scope="row">Foreign keys</th><td>supported in both directions (referencing a partitioned table since 12)</td><td>not supported at all</td></tr>
+          <tr><th scope="row">Rows outside every bound</th><td>error, or a <code>DEFAULT</code> partition</td><td>error; a <code>MAXVALUE</code> partition catches them</td></tr>
+          <tr><th scope="row">Add a partition</th><td><code>CREATE TABLE ... PARTITION OF</code> (<code>ACCESS EXCLUSIVE</code> on parent), or create and <code>ATTACH</code> (<code>SHARE UPDATE EXCLUSIVE</code>)</td><td><code>ADD PARTITION</code> at the end, or <code>REORGANIZE PARTITION pmax</code>; exclusive metadata lock</td></tr>
+          <tr><th scope="row">Remove a partition</th><td><code>DROP TABLE</code> or <code>DETACH</code> (<code>ACCESS EXCLUSIVE</code>); <code>DETACH ... CONCURRENTLY</code> (14+)</td><td><code>DROP</code> / <code>TRUNCATE</code> / <code>EXCHANGE PARTITION</code>; exclusive metadata lock</td></tr>
+          <tr><th scope="row">Seeing pruning</th><td>partitions listed in the plan, <code>Subplans Removed</code>, <code>(never executed)</code></td><td><code>partitions</code> column of <code>EXPLAIN</code></td></tr>
+          <tr><th scope="row">Limits</th><td>no hard limit; a few thousand recommended</td><td>8,192 partitions including sub-partitions</td></tr>
+        </tbody>
+      </table></div>
+</div>
+</section>
+<section class="sec pt-lesson" id="production" data-title="Production signals">
+<div class="slide">
+<h2 id="h-prod">Production signals</h2>
+<div class="tbl-wrap"><table class="cmp">
+        <thead><tr><th scope="col">Symptom</th><th scope="col">Likely cause</th><th scope="col">How you confirm it</th><th scope="col">Fix</th></tr></thead>
+        <tbody>
+          <tr><td>The nightly cleanup gets slower every month; WAL and replica lag spike while it runs; the table never shrinks</td><td>retention by <code>DELETE</code> on a growing table</td><td>the job's duration and <code>pg_stat_statements</code>; WAL rate during the job; table size over time</td><td>partition by time and drop whole partitions</td></tr>
+          <tr><td>Inserts fail with <code>no partition of relation "events" found for row</code></td><td>the job that creates partitions ahead stopped</td><td><code>SELECT max(...)</code> of the partition bounds from <code>pg_partition_tree</code> / <code>pg_get_expr(relpartbound, oid)</code></td><td>create several days ahead; alert when fewer than N future partitions exist</td></tr>
+          <tr><td>Every query on the table stalls at the same time each night</td><td><code>DROP</code>, <code>DETACH</code> or <code>CREATE ... PARTITION OF</code> waiting for <code>ACCESS EXCLUSIVE</code> behind a long query, with everyone queued behind it</td><td><code>pg_stat_activity</code> with <code>wait_event_type = 'Lock'</code> and <code>pg_blocking_pids()</code></td><td><code>DETACH ... CONCURRENTLY</code>, create-and-<code>ATTACH</code>, <code>lock_timeout</code> with retries</td></tr>
+          <tr><td>A query got slower after the table was partitioned</td><td>no condition on the key, or the key hidden in a function or cast</td><td><code>EXPLAIN</code> shows an <code>Append</code> over every partition</td><td>write conditions on the bare key; add the key to lookups; reconsider the key</td></tr>
+          <tr><td>High planning time; <code>out of shared memory</code> with a hint about <code>max_locks_per_transaction</code></td><td>thousands of partitions with unpruned queries or generic plans</td><td><code>EXPLAIN (SUMMARY)</code> planning time; count of the backend's rows in <code>pg_locks</code></td><td>fewer, larger partitions; custom plans; raise <code>max_locks_per_transaction</code> only as a stopgap</td></tr>
+          <tr><td>Each connection grows to hundreds of MB</td><td>catalog caches of thousands of partitions in long-lived connections</td><td><code>RssAnon</code>; <code>CacheMemoryContext</code> in <code>pg_backend_memory_contexts</code></td><td>fewer partitions; a maximum lifetime for pooled connections</td></tr>
+          <tr><td>Creating a partition is slow or fails with <code>would be violated by some row</code></td><td>rows sitting in the default partition</td><td><code>SELECT count(*) FROM events_default</code></td><td>move the rows to proper partitions; keep the default empty or drop it</td></tr>
+          <tr><td>Bad row estimates for queries spanning many partitions</td><td>the parent was never analyzed (autovacuum skips it)</td><td><code>last_analyze</code> of the parent in <code>pg_stat_user_tables</code></td><td><code>ANALYZE</code> the parent from the partition job and after big loads</td></tr>
+        </tbody>
+      </table></div>
+</div>
+</section>
+<section class="sec pt-lesson" id="lab" data-title="Lab: partitions, pruning, retention">
+<div class="slide">
+<h2 id="h-lab">Lab: build a partitioned table, watch pruning, drop a day, and hit the lock queue</h2>
+<div class="prose"><p>You need Docker, about 2 GB of memory and three terminals for Part D. The data is generated relative to today's date (in UTC, the container's time zone), so the partition names in your output will differ from the ones quoted here. Steps marked <i>psql A</i>, <i>psql B</i> run at a <code>postgres=#</code> prompt opened with <code>docker exec -it pt-pg psql -U postgres</code>; each step is self-contained, so if you reopen psql you can carry on. Times depend on your machine; the shape of the results doesn't.</p></div>
+</div>
+<div class="slide">
+<h3>Part A: a day-partitioned table and a plain copy</h3>
+<ol class="lab-steps" id="pt-lab-a" data-ticks>
+        <li class="lab-step">
+          <h3 class="lab-t">Start PostgreSQL and open psql</h3>
+          <p class="lab-where">Terminal A</p>
+          <pre class="lab-cmd"><code>docker run -d --name pt-pg -e POSTGRES_PASSWORD=pg postgres:18
+sleep 6
+docker exec -it pt-pg psql -U postgres</code></pre>
+          <p class="lab-look">a container id, then the <code>postgres=#</code> prompt. This is <i>psql A</i>.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Create the partitioned table and 34 day partitions</h3>
+          <p class="lab-where">psql A</p>
+          <pre class="lab-cmd"><code>CREATE TABLE events (
+  id bigint NOT NULL, created_at timestamptz NOT NULL,
+  user_id int NOT NULL, kind smallint NOT NULL, payload text,
+  PRIMARY KEY (id, created_at)
+) PARTITION BY RANGE (created_at);
+SELECT format('CREATE TABLE events_%s PARTITION OF events FOR VALUES FROM (%L) TO (%L)',
+              to_char(d, 'YYYYMMDD'), d, d + 1)
+FROM (SELECT current_date - 29 + i AS d FROM generate_series(0, 33) i) s \gexec
+CREATE INDEX ON events (user_id, created_at);</code></pre>
+          <p class="lab-look">34 lines of <code>CREATE TABLE</code> (29 days back, today, and 4 days ahead), then <code>CREATE INDEX</code>. <code>\gexec</code> runs each row of the result as a statement, each in its own transaction.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Load 3 million rows into a plain table and the partitioned one</h3>
+          <p class="lab-where">psql A</p>
+          <pre class="lab-cmd"><code>SELECT setseed(0.42);
+CREATE TABLE events_flat (LIKE events);
+ALTER TABLE events_flat ADD PRIMARY KEY (id);
+INSERT INTO events_flat
+SELECT d * 100000 + i, (current_date - 29 + d) + random() * interval '1 day',
+       (random() * 1000000)::int, (random() * 9)::int, md5((d * 100000 + i)::text)
+FROM generate_series(0, 29) d, generate_series(1, 100000) i;
+CREATE INDEX ON events_flat (created_at);
+CREATE INDEX ON events_flat (user_id, created_at);
+INSERT INTO events SELECT * FROM events_flat;
+VACUUM ANALYZE events_flat;
+VACUUM ANALYZE events;</code></pre>
+          <p class="lab-look"><code>INSERT 0 3000000</code> twice; the whole step takes about 20 to 25 seconds. 100,000 rows a day for 30 days, the last day being today.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">See where the rows went, and a row with no partition</h3>
+          <p class="lab-where">psql A</p>
+          <pre class="lab-cmd"><code>SELECT tableoid::regclass AS partition, count(*) FROM events GROUP BY 1 ORDER BY 1 LIMIT 3;
+SELECT count(*) FILTER (WHERE isleaf) AS partitions,
+       pg_size_pretty(sum(pg_total_relation_size(relid))) AS size
+FROM pg_partition_tree('events');
+SELECT pg_size_pretty(pg_total_relation_size('events_flat')) AS flat_size;
+INSERT INTO events VALUES (1, current_date + 10, 1, 1, 'x');</code></pre>
+          <p class="lab-look">three partitions with 100000 rows each; <code>34</code> partitions, about 458 MB in total against 461 MB for the plain table (it has one more index); then <code>ERROR: no partition of relation "events" found for row</code>, because nothing covers 10 days ahead.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part B: pruning, and what defeats it</h3>
+<ol class="lab-steps" id="pt-lab-b" data-ticks>
+        <li class="lab-step">
+          <h3 class="lab-t">One day: one partition against an index on the plain table</h3>
+          <p class="lab-where">psql A</p>
+          <pre class="lab-cmd"><code>SET max_parallel_workers_per_gather = 0;
+SELECT current_date - 1 AS d1, current_date AS d0 \gset
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF)
+SELECT kind, count(*) FROM events
+WHERE created_at &gt;= :'d1' AND created_at &lt; :'d0' GROUP BY kind;
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF)
+SELECT kind, count(*) FROM events_flat
+WHERE created_at &gt;= :'d1' AND created_at &lt; :'d0' GROUP BY kind;</code></pre>
+          <p class="lab-look">the first plan has a single <code>Seq Scan on events_&lt;yesterday&gt;</code> and about 1,031 buffers; the second uses an index on <code>events_flat</code> and touches about 100,178 buffers, because it visits the day's pages once per row. <code>\gset</code> stores the dates in psql variables, so the query has constants and the planner prunes while planning.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Make a helper that counts partitions in a plan</h3>
+          <p class="lab-where">psql A</p>
+          <pre class="lab-cmd"><code>CREATE FUNCTION plan_stats(q text, OUT partitions int, OUT planning_ms numeric,
+                           OUT execution_ms numeric, OUT buffers bigint)
+LANGUAGE plpgsql AS $$
+DECLARE line text; p json;
+BEGIN
+  partitions := 0;
+  FOR line IN EXECUTE 'EXPLAIN (COSTS OFF) ' || q LOOP
+    IF line ~ ' on [a-z0-9]+_\d+( |$)' THEN partitions := partitions + 1; END IF;
+  END LOOP;
+  EXECUTE 'EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ' || q INTO p;
+  EXECUTE 'EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ' || q INTO p;
+  planning_ms  := round((p-&gt;0-&gt;&gt;'Planning Time')::numeric, 3);
+  execution_ms := round((p-&gt;0-&gt;&gt;'Execution Time')::numeric, 3);
+  buffers := (p-&gt;0-&gt;'Plan'-&gt;&gt;'Shared Hit Blocks')::bigint
+           + (p-&gt;0-&gt;'Plan'-&gt;&gt;'Shared Read Blocks')::bigint;
+END $$;</code></pre>
+          <p class="lab-look"><code>CREATE FUNCTION</code>. It counts the scans on partitions that a plan still contains, then runs the query twice and keeps the second run's planning time, execution time and buffers.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Compare six ways to ask</h3>
+          <p class="lab-where">psql A</p>
+          <pre class="lab-cmd"><code>SET max_parallel_workers_per_gather = 0;
+SELECT label, s.* FROM (VALUES
+  ('day by bounds, partitioned', $$SELECT kind, count(*) FROM events WHERE created_at &gt;= current_date - 1 AND created_at &lt; current_date GROUP BY kind$$),
+  ('day by bounds, plain',       $$SELECT kind, count(*) FROM events_flat WHERE created_at &gt;= current_date - 1 AND created_at &lt; current_date GROUP BY kind$$),
+  ('day as ::date, partitioned', $$SELECT count(*) FROM events WHERE created_at::date = current_date - 1$$),
+  ('id only, partitioned',       $$SELECT * FROM events WHERE id = 1234567$$),
+  ('id only, plain',             $$SELECT * FROM events_flat WHERE id = 1234567$$),
+  ('id and its day, partitioned',$$SELECT * FROM events WHERE id = 1234567 AND created_at &gt;= current_date - 17 AND created_at &lt; current_date - 16$$)
+) v(label, q), LATERAL plan_stats(q) s;</code></pre>
+          <p class="lab-look">a table like this (times vary): <code>day by bounds, partitioned</code> 1 partition and 1,031 buffers in about 30 to 45 ms; <code>day by bounds, plain</code> about 100,000 buffers in 67 to 90 ms; <code>day as ::date</code> all 34 partitions and 30,930 buffers in 0.4 to 0.5 s; <code>id only, partitioned</code> 34 partitions, 61 buffers, 0.2 to 0.6 ms; <code>id only, plain</code> 4 buffers in 0.005 to 0.016 ms; <code>id and its day</code> 1 partition and 3 buffers. Planning is 0.3 to 1.1 ms on the partitioned table against 0.01 to 0.2 ms on the plain one.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">See pruning at executor start-up</h3>
+          <p class="lab-where">psql A</p>
+          <pre class="lab-cmd"><code>SET max_parallel_workers_per_gather = 0;
+EXPLAIN (COSTS OFF) SELECT count(*) FROM events WHERE created_at &gt; now() - interval '1 day';</code></pre>
+          <p class="lab-look">an <code>Append</code> with <code>Subplans Removed: 28</code> and six partitions: yesterday, today and the four days ahead. <code>now()</code> is not a constant at planning time, so the plan keeps every partition and drops the ruled-out ones as it starts.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part C: delete a day, drop a day</h3>
+<ol class="lab-steps" id="pt-lab-c" data-ticks>
+        <li class="lab-step">
+          <h3 class="lab-t">Delete the oldest day from the plain table</h3>
+          <p class="lab-where">psql A</p>
+          <pre class="lab-cmd"><code>SELECT pg_current_wal_lsn() AS lsn \gset
+\timing on
+DELETE FROM events_flat WHERE created_at &lt; current_date - 28;
+\timing off
+SELECT pg_size_pretty(pg_current_wal_lsn() - :'lsn') AS wal,
+       pg_size_pretty(pg_total_relation_size('events_flat')) AS size;</code></pre>
+          <p class="lab-look"><code>DELETE 100000</code> in about 100 to 160 ms, about 13 MB of WAL, and the table exactly as big as before (461 MB).</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Drop the oldest partition</h3>
+          <p class="lab-where">psql A</p>
+          <pre class="lab-cmd"><code>SELECT 'events_' || to_char(current_date - 29, 'YYYYMMDD') AS oldest \gset
+SELECT pg_current_wal_lsn() AS lsn \gset
+\timing on
+DROP TABLE :oldest;
+\timing off
+SELECT pg_size_pretty(pg_current_wal_lsn() - :'lsn') AS wal,
+       (SELECT count(*) FROM pg_partition_tree('events') WHERE isleaf) AS partitions;</code></pre>
+          <p class="lab-look"><code>DROP TABLE</code> in a few milliseconds (7 to 11 ms), about 50 kB of WAL, and 33 partitions left. The same day of data is gone, and its space is back on disk.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part D: the lock queue behind a partition change</h3>
+<ol class="lab-steps" id="pt-lab-d" data-ticks>
+        <li class="lab-step">
+          <h3 class="lab-t">Keep a read open on events</h3>
+          <p class="lab-where">psql A</p>
+          <pre class="lab-cmd"><code>BEGIN;
+SELECT count(*) FROM events WHERE created_at &gt;= current_date - 1;</code></pre>
+          <p class="lab-look"><code>200000</code> (yesterday and today). The transaction stays open, holding <code>ACCESS SHARE</code> on <code>events</code>, like a long report.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Open a second psql</h3>
+          <p class="lab-where">Terminal B</p>
+          <pre class="lab-cmd"><code>docker exec -it pt-pg psql -U postgres</code></pre>
+          <p class="lab-look">a <code>postgres=#</code> prompt: <i>psql B</i>.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Drop the oldest partition while the read is open</h3>
+          <p class="lab-where">psql B</p>
+          <pre class="lab-cmd"><code>SELECT 'events_' || to_char(current_date - 28, 'YYYYMMDD') AS oldest \gset
+DROP TABLE :oldest;</code></pre>
+          <p class="lab-look">nothing: the prompt doesn't come back. The drop waits for <code>ACCESS EXCLUSIVE</code> on <code>events</code>.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Read a different day</h3>
+          <p class="lab-where">Terminal C</p>
+          <pre class="lab-cmd"><code>docker exec pt-pg psql -U postgres -c "SELECT count(*) FROM events WHERE created_at &gt;= current_date - 3 AND created_at &lt; current_date - 2"</code></pre>
+          <p class="lab-look">nothing either. This query doesn't touch the day being dropped, but it queues behind the drop.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">See who waits for whom, then let them go</h3>
+          <p class="lab-where">psql A</p>
+          <pre class="lab-cmd"><code>SELECT pid, pg_blocking_pids(pid) AS blocked_by, left(query, 40) AS query
+FROM pg_stat_activity WHERE wait_event_type = 'Lock';
+COMMIT;</code></pre>
+          <p class="lab-look">two rows: the <code>DROP TABLE</code> blocked by psql A's pid, and the <code>SELECT</code> blocked by the drop's pid. After <code>COMMIT</code>, psql B prints <code>DROP TABLE</code> and terminal C prints <code>100000</code>.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Open the read again</h3>
+          <p class="lab-where">psql A</p>
+          <pre class="lab-cmd"><code>BEGIN;
+SELECT count(*) FROM events WHERE created_at &gt;= current_date - 1;</code></pre>
+          <p class="lab-look"><code>200000</code>, transaction open.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Detach concurrently instead</h3>
+          <p class="lab-where">psql B</p>
+          <pre class="lab-cmd"><code>SELECT 'events_' || to_char(current_date - 27, 'YYYYMMDD') AS oldest \gset
+ALTER TABLE events DETACH PARTITION :oldest CONCURRENTLY;</code></pre>
+          <p class="lab-look">it waits too: it must wait until no open transaction can still see the partition as part of <code>events</code>.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Read a different day again</h3>
+          <p class="lab-where">Terminal C</p>
+          <pre class="lab-cmd"><code>docker exec pt-pg psql -U postgres -c "SELECT count(*) FROM events WHERE created_at &gt;= current_date - 3 AND created_at &lt; current_date - 2"</code></pre>
+          <p class="lab-look"><code>100000</code> at once. <code>DETACH ... CONCURRENTLY</code> holds only <code>SHARE UPDATE EXCLUSIVE</code> on <code>events</code>, which doesn't conflict with reads or writes.</p>
+        </li>
+<li class="lab-step">
+          <h3 class="lab-t">Finish the read</h3>
+          <p class="lab-where">psql A</p>
+          <pre class="lab-cmd"><code>COMMIT;</code></pre>
+          <p class="lab-look"><code>COMMIT</code> here, and psql B prints <code>ALTER TABLE</code>: the partition is now a standalone table.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Drop the detached table</h3>
+          <p class="lab-where">psql B</p>
+          <pre class="lab-cmd"><code>DROP TABLE :oldest;</code></pre>
+          <p class="lab-look"><code>DROP TABLE</code> at once: it no longer belongs to <code>events</code>, so it needs no lock on it.</p>
+        </li>
+                <li class="lab-step">
+          <h3 class="lab-t">One more open read</h3>
+          <p class="lab-where">psql A</p>
+          <pre class="lab-cmd"><code>BEGIN;
+SELECT count(*) FROM events WHERE created_at &gt;= current_date - 1;</code></pre>
+          <p class="lab-look"><code>200000</code>, transaction open.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Drop with a lock timeout</h3>
+          <p class="lab-where">psql B</p>
+          <pre class="lab-cmd"><code>SET lock_timeout = '2s';
+SELECT 'events_' || to_char(current_date - 26, 'YYYYMMDD') AS oldest \gset
+DROP TABLE :oldest;
+RESET lock_timeout;</code></pre>
+          <p class="lab-look">after 2 seconds, <code>ERROR: canceling statement due to lock timeout</code>. Nobody queued behind it for longer than that; a retention job would retry later.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">End the read</h3>
+          <p class="lab-where">psql A</p>
+          <pre class="lab-cmd"><code>COMMIT;</code></pre>
+          <p class="lab-look"><code>COMMIT</code>. Type <code>\q</code> in psql B; terminal C is free already.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part E: keys, the default partition, and many partitions</h3>
+<ol class="lab-steps" id="pt-lab-e" data-ticks>
+        <li class="lab-step">
+          <h3 class="lab-t">A unique id, and the default partition trap</h3>
+          <p class="lab-where">psql A</p>
+          <pre class="lab-cmd"><code>ALTER TABLE events ADD CONSTRAINT events_id_key UNIQUE (id);
+CREATE TABLE events_default PARTITION OF events DEFAULT;
+INSERT INTO events VALUES (1, current_date + 10, 1, 1, 'x');
+SELECT tableoid::regclass, id FROM events WHERE created_at = current_date + 10;
+SELECT format('CREATE TABLE events_%s PARTITION OF events FOR VALUES FROM (%L) TO (%L)',
+              to_char(current_date + 10, 'YYYYMMDD'), current_date + 10, current_date + 11) \gexec
+DROP TABLE events_default;</code></pre>
+          <p class="lab-look"><code>ERROR: unique constraint on partitioned table must include all partitioning columns</code>; then the row that failed in Part A is accepted and lands in <code>events_default</code>; creating the partition for its day fails with <code>updated partition constraint for default partition "events_default" would be violated by some row</code>; <code>DROP TABLE</code>.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Build a table with 1,000 partitions</h3>
+          <p class="lab-where">psql A</p>
+          <pre class="lab-cmd"><code>CREATE TABLE m (id bigint NOT NULL, k int NOT NULL, v text, PRIMARY KEY (id, k)) PARTITION BY RANGE (k);
+\o /dev/null
+SELECT format('CREATE TABLE m_%s PARTITION OF m FOR VALUES FROM (%s) TO (%s)', i, i * 1000, (i + 1) * 1000)
+FROM generate_series(0, 999) i \gexec
+\o
+CREATE INDEX ON m (v);
+INSERT INTO m SELECT g, g % 1000000, md5(g::text) FROM generate_series(1, 100000) g;
+ANALYZE m;</code></pre>
+          <p class="lab-look"><code>CREATE INDEX</code>, <code>INSERT 0 100000</code>, <code>ANALYZE</code> after a few seconds. <code>\o /dev/null</code> hides the thousand <code>CREATE TABLE</code> lines.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">What a query that can't prune costs</h3>
+          <p class="lab-where">psql A</p>
+          <pre class="lab-cmd"><code>SET max_parallel_workers_per_gather = 0;
+SELECT * FROM plan_stats($$SELECT * FROM m WHERE id = 12345 AND k = 12345$$);
+SELECT * FROM plan_stats($$SELECT * FROM m WHERE v = 'nope'$$);
+BEGIN;
+SELECT count(*) FROM m WHERE v = 'nope';
+SELECT count(*) AS locks FROM pg_locks WHERE pid = pg_backend_pid();
+COMMIT;</code></pre>
+          <p class="lab-look">the pruned lookup: 1 partition, planning about 0.02 ms; the query on <code>v</code>: 1000 partitions, planning about 14 to 28 ms and execution 6 to 14 ms for zero rows; then <code>3005</code> locks held by one <code>SELECT</code> (a table and two indexes per partition, plus the transaction's own lock).</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Create too many partitions in one transaction</h3>
+          <p class="lab-where">psql A</p>
+          <pre class="lab-cmd"><code>CREATE TABLE m2 (id bigint NOT NULL, k int NOT NULL, PRIMARY KEY (id, k)) PARTITION BY RANGE (k);
+DO $$
+BEGIN
+  FOR i IN 0..4999 LOOP
+    EXECUTE format('CREATE TABLE m2_%s PARTITION OF m2 FOR VALUES FROM (%s) TO (%s)', i, i, i + 1);
+  END LOOP;
+END $$;
+\q</code></pre>
+          <p class="lab-look">after 15 to 20 seconds, <code>ERROR: out of shared memory</code>, <code>HINT: You might need to increase "max_locks_per_transaction".</code>, with a <code>CONTEXT</code> line naming the partition it was creating: <code>m2_3641</code> in both test runs. The whole loop is one transaction, and it keeps a lock on every table and index it has created until it commits; the default lock table holds 6,400. <code>\q</code> leaves psql.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part F: MySQL's rules</h3>
+<ol class="lab-steps" id="pt-lab-f" data-ticks>
+        <li class="lab-step">
+          <h3 class="lab-t">Start MySQL and open the client</h3>
+          <p class="lab-where">Terminal A</p>
+          <pre class="lab-cmd"><code>docker run -d --name pt-my -e MYSQL_ROOT_PASSWORD=my -e MYSQL_DATABASE=lab mysql:8.4
+sleep 30
+docker exec -it pt-my mysql -uroot -pmy lab</code></pre>
+          <p class="lab-look">a container id, a password warning, then the <code>mysql&gt;</code> prompt. If you see <code>Can't connect</code>, MySQL is still starting: wait a few seconds and run the last line again.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Create a day-partitioned table and load 500,000 rows</h3>
+          <p class="lab-where">mysql</p>
+          <pre class="lab-cmd"><code>CREATE TABLE events (id BIGINT NOT NULL, created_at DATETIME NOT NULL, user_id INT NOT NULL, kind SMALLINT NOT NULL,
+  PRIMARY KEY (id, created_at), KEY (user_id, created_at))
+PARTITION BY RANGE COLUMNS (created_at) (
+  PARTITION p20261201 VALUES LESS THAN ('2026-12-02'), PARTITION p20261202 VALUES LESS THAN ('2026-12-03'),
+  PARTITION p20261203 VALUES LESS THAN ('2026-12-04'), PARTITION p20261204 VALUES LESS THAN ('2026-12-05'),
+  PARTITION p20261205 VALUES LESS THAN ('2026-12-06'), PARTITION pmax VALUES LESS THAN (MAXVALUE));
+SET SESSION cte_max_recursion_depth = 1000000;
+INSERT INTO events WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n &lt; 500000)
+SELECT n, '2026-12-01' + INTERVAL (n * 5 * 86400 / 500000) SECOND, n % 100000, n % 9 FROM s;
+SELECT PARTITION_NAME, TABLE_ROWS FROM information_schema.PARTITIONS WHERE TABLE_NAME = 'events';</code></pre>
+          <p class="lab-look"><code>Query OK, 500000 rows affected</code> in about 2 to 3 seconds; five partitions with about 100,000 rows each (the counts are estimates) and <code>pmax</code> with 1 (the very last timestamp is midnight of 6 December).</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Pruning, and what defeats it</h3>
+          <p class="lab-where">mysql</p>
+          <pre class="lab-cmd"><code>EXPLAIN SELECT count(*) FROM events WHERE created_at &gt;= '2026-12-03' AND created_at &lt; '2026-12-04';
+EXPLAIN SELECT count(*) FROM events WHERE DATE(created_at) = '2026-12-03';
+EXPLAIN SELECT * FROM events WHERE id = 1234;</code></pre>
+          <p class="lab-look">the <code>partitions</code> column shows <code>p20261203</code> for the range, and all six partitions for <code>DATE(created_at)</code> and for the lookup by <code>id</code>.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">The key rule and foreign keys</h3>
+          <p class="lab-where">mysql</p>
+          <pre class="lab-cmd"><code>CREATE TABLE bad (id BIGINT PRIMARY KEY, created_at DATETIME NOT NULL)
+  PARTITION BY RANGE COLUMNS (created_at) (PARTITION p0 VALUES LESS THAN (MAXVALUE));
+CREATE TABLE users (id INT PRIMARY KEY);
+CREATE TABLE badfk (id BIGINT, created_at DATETIME, user_id INT, PRIMARY KEY (id, created_at),
+  FOREIGN KEY (user_id) REFERENCES users (id))
+  PARTITION BY RANGE COLUMNS (created_at) (PARTITION p0 VALUES LESS THAN (MAXVALUE));</code></pre>
+          <p class="lab-look"><code>ERROR 1503 (HY000): A PRIMARY KEY must include all columns in the table's partitioning function</code>, <code>Query OK</code> for <code>users</code>, then <code>ERROR 1506 (HY000): Foreign keys are not yet supported in conjunction with partitioning</code>.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Add tomorrow, drop the oldest day</h3>
+          <p class="lab-where">mysql</p>
+          <pre class="lab-cmd"><code>ALTER TABLE events REORGANIZE PARTITION pmax INTO
+  (PARTITION p20261206 VALUES LESS THAN ('2026-12-07'), PARTITION pmax VALUES LESS THAN (MAXVALUE));
+ALTER TABLE events DROP PARTITION p20261201;
+SELECT PARTITION_NAME, TABLE_ROWS FROM information_schema.PARTITIONS WHERE TABLE_NAME = 'events';
+exit</code></pre>
+          <p class="lab-look">both <code>ALTER TABLE</code> statements in about 0.01 s; the list now starts at <code>p20261202</code> and has <code>p20261206</code> (which received the one midnight row from <code>pmax</code>) before <code>pmax</code>. <code>TABLE_ROWS</code> is an estimate, and after the reorganisation some partitions show 0 until statistics are refreshed (<code>ANALYZE TABLE events</code>).</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Clean up</h3>
+          <p class="lab-where">Terminal A</p>
+          <pre class="lab-cmd"><code>docker rm -f pt-pg pt-my</code></pre>
+          <p class="lab-look"><code>pt-pg</code> and <code>pt-my</code>.</p>
+        </li>
+      </ol>
+<div class="callout"><b>Things to try next</b>Repeat Part B with a prepared statement (<code>PREPARE p(timestamptz) AS ...</code>, <code>SET plan_cache_mode = force_generic_plan</code>) and look for <code>Subplans Removed</code>. Convert <code>events_flat</code> into the first partition of a new partitioned table with a <code>NOT VALID</code> check and <code>ATTACH</code>, as described above. Partition <code>m</code> by hash instead and compare plans for <code>k = 5</code> and <code>k BETWEEN 5 AND 9</code>.</div>
+</div>
+</section>
+<section class="sec pt-lesson" id="cheats" data-title="Flip cards">
+<div class="slide"><h2 id="h-cards">Flip cards</h2><div class="prose"><p>Say the answer out loud before you flip. Click or press Enter on a card.</p></div><div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div><div class="cards" id="cards"></div></div>
+</section>
+<section class="sec pt-lesson" id="quiz" data-title="Quiz">
+<div class="slide"><h2 id="h-quiz">Quiz</h2><div class="prose"><p>Ten questions, most built on the behaviour recorded in this lesson. Results are saved in this browser.</p></div><div class="quiz-summary"><div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div><div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div><p class="muted small" style="flex:1 1 240px">Every option has an explanation, shown after you check.</p><button class="btn sm" type="button" id="qsReset">Reset answers</button></div></div><div class="qlist" id="qlist"></div>
+</section>
+<section class="sec pt-lesson" id="interview" data-title="Interview answers">
+<div class="slide"><h2 id="h-iv">Interview answers</h2><div class="prose"><p>Answer each question aloud first, then open the model answer. The Middle answer is what passes; the Senior points add the mechanism, the numbers and the failure cases.</p></div></div><div class="qlist" id="oelist"></div>
+</section>
+<section class="sec pt-lesson" id="mistakes" data-title="Common wrong answers">
+<div class="slide">
+<h2 id="h-wrong">Common wrong answers</h2>
+<div class="prose"><p>What weak candidates say about partitioning, and the fact from this lesson that answers each.</p></div>
+<div class="wrong-list" id="wrong"></div>
+</div>
+<div class="slide">
+<h3>Where to go next</h3>
+<div class="bridge">
+        <a href="#m04-l04"><span class="eyebrow">IV.4 &middot; Running and scaling</span><b>Sharding</b><span class="muted small">When one server is not enough: shard keys, routing and resharding</span></a>
+        <a href="#m04-l05"><span class="eyebrow">IV.5 &middot; Running and scaling</span><b>Zero-downtime schema migrations</b><span class="muted small">Lock queues, expand and contract, and changing a big table under traffic</span></a>
+        <a href="#m03-l03"><span class="eyebrow">III.3 &middot; Transactions</span><b>MVCC in PostgreSQL and InnoDB</b><span class="muted small">Why a big DELETE leaves bloat and what VACUUM does about it</span></a>
+        <a href="#m02-l03"><span class="eyebrow">II.3 &middot; Indexes</span><b>How the planner chooses a plan</b><span class="muted small">Statistics, estimates and generic plans, the background to pruning</span></a>
+      </div>
+</div>
+</section>
