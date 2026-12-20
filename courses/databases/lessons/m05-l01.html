@@ -1,0 +1,673 @@
+<!-- Lesson V.1: Redis architecture and data structures. Widgets, cards, quiz and interview answers live in m05-l01.js.
+     Recorded numbers come from Redis 8.12.2 (docker redis:8.12.2) and Valkey 9.2.2 (docker valkey/valkey:9.2.2), default settings
+     unless named, runs on 2026-12-20 on one 4 vCPU VM with 16 GB of memory; clients (Python redis-py 6.4, redis-benchmark) ran on the
+     same VM. The lab at the end repeats the key behaviour on one Redis container and one Valkey container. -->
+<section class="sec rd-lesson" id="intro" data-title="Introduction"><div class="slide hero">
+      <div class="eyebrow">Lesson V.1 &middot; NoSQL engines</div>
+      <h1>Redis architecture and data structures</h1>
+      <p class="lede">Redis runs every command on one thread, keeps everything in memory, and gives you data structures instead of tables. This lesson opens Part V by explaining what that buys and what it costs: where a request's time really goes and why pipelining multiplies throughput, why one slow command stalls every client, how each data type is stored (and why small collections cost a fraction of large ones), which structure fits a leaderboard, a unique-visitor count or a queue, what big keys and hot keys do to a server, what <code>SCAN</code> promises that <code>KEYS</code> doesn't, and how Redis and its fork Valkey differ today. Every number was recorded on Redis 8.12 and Valkey 9.2.</p>
+      <div class="meta">
+        <span class="pill">About 75 min</span>
+        <span class="pill">Redis 8.12</span>
+        <span class="pill">Valkey 9.2</span>
+        <span class="pill pri-important">Interview weight: high</span>
+      </div>
+    </div></section>
+<section class="sec rd-lesson" id="hook" data-title="Interview hook">
+<div class="slide">
+<h2 id="h-hook">Interview hook</h2>
+<div class="prose"><p>Redis questions sort candidates quickly. Weak answers stop at "it's in memory and single-threaded, so it's fast". Strong answers know which part is single-threaded and which isn't, say where the time actually goes (the network, not the command), connect "single-threaded" to "one slow command blocks everyone", pick a data structure by the operations and their cost, and know the production traps: big keys, hot keys, <code>KEYS</code> in a cron job.</p></div>
+<ul class="hook">
+        <li>Why is Redis fast if it's single-threaded?</li>
+        <li>Which data structure would you use for a leaderboard, and what does each operation cost?</li>
+        <li>Why is <code>KEYS *</code> dangerous in production, and what exactly does <code>SCAN</code> guarantee?</li>
+        <li>What are big keys and hot keys, how do you find them, and what do you do about them?</li>
+        <li>Redis or Valkey: does the license change matter for your service?</li>
+      </ul>
+<div class="prose"><p><b>Depth tiers in this lesson.</b> <i>Middle:</i> one thread executes commands, so each command is atomic and needs no locks; data lives in memory; the main types and their common commands with Big-O; <code>KEYS</code> blocks, <code>SCAN</code> iterates in steps; a sorted set is the leaderboard structure. <i>Senior:</i> where a request's time goes (system calls, not the command), pipelining and I/O threads, what a slow command does to everyone's latency, compact encodings and their thresholds, memory per key, big keys (<code>DEL</code> vs <code>UNLINK</code>), hot keys and how to spread them, the exact <code>SCAN</code> guarantees, and what Redis vs Valkey means for a team. <i>Senior+:</i> measuring all of this on a live server (<code>SLOWLOG</code>, <code>LATENCY</code>, <code>MEMORY USAGE</code>, <code>HOTKEYS</code>, <code>OBJECT ENCODING</code>), what a whole-collection read costs the client as well as the server, and the recent changes that make old answers wrong (sorted sets on a B+ tree in Redis 8.12 and Valkey 9.2, lazy freeing on by default in Valkey).</p></div>
+</div>
+</section>
+<section class="sec rd-lesson" id="thread" data-title="One thread runs the commands">
+<div class="slide">
+<h2 id="h-thread">One thread runs the commands, several threads move the bytes</h2>
+<div class="prose">
+        <p>"Redis is single-threaded" is half true. <b>One thread, the main thread, executes every command against the data.</b> Around it, Redis 8.12 runs other threads and processes:</p>
+        <ul>
+          <li><b>The event loop</b> on the main thread asks the kernel which client sockets have data (<code>epoll</code> on Linux), reads each request, parses it, runs the command, and queues the reply to be written back. One loop, one command at a time.</li>
+          <li><b>I/O threads</b> (off by default: <code>io-threads 1</code>). With <code>io-threads 4</code>, three extra threads read and parse requests and write replies for their share of the clients, while the main thread still executes every command. Since Redis 8.0 they handle both reads and writes.</li>
+          <li><b>Background threads</b> for slow housekeeping: <code>bio_lazy_free</code> frees deleted values (<code>UNLINK</code>), <code>bio_aof</code> flushes the append-only file to disk, <code>bio_close_file</code> closes files. A fresh <code>redis:8.12.2</code> container lists exactly these plus two jemalloc threads; with <code>io-threads 4</code> it adds <code>io_thd_1</code> to <code>io_thd_3</code>.</li>
+          <li><b>Forked child processes</b> write snapshots and rewrite the append-only file (lesson <a href="#m05-l03">V.3</a>).</li>
+        </ul>
+        <p>Executing commands on one thread is a design choice, not a limitation nobody fixed. <b>It makes every command atomic without locks:</b> <code>INCR</code> on a counter, <code>LPUSH</code> on a list or <code>ZINCRBY</code> on a leaderboard can't interleave with another client's command, and the data structures need no latches. The cost is the other side of the same fact: <b>while one command runs, nothing else does.</b></p>
+      </div>
+<figure class="diagram">
+<div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram of the Redis threads and processes, scrolls sideways on small screens">
+<svg viewBox="0 0 760 330" role="img" aria-label="Clients on the left send requests over sockets. Optional I/O threads read and parse requests and write replies. In the middle, the main thread runs the event loop: wait for ready sockets, read, parse, execute one command against the in-memory keyspace, queue the reply. Below, background threads free memory for UNLINK, flush the append-only file and close files. On the right, a forked child process writes snapshots.">
+  <text x="20" y="24" class="sv-head" fill="currentColor">Clients</text>
+  <rect x="20" y="40" width="110" height="38" rx="6" class="soft-box"/><text x="75" y="64" text-anchor="middle" class="sv-text">app 1</text>
+  <rect x="20" y="88" width="110" height="38" rx="6" class="soft-box"/><text x="75" y="112" text-anchor="middle" class="sv-text">app 2</text>
+  <rect x="20" y="136" width="110" height="38" rx="6" class="soft-box"/><text x="75" y="160" text-anchor="middle" class="sv-text">app 3 &#8230;</text>
+  <rect x="160" y="40" width="130" height="134" rx="6" class="p2"/>
+  <text x="225" y="62" text-anchor="middle" class="sv-head" fill="currentColor">I/O threads</text>
+  <text x="225" y="84" text-anchor="middle" class="sv-small">optional (io-threads)</text>
+  <text x="225" y="108" text-anchor="middle" class="sv-small">read + parse requests</text>
+  <text x="225" y="128" text-anchor="middle" class="sv-small">write replies</text>
+  <text x="225" y="158" text-anchor="middle" class="sv-tiny">off by default: the main</text>
+  <text x="225" y="170" text-anchor="middle" class="sv-tiny">thread does this itself</text>
+  <path d="M130 59 H160 M130 107 H160 M130 155 H160" class="arrow"/>
+  <rect x="320" y="40" width="250" height="160" rx="6" class="p1"/>
+  <text x="445" y="62" text-anchor="middle" class="sv-head" fill="currentColor">Main thread: event loop</text>
+  <text x="340" y="88" class="sv-text">1 epoll: which sockets are ready?</text>
+  <text x="340" y="110" class="sv-text">2 read + parse a request</text>
+  <text x="340" y="132" class="sv-text" font-weight="700">3 execute ONE command</text>
+  <text x="340" y="154" class="sv-text">4 queue the reply, write it</text>
+  <text x="340" y="182" class="sv-small">next command waits for step 3 to finish</text>
+  <path d="M290 107 H320" class="arrow-acc"/>
+  <rect x="320" y="228" width="250" height="64" rx="6" class="acc-box"/>
+  <text x="445" y="252" text-anchor="middle" class="sv-head" fill="currentColor">Keyspace in memory</text>
+  <text x="445" y="274" text-anchor="middle" class="sv-small">strings, hashes, lists, sets, sorted sets, streams</text>
+  <path d="M445 200 V228" class="arrow-acc"/>
+  <rect x="600" y="40" width="140" height="100" rx="6" class="soft-box"/>
+  <text x="670" y="62" text-anchor="middle" class="sv-head" fill="currentColor">Background</text>
+  <text x="670" y="84" text-anchor="middle" class="sv-tiny">bio_lazy_free (UNLINK)</text>
+  <text x="670" y="102" text-anchor="middle" class="sv-tiny">bio_aof (fsync)</text>
+  <text x="670" y="120" text-anchor="middle" class="sv-tiny">bio_close_file</text>
+  <rect x="600" y="160" width="140" height="70" rx="6" class="warn-box"/>
+  <text x="670" y="184" text-anchor="middle" class="sv-head" fill="currentColor">Forked child</text>
+  <text x="670" y="204" text-anchor="middle" class="sv-tiny">writes RDB snapshots,</text>
+  <text x="670" y="220" text-anchor="middle" class="sv-tiny">rewrites the AOF (V.3)</text>
+  <path d="M570 90 H600" class="sv-muted-line"/>
+  <path d="M570 190 H600" class="sv-muted-line"/>
+  <text x="20" y="318" class="sv-small">Only step 3 touches the data, and only the main thread does it. That is why commands are atomic, and why one slow command stalls every client.</text>
+</svg>
+</div>
+<figcaption>Threads of a <code>redis:8.12.2</code> container, from <code>/proc/1/task/*/comm</code>: <code>redis-server</code> (the main thread), <code>bio_aof</code>, <code>bio_close_file</code>, <code>bio_lazy_free</code> and two <code>jemalloc_bg_thd</code>; with <code>io-threads 4</code>, also <code>io_thd_1</code>, <code>io_thd_2</code> and <code>io_thd_3</code>.</figcaption>
+</figure>
+</div>
+<div class="slide">
+<h3>Why it's fast: the command is the cheap part</h3>
+<div class="prose">
+        <p>Executing a <code>GET</code> on a key held in memory takes a fraction of a microsecond. Everything around it, the system calls to read the request and write the reply, parsing the protocol, waking the event loop, costs far more. We sent 2,000,000 <code>GET</code>s for one key from 50 clients with <code>redis-benchmark</code> and compared the server's CPU time (<code>INFO cpu</code>) with the time its commands took (<code>INFO commandstats</code>):</p>
+        <ul>
+          <li><b>One request per round trip</b> (no pipelining): 148,000 to 151,000 requests a second, the main thread busy 13.0 s of CPU for 13.5 s of wall time, and of that only <b>0.26 s executing <code>GET</code></b>. About 6.5 &micro;s of CPU per request, 0.13 &micro;s of it the command: 2%.</li>
+          <li><b>16 requests per round trip</b> (<code>-P 16</code>): 1.14 million requests a second, 1.55 s of CPU in total, 0.77 &micro;s per request. The command cost the same; the system calls were shared by 16 requests.</li>
+        </ul>
+        <p>So the honest answer to "why is it fast?" has four parts: <b>data in memory</b> (no disk on the read path), <b>no locks</b> (one thread owns the data), <b>simple data structures</b> with known costs, and <b>an efficient network loop</b>, which is where the time goes and where the remaining levers are: pipelining, I/O threads, and more processes (shards, <a href="#m05-l03">V.3</a>).</p>
+      </div>
+<div class="bench" id="ft">
+  <header><h3>Where a request's time goes</h3><span class="eyebrow">Recorded on Redis 8.12.2</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Show</span><div class="seg" id="ftM"><button type="button" data-v="0">throughput</button><button type="button" data-v="1">server CPU per request</button></div></div>
+    </div>
+    <div class="ap-rows" id="ftRows"></div>
+    <div class="nf-why" id="ftWhy"></div>
+    <p class="figcap">Throughput: <code>redis-benchmark -c 50 --threads 2 -t set,get -r 100000 -d 64</code>, 1,000,000 requests without pipelining and 6,000,000 with <code>-P 16</code>, two runs each, the range shown. CPU: 2,000,000 <code>GET product:42</code>; server CPU from the change in <code>used_cpu_user + used_cpu_sys</code>, command time from <code>INFO commandstats</code>. The benchmark ran on the same 4 vCPUs as the server, so the I/O-thread numbers are a floor, not what a dedicated server would reach.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Without pipelining, 50 clients get about 140,000 requests a second whatever <code>io-threads</code> is set to: each client waits a full round trip for every reply. Pipelining 16 requests multiplies throughput by about seven. Switch to CPU: 98% of the server's CPU per unpipelined request is the network loop, and the command itself is the thin slice at the end of the bar.</div>
+</div>
+</div>
+</section>
+<section class="sec rd-lesson" id="blocking" data-title="One slow command stalls everyone">
+<div class="slide">
+<h2 id="h-blocking">One slow command stalls everyone</h2>
+<div class="prose">
+        <p>The event loop runs one command at a time, so a command that takes 150 ms makes every other client wait up to 150 ms, however cheap their own command is. In a database with threads, one slow query slows itself; in Redis it slows the whole server. That is why the Big-O of every command matters, and why the dangerous commands are the ones whose cost grows with the size of the data:</p>
+        <ul>
+          <li><code>KEYS pattern</code> walks every key in the database.</li>
+          <li><code>SMEMBERS</code>, <code>HGETALL</code>, <code>LRANGE 0 -1</code>, <code>ZRANGE 0 -1</code> return a whole collection, and the server also has to build and write the reply.</li>
+          <li><code>DEL</code> of a large collection frees every element before it returns, unless lazy freeing is on.</li>
+          <li><code>FLUSHALL</code> without <code>ASYNC</code>, <code>SORT</code>, <code>SUNION</code>/<code>SINTER</code> of big sets, and any Lua script or <code>MULTI</code> block, which run as one unit (lesson <a href="#m05-l04">V.4</a>).</li>
+        </ul>
+        <p>We measured each one on a 1,000,000-element value while a second client sent a <code>GET</code> every millisecond and timed it. The widget shows how long the command ran according to <code>SLOWLOG</code>, the longest a <code>GET</code> from another client waited, and, for big replies, how long the client that sent the command took to receive and parse the answer.</p>
+      </div>
+<div class="bench" id="bl">
+  <header><h3>One slow command, everyone waits</h3><span class="eyebrow">Recorded on Redis 8.12.2 and Valkey 9.2.2</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <label class="ctl"><span>Command</span><select id="blC"></select></label>
+      <div class="ctl"><span>Server</span><div class="seg" id="blE"><button type="button" data-v="0">Redis 8.12</button><button type="button" data-v="1">Valkey 9.2</button></div></div>
+    </div>
+    <pre class="rd-out rd-in" id="blSql"></pre>
+    <div class="ap-rows" id="blRows"></div>
+    <div class="nf-why" id="blWhy"></div>
+    <p class="figcap">1,000,000 keys <code>user:N</code> with 8-byte values, or one key holding 1,000,000 members <code>member:N</code> (values <code>v</code> in the hash, scores 0 to 999 in the sorted set). A separate process ran <code>GET probe</code> in a loop with a 1 ms pause; its median round trip was 0.4 to 0.5 ms, its slowest 3 to 6 ms when nothing blocked. Server time is the <code>SLOWLOG</code> duration (threshold 200 &micro;s; "under 0.2 ms" means it wasn't logged). Redis: three runs, Valkey: two, each bar one run, default settings.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> <code>KEYS *</code> on a million keys kept the other client waiting for 163 to 177 ms on Redis, the same time the slow log gives for the command: while it ran, nothing else did. Pick <code>HGETALL</code>: about 100 ms on the server, and then 1.5 to 1.8 s for the reading client to receive and parse two million strings, so a whole-collection read hurts everyone briefly and its caller a lot. Then compare <code>DEL</code> of the big set on Redis (94 to 99 ms) with Valkey (nothing in the slow log): Valkey frees it in the background by default. Finally look at <code>DEL</code> of the sorted set and the list on Redis: about 3 ms and under 1 ms, because they are stored in large nodes rather than one allocation per member.</div>
+</div>
+</div>
+<div class="slide">
+<h3>How you see it in production</h3>
+<div class="prose">
+        <ul>
+          <li><b><code>SLOWLOG GET</code></b> lists commands that ran longer than <code>slowlog-log-slower-than</code> (default 10,000 &micro;s): duration, arguments and client. Redis 8.12 adds an eighth field with the command's CPU time, to tell a slow command from one that was starved of CPU. It measures how long the command ran, not how long clients waited behind it.</li>
+          <li><b><code>redis-cli --latency</code></b> (or <code>--latency-history</code>) pings the server continuously from outside and shows min, max and average: what clients actually feel, including reply writing and network.</li>
+          <li><b><code>LATENCY DOCTOR</code></b> after <code>CONFIG SET latency-monitor-threshold 100</code> records spikes by cause (command, fork, expire cycle).</li>
+          <li><b>Client-side timeouts and p99 latency</b> that jump for every command at the same moment, not just one kind, point to one blocking command on the server.</li>
+        </ul>
+        <p>The fixes follow from the cause: replace whole-collection reads with paged ones (<code>HSCAN</code>, <code>SSCAN</code>, <code>ZSCAN</code>, <code>LRANGE</code> in pages, <code>ZRANGE</code> with a limit), delete large values with <code>UNLINK</code> or turn on <code>lazyfree-lazy-user-del</code>, rename or disable <code>KEYS</code> and <code>FLUSHALL</code> for application users with ACLs (<code>-@dangerous</code>), keep Lua scripts short, and split big keys (below).</p>
+      </div>
+<div class="callout"><b>Single-threaded is why Redis scales out, not up.</b> One Redis process uses about one core for commands. More throughput comes from pipelining, I/O threads (which offload the network work, not the commands) and then more processes: replicas for reads and Redis Cluster shards for writes and memory (<a href="#m05-l03">V.3</a>). A design that needs one key to take more than one core's worth of commands has a hot-key problem, not a Redis-tuning problem.</div>
+</div>
+</section>
+<section class="sec rd-lesson" id="types" data-title="The data types">
+<div class="slide">
+<h2 id="h-types">The data types and what they cost</h2>
+<div class="prose">
+        <p>A Redis key maps to one value of one type. You don't model tables; you pick the structure whose operations match your access pattern, and the command set tells you the cost. The types every interview expects, with the commands you'd use and their complexity (N is the number of elements, M the number returned):</p>
+      </div>
+<div class="tbl-wrap"><table class="cmp">
+<thead><tr><th>Type</th><th>Typical use</th><th>Key commands and cost</th><th>Watch out for</th></tr></thead>
+<tbody>
+<tr><th>String</th><td>Cache entries, counters, flags, serialized objects, locks</td><td><code>GET</code>/<code>SET</code> O(1); <code>INCR</code>/<code>INCRBY</code> O(1), atomic; <code>SET k v NX PX 30000</code> for a lock (V.4)</td><td>Up to 512 MB per value; a big JSON blob is rewritten whole to change one field</td></tr>
+<tr><th>Hash</th><td>An object's fields: a user profile, a session, a cart</td><td><code>HGET</code>/<code>HSET</code>/<code>HINCRBY</code> O(1); <code>HGETALL</code> O(N); field TTL with <code>HEXPIRE</code></td><td><code>HGETALL</code> on a hash that grows without bound</td></tr>
+<tr><th>List</th><td>Queues, recent-items feeds, capped logs</td><td><code>LPUSH</code>/<code>RPOP</code> O(1); <code>BLPOP</code> blocks until an item arrives; <code>LRANGE 0 9</code> O(M); <code>LTRIM</code> to cap</td><td><code>LINDEX</code>/<code>LINSERT</code> in the middle are O(N); no acknowledgement if a consumer dies (use streams)</td></tr>
+<tr><th>Set</th><td>Unique members: tags, "has this user seen it", dedupe</td><td><code>SADD</code>/<code>SISMEMBER</code>/<code>SREM</code> O(1); <code>SCARD</code> O(1); <code>SINTER</code> O(N&times;sets)</td><td><code>SMEMBERS</code> on a large set; set algebra on big sets blocks</td></tr>
+<tr><th>Sorted set</th><td>Leaderboards, priority queues, time-ordered indexes, sliding-window rate limits</td><td><code>ZADD</code>/<code>ZINCRBY</code>/<code>ZREVRANK</code> O(log N); <code>ZSCORE</code> O(1); <code>ZREVRANGE 0 9</code> O(log N + M)</td><td>Scores are 64-bit floats: integers are exact only up to 2<sup>53</sup></td></tr>
+<tr><th>Stream</th><td>Event log with consumer groups and acknowledgements</td><td><code>XADD</code> O(1); <code>XREADGROUP</code>, <code>XACK</code>; trim with <code>MAXLEN ~</code></td><td>Unbounded growth without trimming; pending entries of dead consumers</td></tr>
+<tr><th>HyperLogLog</th><td>Approximate count of distinct items: unique visitors</td><td><code>PFADD</code> O(1), <code>PFCOUNT</code>, <code>PFMERGE</code></td><td>Standard error 0.81%; can't list or remove members</td></tr>
+<tr><th>Bitmap</th><td>One bit per numeric id: daily active users, feature flags</td><td><code>SETBIT</code>/<code>GETBIT</code> O(1); <code>BITCOUNT</code>, <code>BITOP</code> O(size)</td><td>Size follows the largest id, not the number of ids set</td></tr>
+</tbody></table></div>
+<div class="prose">
+        <p>Redis 8 also ships what used to be separate modules in the open-source image: JSON documents, time series, probabilistic structures (Bloom and Cuckoo filters, count-min sketch, top-k, t-digest), vector sets and the query engine. <code>INFO modules</code> in <code>redis:8.12.2</code> lists <code>ReJSON</code>, <code>search</code>, <code>timeseries</code>, <code>bf</code> and <code>vectorset</code>. Geospatial commands (<code>GEOADD</code>, <code>GEOSEARCH</code>) store points in an ordinary sorted set. Interviews still mostly ask about the core types above.</p>
+      </div>
+</div>
+</section>
+<section class="sec rd-lesson" id="encodings" data-title="Internal encodings">
+<div class="slide">
+<h2 id="h-encodings">Two encodings per type: compact while small, fast when large</h2>
+<div class="prose">
+        <p>Every type except streams has a compact encoding for small values and a general one for large values, and Redis switches automatically. <code>OBJECT ENCODING key</code> tells you which one a key uses.</p>
+        <ul>
+          <li><b>listpack</b>: all elements in one contiguous block of bytes, each with a small length header. No pointers, no per-element allocation, cache-friendly. Finding an element means scanning the block, which is O(N) but fast for a few hundred entries in a few kilobytes. Small hashes, sets, sorted sets and lists use it.</li>
+          <li><b>intset</b>: a sorted array of integers, for sets whose members are all integers. Lookups are binary search.</li>
+          <li><b>hashtable</b>: the general encoding of hashes and sets. One allocation per element, O(1) lookups.</li>
+          <li><b>quicklist</b>: a large list is a doubly linked list of listpacks of up to 8 KB each (<code>list-max-listpack-size -2</code>), so pushes and pops at either end stay O(1) and memory stays compact.</li>
+          <li><b>Sorted sets</b> keep a hash table from member to score plus an ordered index by score. The ordered index was a skip list for over a decade; Redis 8.12 (November 2026) and Valkey 9.2 (late 2026) replaced it with a B+ tree, and <code>OBJECT ENCODING</code> now says <code>btree</code>. The commands and their costs didn't change; memory did (below).</li>
+          <li><b>Strings</b> are <code>int</code> (a number stored in the object itself), <code>embstr</code> (short string allocated together with the object) or <code>raw</code> (separate buffer). In Redis 8.12 the key is stored in the same allocation, so whether a value is <code>embstr</code> depends on key plus value length: with a one-byte key, 40 bytes of value were <code>embstr</code> and 41 were <code>raw</code>.</li>
+        </ul>
+        <p>The thresholds, as both servers report them with <code>CONFIG GET</code> (same values in Redis 8.12 and Valkey 9.2): hashes stay listpack up to <b>512 fields</b>, sets and sorted sets up to <b>128 members</b>, all with values up to <b>64 bytes</b>; integer sets stay intset up to <b>512 members</b>. One field of 65 bytes converts the whole key. Conversion is one way at run time: deleting fields from a converted hash left it a <code>hashtable</code> with 13 fields, until a restart reloaded it from the snapshot as a <code>listpack</code>.</p>
+      </div>
+<figure class="diagram">
+<div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram of compact and general encodings, scrolls sideways on small screens">
+<svg viewBox="0 0 760 300" role="img" aria-label="Top: a small hash stored as a listpack, one contiguous block holding field and value pairs with length headers. When it passes 512 fields or a value passes 64 bytes it converts to a hash table: an array of buckets pointing to separately allocated entries. Bottom: a sorted set: a hash table from member to score for ZSCORE, and an ordered index by score, a B+ tree in Redis 8.12 and Valkey 9.2, used by ZRANK and ZRANGE.">
+  <text x="20" y="24" class="sv-head" fill="currentColor">Small hash: listpack (one block)</text>
+  <rect x="20" y="36" width="330" height="40" rx="6" class="ok-box"/>
+  <text x="34" y="61" class="sv-mono">hdr|name|ann|plan|pro|visits|12|end</text>
+  <text x="20" y="96" class="sv-small">no pointers; find a field by scanning a few KB</text>
+  <path d="M360 56 H420" class="arrow-warn"/>
+  <text x="390" y="46" text-anchor="middle" class="sv-tiny">&gt;512 fields</text>
+  <text x="390" y="74" text-anchor="middle" class="sv-tiny">or value &gt;64 B</text>
+  <text x="430" y="24" class="sv-head" fill="currentColor">Large hash: hash table</text>
+  <rect x="430" y="36" width="70" height="80" rx="4" class="soft-box"/>
+  <text x="465" y="56" text-anchor="middle" class="sv-tiny">bucket 0</text><text x="465" y="76" text-anchor="middle" class="sv-tiny">bucket 1</text><text x="465" y="96" text-anchor="middle" class="sv-tiny">&#8230;</text>
+  <rect x="540" y="36" width="90" height="26" rx="4" class="soft-box"/><text x="585" y="54" text-anchor="middle" class="sv-tiny">name: ann</text>
+  <rect x="540" y="72" width="90" height="26" rx="4" class="soft-box"/><text x="585" y="90" text-anchor="middle" class="sv-tiny">plan: pro</text>
+  <rect x="650" y="72" width="90" height="26" rx="4" class="soft-box"/><text x="695" y="90" text-anchor="middle" class="sv-tiny">visits: 12</text>
+  <path d="M500 50 H540 M500 70 L540 84 M630 85 H650" class="arrow"/>
+  <text x="430" y="134" class="sv-small">one allocation per entry; O(1) lookups</text>
+  <text x="20" y="176" class="sv-head" fill="currentColor">Large sorted set: two structures over the same members</text>
+  <rect x="20" y="190" width="300" height="80" rx="6" class="p1"/>
+  <text x="170" y="214" text-anchor="middle" class="sv-text">hash table: member &#8594; score</text>
+  <text x="170" y="236" text-anchor="middle" class="sv-small">ZSCORE, ZINCRBY find the member: O(1)</text>
+  <text x="170" y="256" text-anchor="middle" class="sv-tiny">alice &#8594; 3120, bob &#8594; 2990, &#8230;</text>
+  <rect x="360" y="190" width="380" height="80" rx="6" class="p2"/>
+  <text x="550" y="214" text-anchor="middle" class="sv-text">ordered index by (score, member)</text>
+  <text x="550" y="236" text-anchor="middle" class="sv-small">ZRANK, ZRANGE, ZCOUNT: O(log N) to find a position</text>
+  <text x="550" y="256" text-anchor="middle" class="sv-tiny">skip list until 2026; B+ tree (encoding "btree") in Redis 8.12 and Valkey 9.2</text>
+  <text x="20" y="292" class="sv-small">Up to 128 members of up to 64 bytes, a sorted set is one listpack sorted by score instead.</text>
+</svg>
+</div>
+<figcaption>Thresholds from <code>CONFIG GET</code> on <code>redis:8.12.2</code> and <code>valkey/valkey:9.2.2</code>. A list converts by size, not count: its listpack nodes hold up to 8 KB, so 513 ten-byte items were still one listpack and 128 items of 64 bytes were already a quicklist.</figcaption>
+</figure>
+</div>
+<div class="slide">
+<div class="bench" id="en">
+  <header><h3>Encoding explorer</h3><span class="eyebrow">Recorded with OBJECT ENCODING and MEMORY USAGE</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Type</span><div class="seg" id="enT"><button type="button" data-v="0">hash</button><button type="button" data-v="1">set</button><button type="button" data-v="2">set of integers</button><button type="button" data-v="3">sorted set</button><button type="button" data-v="4">list</button></div></div>
+      <div class="ctl" id="enVw"><span>Value size</span><div class="seg" id="enV"><button type="button" data-v="0">10 bytes</button><button type="button" data-v="1">64 bytes</button><button type="button" data-v="2">65 bytes</button></div></div>
+      <label class="ctl"><span>Elements</span><input type="range" id="enN" min="0" max="9" step="1"><output id="enNo"></output></label>
+    </div>
+    <div class="rd-two">
+      <div class="rd-col"><div class="rd-eng">Redis 8.12.2</div><div class="kpi" id="enR"></div></div>
+      <div class="rd-col"><div class="rd-eng">Valkey 9.2.2</div><div class="kpi" id="enK"></div></div>
+    </div>
+    <div class="nf-why" id="enWhy"></div>
+    <p class="figcap">One key per measurement, filled with <code>HSET</code>, <code>SADD</code>, <code>ZADD</code> or <code>RPUSH</code>; members like <code>m42:xxxxxx</code> padded to the value size (integers 0 to N&minus;1 for the integer set). Memory is <code>MEMORY USAGE key SAMPLES 0</code>, which counts the key, the value and the allocator's rounding.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Hash, 10-byte values: slide from 512 to 513 fields. Redis's memory jumps from 9.1 KB to 26.6 KB, nearly three times, for one more field. Now pick 65-byte values: a single field is already a hash table. On sets the step comes at 128 to 129 members, and on integer sets at 512 to 513 (from 1.1 KB to 18.9 KB on Redis). Then compare the two servers at 100,000 elements: Valkey's hash table (new in Valkey 8.1) is about 30% smaller for hashes and sets, while Redis's B+ tree sorted set is half the size of Valkey's.</div>
+</div>
+</div>
+</section>
+<section class="sec rd-lesson" id="leaderboard" data-title="Leaderboards and picking a structure">
+<div class="slide">
+<h2 id="h-leaderboard">Which structure for a leaderboard? A sorted set, and here is what it costs</h2>
+<div class="prose">
+        <p>A leaderboard needs four operations: add or change a player's score, show the top N, show one player's rank, and show the players around them. A sorted set does all four in O(log N), because it keeps the members ordered by score at all times instead of sorting on read:</p>
+        <ul>
+          <li><b>Update a score:</b> <code>ZADD lb 3120 alice</code> sets it, <code>ZINCRBY lb 50 alice</code> adds to it atomically.</li>
+          <li><b>Top 10:</b> <code>ZRANGE lb 0 9 REV WITHSCORES</code> (or <code>ZREVRANGE lb 0 9 WITHSCORES</code>), O(log N + 10).</li>
+          <li><b>One player's rank:</b> <code>ZREVRANK lb alice WITHSCORE</code> returns the zero-based rank and the score in one call (Redis 7.2 and later).</li>
+          <li><b>Players around them:</b> rank r, then <code>ZRANGE lb r-5 r+5 REV WITHSCORES</code>.</li>
+        </ul>
+        <p><b>Ties</b> are ordered by member name, byte by byte: two players on 100 points come out <code>bob</code>, <code>alice</code> in a descending range. If the earlier player should rank higher, fold the time into the score: <code>points &times; 10<sup>10</sup> + (9,999,999,999 &minus; unix seconds)</code>. Scores are 64-bit floats, exact for integers up to 2<sup>53</sup> &asymp; 9.007 &times; 10<sup>15</sup>, so this stays exact while points stay below 900,719. Past that, ties break wrongly in silence.</p>
+        <p><b>Time windows</b> are separate keys: <code>lb:2026-12-20</code> with an <code>EXPIRE</code> for daily boards, and either a <code>ZINCRBY</code> on both the daily and the weekly key at write time, or a <code>ZUNIONSTORE</code> of seven daily keys, which is O(N) and belongs off the hot path. <b>Very large boards</b> become big keys (below): 100 million players in one sorted set is one key on one shard. Split by region or league and merge the top N of each, or keep exact ranks for the top and approximate percentiles below.</p>
+      </div>
+<div class="bench" id="cx">
+  <header><h3>What a command costs as the key grows</h3><span class="eyebrow">Recorded on Redis 8.12.2</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <label class="ctl"><span>Command</span><select id="cxC"></select></label>
+    </div>
+    <div class="ap-rows" id="cxRows"></div>
+    <div class="nf-why" id="cxWhy"></div>
+    <p class="figcap">One key of each type with 1,000, 100,000 or 1,000,000 members (<code>player:N</code>, random integer scores up to 10,000,000). Time is <code>usec_per_call</code> from <code>INFO commandstats</code> after <code>CONFIG RESETSTAT</code>: server execution only, without the network. 200 calls each for the single-member commands on random members; 3 to 20 calls for the whole-collection reads. The bars use a logarithmic scale.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> The leaderboard commands stay between 1 and 8 &micro;s from a thousand members to a million: O(log N) is flat in practice. Now pick <code>SMEMBERS</code>: 52 &micro;s, then 11 ms, then 148 ms, a thousand times slower for a thousand times more data, and all of it on the main thread. <code>LINDEX</code> in the middle of a million-item list took only 9 &micro;s: it is O(N), but N counts the 8 KB listpack nodes it walks, not the items, so Big-O tells you the shape and a measurement tells you the constant.</div>
+</div>
+</div>
+<div class="slide">
+<h3>Pick the structure from the operations</h3>
+<div class="prose"><p>Interviewers often describe a feature and wait for the structure. Start from what must be fast (read by key, by rank, by membership, by position), what must be exact, and how big it gets.</p></div>
+<div class="bench" id="pk">
+  <header><h3>Pick a structure</h3><span class="eyebrow">Reasoning aid: sizes from this lesson's recordings</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <label class="ctl"><span>Feature</span><select id="pkS"></select></label>
+    </div>
+    <pre class="rd-out rd-in" id="pkQ"></pre>
+    <div class="rd-picks" id="pkO" role="group" aria-label="Candidate structures"></div>
+    <div class="nf-why" id="pkWhy"></div>
+    <p class="figcap">Pick a structure to see why it fits or doesn't. The memory figures come from the encoding and memory recordings in this lesson; the rest is reasoning, and more than one answer can be defensible if you state the trade-off.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> The same data fits several structures; the operations decide. "Unique visitors" is a set if you need the list of visitors, a HyperLogLog (12 KB per key, whatever the count) if you only need the number, and a bitmap if ids are small integers and you need "active on both days". A queue that must survive a worker crash wants a stream, not a list.</div>
+</div>
+</div>
+</section>
+<section class="sec rd-lesson" id="memory" data-title="Memory per key">
+<div class="slide">
+<h2 id="h-memory">Memory: every key has an overhead, small collections don't</h2>
+<div class="prose">
+        <p>Memory is Redis's real budget, and the overhead per key is larger than most people guess. One million keys <code>user:N</code> with 8-byte values took 62.0 MB in Redis 8.12: about 19 bytes of data and 43 bytes of bookkeeping per key (the entry in the main hash table, the object header, allocator rounding). Values inside a listpack pay almost none of that. So the same data takes very different amounts of memory depending on how you lay it out:</p>
+      </div>
+<div class="bench" id="mm">
+  <header><h3>One million users, eight layouts</h3><span class="eyebrow">Recorded with INFO memory on Redis 8.12.2 and Valkey 9.2.2</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Server</span><div class="seg" id="mmE"><button type="button" data-v="0">Redis 8.12</button><button type="button" data-v="1">Valkey 9.2</button><button type="button" data-v="2">both</button></div></div>
+    </div>
+    <div class="ap-rows" id="mmRows"></div>
+    <div class="nf-why" id="mmWhy"></div>
+    <p class="figcap">Change in <code>used_memory</code> after loading 1,000,000 users into an empty server (<code>FLUSHALL SYNC</code> first). A user is five fields: name, email, country, plan and a visit count, about 85 bytes as compact JSON. The last four rows store only an 8-byte value per user, to show the per-key overhead itself.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> One key per field costs 382 MB on Redis, 2.7 times a hash per user (142 MB), because five keys pay five overheads. Then compare 8-byte values: a million string keys take 62 MB, the same values packed into hashes of 100 or 500 users take 13 to 14 MB, but hashes of 1,000 pass the 512-field limit, become hash tables and take 37 MB. Switch to Valkey: its per-key overhead is lower (57 MB for the million strings, 298 MB for one key per field).</div>
+</div>
+<div class="prose">
+        <p>The bucketing trick (store <code>user:1234</code> as field <code>34</code> of hash <code>user:12</code>) is a real technique for billions of tiny values, but it has costs: no per-user <code>EXPIRE</code> (hash field TTLs with <code>HEXPIRE</code> help in Redis 7.4 and later), all users of a bucket live on one cluster shard, and the bucket size must stay under the listpack limits. For ordinary objects the choice is simpler: a hash per object if you read or update single fields, one JSON string if you always read and write the whole object.</p>
+        <p>Watch three memory numbers in <code>INFO memory</code>: <code>used_memory</code> (what Redis allocated), <code>used_memory_rss</code> (what the OS gives the process, higher after deletes because of fragmentation) and <code>maxmemory</code> with its eviction policy, which decides what happens when you run out (lesson <a href="#m05-l02">V.2</a>).</p>
+      </div>
+</div>
+</section>
+<section class="sec rd-lesson" id="bigkeys" data-title="Big keys and hot keys">
+<div class="slide">
+<h2 id="h-bigkeys">Big keys and hot keys</h2>
+<div class="prose">
+        <p>Both problems come from the same two facts: one key lives on one shard, and one thread serves it.</p>
+        <p><b>A big key</b> is one value that is large in bytes or in elements: a 50 MB JSON string, a set of 10 million members, a hash that has collected every session since launch. What breaks:</p>
+        <ul>
+          <li>Any O(N) command on it blocks the server: reading it whole, deleting it, or expiring it (an expiring key is freed by the main thread unless <code>lazyfree-lazy-expire</code> is on).</li>
+          <li>A large reply fills the network and the client's output buffer; Redis disconnects clients whose buffers exceed their limits.</li>
+          <li>In a cluster, its slot can't be balanced: one shard holds the whole key, and moving that slot moves it in one piece.</li>
+          <li>Replication and snapshots get spikier, and memory use is uneven across shards.</li>
+        </ul>
+        <p><b>A hot key</b> is one key that takes a large share of the traffic: the home-page product, a global rate-limit counter, a celebrity's follower count. However many shards you add, that key's commands run on one thread of one shard, so it caps your throughput and its shard's latency.</p>
+        <p><b>Finding them.</b> <code>redis-cli --bigkeys</code> and <code>--memkeys</code> scan the keyspace with <code>SCAN</code> and report the largest key of each type; <code>redis-cli --keystats</code> adds size percentiles; <code>MEMORY USAGE key</code> checks one key; <code>INFO keysizes</code> keeps histograms of key sizes. For hot keys, Redis 8.6 added <code>HOTKEYS START</code> / <code>HOTKEYS GET</code>, which tracks the top keys by CPU time and network bytes; in our run a key read by one benchmark took 10,394 of 32,863 &micro;s of command CPU time (32%) and 3.5 MB of 11.7 MB of network. Older versions have <code>redis-cli --hotkeys</code>, which needs an LFU eviction policy, and client-side metrics. <code>MONITOR</code> shows every command but costs the server heavily; use it for seconds, not minutes.</p>
+        <p><b>Fixing big keys.</b> Split the value by a sub-key (<code>events:2026-12-20</code> instead of <code>events</code>, <code>cart:{user}:items</code> per user instead of one global hash), cap it (<code>LTRIM</code>, <code>XADD MAXLEN ~</code>), read it in pages, and delete it with <code>UNLINK</code>, which takes the key out of the keyspace at once and frees the memory on the <code>bio_lazy_free</code> thread. Setting <code>lazyfree-lazy-user-del yes</code> makes every <code>DEL</code> behave that way; Valkey ships with it on, Redis 8.12 with it off.</p>
+        <p><b>Fixing hot keys.</b> Cache the value in the application for a second or two (Redis's client-side caching, <code>CLIENT TRACKING</code>, sends invalidations when it changes), read from replicas if slightly stale reads are fine, or split the key: <code>counter:{0..15}</code> with writes spread at random and reads summing the parts, or copies <code>product:42:{0..7}</code> read at random and all updated on write.</p>
+      </div>
+</div>
+</section>
+<section class="sec rd-lesson" id="scan" data-title="KEYS vs SCAN">
+<div class="slide">
+<h2 id="h-scan">KEYS vs SCAN: what SCAN guarantees, and what it doesn't</h2>
+<div class="prose">
+        <p><code>KEYS pattern</code> walks the whole keyspace in one command: 163 to 177 ms on a million keys in our runs on Redis 8.12, during which nothing else runs, and the time grows with the database. Never run it against a production server, from code or from a cron job; block it with ACLs. <code>SCAN</code> does the same walk in small steps: each call returns a cursor and a batch of keys, the client passes the cursor back, and the iteration ends when the cursor returned is <code>0</code>. One call on the same million keys took about 0.5 ms. The cost is that SCAN can't give a snapshot, so its contract is specific:</p>
+        <ul>
+          <li><b>A full iteration returns every key that was present from the start to the end of the iteration.</b> Keys that exist the whole time are never missed.</li>
+          <li><b>A key can be returned more than once.</b> The application must deduplicate or tolerate it (an idempotent action per key).</li>
+          <li><b>Keys added or deleted during the iteration may or may not be returned.</b></li>
+          <li><b><code>COUNT</code> is a hint</b> for how much work to do per call (default 10), not a page size. Calls can return fewer or more keys.</li>
+          <li><b><code>MATCH</code> filters after the keys are fetched,</b> so with a rare pattern most calls return nothing and the cursor still isn't 0. An empty page doesn't mean the end; only cursor 0 does.</li>
+          <li><b>Small collections ignore COUNT:</b> <code>HSCAN</code>, <code>SSCAN</code> and <code>ZSCAN</code> on a listpack or intset return everything in the first call with cursor 0.</li>
+          <li><b>In a cluster, SCAN covers one node.</b> Scan every primary separately.</li>
+        </ul>
+      </div>
+<div class="bench" id="sc">
+  <header><h3>SCAN on 100,000 keys</h3><span class="eyebrow">Recorded on Redis 8.12.2 and Valkey 9.2.2</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <label class="ctl"><span>Run</span><select id="scR"></select></label>
+      <div class="ctl"><span>Server</span><div class="seg" id="scE"><button type="button" data-v="0">Redis 8.12</button><button type="button" data-v="1">Valkey 9.2</button></div></div>
+    </div>
+    <div class="kpis" id="scK"></div>
+    <div class="nf-why" id="scWhy"></div>
+    <p class="figcap">100,000 keys <code>k:N</code>. Plain iterations with three <code>COUNT</code> values; a <code>MATCH k:4242*</code> iteration (11 keys match); three iterations with <code>COUNT 100</code> while a second client added 200 new keys every half millisecond (about 60,000 in all) and deleted two of the original keys each time; and three where 95% of 200,000 keys were deleted after 300 calls. Counts are over the whole iteration.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> With <code>MATCH</code>, 985 of 996 calls on Redis returned an empty page before the cursor came back as 0: a loop that stops at the first empty page finds almost nothing. In the runs where keys were added during the scan, none of the untouched original keys was missed, and roughly half of the new keys and half of the deleted ones showed up: exactly the "may or may not" of the contract. We saw no duplicates in the twelve runs with concurrent changes (six per server), but the contract allows them, so code that acts on each key must be safe to run twice.</div>
+</div>
+<details class="deeper"><summary>How SCAN can promise this without a snapshot</summary>
+<p>The keyspace is a hash table of 2<sup>n</sup> buckets, and the cursor is a bucket position. SCAN visits buckets in reverse-binary order: it increments the cursor's bits from the top instead of the bottom. When the table doubles, each old bucket splits into two buckets whose numbers share the old number's low bits; when it halves, pairs merge. Visiting in reverse-binary order means that after a resize, every bucket already visited corresponds to buckets that the new order also counts as visited, so nothing present all along is skipped. When the table shrinks, a merged bucket can contain keys from a bucket that was already visited, which is where duplicates come from. Valkey 8.1 replaced the hash table with a new design (buckets of seven entries in one cache line) and our runs on it showed the same behaviour.</p>
+</details>
+</div>
+</section>
+<section class="sec rd-lesson" id="valkey" data-title="Redis vs Valkey">
+<div class="slide">
+<h2 id="h-valkey">Redis vs Valkey after the license change</h2>
+<div class="prose">
+        <ul>
+          <li><b>Until Redis 7.2</b> the server was BSD-licensed.</li>
+          <li><b>March 2024:</b> Redis moved new versions (from 7.4) to a dual license, RSALv2 or SSPLv1, which restricts offering Redis as a managed service and isn't an open-source license by the OSI's definition.</li>
+          <li><b>March 28, 2024:</b> the Linux Foundation announced <b>Valkey</b>, a fork of Redis 7.2.4 under the BSD license, backed by AWS, Google Cloud, Oracle, Ericsson and Snap. Major clouds now offer managed Valkey (AWS ElastiCache and Google Memorystore among them).</li>
+          <li><b>Redis 8.0 (May 2025)</b> added AGPLv3 as a third license option, so Redis is open source again under a copyleft license, and folded JSON, search, time series and probabilistic types into the open-source distribution.</li>
+        </ul>
+        <p>Both are moving fast and are no longer the same code. What we found running the current versions side by side with default settings:</p>
+      </div>
+<div class="tbl-wrap"><table class="cmp">
+<thead><tr><th></th><th>Redis 8.12.2</th><th>Valkey 9.2.2</th></tr></thead>
+<tbody>
+<tr><th>License</th><td>RSALv2, SSPLv1 or AGPLv3, your choice</td><td>BSD 3-Clause</td></tr>
+<tr><th>Protocol and core commands</th><td colspan="2">Compatible: the same clients, commands, encoding thresholds and SCAN behaviour worked on both in this lesson</td></tr>
+<tr><th><code>DEL</code> of a 1,000,000-member set</th><td>94 to 99 ms, blocking (<code>lazyfree-lazy-user-del no</code>)</td><td>Under 1 ms, freed in the background (<code>yes</code> by default)</td></tr>
+<tr><th>1,000,000 small string keys</th><td class="num">62.0 MB</td><td class="num">57.4 MB</td></tr>
+<tr><th>Hash of 100,000 ten-byte fields</th><td class="num">5.4 MB</td><td class="num">3.7 MB</td></tr>
+<tr><th>Sorted set of 100,000 members</th><td class="num">2.2 MB (B+ tree)</td><td class="num">4.6 MB (B+ tree)</td></tr>
+<tr><th>Bundled extras</th><td>JSON, query engine, time series, probabilistic, vector sets in the image</td><td>Core server in <code>valkey/valkey</code>; modules ship separately</td></tr>
+<tr><th>Unique recent commands</th><td><code>HOTKEYS</code> (8.6), set member TTL with <code>SEXPIRE</code> (8.12)</td><td>Its own roadmap; check the release notes for the feature you need</td></tr>
+</tbody></table></div>
+<div class="prose">
+        <p><b>What it means for a service.</b> An application that only connects to Redis over the network is rarely affected by the server's license; the license matters to whoever modifies the server, embeds it in a product or offers it as a service, and that is a question for your legal team, not a guess in an interview. The practical questions are operational: which one your cloud provider manages and supports, which features you depend on (the bundled modules exist only in Redis; some newer commands exist in only one of the two), and that every compatibility claim is checked against your own workload. A strong answer names the timeline, says "protocol-compatible today, diverging since 2024", and turns the choice into a support and feature decision.</p>
+      </div>
+</div>
+</section>
+<section class="sec rd-lesson" id="production" data-title="Production signals">
+<div class="slide">
+<h2 id="h-production">Production signals</h2>
+<div class="prose">
+        <ul>
+          <li><b>Latency spikes on every command at once.</b> One blocking command: look at <code>SLOWLOG GET</code>, <code>LATENCY LATEST</code>, and for <code>KEYS</code>, <code>FLUSHALL</code>, whole-collection reads, big <code>DEL</code>s and long Lua scripts.</li>
+          <li><b>One shard's CPU near 100% while the others idle.</b> A hot key, or a big key's slot: <code>HOTKEYS</code> (Redis 8.6+), <code>redis-cli --hotkeys</code> with an LFU policy, per-key client metrics.</li>
+          <li><b>Main thread at 100% CPU with cheap commands.</b> The network loop is the bottleneck: pipeline or batch (<code>MGET</code>, <code>HMGET</code>), turn on I/O threads, then shard.</li>
+          <li><b><code>used_memory</code> growing with the key count.</b> Per-key overhead: check the layout (one key per field?), TTLs that never got set, and <code>INFO keysizes</code>.</li>
+          <li><b><code>used_memory_rss</code> far above <code>used_memory</code></b> after large deletes: fragmentation (<code>mem_fragmentation_ratio</code>); active defragmentation (<code>activedefrag yes</code>) or a restart of a replica and failover.</li>
+          <li><b>Clients disconnected with output buffer errors</b> in the log: a large reply to a slow client, or a subscriber that can't keep up.</li>
+          <li><b>A cron job or admin tool that "lists keys".</b> If it uses <code>KEYS</code>, it is an outage waiting for the database to grow. Switch to <code>SCAN</code> and remove <code>KEYS</code> from the application user's ACL.</li>
+        </ul>
+      </div>
+</div>
+</section>
+<section class="sec rd-lesson" id="lab" data-title="Lab: inside a Redis server">
+<div class="slide">
+<h2 id="h-lab">Lab: watch encodings change, stall the server with one command, build a leaderboard, scan safely and find a hot key</h2>
+<div class="prose"><p>You need Docker, about 1 GB of free memory and three terminals: <i>Terminal A</i> for <code>redis-cli</code>, <i>Terminal B</i> for a latency monitor, <i>Terminal C</i> for shell commands. Steps marked <i>redis-cli</i> run at the <code>127.0.0.1:6379&gt;</code> prompt from step A3. Paste multi-line blocks into redis-cli as they are: it runs one command per line. Times and memory sizes will differ a little on your machine; encodings, orders and counts won't.</p></div>
+</div>
+<div class="slide">
+<h3>Part A: start Redis and look at its threads</h3>
+<ol class="lab-steps" id="rd-lab-a" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Start Redis 8.12</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker run --name rd-lab -d redis:8.12.2</code></pre>
+    <p class="lab-look">a container id.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">List the server's threads</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker exec rd-lab sh -c 'for t in /proc/1/task/*; do cat $t/comm; done | sort | uniq -c'</code></pre>
+    <p class="lab-look"><code>bio_aof</code>, <code>bio_close_file</code>, <code>bio_lazy_free</code>, two <code>jemalloc_bg_thd</code> and <code>redis-server</code>, the main thread that runs every command. No I/O threads: <code>io-threads</code> is 1 by default.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Open redis-cli</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>docker exec -it rd-lab redis-cli</code></pre>
+    <p class="lab-look">a <code>127.0.0.1:6379&gt;</code> prompt.</p>
+  </li>
+</ol>
+</div>
+<div class="slide">
+<h3>Part B: encodings change as values grow</h3>
+<ol class="lab-steps" id="rd-lab-b" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Strings: a number and a short string</h3>
+    <p class="lab-where">redis-cli</p>
+    <pre class="lab-cmd"><code>SET counter 12345
+OBJECT ENCODING counter
+SET greeting hello
+OBJECT ENCODING greeting</code></pre>
+    <p class="lab-look"><code>OK</code>, <code>"int"</code>, <code>OK</code>, <code>"embstr"</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">A hash of 512 fields is one listpack</h3>
+    <p class="lab-where">redis-cli</p>
+    <pre class="lab-cmd"><code>EVAL "for i=1,512 do redis.call('HSET', KEYS[1], 'f'..i, 'v') end" 1 h
+OBJECT ENCODING h
+MEMORY USAGE h</code></pre>
+    <p class="lab-look"><code>(nil)</code> (the script returns nothing), <code>"listpack"</code>, <code>(integer) 4527</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Field 513 converts it</h3>
+    <p class="lab-where">redis-cli</p>
+    <pre class="lab-cmd"><code>HSET h f513 v
+OBJECT ENCODING h
+MEMORY USAGE h</code></pre>
+    <p class="lab-look"><code>(integer) 1</code>, <code>"hashtable"</code>, <code>(integer) 22011</code>: one more field, almost five times the memory.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">One long value converts a small hash</h3>
+    <p class="lab-where">redis-cli</p>
+    <pre class="lab-cmd"><code>EVAL "return redis.call('HSET', KEYS[1], 'bio', string.rep('x', 64))" 1 profile
+OBJECT ENCODING profile
+EVAL "return redis.call('HSET', KEYS[1], 'bio', string.rep('x', 65))" 1 profile
+OBJECT ENCODING profile</code></pre>
+    <p class="lab-look"><code>(integer) 1</code>, <code>"listpack"</code>, then <code>(integer) 0</code> (the field already existed), <code>"hashtable"</code>: a 65-byte value is over <code>hash-max-listpack-value</code>, even with one field.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Sets: intset, then listpack</h3>
+    <p class="lab-where">redis-cli</p>
+    <pre class="lab-cmd"><code>SADD ids 1 2 3
+OBJECT ENCODING ids
+SADD ids x
+OBJECT ENCODING ids</code></pre>
+    <p class="lab-look"><code>(integer) 3</code>, <code>"intset"</code>, <code>(integer) 1</code>, <code>"listpack"</code>: one non-integer member and the set can't be an array of integers any more.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">A sorted set passes 128 members</h3>
+    <p class="lab-where">redis-cli</p>
+    <pre class="lab-cmd"><code>EVAL "for i=1,128 do redis.call('ZADD', KEYS[1], i, 'p'..i) end" 1 z
+OBJECT ENCODING z
+ZADD z 129 p129
+OBJECT ENCODING z</code></pre>
+    <p class="lab-look"><code>(nil)</code>, <code>"listpack"</code>, <code>(integer) 1</code>, <code>"btree"</code>: Redis 8.12's B+ tree encoding (older versions say <code>"skiplist"</code>).</p>
+  </li>
+</ol>
+</div>
+<div class="slide">
+<h3>Part C: one slow command stalls everyone</h3>
+<ol class="lab-steps" id="rd-lab-c" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Load a million keys</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker exec rd-lab sh -c 'seq 1 1000000 | awk "{print \"SET user:\" \$1 \" v\" \$1}" | redis-cli --pipe'</code></pre>
+    <p class="lab-look"><code>All data transferred</code> and <code>errors: 0, replies: 1000000</code> after a second or two.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Start a latency monitor and leave it running</h3>
+    <p class="lab-where">Terminal B</p>
+    <pre class="lab-cmd"><code>docker exec -it rd-lab redis-cli --latency-history -i 5</code></pre>
+    <p class="lab-look">a new line every 5 seconds like <code>min: 0.14, max: 0.59, avg: 0.28 (478 samples) -- 5.00 seconds range</code>: it pings the server about 100 times a second and reports in milliseconds.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Run KEYS once, and watch Terminal B</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker exec rd-lab redis-cli KEYS '*' | wc -l</code></pre>
+    <p class="lab-look"><code>1000006</code> (the million users plus the six keys from Part B). In Terminal B, the next 5-second line shows a <code>max</code> of about 200 ms: every ping waited for <code>KEYS</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Ask the slow log</h3>
+    <p class="lab-where">redis-cli</p>
+    <pre class="lab-cmd"><code>SLOWLOG GET 1</code></pre>
+    <p class="lab-look">an entry whose third field is the duration in microseconds (about 190,000 in our runs), then the arguments <code>"KEYS"</code> <code>"*"</code>, the client's address and name, and in Redis 8.12 an eighth field with the CPU time.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Build a big key with a Lua script</h3>
+    <p class="lab-where">redis-cli</p>
+    <pre class="lab-cmd"><code>EVAL "for i=1,1000000 do redis.call('SADD', KEYS[1], 'member:' .. i) end return redis.call('SCARD', KEYS[1])" 1 big</code></pre>
+    <p class="lab-look"><code>(integer) 1000000</code> after 1.3 to 1.5 s. A script is one command too: Terminal B's next line shows a max well over a second.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Delete it with DEL</h3>
+    <p class="lab-where">redis-cli</p>
+    <pre class="lab-cmd"><code>DEL big
+SLOWLOG GET 1</code></pre>
+    <p class="lab-look"><code>(integer) 1</code>, then a slow-log entry for <code>"DEL"</code> <code>"big"</code> of about 100,000 &micro;s: freeing a million members took 0.1 s of the main thread.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Build it again and delete it with UNLINK</h3>
+    <p class="lab-where">redis-cli</p>
+    <pre class="lab-cmd"><code>EVAL "for i=1,1000000 do redis.call('SADD', KEYS[1], 'member:' .. i) end return redis.call('SCARD', KEYS[1])" 1 big
+UNLINK big
+SLOWLOG GET 1</code></pre>
+    <p class="lab-look"><code>(integer) 1000000</code>, <code>(integer) 1</code>, and the newest slow-log entry is the <code>EVAL</code>, not the <code>UNLINK</code>: it returned in microseconds and <code>bio_lazy_free</code> freed the memory in the background. You can stop Terminal B now with Ctrl+C.</p>
+  </li>
+</ol>
+</div>
+<div class="slide">
+<h3>Part D: a leaderboard</h3>
+<ol class="lab-steps" id="rd-lab-d" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Add five players and give one a bonus</h3>
+    <p class="lab-where">redis-cli</p>
+    <pre class="lab-cmd"><code>ZADD lb 3120 alice 2990 bob 3120 carol 1500 dave 2200 erin
+ZINCRBY lb 50 bob</code></pre>
+    <p class="lab-look"><code>(integer) 5</code>, <code>"3040"</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Top three and one player's rank</h3>
+    <p class="lab-where">redis-cli</p>
+    <pre class="lab-cmd"><code>ZRANGE lb 0 2 REV WITHSCORES
+ZREVRANK lb bob WITHSCORE</code></pre>
+    <p class="lab-look"><code>carol 3120</code>, <code>alice 3120</code>, <code>bob 3040</code>: the tie at 3120 is broken by name, in reverse because the range is reversed. Then <code>(integer) 2</code> and <code>"3040"</code>: bob is third (ranks count from 0).</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Scores are floats</h3>
+    <p class="lab-where">redis-cli</p>
+    <pre class="lab-cmd"><code>ZADD prec 9007199254740993 x
+ZSCORE prec x</code></pre>
+    <p class="lab-look"><code>(integer) 1</code>, then <code>"9007199254740992"</code>: 2<sup>53</sup>&nbsp;+&nbsp;1 can't be stored in a 64-bit float, so the score you read back isn't the one you wrote.</p>
+  </li>
+</ol>
+</div>
+<div class="slide">
+<h3>Part E: SCAN instead of KEYS</h3>
+<ol class="lab-steps" id="rd-lab-e" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">One SCAN call with a rare pattern</h3>
+    <p class="lab-where">redis-cli</p>
+    <pre class="lab-cmd"><code>SCAN 0 MATCH user:4242* COUNT 100</code></pre>
+    <p class="lab-look">a cursor that isn't 0 (ours was <code>"761856"</code>) and <code>(empty array)</code>: no match in this batch, and the iteration isn't over.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Let redis-cli follow the cursor to the end</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker exec rd-lab redis-cli --scan --pattern 'user:4242*' | wc -l</code></pre>
+    <p class="lab-look"><code>111</code>: <code>user:4242</code>, <code>user:42420</code> to <code>user:42429</code> and <code>user:424200</code> to <code>user:424299</code>, found without blocking the server.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Small collections ignore COUNT</h3>
+    <p class="lab-where">redis-cli</p>
+    <pre class="lab-cmd"><code>SADD tags a b c d e f g h i j k l
+SSCAN tags 0 COUNT 2</code></pre>
+    <p class="lab-look"><code>(integer) 12</code>, then cursor <code>"0"</code> and all twelve members in one reply: a listpack is returned whole.</p>
+  </li>
+</ol>
+</div>
+<div class="slide">
+<h3>Part F: find a hot key, then compare Valkey's defaults</h3>
+<ol class="lab-steps" id="rd-lab-f" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Start hot-key tracking</h3>
+    <p class="lab-where">redis-cli</p>
+    <pre class="lab-cmd"><code>HOTKEYS START METRICS 1 CPU COUNT 3</code></pre>
+    <p class="lab-look"><code>OK</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Send traffic: one hot key, then random keys</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker exec rd-lab redis-benchmark -q -n 100000 GET user:42
+docker exec rd-lab redis-benchmark -q -n 100000 -r 1000000 GET user:__rand_int__</code></pre>
+    <p class="lab-look">two lines like <code>GET user:42: 108342.37 requests per second, p50=0.231 msec</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Read the result</h3>
+    <p class="lab-where">redis-cli</p>
+    <pre class="lab-cmd"><code>HOTKEYS STOP
+HOTKEYS GET</code></pre>
+    <p class="lab-look"><code>OK</code>, then a report whose <code>by-cpu-time-us</code> list starts with <code>"user:42"</code> and about 21,000 &micro;s, far ahead of any single random key (under 100 &micro;s each). <code>all-commands-all-slots-us</code> is the total for comparison.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Start Valkey 9.2 next to it</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker run --name vk-lab -d valkey/valkey:9.2.2</code></pre>
+    <p class="lab-look">a container id.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Compare one default</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker exec rd-lab redis-cli CONFIG GET lazyfree-lazy-user-del
+docker exec vk-lab valkey-cli CONFIG GET lazyfree-lazy-user-del</code></pre>
+    <p class="lab-look"><code>no</code> for Redis, <code>yes</code> for Valkey.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">A plain DEL of a big set on Valkey</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker exec vk-lab valkey-cli EVAL "for i=1,1000000 do redis.call('SADD', KEYS[1], 'member:' .. i) end return 1" 1 big
+docker exec vk-lab valkey-cli DEL big
+docker exec vk-lab valkey-cli SLOWLOG GET 1</code></pre>
+    <p class="lab-look"><code>1</code>, <code>1</code>, and the newest slow-log entry is the <code>EVAL</code> (about 1,500,000 &micro;s): the <code>DEL</code> didn't reach the 10 ms threshold, because Valkey freed the set in the background, as Redis did only for <code>UNLINK</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Clean up</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker rm -f rd-lab vk-lab</code></pre>
+    <p class="lab-look"><code>rd-lab</code> and <code>vk-lab</code>. Type <code>exit</code> in Terminal A if redis-cli is still open.</p>
+  </li>
+</ol>
+<div class="optional"><span class="eyebrow">Things to try next</span><p>Restart Redis with <code>--io-threads 4</code> and list the threads again; run <code>redis-benchmark -P 16</code> against it and compare with <code>-P 1</code>. Fill a hash past 512 fields, delete back to 10 and check <code>OBJECT ENCODING</code>, then <code>SAVE</code>, restart the container and check again. Run <code>redis-cli --bigkeys</code> and <code>--memkeys</code> after Part C. Try <code>FLUSHALL</code> with and without <code>ASYNC</code> while Terminal B runs.</p></div>
+</div>
+</section>
+<section class="sec rd-lesson" id="cheats" data-title="Flip cards">
+<div class="slide"><h2 id="h-cards">Flip cards</h2><div class="prose"><p>Say the answer out loud before you flip. Click or press Enter on a card.</p></div><div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div><div class="cards" id="cards"></div></div>
+</section>
+<section class="sec rd-lesson" id="quiz" data-title="Quiz">
+<div class="slide"><h2 id="h-quiz">Quiz</h2><div class="prose"><p>Ten questions, most built on the behaviour recorded in this lesson. Results are saved in this browser.</p></div><div class="quiz-summary"><div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div><div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div><p class="muted small" style="flex:1 1 240px">Every option has an explanation, shown after you check.</p><button class="btn sm" type="button" id="qsReset">Reset answers</button></div></div><div class="qlist" id="qlist"></div>
+</section>
+<section class="sec rd-lesson" id="interview" data-title="Interview answers">
+<div class="slide"><h2 id="h-iv">Interview answers</h2><div class="prose"><p>Answer each question aloud first, then open the model answer. The Middle answer is what passes; the Senior points add the mechanism, the numbers and the failure cases.</p></div></div><div class="qlist" id="oelist"></div>
+</section>
+<section class="sec rd-lesson" id="mistakes" data-title="Common wrong answers">
+<div class="slide">
+<h2 id="h-wrong">Common wrong answers</h2>
+<div class="prose"><p>What weak candidates say about Redis internals, and the fact from this lesson that answers each.</p></div>
+<div class="wrong-list" id="wrong"></div>
+</div>
+<div class="slide">
+<h3>Where to go next</h3>
+<div class="bridge">
+        <a href="#m05-l02"><span class="eyebrow">V.2 &middot; NoSQL engines</span><b>Caching patterns</b><span class="muted small">Cache-aside, TTLs, eviction and stampedes, on the structures from this lesson</span></a>
+        <a href="#m05-l03"><span class="eyebrow">V.3 &middot; NoSQL engines</span><b>Redis persistence, replication and cluster</b><span class="muted small">RDB and AOF, the fork, replicas, 16,384 hash slots</span></a>
+        <a href="#m05-l04"><span class="eyebrow">V.4 &middot; NoSQL engines</span><b>Atomicity and coordination patterns</b><span class="muted small">MULTI, Lua, locks, rate limiters and streams</span></a>
+        <a href="#m01-l04"><span class="eyebrow">I.4 &middot; Foundations</span><b>SQL vs NoSQL: choosing on purpose</b><span class="muted small">Where a key-value store fits next to PostgreSQL</span></a>
+      </div>
+</div>
+</section>
