@@ -64,7 +64,7 @@ Done when: III.4 is `done` in `PLAN.md` or has feedback entries.
 ## Done
 
 ## T-021 · Review lesson III.1 (ACID, letter by letter)
-Status: done (2026-12-20, PR #110 merged; approval recorded in the III.4 PR) · Lesson: III.1 → m03-l01 · Owner: you · From: —
+Status: done (2026-12-20, PR #110 merged; approval recorded in PR #112) · Lesson: III.1 → m03-l01 · Owner: you · From: —
 What: the lesson is new. Read it, try the four widgets (rollback cost by size, one failure in two engines, who enforces a rule, where the commit was when it failed) and, if you like, the Docker lab. Approve it or add entries to `FEEDBACK.md`.
 Done when: III.1 is `done` in `PLAN.md` or has feedback entries.
 
