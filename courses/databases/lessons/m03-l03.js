@@ -48,10 +48,10 @@
   ];
   function parseSnap(s) { const p = s.split(":"); return { xmin: +p[0], xmax: +p[1], xip: p[2] ? p[2].split(",").map(Number) : [] }; }
   function xidVis(x, sn, done) {
-    if (x >= sn.xmax) return [false, x + " &#8805; xmax " + sn.xmax + ": not finished when the snapshot was taken"];
-    if (sn.xip.indexOf(x) >= 0) return [false, x + " is in the snapshot's in-progress list"];
-    if (done[x] === "c") return [true, x + " committed before the snapshot"];
-    return [false, x + " aborted"];
+    if (x >= sn.xmax) return [false, "had not finished when the snapshot was taken (" + x + " &#8805; xmax " + sn.xmax + ")"];
+    if (sn.xip.indexOf(x) >= 0) return [false, "was still running (" + x + " is in the snapshot's in-progress list)"];
+    if (done[x] === "c") return [true, "committed before the snapshot"];
+    return [false, "aborted"];
   }
   let visS = 0, visR = 0;
   function renderVis() {
@@ -68,15 +68,17 @@
       if (who) {
         const sn = parseSnap(who.snap);
         const a = xidVis(v[2], sn, st.done);
-        let ok = a[0], why = "created by " + a[1];
-        if (ok && v[3]) {
+        let ok = a[0], why;
+        if (!ok) why = "Not visible: its creator, " + v[2] + ", " + a[1];
+        else if (!v[3]) why = "Visible: created by " + v[2] + ", which " + a[1] + "; nobody replaced it";
+        else {
           const b = xidVis(v[3], sn, st.done);
-          if (b[0]) { ok = false; why = "created by " + v[2] + ", but replaced or deleted by " + b[1]; }
-          else why = "created by " + a[1] + "; its xmax " + b[1].replace(/^\d+ /, "") ;
+          if (b[0]) { ok = false; why = "Not visible: " + v[3] + " replaced or deleted it and " + b[1]; }
+          else why = "Visible: created by " + v[2] + ", which " + a[1] + "; " + v[3] + ", which replaced or deleted it, " + b[1];
         }
         seen = ok ? "yes" : "no";
         cls = ok ? "mv-yes" : "mv-no";
-        reasons.push("<b>lp " + v[0] + " (" + v[1] + "):</b> " + (ok ? "visible. " : "not visible. ") + why + ".");
+        reasons.push("<b>lp " + v[0] + " (" + v[1] + "):</b> " + why + ".");
       } else seen = "&#8212;";
       html += '<tr class="' + cls + '"><td class="num">' + v[0] + "</td><td>" + v[1] + '</td><td class="num">' + v[2] + '</td><td class="num">' + v[3] + "</td><td><code>" + v[4] + "</code></td><td>" + seen + "</td></tr>";
     });
@@ -160,7 +162,7 @@
     if (sec < 1) return "under a second";
     if (sec < 120) return Math.round(sec) + " s";
     if (sec < 7200) return Math.round(sec / 60) + " min";
-    if (sec < 172800) return (sec / 3600).toFixed(sec < 36000 ? 1 : 0) + " h";
+    if (sec < 172800) return (sec / 3600).toFixed(1) + " h";
     if (sec < 3 * 365 * 86400) return (sec / 86400).toFixed(sec < 864000 ? 1 : 0) + " days";
     return Math.round(sec / 86400 / 365) + " years";
   }
@@ -179,7 +181,8 @@
       kpi("Warnings start after", dur(warn), "if nothing is ever frozen") +
       kpi("Writes stop after", dur(stop), "if nothing is ever frozen", stop < 30 * 86400 ? "mv-bad" : "");
     let w = "";
-    if (thr >= 1000000) w = "At this size the table piles up " + nf(thr) + " dead versions between runs. Lower the scale factor for this table (<code>ALTER TABLE ... SET (autovacuum_vacuum_scale_factor = 0.01)</code>) or set a fixed <code>autovacuum_vacuum_threshold</code>. ";
+    if (thr >= 1000000 && sf > 0.01) w = "At this size the table piles up " + nf(thr) + " dead versions between runs. Lower the scale factor for this table (<code>ALTER TABLE ... SET (autovacuum_vacuum_scale_factor = 0.01)</code>) or set a fixed <code>autovacuum_vacuum_threshold</code>. ";
+    else if (thr >= 1000000) w = "Even at 0.01 the table piles up " + nf(thr) + " dead versions between runs. For a table this size set a scale factor of 0 and a fixed <code>autovacuum_vacuum_threshold</code>, or partition it so each partition is vacuumed on its own. ";
     else w = "Autovacuum keeps up comfortably at this size. ";
     w += "The wraparound clock counts write transactions in the whole cluster, not changes to this table: a run that freezes old versions resets it, and only a held horizon or a failing vacuum lets it run out.";
     $("#avWhy").innerHTML = w;
