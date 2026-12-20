@@ -86,6 +86,11 @@ Status: todo · Lesson: IV.3 → m04-l03 · Owner: you · From: —
 What: the lesson is new. Read it, try the six widgets (where does this row go, does this query prune, purge old data, the lock queue behind a partition change, what many partitions cost, should this table be partitioned) and, if you like, the Docker lab. Approve it or add entries to `FEEDBACK.md`.
 Done when: IV.3 is `done` in `PLAN.md` or has feedback entries.
 
+## T-029 · Review lesson IV.4 (sharding)
+Status: todo · Lesson: IV.4 → m04-l04 · Owner: you · From: —
+What: the lesson is new. Read it, try the six widgets (do you need to shard yet, pick a shard key, add a node: how many keys move, where does this query go, one transaction two shards, add a worker while writes keep coming) and, if you like, the Docker lab (Citus). Approve it or add entries to `FEEDBACK.md`.
+Done when: IV.4 is `done` in `PLAN.md` or has feedback entries.
+
 ## Done
 
 ## T-021 · Review lesson III.1 (ACID, letter by letter)

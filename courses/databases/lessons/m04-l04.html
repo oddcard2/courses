@@ -1,0 +1,713 @@
+<!-- Lesson IV.4: Sharding. Widgets, cards, quiz and interview answers live in m04-l04.js.
+     Recorded numbers come from Citus 15.0.0 on PostgreSQL 18.7 (docker citusdata/citus:15.0) and plain PostgreSQL 18.7 (docker postgres:18),
+     runs on 2026-12-20 on one 4 vCPU VM: a coordinator and two workers (a third added later), all sharing the same 4 cores.
+     Main data set: 100,000 customers, 2 million orders, 4 million order items, distributed by customer_id into 32 shards.
+     The lab at the end repeats the key behaviour on a smaller copy (1 million orders). -->
+<section class="sec sh-lesson" id="intro" data-title="Introduction"><div class="slide hero">
+      <div class="eyebrow">Lesson IV.4 &middot; Running and scaling relational databases</div>
+      <h1>Sharding</h1>
+      <p class="lede">Sharding splits one table's rows across several database servers, so that each server stores and serves only part of the data. It is the only one of the scaling tools in this part that adds write capacity and storage, and it is also the one that costs the most: every query and every transaction now has to know where its rows live. This lesson starts with when not to shard, then covers how to choose a shard key and what a hot shard is, how range, hash and directory routing work and why consistent hashing exists, what happens to queries, joins, unique keys and transactions that touch several shards, and how to move data between servers without downtime. Citus and Vitess are the reference designs; every number is recorded on a real Citus cluster.</p>
+      <div class="meta">
+        <span class="pill">About 80 min</span>
+        <span class="pill">Citus 15 on PostgreSQL 18</span>
+        <span class="pill">Vitess (MySQL), from its docs</span>
+        <span class="pill pri-important">Interview weight: high</span>
+      </div>
+    </div></section>
+<section class="sec sh-lesson" id="hook" data-title="Interview hook">
+<div class="slide">
+<h2 id="h-hook">Interview hook</h2>
+<div class="prose"><p>Sharding questions are usually design questions: "here is a table that is growing, how would you shard it?" The weak answer picks a key and stops. The strong answer first says whether sharding is needed at all, then picks the key from the queries (which ones must stay on one shard), checks the key for skew and hot spots, and lists what the choice breaks: queries without the key, joins on other columns, unique constraints, transactions across shards, and moving data when you add servers.</p></div>
+<ul class="hook">
+        <li>How would you shard this orders table, and what breaks?</li>
+        <li>Partitioning, sharding, replication: what is the difference?</li>
+        <li>What makes a good shard key? What is a hot shard and how do you fix one?</li>
+        <li>How do you add servers to a sharded database without downtime?</li>
+      </ul>
+<div class="prose"><p><b>Depth tiers in this lesson.</b> <i>Middle:</i> sharding puts different rows on different servers; a router sends each query to the shard that holds its key; hash sharding spreads rows evenly, range sharding keeps neighbours together; a query without the shard key goes to every shard. <i>Senior:</i> when not to shard (a bigger server, replicas, a cache, partitioning, archiving), choosing a key from the access pattern, colocating related tables on the same key, reference tables, skew and monotonic keys, why <code>hash mod N</code> moves almost every row when N changes and how consistent hashing or a fixed number of logical shards avoids that, scatter-gather cost, cross-shard joins, unique keys that must include the shard key, two-phase commit, and online resharding by copying, catching up and switching. <i>Senior+:</i> what a prepared transaction does when the coordinator dies, why timeouts set on the router may not reach the shards, no global snapshot across shards, isolating one huge tenant, the write pause at cutover, and how Citus and Vitess differ.</p></div>
+</div>
+</section>
+<section class="sec sh-lesson" id="before" data-title="Before you shard">
+<div class="slide">
+<h2 id="h-before">Before you shard</h2>
+<div class="prose">
+        <p>Sharding is the last tool, not the first, because it changes the application. Every query that doesn't carry the shard key becomes a query to every server, some constraints can no longer be declared, and every transaction that touches two shards becomes a distributed transaction. So the first question is whether something cheaper fixes the actual bottleneck. Name the bottleneck first: reads, writes, storage, or the size of the working set in memory.</p>
+        <ul>
+          <li><b>A bigger server.</b> Vertical scaling is boring and works for a long time: cloud servers with well over 100 cores and terabytes of memory exist, and one PostgreSQL server handles tens of thousands of simple transactions per second (26,000 to 66,000 single-row lookups per second on this lesson's 4-core VM). It costs money, not engineering time, and changes nothing in the code.</li>
+          <li><b>Read replicas</b> (lesson <a href="#m04-l01">IV.1</a>). If most of the load is reads, replicas multiply read capacity. They add no write capacity and no storage: every replica holds all the data and replays every write.</li>
+          <li><b>A cache</b> (lesson <a href="#m05-l02">V.2</a>). Hot keys read thousands of times per second belong in Redis or the application, not in more database servers.</li>
+          <li><b>Fixing the queries</b> (lessons <a href="#m02-l02">II.2</a> and <a href="#m02-l04">II.4</a>). A missing index or an N+1 pattern can look like "the database is too small".</li>
+          <li><b>Partitioning</b> (lesson <a href="#m04-l03">IV.3</a>). If the problem is one huge table, old data you can't delete fast enough, or vacuum that never catches up, partitioning fixes it on one server. It adds no CPU, disk or WAL capacity.</li>
+          <li><b>Moving data out.</b> Archive cold rows to object storage or a warehouse, move a heavy feature (events, search, analytics) to a store built for it (lesson <a href="#m06-l05">VI.5</a>).</li>
+        </ul>
+        <p>Shard when the <i>write</i> rate, the data size or the working set will outgrow the largest server you are willing to run, with headroom for failover and growth, and when the data has a natural key that most queries carry. Multi-tenant SaaS (shard by tenant), user-centric apps (shard by user) and per-device telemetry (shard by device) fit well; a graph of everyone connected to everyone doesn't.</p>
+      </div>
+<div class="callout"><b>Partitioning, sharding, replication in one line each.</b> Partitioning splits a table into pieces on <i>one</i> server (lesson <a href="#m04-l03">IV.3</a>). Sharding splits it into pieces on <i>different</i> servers. Replication keeps <i>full copies</i> of the data on several servers (lesson <a href="#m04-l01">IV.1</a>). Real systems combine all three: each shard is often a primary with replicas, and inside each shard a big table can still be partitioned by time.</div>
+</div>
+<div class="slide">
+<div class="bench" id="nd">
+  <header><h3>Do you need to shard yet?</h3><span class="eyebrow">A checklist, not a measurement</span></header>
+  <div class="bench-body">
+    <div class="sh-checks" id="ndC"></div>
+    <div class="nf-why sh-verdict" id="ndOut" aria-live="polite"></div>
+    <p class="figcap">Tick what is true for your system. The verdict says which cheaper step comes first, or what sharding will cost you if it's the right call.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Start with only "reads are most of the load" ticked: the answer is replicas and a cache, not sharding. Then tick "writes or data will outgrow the biggest server": now sharding is on the table, and the verdict lists what to check about the key. Untick "most queries carry one key" and watch the verdict warn you that most queries would go to every shard.</div>
+</div>
+</div>
+</section>
+<section class="sec sh-lesson" id="what" data-title="What a sharded database looks like">
+<div class="slide">
+<h2 id="h-what">What a sharded database looks like</h2>
+<div class="prose">
+        <p>A <b>shard</b> is a subset of a table's rows, stored on one server (a <b>node</b>; in Citus a <b>worker</b>, in Vitess a <b>tablet</b>, which is one MySQL server with its agent). The column whose value decides the shard is the <b>shard key</b> (Citus calls it the <b>distribution column</b>). Something has to know which shard holds which key: the <b>router</b>. In Citus the router is the <b>coordinator</b>, a PostgreSQL server that holds the metadata and rewrites each query into queries on the shards. In Vitess it is <b>vtgate</b>, a stateless proxy that speaks the MySQL protocol and reads the shard map from a topology service. In application-level sharding it is a library inside the application.</p>
+        <p>Three kinds of table appear in every sharded schema:</p>
+        <ul>
+          <li><b>Distributed tables</b>, split by the shard key: <code>customers</code>, <code>orders</code>, <code>order_items</code>, all by <code>customer_id</code>.</li>
+          <li><b>Colocated tables</b>: tables distributed by the same key with the same shard boundaries, so the orders and order items of customer 42 sit on the same node as customer 42. Joins and transactions inside one customer stay on one node. This is why <code>customer_id</code> is in the primary key of <code>orders</code> and <code>order_items</code>, not only <code>order_id</code>.</li>
+          <li><b>Reference tables</b>: small tables copied to every node (<code>products</code>, countries, plans), so any shard can join them locally. Writes to them go to every node.</li>
+        </ul>
+        <p>Citus creates 32 shards per distributed table by default (<code>citus.shard_count</code>), many more than the two workers in this lesson's cluster. Each shard is an ordinary PostgreSQL table on a worker, named after its id: <code>orders_102067</code> holds the orders of every customer whose <code>customer_id</code> hashes into its range. Having many more shards than nodes is what makes adding nodes cheap later: a shard moves as a whole, nothing is re-split.</p>
+      </div>
+<figure class="diagram">
+<div class="diagram-scroll" tabindex="0" role="region" aria-label="Sharded cluster diagram, scrolls sideways on small screens">
+<svg viewBox="0 0 760 330" role="img" aria-label="An application sends queries to a router (Citus coordinator or Vitess vtgate) that holds the shard map. The router sends a query for customer 42 to one worker, where shards of customers, orders and order_items for the same hash range sit together. A query without the key goes to every worker. A small products table is copied to every worker.">
+  <rect x="300" y="12" width="160" height="40" rx="8" class="soft-box"/>
+  <text x="380" y="37" text-anchor="middle" class="sv-head" fill="currentColor">Application</text>
+  <rect x="250" y="84" width="260" height="58" rx="8" class="acc-box"/>
+  <text x="380" y="106" text-anchor="middle" class="sv-head" fill="currentColor">Router</text>
+  <text x="380" y="124" text-anchor="middle" class="sv-small">Citus coordinator / Vitess vtgate</text>
+  <text x="380" y="137" text-anchor="middle" class="sv-tiny">shard map: hash range &#8594; node</text>
+  <path d="M380 52 V84" class="arrow"/>
+  <rect x="20" y="186" width="230" height="130" rx="8" class="soft-box"/>
+  <text x="34" y="206" class="sv-head" fill="currentColor">Worker 1</text>
+  <rect x="34" y="216" width="202" height="46" rx="6" class="p1"/>
+  <text x="44" y="234" class="sv-mono">customers_102012</text>
+  <text x="44" y="250" class="sv-mono">orders_102044, items_102076</text>
+  <text x="44" y="282" class="sv-small">+ 15 more shard groups</text>
+  <rect x="34" y="290" width="202" height="20" rx="4" class="ok-box"/>
+  <text x="44" y="304" class="sv-mono">products (full copy)</text>
+  <rect x="265" y="186" width="230" height="130" rx="8" class="soft-box"/>
+  <text x="279" y="206" class="sv-head" fill="currentColor">Worker 2</text>
+  <rect x="279" y="216" width="202" height="46" rx="6" class="p2"/>
+  <text x="289" y="234" class="sv-mono">customers_102035</text>
+  <text x="289" y="250" class="sv-mono">orders_102067, items_102099</text>
+  <text x="289" y="282" class="sv-small">customer 42 lives here</text>
+  <rect x="279" y="290" width="202" height="20" rx="4" class="ok-box"/>
+  <text x="289" y="304" class="sv-mono">products (full copy)</text>
+  <rect x="510" y="186" width="230" height="130" rx="8" class="soft-box" stroke-dasharray="5 4"/>
+  <text x="524" y="206" class="sv-head" fill="currentColor">Worker 3 (added later)</text>
+  <text x="524" y="234" class="sv-small">whole shard groups move here;</text>
+  <text x="524" y="250" class="sv-small">no row is re-hashed</text>
+  <rect x="524" y="290" width="202" height="20" rx="4" class="ok-box"/>
+  <text x="534" y="304" class="sv-mono">products (full copy)</text>
+  <path d="M400 142 L380 186" class="arrow-acc"/>
+  <text x="398" y="160" class="sv-small">customer_id = 42</text>
+  <text x="398" y="174" class="sv-small">&#8594; 1 shard</text>
+  <path d="M290 142 L135 186" class="arrow-warn"/>
+  <path d="M470 142 L625 186" class="arrow-warn"/>
+  <text x="20" y="150" class="sv-small">order_id = 123</text>
+  <text x="20" y="164" class="sv-small">&#8594; all 32 shards</text>
+</svg>
+</div>
+<figcaption>The router keeps the map from hash range to node. Shards of colocated tables share a range, so one customer's rows and their joins stay on one node; reference tables exist everywhere. Shard ids here are the ones Citus gave this lesson's cluster.</figcaption>
+</figure>
+</div>
+</section>
+<section class="sec sh-lesson" id="key" data-title="Choosing a shard key">
+<div class="slide">
+<h2 id="h-key">Choosing a shard key</h2>
+<div class="prose">
+        <p>The shard key is the decision you can least afford to get wrong, because changing it later means moving every row. Judge a candidate against five questions:</p>
+        <ol>
+          <li><b>Do the important queries carry it?</b> A query with <code>WHERE customer_id = ?</code> goes to one shard; without it, to all of them. List the hot queries and count how many carry the key. This matters more than anything else.</li>
+          <li><b>Does it keep related rows together?</b> Rows that are joined or changed in one transaction should share the key: an order and its items, a tenant's users and invoices. Then joins and transactions stay on one node.</li>
+          <li><b>Cardinality.</b> The number of distinct values caps the number of useful shards. <code>country</code> with 6 values can use at most 6 shards, however many you create.</li>
+          <li><b>Skew (frequency).</b> If one value has far more rows or traffic than the others, its shard is bigger and busier than the rest. A shard is the unit of placement: it can't be smaller than its biggest key.</li>
+          <li><b>Monotonic values.</b> With range sharding, a key that only grows (a timestamp, a sequence) sends every new row to the last shard. Hashing the key fixes the write hot spot but loses range scans by that key.</li>
+        </ol>
+        <p>For a typical B2C or SaaS application the answer is usually the entity most queries are scoped to: the tenant, the customer or the user. Orders, payments, sessions and settings then carry that id even where a single-node design wouldn't need it. Global lookups that don't carry it ("find order 123456" from a support tool) either go to every shard, or use a small <b>lookup table</b> from the secondary key to the shard key (a directory, below).</p>
+      </div>
+</div>
+<div class="slide">
+<div class="bench" id="sk">
+  <header><h3>Pick a shard key</h3><span class="eyebrow">Recorded: 2.6 million orders into 32 shards</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Shard key</span><div class="seg" id="skK"></div></div>
+    </div>
+    <div class="sh-strip-wrap"><div class="sh-bars" id="skBars" role="img" aria-label="Rows per shard"></div></div>
+    <div class="kpis" id="skKpi"></div>
+    <div class="ap-rows" id="skQ"></div>
+    <div class="nf-why" id="skWhy"></div>
+    <p class="figcap">The orders of this lesson's data set (2 million orders for 100,000 customers) plus one big customer with 600,000 orders, placed into 32 shards with the same hash Citus uses (<code>hashint8</code> for bigint keys, <code>hashtext</code> for text). The month key is range sharding by calendar month. Bars: rows per shard; the dashed line is a perfectly even spread.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> <code>order_id</code> spreads perfectly (the biggest shard is 1.01 times the average) but none of the per-customer queries carries it, so they all go to 32 shards. <code>customer_id</code> keeps every customer query on one shard, but the big customer makes one shard 8 times the average. <code>country</code> uses 6 of 32 shards. The month key keeps time ranges together and sends every new order to one shard.</div>
+</div>
+</div>
+<div class="slide">
+<h3>Hot shards and the tenant that is bigger than the rest</h3>
+<div class="prose">
+        <p>A <b>hot shard</b> is a shard that gets much more data or traffic than the others. Its node runs out of CPU, disk or cache first while the rest of the cluster is idle, so the cluster's capacity is the hot node's capacity. Three causes cover almost every case:</p>
+        <ul>
+          <li><b>A whale key.</b> In multi-tenant systems tenant sizes follow a long tail: a few customers are hundreds of times larger than the median. In this lesson's cluster, one customer with 600,000 orders made its shard 78 MB while the other 31 orders shards were about 9 MB each, and its worker held 209 MB against 139 MB on the other.</li>
+          <li><b>A monotonic key with range sharding.</b> All inserts go to the newest range.</li>
+          <li><b>A hot key.</b> One row read or written thousands of times per second (a celebrity's profile, a global counter). Sharding can't split one row; cache it, or split the counter into several rows (lesson <a href="#m03-l05">III.5</a>).</li>
+        </ul>
+        <p>Fixes, from cheapest: give the whale its own shard and node (Citus <code>isolate_tenant_to_new_shard</code> split our big customer's shard into three, leaving the big customer alone in a 70 MB shard covering a single hash value, in 1.1 seconds with writes to that shard paused, and a shard move put it on another worker in 2.7 seconds); add a second component to the key for the whale only (<code>tenant_id, bucket</code>), at the price of turning its queries into multi-shard queries; or cache the hot reads.</p>
+      </div>
+<details class="deeper"><summary>Why can't hashing fix a whale?</summary>
+<p>Hashing spreads <i>distinct keys</i> evenly; it can't split the rows of one key, because every row of customer 100001 hashes to the same value and therefore the same shard. That is the point of a shard key: one customer's rows stay together so their queries stay on one node. The price is that a customer bigger than one shard can't be spread without changing the key. In the recorded data, the other 31 shards held 60,140 to 64,960 orders each and the big customer's shard held 663,860.</p>
+</details>
+</div>
+</section>
+<section class="sec sh-lesson" id="routing" data-title="Range, hash and directory routing">
+<div class="slide">
+<h2 id="h-routing">Range, hash and directory routing</h2>
+<div class="prose">
+        <p>The router needs a function from key to shard. Three designs:</p>
+        <ul>
+          <li><b>Range.</b> Each shard owns a contiguous key range: <code>[0, 1000)</code>, <code>[1000, 2000)</code>... Range scans by the key read one or a few shards, and a shard that grows can be split at a midpoint. A monotonic key puts all new writes on the last shard. HBase, Bigtable, CockroachDB and MongoDB's ranged sharding use ranges; most of them split and move ranges automatically.</li>
+          <li><b>Hash.</b> The router hashes the key and each shard owns a range of hash values. Neighbouring keys land on different shards, so writes spread evenly even for sequential keys, but a range scan by the key goes to every shard. Citus, Vitess's common <code>hash</code> vindex, Cassandra and DynamoDB hash.</li>
+          <li><b>Directory (lookup).</b> A table maps each key, or each tenant, to its shard. Any placement is possible: a big tenant on its own server, a tenant moved during the night, EU customers in an EU region. The directory itself has to be highly available and fast (it is read on every request, so it is cached), and it is one more thing that can be wrong. Vitess's lookup vindexes are directories for secondary keys: a table from <code>email</code> to the row's keyspace id.</li>
+        </ul>
+        <p>Hash and range differ less than they seem, because good systems hash into <i>many</i> ranges. Citus splits the 32-bit hash space into 32 equal ranges, one per shard, and keeps a table of which node holds which shard (<code>pg_dist_shard</code> and <code>pg_dist_placement</code>): hash routing to a shard, directory routing from shard to node. Vitess shards a keyspace by ranges of the 64-bit keyspace id that its vindex produces (shard names like <code>-80</code> and <code>80-</code> are the hex boundaries). Redis Cluster has 16,384 hash slots spread over its nodes.</p>
+      </div>
+<figure class="diagram">
+<div class="diagram-scroll" tabindex="0" role="region" aria-label="Routing diagram, scrolls sideways on small screens">
+<svg viewBox="0 0 760 280" role="img" aria-label="Three routing schemes. Range: keys 1 to 3000 split into three ranges; new keys 2998 to 3000 all go to the last shard. Hash: the same keys are hashed and land on all three shards. Directory: a lookup table maps tenants to shards, with tenant BigShop alone on shard 3.">
+  <text x="20" y="24" class="sv-head" fill="currentColor">Range</text>
+  <rect x="20" y="36" width="220" height="30" rx="6" class="p1"/><text x="30" y="56" class="sv-mono">S1: [1, 1000)</text>
+  <rect x="20" y="72" width="220" height="30" rx="6" class="p1"/><text x="30" y="92" class="sv-mono">S2: [1000, 2000)</text>
+  <rect x="20" y="108" width="220" height="30" rx="6" class="warn-box"/><text x="30" y="128" class="sv-mono">S3: [2000, &#8734;)  &#8592; all new ids</text>
+  <text x="20" y="162" class="sv-small">+ range scans read 1 shard</text>
+  <text x="20" y="180" class="sv-small">&#8722; sequential keys: one hot shard</text>
+  <text x="270" y="24" class="sv-head" fill="currentColor">Hash</text>
+  <rect x="270" y="36" width="220" height="30" rx="6" class="p2"/><text x="280" y="56" class="sv-mono">S1: hash &#8712; [&#8722;2&#179;&#185;, &#8722;715M)</text>
+  <rect x="270" y="72" width="220" height="30" rx="6" class="p2"/><text x="280" y="92" class="sv-mono">S2: hash &#8712; [&#8722;715M, 715M)</text>
+  <rect x="270" y="108" width="220" height="30" rx="6" class="p2"/><text x="280" y="128" class="sv-mono">S3: hash &#8712; [715M, 2&#179;&#185;)</text>
+  <text x="270" y="162" class="sv-small">+ ids 2998, 2999, 3000 land on 3 shards</text>
+  <text x="270" y="180" class="sv-small">&#8722; range scan by id: every shard</text>
+  <text x="520" y="24" class="sv-head" fill="currentColor">Directory</text>
+  <rect x="520" y="36" width="220" height="102" rx="6" class="soft-box"/>
+  <text x="530" y="56" class="sv-mono">tenant      &#8594; shard</text>
+  <text x="530" y="76" class="sv-mono">acme        &#8594; S1</text>
+  <text x="530" y="96" class="sv-mono">globex      &#8594; S1</text>
+  <text x="530" y="116" class="sv-mono">bigshop     &#8594; S3 (alone)</text>
+  <text x="530" y="162" class="sv-small">+ any placement, move one tenant</text>
+  <text x="530" y="180" class="sv-small">&#8722; one more service on every request</text>
+  <rect x="20" y="206" width="720" height="58" rx="8" class="acc-box"/>
+  <text x="34" y="228" class="sv-head" fill="currentColor">Common in practice: hash into many fixed shards, then a directory from shard to node</text>
+  <text x="34" y="250" class="sv-small">Citus: 32 hash ranges per table + pg_dist_placement. Vitess: keyspace-id ranges + topology. Redis Cluster: 16,384 slots.</text>
+</svg>
+</div>
+<figcaption>Range keeps neighbours together, hash spreads them, a directory places anything anywhere. Real systems mix them: a hash picks one of many logical shards, a small directory places logical shards on nodes.</figcaption>
+</figure>
+</div>
+<div class="slide">
+<h3>Why <code>hash(key) mod N</code> is a trap, and what consistent hashing fixes</h3>
+<div class="prose">
+        <p>The simplest hash router is <code>shard = hash(key) mod N</code>. It spreads keys evenly, until N changes. Going from 4 to 5 servers changes the result for every key whose hash gives a different remainder modulo 5 than modulo 4: about 4 in 5 keys move. A cache cluster loses most of its hits at once; a database has to copy most of its data while serving traffic.</p>
+        <p><b>Consistent hashing</b> places both keys and nodes on a ring of hash values; each key belongs to the next node clockwise. Adding a node takes over only the keys between it and its neighbour, about 1/(N+1) of all keys, and only from that neighbour. With one point per node the arcs are uneven, so real implementations give each node many <b>virtual nodes</b> (100 to 256 points). That evens the load and spreads the moved keys over all old nodes. Dynamo, Cassandra (<code>num_tokens</code>) and many client-side cache libraries use it.</p>
+        <p><b>Fixed logical shards</b> reach the same goal more simply, and are what database sharding systems mostly use: create many more shards than nodes up front (Citus 32 by default, Redis Cluster 16,384 slots), hash keys into shards once, and when a node joins, move whole shards to it. A key never changes shard; only the shard-to-node map changes. The limit is that the shard count is fixed: going past it means splitting shards, a bigger operation.</p>
+      </div>
+</div>
+<div class="slide">
+<div class="bench" id="ch">
+  <header><h3>Add a node: how many keys move?</h3><span class="eyebrow">Computed live: 100,000 keys</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Router</span><div class="seg" id="chM"><button type="button" data-v="0">hash mod N</button><button type="button" data-v="1">consistent hashing</button><button type="button" data-v="2">fixed logical shards</button></div></div>
+      <label class="ctl"><span>Nodes before</span><input type="range" id="chN" min="2" max="16" step="1" value="4"><output id="chNo">4</output></label>
+      <div class="ctl" id="chVc"><span>Virtual nodes per node</span><div class="seg" id="chV"><button type="button" data-v="0">1</button><button type="button" data-v="1">10</button><button type="button" data-v="2">100</button><button type="button" data-v="3">256</button></div></div>
+      <div class="ctl" id="chSc" hidden><span>Logical shards</span><div class="seg" id="chS"><button type="button" data-v="0">32</button><button type="button" data-v="1">256</button><button type="button" data-v="2">16,384</button></div></div>
+    </div>
+    <div class="kpis" id="chKpi"></div>
+    <div class="ap-rows" id="chRows"></div>
+    <p class="figcap">The page hashes 100,000 keys with a 32-bit integer hash and assigns them to N nodes, then to N + 1, and counts keys whose node changed. Consistent hashing places each node's virtual points on the ring with the same hash. Fixed logical shards: keys hash into shards once; the new node takes whole shards from the most loaded nodes until it holds its fair share. "Ideal" is 1/(N + 1), the least any scheme can move.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> With 4 nodes, <code>mod N</code> moves 80% of keys to add a fifth. Consistent hashing with one point per node moves few keys but leaves the biggest node holding almost twice the average; with 256 virtual nodes it moves close to the ideal 20% and the biggest node is within about 6% of the average. Fixed logical shards move close to the ideal too; with 32 shards the shares are uneven when 32 doesn't divide by the node count.</div>
+</div>
+</div>
+</section>
+<section class="sec sh-lesson" id="queries" data-title="Cross-shard queries and joins">
+<div class="slide">
+<h2 id="h-queries">Cross-shard queries and joins</h2>
+<div class="prose">
+        <p>Every query falls into one of four shapes, and the shape decides its cost far more than the SQL does:</p>
+        <ul>
+          <li><b>Single-shard (router) query.</b> The <code>WHERE</code> clause fixes the shard key, so the router forwards the query to one shard. Joins between colocated tables on the shard key, and joins with reference tables, stay on that shard. This is what a sharded OLTP system should run almost all the time.</li>
+          <li><b>Scatter-gather.</b> No shard key in the query: the router sends it to every shard and merges the results. Aggregates are computed in two steps (a partial <code>count</code> per shard, a sum on the router), and <code>ORDER BY ... LIMIT 10</code> takes the top 10 of each shard and merges them. Fine for a report; expensive as a hot path, because one request now costs as many queries as there are shards, and its latency is the slowest shard's.</li>
+          <li><b>Colocated or reference join across all shards.</b> A report over every customer that joins orders with order items on <code>customer_id</code>, or with the <code>products</code> reference table, runs on every shard in parallel without moving rows between nodes.</li>
+          <li><b>Repartition join.</b> A join on a column that isn't the shard key of both sides (orders by customer, payments by payment id, joined on <code>order_id</code>) needs rows shipped between nodes, re-hashed by the join column. Citus refuses this by default (<code>ERROR: the query contains a join that requires repartitioning</code>) and runs it only with <code>citus.enable_repartition_joins = on</code>. Vitess runs cross-shard joins in vtgate as nested loops. Either way it is slow; the fix is a schema where the joined tables share a key.</li>
+        </ul>
+        <p>Scatter-gather has a second cost that latency tables hide: <b>throughput</b>. A single-shard lookup costs the cluster one query; a scatter lookup costs 32. With the same 8 to 16 client connections, our cluster ran 8,500 single-shard lookups per second and 380 to 650 scatter lookups per second. Plan the hot path so that it carries the key.</p>
+      </div>
+</div>
+<div class="slide">
+<div class="bench" id="rq">
+  <header><h3>Where does this query go?</h3><span class="eyebrow">Recorded: Citus 15, 2 workers, 32 shards</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <label class="ctl"><span>Query</span><select id="rqQ"></select></label>
+    </div>
+    <code class="sh-sql" id="rqSql"></code>
+    <div class="sh-strip" id="rqStrip" role="img" aria-label="Shards touched"></div>
+    <div class="kpis" id="rqKpi"></div>
+    <pre class="sh-out" id="rqPlan"></pre>
+    <div class="nf-why" id="rqWhy"></div>
+    <p class="figcap">Plans from <code>EXPLAIN (COSTS OFF)</code> on the coordinator. Latency: median of 200 runs (key lookups) or 7 runs (full scans) from a Python client, parallel query off, against Citus and against one plain PostgreSQL 18 server holding the same data. All Citus nodes share the same 4 cores as the client, so the full-scan times show the work split across shards, not a real cluster's speed.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> A lookup by <code>customer_id</code> touches one shard and costs about the same as on one server (1.02 vs 0.98 ms). The same kind of lookup by <code>order_id</code> touches 32 shards and is 19 times slower (3.87 vs 0.20 ms) even with an index on every shard. Full scans get faster because 32 shards work in parallel. The join on <code>order_id</code> is refused until you allow repartitioning, then takes 1.6 seconds against 1 ms on one server.</div>
+</div>
+</div>
+<div class="slide">
+<h3>Unique keys, foreign keys and ids</h3>
+<div class="prose">
+        <p>Each shard enforces constraints on its own rows only, exactly like a partition (lesson <a href="#m04-l03">IV.3</a>), so a unique constraint can be enforced only if equal values are guaranteed to be on the same shard, that is, if it includes the shard key. Recorded on Citus:</p>
+      </div>
+<pre class="sh-out">ALTER TABLE customers ADD CONSTRAINT customers_email_key UNIQUE (email);
+ERROR:  cannot create constraint on "customers"
+DETAIL:  Distributed relations cannot have UNIQUE, EXCLUDE, or PRIMARY KEY constraints
+         that do not include the partition column (with an equality operator if EXCLUDE).</pre>
+<div class="prose">
+        <p>The usual fixes: make the rule per tenant (<code>UNIQUE (customer_id, email)</code>), which is often what the business means anyway; or keep a small table keyed by the unique value, distributed by that value, and insert into it in the same transaction (a lookup table, which turns the insert into a two-shard transaction); or enforce it in a separate service. Foreign keys work between colocated tables when they include the shard key, and from any distributed table to a reference table.</p>
+        <p><b>Ids.</b> A single sequence is a single point of coordination. Options: generate ids that don't need coordination (UUIDv7, lesson <a href="#m01-l03">I.3</a>; or Snowflake-style ids with a timestamp, a node number and a counter), give each node its own sequence range, or embed the shard in the id so that a lookup by id knows where to go (Instagram's early ids put the logical shard number into the id itself). Embedding the shard key in the id is the cheapest way to make "look up order 123456" a single-shard query.</p>
+      </div>
+</div>
+</section>
+<section class="sec sh-lesson" id="tx" data-title="Cross-shard transactions">
+<div class="slide">
+<h2 id="h-tx">Cross-shard transactions</h2>
+<div class="prose">
+        <p>A transaction that changes rows on one shard is an ordinary local transaction. A transaction that changes rows on two shards on different nodes needs both nodes to commit or neither, and the nodes fail independently. The standard protocol is <b>two-phase commit</b> (2PC):</p>
+        <ol>
+          <li><b>Prepare.</b> The coordinator asks each participant to <code>PREPARE TRANSACTION 'gid'</code>. The participant writes everything to disk so that it can commit even after a crash, keeps its row locks, and votes yes. From now on it may not decide on its own.</li>
+          <li><b>Decide.</b> If every participant voted yes, the coordinator records the commit decision durably. That record is the moment the transaction is committed.</li>
+          <li><b>Commit.</b> The coordinator sends <code>COMMIT PREPARED 'gid'</code> to each participant. If anyone voted no or timed out, it sends <code>ROLLBACK PREPARED</code> instead.</li>
+        </ol>
+        <p>Citus does this for every transaction that writes to more than one node, without any change to the SQL. With statement logging on the workers, one <code>BEGIN; UPDATE customer 1; UPDATE customer 2; COMMIT</code> showed this on each worker: <code>BEGIN</code>, the <code>UPDATE</code> rewritten for the shard (<code>UPDATE public.customers_102009 ...</code>), <code>PREPARE TRANSACTION 'citus_0_1845_14_0'</code>, <code>COMMIT PREPARED 'citus_0_1845_14_0'</code>. The commit decision is a row in <code>pg_dist_transaction</code> on the coordinator, written in the coordinator's own local transaction.</p>
+        <p>The weak spot of 2PC is the time between prepare and commit. A participant that has prepared is <b>in doubt</b>: it holds its locks and can't commit or roll back until the coordinator tells it which. If the coordinator dies at that moment, the participants wait. Citus resolves this when the coordinator comes back: its maintenance daemon compares the prepared transactions on the workers with <code>pg_dist_transaction</code>, commits those whose decision was recorded and rolls back the rest, at start-up and then every <code>citus.recover_2pc_interval</code> (1 minute by default).</p>
+      </div>
+</div>
+<div class="slide">
+<div class="bench" id="tp">
+  <header><h3>One transaction, two shards</h3><span class="eyebrow">Recorded: a coordinator crash between decide and commit</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Scenario</span><div class="seg" id="tpS"><button type="button" data-v="0">Normal commit</button><button type="button" data-v="1">Coordinator dies in doubt</button><button type="button" data-v="2">A worker is down</button></div></div>
+      <div class="sim-buttons"><button class="btn sm" type="button" id="tpPrev">&#8592; Back</button><button class="btn sm primary" type="button" id="tpNext">Next step &#8594;</button><span class="muted small" id="tpStep"></span></div>
+    </div>
+    <div class="sh-nodes" id="tpNodes"></div>
+    <pre class="sh-out" id="tpLog"></pre>
+    <div class="nf-why" id="tpWhy"></div>
+    <p class="figcap">Customer 1's shard is on worker 2 and customer 2's on worker 1. The in-doubt state was produced by making the coordinator's own commit wait (<code>synchronous_standby_names</code> pointing at a standby that doesn't exist) and then killing that backend with SIGKILL; the lab's Part F repeats it. Log lines are from the workers' statement log and from psql.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> In the crash scenario, step through to the in-doubt state: both workers hold a prepared transaction, other sessions still read the old names, and an update of customer 1 from another session waits. It waited more than 60 seconds in our run even with <code>lock_timeout = '3s'</code> set on the coordinator, because the wait happens on the worker and Citus doesn't pass that setting on; <code>statement_timeout</code> on the coordinator did cancel it after 3 seconds. After the restart, the coordinator's recovery committed both sides within about 3 seconds.</div>
+</div>
+</div>
+<div class="slide">
+<h3>What 2PC doesn't give you</h3>
+<div class="prose">
+        <ul>
+          <li><b>No global snapshot.</b> 2PC makes the commit atomic, not the reads. A query reading both shards while the two <code>COMMIT PREPARED</code> messages are in flight can see one side's new value and the other's old one. Citus takes a separate snapshot on each worker; Vitess's docs say of its two-phase mode that it "does not provide isolation in the traditional ACID sense". A balance transfer can briefly look like money created or destroyed to a report.</li>
+          <li><b>Latency and blocking.</b> Two extra round trips per commit, locks held for both, and a dependency on every participant being up. With one worker stopped, a transaction touching it failed at the statement that needed that worker and rolled back (atomicity held), and every scatter query failed too: a sharded database is only as available as its least available shard, so every shard needs its own replicas and failover.</li>
+          <li><b>Not every system does it.</b> Vitess's default multi-shard mode commits shard by shard with "best-effort commits" and "no atomicity"; atomic two-phase commit is a separate mode you turn on. Application-level sharding has no coordinator at all unless you build one.</li>
+        </ul>
+        <p>The design goal is therefore to make cross-shard transactions rare: choose the key so that what must be atomic lives on one shard (an order and its items, a tenant's ledger). For the rest, a saga or an outbox with idempotent consumers (lesson <a href="#m06-l04">VI.4</a>) trades atomicity for availability, and the application has to handle the in-between states.</p>
+      </div>
+</div>
+</section>
+<section class="sec sh-lesson" id="reshard" data-title="Resharding without downtime">
+<div class="slide">
+<h2 id="h-reshard">Resharding without downtime</h2>
+<div class="prose">
+        <p>Sooner or later a shard or a node is too big: more data, a growing tenant, or a new node to fill. Resharding is two different operations:</p>
+        <ul>
+          <li><b>Moving</b> a shard from one node to another, without changing which keys it holds. Cheap to reason about: the router's map changes for one shard. With many logical shards per node, adding a node is only moves.</li>
+          <li><b>Splitting</b> a shard into several (or merging), which changes which keys belong to which shard. Needed when there are too few shards for the nodes you want, or one shard holds a whale.</li>
+        </ul>
+        <p>Both follow the same online recipe, whether a tool runs it or the application does:</p>
+        <ol>
+          <li><b>Copy.</b> Take a consistent snapshot of the source and copy it to the target while writes continue on the source.</li>
+          <li><b>Catch up.</b> Stream the changes made since the snapshot (logical replication in Citus, VReplication reading the binlog in Vitess) until the target lags by only seconds.</li>
+          <li><b>Verify.</b> Compare source and target (Vitess's <code>VDiff</code>; in an application, row counts and checksums by key range).</li>
+          <li><b>Cut over.</b> Briefly block writes to the moving data, let the target apply the last changes, switch the router's map, unblock. This is the only pause, and its length is set by the replication lag at that moment, not by the data size.</li>
+          <li><b>Clean up</b> the source after a safety period. Vitess keeps reverse replication running so that <code>ReverseTraffic</code> can switch back.</li>
+        </ol>
+        <p>Citus runs this for each shard move with <code>citus_move_shard_placement</code>, and the rebalancer schedules moves as a background job after you add a node. It needs <code>wal_level = logical</code> on every node: our first rebalance failed with <code>logical decoding requires "wal_level" &gt;= "logical"</code>. With it, adding a third worker to the lesson's cluster scheduled 10 moves of colocated shard groups (customers, orders, items and payments together) and finished in 20 seconds while a write load ran; the lab repeats it.</p>
+      </div>
+<figure class="diagram">
+<div class="diagram-scroll" tabindex="0" role="region" aria-label="Resharding timeline diagram, scrolls sideways on small screens">
+<svg viewBox="0 0 760 250" role="img" aria-label="Timeline of an online shard move. Phase 1 copy a snapshot while the source serves reads and writes. Phase 2 stream changes until lag is small. Phase 3 verify. Phase 4 cut over: block writes for a moment, apply the last changes, switch the router. Phase 5 clean up. The application sees a short write pause only in phase 4.">
+  <line x1="20" y1="120" x2="740" y2="120" class="sv-axis"/>
+  <rect x="20" y="70" width="240" height="40" rx="6" class="p1"/><text x="30" y="88" class="sv-head" fill="currentColor">1. Copy snapshot</text><text x="30" y="103" class="sv-small">minutes to hours, by size</text>
+  <rect x="266" y="70" width="190" height="40" rx="6" class="p1"/><text x="276" y="88" class="sv-head" fill="currentColor">2. Catch up</text><text x="276" y="103" class="sv-small">stream changes, lag &#8594; seconds</text>
+  <rect x="462" y="70" width="110" height="40" rx="6" class="soft-box"/><text x="472" y="88" class="sv-head" fill="currentColor">3. Verify</text><text x="472" y="103" class="sv-small">counts, diffs</text>
+  <rect x="578" y="70" width="70" height="40" rx="6" class="warn-box"/><text x="586" y="88" class="sv-head" fill="currentColor">4. Cut</text><text x="586" y="103" class="sv-small">writes wait</text>
+  <rect x="654" y="70" width="86" height="40" rx="6" class="ok-box"/><text x="662" y="88" class="sv-head" fill="currentColor">5. Clean</text><text x="662" y="103" class="sv-small">drop source</text>
+  <text x="20" y="150" class="sv-small">Source shard</text>
+  <rect x="110" y="138" width="526" height="16" rx="4" class="acc-box"/><text x="120" y="150" class="sv-tiny">serves all reads and writes</text>
+  <rect x="636" y="138" width="20" height="16" class="warn-box"/>
+  <text x="20" y="180" class="sv-small">Target shard</text>
+  <rect x="110" y="168" width="526" height="16" rx="4" class="soft-box"/><text x="120" y="180" class="sv-tiny">receives the copy, then the change stream</text>
+  <rect x="656" y="168" width="84" height="16" rx="4" class="acc-box"/><text x="660" y="180" class="sv-tiny">serves traffic</text>
+  <text x="20" y="214" class="sv-small">What the application sees: normal service, slightly higher latency from the extra copy work, then a pause of writes to the moving keys during step 4.</text>
+  <text x="20" y="234" class="sv-small">Recorded: 10 Citus shard-group moves in 20 s under writes, 0 failed transactions, latency spikes up to 223 ms.</text>
+</svg>
+</div>
+<figcaption>An online move is copy, catch up, verify, cut over. Only the cut-over blocks writes, and only to the data that moves; its length depends on how far behind the target is at that moment.</figcaption>
+</figure>
+</div>
+<div class="slide">
+<div class="bench" id="rb">
+  <header><h3>Add a worker while writes keep coming</h3><span class="eyebrow">Recorded: pgbench, 8 clients, 1-second buckets</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Show</span><div class="seg" id="rbM"><button type="button" data-v="0">Transactions per second</button><button type="button" data-v="1">Slowest transaction per second</button></div></div>
+    </div>
+    <div class="scroll-x"><svg class="diag" id="rbSvg" viewBox="0 0 680 260" role="img" aria-label="Throughput and worst latency per second before, during and after a Citus rebalance"></svg></div>
+    <div class="kpis" id="rbKpi"></div>
+    <p class="figcap">A Citus cluster with two workers and a third just added. pgbench ran a mix of one insert and one single-customer count per transaction for 200 seconds; <code>citus_rebalance_start()</code> was called at second 20 and <code>citus_rebalance_wait()</code> returned at second 40 (shaded). All four PostgreSQL servers and pgbench share 4 cores, so throughput doesn't rise afterwards; on real hardware the new node adds capacity.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> During the rebalance throughput drops from about 3,800 to between 1,340 and 2,800 transactions per second for about 15 seconds, and the slowest transaction in a second reaches 223 ms against about 10 ms normally. No transaction failed (0 of 660,835). The spikes are the copy work competing for CPU and the short write blocks at each of the 10 cut-overs.</div>
+</div>
+</div>
+<div class="slide">
+<h3>Splitting, and resharding in the application</h3>
+<div class="prose">
+        <p>Splits are rarer and heavier. Citus splits a shard with <code>citus_split_shard_by_split_points</code>, or isolates one tenant with <code>isolate_tenant_to_new_shard</code>; both can copy with logical replication (non-blocking) or with writes blocked. In our runs the blocking mode isolated the big customer in 1.1 seconds; the non-blocking mode first needed the <code>citus</code> logical decoding plugin allowed on every node and then stopped on a replication conflict, so the lab uses the blocking mode. Vitess splits by running a <code>Reshard</code> workflow from source shards (say <code>-80</code>) to target shards (<code>-40</code>, <code>40-80</code>): it copies and streams with VReplication, you check with <code>VDiff</code>, switch reads and then writes with <code>SwitchTraffic</code>, can go back with <code>ReverseTraffic</code>, and finish with <code>complete</code>, which drops the source. While writes switch, the source is briefly read-only; vtgate can buffer queries during that window.</p>
+        <p>Without such a tool, an application reshards with the same steps by hand: start writing every change to both the old and the new location (or capture changes from the database's log, which avoids the bugs of dual writes), backfill old rows in batches, verify by comparing ranges, move reads, then move writes behind a feature flag, and keep the old copy until you are sure. The most common mistake is doubling the shard count from 4 to 8 with <code>mod N</code> routing, which moves half or more of the rows; with logical shards fixed from day one, growth is only moves.</p>
+      </div>
+</div>
+</section>
+<section class="sec sh-lesson" id="designs" data-title="Citus, Vitess and doing it yourself">
+<div class="slide">
+<h2 id="h-designs">Citus, Vitess and doing it yourself</h2>
+<div class="prose"><p>Three reference designs cover most of what you'll be asked about. MongoDB's sharding (mongos, config servers, chunks and the balancer) follows the same ideas and has its own lesson, <a href="#m05-l08">V.8</a>.</p></div>
+<div class="tbl-wrap"><table class="cmp">
+  <thead><tr><th></th><th>Citus (PostgreSQL)</th><th>Vitess (MySQL)</th><th>Application-level sharding</th></tr></thead>
+  <tbody>
+    <tr><th>Router</th><td>Coordinator: a PostgreSQL server with the metadata; any node can also route queries</td><td>vtgate: stateless proxy speaking the MySQL protocol; topology in etcd, ZooKeeper or Consul</td><td>A library or service in the application</td></tr>
+    <tr><th>Key to shard</th><td>Hash of the distribution column into a fixed number of shards (32 by default); also schema-based sharding (one schema per tenant)</td><td>VSchema: a primary vindex maps a column to a keyspace id; shards own keyspace-id ranges; lookup vindexes for secondary keys</td><td>Whatever you build: mod N, ranges, a directory</td></tr>
+    <tr><th>Shard to node</th><td>Metadata tables; shards move whole</td><td>Topology: each shard is a MySQL primary with replicas</td><td>Config or a directory service</td></tr>
+    <tr><th>Cross-shard queries</th><td>Pushed down to workers in parallel, partial aggregates merged; repartition joins when allowed</td><td>Scatter queries and some cross-shard joins in vtgate</td><td>Written by hand</td></tr>
+    <tr><th>Multi-shard writes</th><td>Always two-phase commit, recovered from <code>pg_dist_transaction</code></td><td>Single (refuse), Multi (best effort, not atomic) or TwoPC (atomic, no isolation)</td><td>Usually none: sagas or outbox</td></tr>
+    <tr><th>Resharding</th><td>Rebalancer moves shards with logical replication; split and tenant isolation</td><td>Reshard and MoveTables workflows: VReplication, VDiff, SwitchTraffic, ReverseTraffic</td><td>Dual writes or change capture, backfill, verify, switch</td></tr>
+    <tr><th>Fits</th><td>Multi-tenant SaaS, real-time analytics on PostgreSQL</td><td>Very large MySQL fleets (it came from YouTube)</td><td>Simple key-value access, or before the tools existed</td></tr>
+  </tbody>
+</table></div>
+</div>
+</section>
+<section class="sec sh-lesson" id="production" data-title="Production signals">
+<div class="slide">
+<h2 id="h-production">Production signals</h2>
+<div class="tbl-wrap"><table class="cmp">
+  <thead><tr><th>What you see</th><th>Likely cause</th><th>What to do</th></tr></thead>
+  <tbody>
+    <tr><td>One node at 90% CPU or disk, the others at 30%</td><td>Hot shard: a whale tenant, or range sharding on a growing key</td><td>Find the shard (Citus <code>citus_shards</code> sizes, per-shard query stats); isolate the tenant, move the shard, or rethink the key</td></tr>
+    <tr><td>p99 latency rises with the number of shards</td><td>Scatter-gather on a hot path: latency is the slowest of N shards</td><td>Add the shard key to the query, a lookup table, or an id that embeds the shard</td></tr>
+    <tr><td>Connection counts on workers far above the app's pool</td><td>Each scatter query opens connections to every node in parallel</td><td>Cut scatter queries; size Citus's shared pool (<code>citus.max_shared_pool_size</code>) and PgBouncer per worker (lesson <a href="#m04-l02">IV.2</a>)</td></tr>
+    <tr><td>Rows in <code>pg_prepared_xacts</code> on a worker that stay there</td><td>Orphaned two-phase transactions after a coordinator failure; they hold locks and the xmin horizon</td><td>Make sure the coordinator is up and its recovery runs; never leave a prepared transaction for hours (lesson <a href="#m03-l03">III.3</a> on the horizon)</td></tr>
+    <tr><td>A report shows totals that don't add up for a moment</td><td>No global snapshot: it read shards at different points in a cross-shard commit</td><td>Accept, or read from a consistent export; don't promise snapshot reads across shards</td></tr>
+    <tr><td>The rebalancer fails or stops</td><td><code>wal_level</code> not logical, no replica identity on a table, disk full on the target</td><td>Check the background task messages (Citus <code>citus_rebalance_status()</code>, <code>pg_dist_background_task</code>)</td></tr>
+    <tr><td>Duplicate "unique" values across tenants</td><td>A uniqueness rule that doesn't include the shard key can't be enforced by the database</td><td>Scope it per tenant, or a lookup table inserted in the same transaction</td></tr>
+  </tbody>
+</table></div>
+</div>
+</section>
+<section class="sec sh-lesson" id="lab" data-title="Lab: a Citus cluster">
+<div class="slide">
+<h2 id="h-lab">Lab: shard a table with Citus, route queries, isolate a big tenant, add a node, and leave a transaction in doubt</h2>
+<div class="prose"><p>You need Docker, about 3 GB of memory and two terminals. Citus is a PostgreSQL extension that turns one coordinator and several workers into a sharded database; the <code>citusdata/citus:15.0</code> image is PostgreSQL 18.7 with Citus 15.0. All containers run on your laptop, so this shows how sharding behaves, not how fast a real cluster is: the nodes share your CPU. Steps marked <i>psql</i> run at the coordinator's <code>postgres=#</code> prompt, opened with <code>docker exec -it sh-coord psql -U postgres</code>. Times depend on your machine; the shape of the results doesn't.</p></div>
+</div>
+<div class="slide">
+<h3>Part A: a coordinator and two workers</h3>
+<ol class="lab-steps" id="sh-lab-a" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Start three nodes on one network</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>docker network create sh-net
+for n in sh-coord sh-w1 sh-w2; do
+  docker run -d --name $n --network sh-net -e POSTGRES_PASSWORD=pg \
+    -e POSTGRES_HOST_AUTH_METHOD=trust citusdata/citus:15.0 -c wal_level=logical
+done
+sleep 8
+docker exec -it sh-coord psql -U postgres</code></pre>
+    <p class="lab-look">a network id, three container ids, then the <code>postgres=#</code> prompt. <code>wal_level=logical</code> is needed later, when Citus moves shards with logical replication; trust authentication keeps the lab short and is not for real clusters.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Register the workers with the coordinator</h3>
+    <p class="lab-where">psql</p>
+    <pre class="lab-cmd"><code>SELECT citus_set_coordinator_host('sh-coord');
+SELECT citus_add_node('sh-w1', 5432);
+SELECT citus_add_node('sh-w2', 5432);
+SELECT * FROM citus_get_active_worker_nodes();</code></pre>
+    <p class="lab-look">an empty result from the first call, then <code>citus_add_node</code> returning <code>2</code> and <code>3</code> (node ids; the coordinator is node 1), and a list with <code>sh-w1</code> and <code>sh-w2</code> on port 5432.</p>
+  </li>
+</ol>
+</div>
+<div class="slide">
+<h3>Part B: distribute three tables by customer</h3>
+<ol class="lab-steps" id="sh-lab-b" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Create the tables and pick the shard key</h3>
+    <p class="lab-where">psql</p>
+    <pre class="lab-cmd"><code>CREATE TABLE customers (customer_id bigint PRIMARY KEY, name text, email text, country text);
+CREATE TABLE orders (customer_id bigint NOT NULL, order_id bigint NOT NULL,
+  created_at timestamptz NOT NULL, status text NOT NULL, total numeric(10,2),
+  PRIMARY KEY (customer_id, order_id));
+CREATE TABLE order_items (customer_id bigint NOT NULL, order_id bigint NOT NULL,
+  line_no int NOT NULL, product_id int NOT NULL, qty int, price numeric(10,2),
+  PRIMARY KEY (customer_id, order_id, line_no));
+CREATE TABLE products (product_id int PRIMARY KEY, title text, category text);
+SELECT create_distributed_table('customers', 'customer_id');
+SELECT create_distributed_table('orders', 'customer_id', colocate_with => 'customers');
+SELECT create_distributed_table('order_items', 'customer_id', colocate_with => 'orders');
+SELECT create_reference_table('products');</code></pre>
+    <p class="lab-look">four <code>CREATE TABLE</code> and four empty results. Every table that holds customer data includes <code>customer_id</code> in its primary key and is distributed by it; <code>products</code> is small and copied to every node.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Load 100,000 customers, 1 million orders and 2 million items</h3>
+    <p class="lab-where">psql</p>
+    <pre class="lab-cmd"><code>\timing on
+INSERT INTO products SELECT g, 'product ' || g, (ARRAY['books','games','tools','food','toys'])[1 + g % 5]
+FROM generate_series(1, 10000) g;
+INSERT INTO customers SELECT g, 'customer ' || g, 'c' || g || '@example.com',
+  (ARRAY['DE','FR','US','AM','IN','BR'])[1 + g % 6] FROM generate_series(1, 100000) g;
+INSERT INTO orders SELECT 1 + (g::bigint * 7919) % 100000, g, timestamptz '2026-01-01' + g * interval '26 seconds',
+  (ARRAY['paid','shipped','delivered','refunded'])[1 + g % 4], 10 + g % 190 FROM generate_series(1, 1000000) g;
+INSERT INTO order_items SELECT o.customer_id, o.order_id, l, 1 + (o.order_id * 31 + l * 7) % 10000, 1 + (o.order_id + l) % 3, 5 + l
+FROM orders o, generate_series(1, 2) l;
+CREATE INDEX ON orders (order_id);
+ANALYZE;</code></pre>
+    <p class="lab-look"><code>INSERT 0 10000</code>, <code>INSERT 0 100000</code>, <code>INSERT 0 1000000</code> (we saw 1.5 s), <code>INSERT 0 2000000</code> (3.1 s), <code>CREATE INDEX</code> and <code>ANALYZE</code>, each with its time. Every row goes through the coordinator, which sends it to the shard its <code>customer_id</code> hashes to; the index is created on all 32 orders shards.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">See where the shards went</h3>
+    <p class="lab-where">psql</p>
+    <pre class="lab-cmd"><code>SELECT table_name, citus_table_type, distribution_column, shard_count, table_size FROM citus_tables;
+SELECT nodename, count(*) AS shards, pg_size_pretty(sum(shard_size)) FROM citus_shards GROUP BY 1 ORDER BY 1;</code></pre>
+    <p class="lab-look">32 shards for each distributed table (we saw customers 14 MB, orders 130 MB, order_items 225 MB) and <code>products</code> as a reference table with 1 shard. By node: <code>sh-coord</code> 1 shard (its copy of <code>products</code>), <code>sh-w1</code> and <code>sh-w2</code> 49 each, about 185 MB each. 49 is 16 shards of each of the three distributed tables plus one copy of <code>products</code>.</p>
+  </li>
+</ol>
+</div>
+<div class="slide">
+<h3>Part C: one shard, every shard, and what can't be done</h3>
+<ol class="lab-steps" id="sh-lab-c" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">A query with the shard key goes to one shard</h3>
+    <p class="lab-where">psql</p>
+    <pre class="lab-cmd"><code>EXPLAIN (COSTS OFF) SELECT * FROM orders WHERE customer_id = 42;
+EXPLAIN (COSTS OFF) SELECT o.order_id, sum(i.qty * i.price)
+FROM orders o JOIN order_items i USING (customer_id, order_id)
+WHERE o.customer_id = 42 GROUP BY o.order_id;</code></pre>
+    <p class="lab-look"><code>Task Count: 1</code> and <code>Node: host=sh-w2</code> (or <code>sh-w1</code>) with a scan of one shard, <code>orders_102067</code> in our run. The join plan is also one task: a join of <code>orders_102067</code> and <code>order_items_102099</code> on the same worker, because colocated shards cover the same hash range.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">A query without it goes to all 32</h3>
+    <p class="lab-where">psql</p>
+    <pre class="lab-cmd"><code>EXPLAIN (COSTS OFF) SELECT * FROM orders WHERE order_id = 123456;
+EXPLAIN (COSTS OFF) SELECT status, count(*) FROM orders GROUP BY status;</code></pre>
+    <p class="lab-look"><code>Task Count: 32</code>, <code>Tasks Shown: One of 32</code>, and an index scan on one shard as the example. The aggregate has two levels: a <code>HashAggregate</code> per shard under the <code>Custom Scan (Citus Adaptive)</code>, and a <code>HashAggregate</code> on <code>remote_scan.status</code> on the coordinator that adds up the 32 partial counts.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Time them</h3>
+    <p class="lab-where">psql</p>
+    <pre class="lab-cmd"><code>\timing on
+SELECT count(*) FROM orders WHERE customer_id = 42;
+SELECT count(*) FROM orders WHERE customer_id = 42;
+SELECT count(*) FROM orders WHERE order_id = 123456;
+SELECT count(*) FROM orders WHERE order_id = 123456;</code></pre>
+    <p class="lab-look"><code>10</code> and <code>1</code>, each with a time. Compare the second run of each, because the first one in a session also opens connections to the workers: we saw 0.85 ms by <code>customer_id</code> and 4.8 ms by <code>order_id</code> (16 ms and 22 ms the first time). The lookup by <code>order_id</code> uses an index on every shard and is still several times slower, because it asks 32 shards.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Join on a column that isn't the shard key</h3>
+    <p class="lab-where">psql</p>
+    <pre class="lab-cmd"><code>CREATE TABLE payments (payment_id bigint PRIMARY KEY, order_id bigint NOT NULL, amount numeric(10,2));
+SELECT create_distributed_table('payments', 'payment_id');
+INSERT INTO payments SELECT g, g, 10 + g % 190 FROM generate_series(1, 1000000) g;
+SELECT count(*) FROM orders o JOIN payments p ON p.order_id = o.order_id WHERE o.customer_id = 42;
+SET citus.enable_repartition_joins = on;
+SELECT count(*) FROM orders o JOIN payments p ON p.order_id = o.order_id WHERE o.customer_id = 42;
+RESET citus.enable_repartition_joins;</code></pre>
+    <p class="lab-look"><code>CREATE TABLE</code>, an empty result, <code>INSERT 0 1000000</code>, then <code>ERROR: the query contains a join that requires repartitioning</code> with <code>HINT: Set citus.enable_repartition_joins to on to enable repartitioning</code>. After the <code>SET</code> the same join returns <code>10</code>, but it ships rows between workers to do it. <code>payments</code> is distributed by <code>payment_id</code>, so its rows for one order are anywhere.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Try a unique email across all customers</h3>
+    <p class="lab-where">psql</p>
+    <pre class="lab-cmd"><code>ALTER TABLE customers ADD CONSTRAINT customers_email_key UNIQUE (email);</code></pre>
+    <p class="lab-look"><code>ERROR: cannot create constraint on "customers"</code> and <code>DETAIL: Distributed relations cannot have UNIQUE, EXCLUDE, or PRIMARY KEY constraints that do not include the partition column</code>. Each shard can only check its own rows.</p>
+  </li>
+</ol>
+</div>
+<div class="slide">
+<h3>Part D: one customer outgrows its shard</h3>
+<ol class="lab-steps" id="sh-lab-d" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Compare three shard keys on the same rows</h3>
+    <p class="lab-where">psql</p>
+    <pre class="lab-cmd"><code>WITH b AS (
+  SELECT width_bucket(hashint8(o.customer_id), -2147483648, 2147483648, 32) AS by_customer,
+         width_bucket(hashint8(o.order_id), -2147483648, 2147483648, 32) AS by_order,
+         width_bucket(hashtext(c.country), -2147483648, 2147483648, 32) AS by_country
+  FROM orders o JOIN customers c USING (customer_id))
+SELECT 'customer_id' AS shard_key, count(*) AS shards_used, max(n) AS biggest, min(n) AS smallest
+  FROM (SELECT by_customer, count(*) n FROM b GROUP BY 1) s
+UNION ALL SELECT 'order_id', count(*), max(n), min(n) FROM (SELECT by_order, count(*) n FROM b GROUP BY 1) s
+UNION ALL SELECT 'country', count(*), max(n), min(n) FROM (SELECT by_country, count(*) n FROM b GROUP BY 1) s;</code></pre>
+    <p class="lab-look"><code>customer_id</code> 32 shards with 30,070 to 32,480 orders each, <code>order_id</code> 32 shards with 30,745 to 31,550, <code>country</code> only 6 shards with about 166,665 each. <code>width_bucket</code> over <code>hashint8</code> reproduces Citus's 32 equal hash ranges; six countries can't fill more than six.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Add one customer with 300,000 orders</h3>
+    <p class="lab-where">psql</p>
+    <pre class="lab-cmd"><code>INSERT INTO customers VALUES (100001, 'BigShop GmbH', 'ops@bigshop.example', 'DE');
+INSERT INTO orders SELECT 100001, 1000000 + g, timestamptz '2026-01-01' + g * interval '1 minute', 'paid', 50
+FROM generate_series(1, 300000) g;
+SELECT get_shard_id_for_distribution_column('orders', 100001) AS bigshop_shard;
+SELECT shardid, nodename, pg_size_pretty(shard_size) FROM citus_shards
+WHERE table_name = 'orders'::regclass ORDER BY shard_size DESC LIMIT 3;</code></pre>
+    <p class="lab-look"><code>INSERT 0 1</code>, <code>INSERT 0 300000</code>, the shard id (<code>102055</code> in our run) and a top three led by that shard at about 39 MB, against about 4.6 MB for the next two.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Give the big customer a shard of its own</h3>
+    <p class="lab-where">psql</p>
+    <pre class="lab-cmd"><code>SELECT isolate_tenant_to_new_shard('orders', 100001, 'CASCADE', shard_transfer_mode => 'block_writes');
+SELECT s.shardid, s.nodename, pg_size_pretty(s.shard_size), d.shardminvalue, d.shardmaxvalue
+FROM citus_shards s JOIN pg_dist_shard d USING (shardid)
+WHERE s.table_name = 'orders'::regclass
+  AND d.shardminvalue::bigint BETWEEN -134217728 AND -1
+ORDER BY d.shardminvalue::bigint;</code></pre>
+    <p class="lab-look">the new shard id, then three shards where one used to be: one covering hash values <code>-134217728</code> to <code>-52985094</code> (about 2.6 MB), one covering only <code>-52985093</code>, which is <code>hashint8(100001)</code>, holding the big customer (about 35 MB), and one covering <code>-52985092</code> to <code>-1</code> (about 1.8 MB). <code>CASCADE</code> split the colocated shards of the other tables the same way. Writes to that range were blocked while it ran; the new shard can now be moved to a node of its own with <code>citus_move_shard_placement</code>.</p>
+  </li>
+</ol>
+</div>
+<div class="slide">
+<h3>Part E: add a worker while writes keep coming</h3>
+<ol class="lab-steps" id="sh-lab-e" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Start a third worker and register it</h3>
+    <p class="lab-where">Terminal B</p>
+    <pre class="lab-cmd"><code>docker run -d --name sh-w3 --network sh-net -e POSTGRES_PASSWORD=pg \
+  -e POSTGRES_HOST_AUTH_METHOD=trust citusdata/citus:15.0 -c wal_level=logical
+sleep 6
+docker exec sh-coord psql -U postgres -c "SELECT citus_add_node('sh-w3', 5432)" \
+  -c "SELECT nodename, count(*) FROM citus_shards GROUP BY 1 ORDER BY 1"</code></pre>
+    <p class="lab-look">a container id, <code>citus_add_node</code> returning <code>4</code>, and shard counts with no row for <code>sh-w3</code> yet: <code>sh-coord</code> 1, <code>sh-w1</code> 65, <code>sh-w2</code> 73 in our run (the tenant isolation added 8 shards on the worker that held the big customer). Adding a node moves nothing by itself.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Start a write load and leave it running</h3>
+    <p class="lab-where">Terminal B</p>
+    <pre class="lab-cmd"><code>printf '%s\n' '\set c random(1, 100000)' '\set o random(10000000, 2000000000)' \
+  "INSERT INTO orders VALUES (:c, :o, now(), 'paid', 42) ON CONFLICT DO NOTHING;" \
+  'SELECT count(*) FROM orders WHERE customer_id = :c;' > rw.sql
+docker cp rw.sql sh-coord:/tmp/rw.sql
+docker exec sh-coord pgbench -U postgres -n -c 8 -j 4 -T 90 -P 5 -f /tmp/rw.sql postgres</code></pre>
+    <p class="lab-look">a progress line every 5 seconds, 3,000 to 3,900 tps with <code>0 failed</code> on our machine before the rebalance, and lower while it runs (the lowest 5-second averages were 2,331 and 1,809 in our two runs). After 90 seconds: <code>number of failed transactions: 0 (0.000%)</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Rebalance while the load runs</h3>
+    <p class="lab-where">psql</p>
+    <pre class="lab-cmd"><code>\timing on
+SELECT citus_rebalance_start();
+SELECT citus_rebalance_wait();
+SELECT nodename, count(*) AS shards, pg_size_pretty(sum(shard_size)) FROM citus_shards GROUP BY 1 ORDER BY 1;</code></pre>
+    <p class="lab-look"><code>NOTICE: Scheduled 10 moves as job 1</code>, <code>citus_rebalance_wait</code> returning after some seconds (12 s and 15 s in our two runs), and three workers holding 49, 49 and 41 shards of roughly equal size (157 to 173 MB). Each move copies a group of colocated shards with logical replication and blocks writes to it only for the final switch.</p>
+  </li>
+</ol>
+</div>
+<div class="slide">
+<h3>Part F: one transaction, two workers, and a coordinator that dies at the worst moment</h3>
+<ol class="lab-steps" id="sh-lab-f" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Find two customers on different workers</h3>
+    <p class="lab-where">psql</p>
+    <pre class="lab-cmd"><code>SELECT c AS customer_id, nodename FROM (VALUES (1), (2), (3), (4)) v(c)
+JOIN citus_shards s ON s.shardid = get_shard_id_for_distribution_column('customers', c);</code></pre>
+    <p class="lab-look">customers 1 and 3 on one worker and 2 and 4 on the other (in our run <code>1 | sh-w2</code>, <code>2 | sh-w1</code>). If yours differ, use any two customers on different workers in the next steps.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Make the coordinator's commit wait forever</h3>
+    <p class="lab-where">psql</p>
+    <pre class="lab-cmd"><code>ALTER SYSTEM SET synchronous_standby_names = 'nobody';
+SELECT pg_reload_conf();</code></pre>
+    <p class="lab-look lab-note">The coordinator now waits for a synchronous standby that doesn't exist at the end of every commit, after its own commit record is written. It stands in for a coordinator that dies between deciding to commit and telling the workers.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Update both customers in one transaction</h3>
+    <p class="lab-where">psql</p>
+    <pre class="lab-cmd"><code>BEGIN;
+UPDATE customers SET name = 'moved 100 credits' WHERE customer_id = 1;
+UPDATE customers SET name = 'moved 100 credits' WHERE customer_id = 2;
+COMMIT;</code></pre>
+    <p class="lab-look"><code>BEGIN</code>, <code>UPDATE 1</code>, <code>UPDATE 1</code>, and then <code>COMMIT</code> doesn't return. Leave it.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Look at the workers from a second session</h3>
+    <p class="lab-where">Terminal B</p>
+    <pre class="lab-cmd"><code>docker exec -it sh-coord psql -U postgres
+SELECT nodename, result FROM run_command_on_workers('SELECT string_agg(gid, '','') FROM pg_prepared_xacts');
+SELECT customer_id, name FROM customers WHERE customer_id IN (1, 2);
+SET statement_timeout = '3s';
+UPDATE customers SET name = 'someone else' WHERE customer_id = 1;</code></pre>
+    <p class="lab-look">one prepared transaction on each of the two workers (names like <code>citus_0_596_36_0</code> and <code>..._1</code>) and none on <code>sh-w3</code>; both names still <code>customer 1</code> and <code>customer 2</code>; then after 3 seconds <code>ERROR: canceling statement due to statement timeout</code>. The workers have prepared, the coordinator has written its commit record, and nobody has told the workers. The prepared transactions hold their row locks, so the update waits on the worker. <code>lock_timeout</code> set here would not help: the wait happens on the worker, and Citus doesn't pass the setting on.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Prepare to undo the setting, and leave psql</h3>
+    <p class="lab-where">psql in Terminal B</p>
+    <pre class="lab-cmd"><code>ALTER SYSTEM RESET synchronous_standby_names;
+\q</code></pre>
+    <p class="lab-look lab-note">This only removes the setting from the config file; it takes effect at the next reload. You are back at the shell prompt in Terminal B.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Kill it with SIGKILL</h3>
+    <p class="lab-where">Terminal B</p>
+    <pre class="lab-cmd"><code>echo "SELECT pid FROM pg_stat_activity WHERE wait_event = 'SyncRep'" \
+  | docker exec -i sh-coord psql -U postgres -At | xargs docker exec sh-coord kill -9
+docker exec sh-coord psql -U postgres -c "SELECT nodename, result FROM run_command_on_workers('SELECT count(*) FROM pg_prepared_xacts')"</code></pre>
+    <p class="lab-look"><code>1</code>, <code>1</code>, <code>0</code>: both workers still hold the prepared transaction. In Terminal A, psql prints <code>server closed the connection unexpectedly</code>, <code>Attempting reset: Failed.</code> and a <code>!?&gt;</code> prompt; the coordinator ran crash recovery and was accepting connections again within a second.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Check the outcome</h3>
+    <p class="lab-where">Terminal B</p>
+    <pre class="lab-cmd"><code>sleep 5
+docker exec sh-coord psql -U postgres -c "SELECT pg_reload_conf()" \
+  -c "SELECT customer_id, name FROM customers WHERE customer_id IN (1, 2)" \
+  -c "SELECT nodename, result FROM run_command_on_workers('SELECT count(*) FROM pg_prepared_xacts')"</code></pre>
+    <p class="lab-look"><code>t</code>, both names <code>moved 100 credits</code>, and no prepared transactions left. The coordinator's maintenance daemon found its commit record in <code>pg_dist_transaction</code> and sent <code>COMMIT PREPARED</code> to both workers within seconds of the restart. The client in Terminal A never got an answer, although its transaction committed: the ambiguous commit of lesson <a href="#m03-l01">III.1</a>. Type <code>\q</code> there.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Clean up</h3>
+    <p class="lab-where">Terminal B</p>
+    <pre class="lab-cmd"><code>docker rm -f sh-coord sh-w1 sh-w2 sh-w3
+docker network rm sh-net</code></pre>
+    <p class="lab-look">the four names and <code>sh-net</code>.</p>
+  </li>
+</ol>
+</div>
+</section>
+<section class="sec sh-lesson" id="cheats" data-title="Flip cards">
+<div class="slide"><h2 id="h-cards">Flip cards</h2><div class="prose"><p>Say the answer out loud before you flip. Click or press Enter on a card.</p></div><div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div><div class="cards" id="cards"></div></div>
+</section>
+<section class="sec sh-lesson" id="quiz" data-title="Quiz">
+<div class="slide"><h2 id="h-quiz">Quiz</h2><div class="prose"><p>Ten questions, most built on the behaviour recorded in this lesson. Results are saved in this browser.</p></div><div class="quiz-summary"><div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div><div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div><p class="muted small" style="flex:1 1 240px">Every option has an explanation, shown after you check.</p><button class="btn sm" type="button" id="qsReset">Reset answers</button></div></div><div class="qlist" id="qlist"></div>
+</section>
+<section class="sec sh-lesson" id="interview" data-title="Interview answers">
+<div class="slide"><h2 id="h-iv">Interview answers</h2><div class="prose"><p>Answer each question aloud first, then open the model answer. The Middle answer is what passes; the Senior points add the mechanism, the numbers and the failure cases.</p></div></div><div class="qlist" id="oelist"></div>
+</section>
+<section class="sec sh-lesson" id="mistakes" data-title="Common wrong answers">
+<div class="slide">
+<h2 id="h-wrong">Common wrong answers</h2>
+<div class="prose"><p>What weak candidates say about sharding, and the fact from this lesson that answers each.</p></div>
+<div class="wrong-list" id="wrong"></div>
+</div>
+<div class="slide">
+<h3>Where to go next</h3>
+<div class="bridge">
+        <a href="#m04-l05"><span class="eyebrow">IV.5 &middot; Running and scaling</span><b>Zero-downtime schema migrations</b><span class="muted small">Lock queues, expand and contract, and changing a big table under traffic</span></a>
+        <a href="#m05-l08"><span class="eyebrow">V.8 &middot; NoSQL engines</span><b>MongoDB sharding and transactions</b><span class="muted small">mongos, chunks, the balancer and shard keys in a document store</span></a>
+        <a href="#m06-l04"><span class="eyebrow">VI.4 &middot; Distributed data</span><b>Distributed transactions and messaging</b><span class="muted small">Two-phase commit, sagas and the outbox in depth</span></a>
+        <a href="#m04-l03"><span class="eyebrow">IV.3 &middot; Running and scaling</span><b>Partitioning a large table</b><span class="muted small">Splitting a table on one server, the step before sharding</span></a>
+      </div>
+</div>
+</section>
