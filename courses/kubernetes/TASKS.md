@@ -21,9 +21,10 @@ What: `assets/migrate.js` maps old addresses (`#m1-l1` → `#m01-l01`) only when
 Done when: with the course map open, changing the address to `#m1-l1` opens lesson 1.1.
 
 ## T-010 · Audit existing Kubernetes labs for wrong-cluster and namespace risks
-Status: todo · Lessons: published lessons before m03-l02 · Owner: agent · From: lesson 3.2 safety follow-up
+Status: doing · Lessons: published lessons before m03-l02 · Owner: agent · From: lesson 3.2 safety follow-up
 What: lesson 3.1 has the same unsafe namespace creation and cleanup pattern as 3.2 (`kubectl config set-context --current`, unpinned namespace deletion). Audit other earlier labs too, including optional exercises, pipelines, scripts and verification commands. Apply the new explicit-targeting rules in `AGENTS.md` with exceptions only for intentional kubeconfig teaching or context bootstrap.
 Done when: earlier executable lab commands have explicit context and namespace targeting where applicable, verified preflight and safe cleanup; legitimate bootstrap exceptions are explained. Check changed lab commands and pages.
+Progress: audited all 11 earlier published lessons; six revised, 101 lab steps preserved, 77 cluster-facing kubectl invocations in the revised lab steps checked statically. Implementation complete in PR #100; browser checks and real-cluster execution were not performed (repository checkout unavailable in this environment).
 
 ## Done
 
