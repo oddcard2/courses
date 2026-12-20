@@ -51,6 +51,11 @@ Status: todo · Lesson: III.2 → m03-l02 · Owner: agent · From: T-014
 What: 7 of the 9 single-answer questions in `m03-l02.js` have the correct option second (positions 1, 1, 2, 1, 1, 1, 1, 3, 1), the same kind of pattern T-014 fixed in I.2 and I.3. Reorder at load time as `m01-l02.js` does, renaming moved ids so saved answers are cleared. Mind T-009: the map may show a carried-over best score until the reader answers the new quiz.
 Done when: correct answers in III.2 are spread over positions, checked in a browser, catalog version bumped.
 
+## T-021 · Review lesson III.1 (ACID, letter by letter)
+Status: todo · Lesson: III.1 → m03-l01 · Owner: you · From: —
+What: the lesson is new. Read it, try the four widgets (rollback cost by size, one failure in two engines, who enforces a rule, where the commit was when it failed) and, if you like, the Docker lab. Approve it or add entries to `FEEDBACK.md`.
+Done when: III.1 is `done` in `PLAN.md` or has feedback entries.
+
 ## Done
 
 ## T-017 · Correct the "update that changes an indexed column" row in II.1
