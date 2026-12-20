@@ -1,0 +1,627 @@
+<!-- Lesson IV.2: Connections and pooling. Widgets, cards, quiz and interview answers live in m04-l02.js.
+     Recorded numbers come from PostgreSQL 18.7 (docker postgres:18), PgBouncer 1.26.2 (docker edoburu/pgbouncer) and MySQL 8.4.13
+     (docker mysql:8.4) runs on 2026-12-20, on a 4 vCPU VM: the database pinned to 2 cores, the clients and PgBouncer to the other 2,
+     default settings unless the text says otherwise. The lab at the end repeats the key ones. -->
+<section class="sec cp-lesson" id="intro" data-title="Introduction"><div class="slide hero">
+      <div class="eyebrow">Lesson IV.2 &middot; Running and scaling relational databases</div>
+      <h1>Connections and pooling</h1>
+      <p class="lede">A service scales from 20 pods to 200 and the database falls over, though it serves the same number of requests as before. Nothing in the queries changed; the number of connections did. This lesson shows what one PostgreSQL connection costs (a process, about 4 ms to open and 1.3 MB to keep), why throughput drops when more connections are busy at once than the server has cores, what PgBouncer's session, transaction and statement modes do and exactly what breaks in transaction mode, how to size an application's pool with Little's law, and how MySQL's threads compare. Every number is recorded on PostgreSQL 18, PgBouncer 1.26 and MySQL 8.4.</p>
+      <div class="meta">
+        <span class="pill">About 75 min</span>
+        <span class="pill">PostgreSQL 18</span>
+        <span class="pill">PgBouncer 1.26</span>
+        <span class="pill">MySQL 8.4</span>
+        <span class="pill pri-important">Interview weight: high</span>
+      </div>
+    </div></section>
+<section class="sec cp-lesson" id="hook" data-title="Interview hook">
+<div class="slide">
+<h2 id="h-hook">Interview hook</h2>
+<div class="prose"><p>Connection questions test whether you know that a database connection is not free and not a unit of throughput. The weak answer is "raise <code>max_connections</code>". The strong answer starts from the server's cores and the time each request holds a connection, works out how many connections are actually busy, and puts a pooler between thousands of clients and a few dozen database sessions, knowing what that pooler breaks.</p></div>
+<ul class="hook">
+        <li>A service has 200 pods with 20 connections each. What goes wrong, and how do you fix it?</li>
+        <li>Why not just raise <code>max_connections</code> to 5,000?</li>
+        <li>PgBouncer in transaction mode: what stops working, and why?</li>
+        <li>How big should an application's connection pool be?</li>
+      </ul>
+<div class="prose"><p><b>Depth tiers in this lesson.</b> <i>Middle:</i> PostgreSQL forks a process per connection and MySQL runs a thread per connection, opening a connection is expensive so applications keep a pool, <code>max_connections</code> is a hard limit, and PgBouncer multiplexes many clients over few server connections. <i>Senior:</i> why throughput peaks near a few busy connections per core, the cost of idle vs active connections, session vs transaction vs statement pooling and the exact list of what transaction mode breaks (session settings, SQL <code>PREPARE</code>, advisory locks, temp tables, <code>LISTEN</code>), protocol-level prepared statements in PgBouncer 1.21+, sizing with Little's law, holding a connection during a slow call, and the timeouts that keep a pool healthy. <i>Senior+:</i> page tables and huge pages, PostgreSQL 14's snapshot work, what a pooler hides and doesn't hide during a restart or failover, read/write routing, and MySQL's thread cache, thread pool and ProxySQL multiplexing.</p></div>
+</div>
+</section>
+<section class="sec cp-lesson" id="cost" data-title="What a connection costs">
+<div class="slide">
+<h2 id="h-cost">What a connection costs</h2>
+<div class="prose">
+        <p>A <b>connection</b> is a network session between a client and the database server, with its own login, settings and transaction state. In <b>PostgreSQL</b> every connection is served by its own operating-system <b>process</b>. The main server process (the <b>postmaster</b>) listens on port 5432; when a client connects, it <code>fork()</code>s a new <b>backend</b> process that authenticates the client and then runs every query that client sends, until the client disconnects and the process exits. <b>MySQL</b> runs one process and serves each connection with a <b>thread</b> inside it (<code>thread_handling = one-thread-per-connection</code>, the default), and it keeps finished threads in a <b>thread cache</b> to reuse them.</p>
+        <p>Opening a PostgreSQL connection costs several round trips and a lot of CPU: a TCP handshake, often a TLS handshake, the fork, password authentication, and loading the catalog information the new process needs. Password authentication is the expensive part on purpose. With <code>scram-sha-256</code>, the default since PostgreSQL 14, both sides compute a salted hash with 4,096 iterations (<code>scram_iterations</code>, settable since 16) so that a stolen hash is slow to crack; that also makes every login slow. PostgreSQL 18 can log where the time goes, with <code>log_connections = 'setup_durations'</code>:</p>
+      </div>
+<pre class="cp-out">LOG:  connection ready: setup total=4.056 ms, fork=0.248 ms, authentication=2.728 ms</pre>
+<div class="prose"><p>Over 3,700 connections from a client container, the median was 3.98 ms in total, of which 0.27 ms was the fork and 2.67 ms authentication. A simple query on a connection that is already open took 0.08 to 0.10 ms. So a client that opens a connection for every request does about 50 times more work per request than one that reuses connections, and that is the first reason every application uses a <b>connection pool</b>: a set of open connections that requests borrow and give back.</p></div>
+<div class="bench" id="cc">
+  <header><h3>What one connection costs</h3><span class="eyebrow">Recorded</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Show</span><div class="seg" id="ccV"><button type="button" data-v="0">Per request</button><button type="button" data-v="1">PostgreSQL login, step by step</button></div></div>
+    </div>
+    <div class="ap-rows" id="ccRows"></div>
+    <div class="nf-why" id="ccWhy"></div>
+    <p class="figcap">Per request: median of 1,000 tries each from a Python client (psycopg 3.3, PyMySQL 2.2) on the same host, no TLS unless named, so the five rows are comparable with each other; pgbench over the Docker network gave 0.08 to 0.10 ms reused and 5.2 to 5.4 ms per new connection. Login step by step: PostgreSQL 18's own <code>setup_durations</code> log, median of 3,700 connections.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Opening a connection costs 30 to 55 times as much as the query you open it for. Through PgBouncer the client still logs in (to PgBouncer, with SCRAM), but no process is forked and the server connection is reused, so it costs about a third less. MySQL's login is far cheaper once the password hash is cached and a thread is waiting in the cache: 2,000 connections created only 2 new threads. Switch to the login steps: authentication, not the fork, is most of PostgreSQL's cost.</div>
+</div>
+</div>
+<div class="slide">
+<figure class="diagram">
+        <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram (scrolls sideways on small screens)"><svg viewBox="0 0 760 330" role="img" aria-label="Two server models side by side. Left, PostgreSQL: the postmaster process listens on port 5432 and forks one backend process per client connection; each backend has its own private memory (catalog cache, work_mem for sorts and hashes) and all of them map the same shared buffers. Three clients, three backend processes. Right, MySQL: one mysqld process; each client connection is served by a thread inside it; finished threads wait in a thread cache to be reused; per-connection buffers such as sort_buffer_size are allocated only when a query needs them; the InnoDB buffer pool is shared by all threads.">
+          <text class="sv-head" x="14" y="22" style="fill:currentColor">PostgreSQL: a process per connection</text>
+          <rect class="soft-box" x="14" y="34" width="356" height="282" rx="10"/>
+          <rect class="acc-box" x="120" y="48" width="144" height="38" rx="6"/>
+          <text class="sv-text" x="192" y="66" text-anchor="middle">postmaster</text>
+          <text class="sv-tiny" x="192" y="80" text-anchor="middle">listens on :5432, forks</text>
+          <path class="arrow" d="M150 86 L70 118 M78.9 118.7 L70 118 L75.9 111.3"/><path class="arrow" d="M192 86 V118 M186 112 l6 6 6 -6"/><path class="arrow" d="M234 86 L314 118 M305.1 118.7 L314 118 L308.1 111.3"/>
+          <rect class="ok-box" x="28" y="122" width="100" height="70" rx="6"/><text class="sv-text" x="78" y="142" text-anchor="middle">backend</text><text class="sv-tiny" x="78" y="160" text-anchor="middle">catalog cache</text><text class="sv-tiny" x="78" y="174" text-anchor="middle">work_mem per sort</text>
+          <rect class="ok-box" x="142" y="122" width="100" height="70" rx="6"/><text class="sv-text" x="192" y="142" text-anchor="middle">backend</text><text class="sv-tiny" x="192" y="160" text-anchor="middle">catalog cache</text><text class="sv-tiny" x="192" y="174" text-anchor="middle">work_mem per sort</text>
+          <rect class="ok-box" x="256" y="122" width="100" height="70" rx="6"/><text class="sv-text" x="306" y="142" text-anchor="middle">backend</text><text class="sv-tiny" x="306" y="160" text-anchor="middle">catalog cache</text><text class="sv-tiny" x="306" y="174" text-anchor="middle">work_mem per sort</text>
+          <rect class="acc-box" x="28" y="214" width="328" height="34" rx="6"/><text class="sv-text" x="192" y="236" text-anchor="middle">shared buffers (mapped by every backend)</text>
+          <path class="arrow" d="M78 192 V212 M192 192 V212 M306 192 V212"/>
+          <text class="sv-small" x="28" y="272">client 1</text><text class="sv-small" x="142" y="272">client 2</text><text class="sv-small" x="256" y="272">client 3</text>
+          <text class="sv-tiny" x="28" y="292">1 connection = 1 process: about 4 ms to start,</text>
+          <text class="sv-tiny" x="28" y="306">about 1.3 MB private memory when idle (measured)</text>
+          <text class="sv-head" x="400" y="22" style="fill:currentColor">MySQL: a thread per connection</text>
+          <rect class="soft-box" x="390" y="34" width="356" height="282" rx="10"/>
+          <rect class="acc-box" x="404" y="48" width="328" height="38" rx="6"/>
+          <text class="sv-text" x="568" y="66" text-anchor="middle">mysqld (one process)</text>
+          <text class="sv-tiny" x="568" y="80" text-anchor="middle">listens on :3306, hands each connection a thread</text>
+          <rect class="ok-box" x="404" y="122" width="96" height="70" rx="6"/><text class="sv-text" x="452" y="142" text-anchor="middle">thread</text><text class="sv-tiny" x="452" y="160" text-anchor="middle">1 MB stack</text><text class="sv-tiny" x="452" y="174" text-anchor="middle">buffers on demand</text>
+          <rect class="ok-box" x="512" y="122" width="96" height="70" rx="6"/><text class="sv-text" x="560" y="142" text-anchor="middle">thread</text><text class="sv-tiny" x="560" y="160" text-anchor="middle">1 MB stack</text><text class="sv-tiny" x="560" y="174" text-anchor="middle">buffers on demand</text>
+          <rect class="soft-box" x="620" y="122" width="112" height="70" rx="6" style="stroke-dasharray:4 4"/><text class="sv-text" x="676" y="142" text-anchor="middle">thread cache</text><text class="sv-tiny" x="676" y="160" text-anchor="middle">idle threads kept</text><text class="sv-tiny" x="676" y="174" text-anchor="middle">for reuse (9)</text>
+          <path class="arrow" d="M452 86 V118 M446 112 l6 6 6 -6"/><path class="arrow" d="M560 86 V118 M554 112 l6 6 6 -6"/>
+          <rect class="acc-box" x="404" y="214" width="328" height="34" rx="6"/><text class="sv-text" x="568" y="236" text-anchor="middle">InnoDB buffer pool (shared by threads)</text>
+          <path class="arrow" d="M452 192 V212 M560 192 V212"/>
+          <text class="sv-small" x="404" y="272">client 1</text><text class="sv-small" x="512" y="272">client 2</text>
+          <text class="sv-tiny" x="404" y="292">1 connection = 1 thread: under 1 ms to start without TLS,</text>
+          <text class="sv-tiny" x="404" y="306">about 0.3 MB when idle (measured)</text>
+        </svg></div>
+        <figcaption>The models differ in how much a connection costs, not in the conclusion: both servers do useful work on only as many queries at once as they have cores, and every connection beyond that adds memory and contention, not throughput.</figcaption>
+      </figure>
+<div class="prose">
+        <p><b>Memory per connection.</b> Tools like <code>top</code> show each PostgreSQL backend with an RSS (resident memory) of 15 to 200 MB, which leads people to multiply that by the connection count and panic. Most of that number is shared memory (shared buffers the process has touched) and the shared program code, counted again in every process. What one more connection really adds is its private memory. Opening 1,000 idle connections raised the server's private (anonymous) memory by 1,304 MB, <b>1.33 MB per connection</b>, the same at 500 and at 1,000. A backend grows from there as it works:</p>
+        <ul>
+          <li><b>Catalog and plan caches.</b> Each backend caches the table, column and function definitions it has used. After one query over <code>information_schema.columns</code> and one over <code>pg_stats</code>, a backend's private memory went from 3.1 to 6.2 MB. With thousands of tables or partitions and long-lived connections that touch all of them, this reaches tens of MB per connection.</li>
+          <li><b><code>work_mem</code>, per operation.</b> Each sort or hash in a running query may use up to <code>work_mem</code> (4 MB by default; hashes up to twice that, <code>hash_mem_multiplier = 2</code>), and a complex query has several. 500 active connections each running a query with three sorts at <code>work_mem = 64MB</code> can ask for about 94 GB. This is why a large <code>max_connections</code> forces a small <code>work_mem</code>.</li>
+          <li><b>Page tables.</b> Every backend maps shared buffers, and the kernel keeps a page table entry (8 bytes) per 4 KB page each process touches. A backend that has touched all of 32 GB of shared buffers carries 64 MB of page tables; 1,000 such backends, about 62 GB. With <b>huge pages</b> (2 MB pages, <code>huge_pages = on</code>) the same mapping needs 128 KB per backend. The widget below does the arithmetic.</li>
+        </ul>
+        <p><b>Idle connections cost memory, not throughput, since PostgreSQL 14.</b> Every query takes a <b>snapshot</b> (lesson <a href="#m03-l03">III.3</a>), and before version 14 building one meant scanning an entry for every connection, so thousands of idle connections slowed down every query on servers with many cores. PostgreSQL 14 rewrote that code. On PostgreSQL 18 here, 1,000 idle connections changed nothing: read-only pgbench at 8 clients ran 34,000 to 39,000 transactions per second without them and 40,000 to 43,000 with them; read-write, 4,400 to 4,500 without and 4,700 to 5,000 with. Idle connections still use memory, connection slots and file descriptors, and an idle connection <i>inside a transaction</i> is a different problem: it holds locks and the xmin horizon (lesson <a href="#m03-l03">III.3</a>).</p>
+      </div>
+<div class="bench" id="im">
+  <header><h3>What N connections cost in memory</h3><span class="eyebrow">Recorded per connection, then arithmetic</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <label class="ctl"><span>Connections</span><input type="range" id="imN" min="0" max="12" step="1" value="6"><output id="imNo"></output></label>
+      <div class="ctl"><span>shared_buffers</span><div class="seg" id="imSb"><button type="button" data-v="0">128 MB</button><button type="button" data-v="1">8 GB</button><button type="button" data-v="2">32 GB</button></div></div>
+      <div class="ctl"><span>Huge pages</span><div class="seg" id="imHp"><button type="button" data-v="0">off (4 KB pages)</button><button type="button" data-v="1">on (2 MB pages)</button></div></div>
+    </div>
+    <div class="kpis" id="imKp"></div>
+    <div class="ap-rows" id="imRows"></div>
+    <p class="figcap">Idle cost: measured as the growth of the server's private memory with 500 and 1,000 idle connections (PostgreSQL 18.7: 1.33 MB each; MySQL 8.4.13: 0.33 MB each), multiplied out. Page tables: worst case, every backend has touched every page of shared buffers, 8 bytes per page; on Linux each process maps the segment separately, so this is per backend. <code>work_mem</code>: one sort per active connection at 4 MB, the default.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> At the default 128 MB of shared buffers, the private memory dominates. Move to 32 GB without huge pages and the page tables of busy backends become the biggest line, larger than the idle cost; turn huge pages on and they almost vanish. Then compare PostgreSQL's and MySQL's idle cost at 5,000 connections: about 6.5 GB against 1.6 GB.</div>
+</div>
+</div>
+</section>
+<section class="sec cp-lesson" id="maxconn" data-title="Why max_connections isn't a scaling knob">
+<div class="slide">
+<h2 id="h-maxconn">Why <code>max_connections</code> isn't a scaling knob</h2>
+<div class="prose">
+        <p><code>max_connections</code> (100 by default in PostgreSQL, 151 in MySQL) is a hard limit on how many connections may exist at once. PostgreSQL sets aside <code>superuser_reserved_connections</code> (3) of them for superusers and, since version 16, <code>reserved_connections</code> (0) for roles granted <code>pg_use_reserved_connections</code>, so an ordinary application role gets 97. The 98th gets <code>FATAL: remaining connection slots are reserved for roles with the SUPERUSER attribute</code>, and once the superuser slots are gone too, <code>FATAL: sorry, too many clients already</code>. MySQL answers with error 1040, <code>Too many connections</code>, but keeps one extra connection for an account with <code>CONNECTION_ADMIN</code> so an administrator can still get in. In PostgreSQL the setting needs a restart, because it sizes shared memory structures such as the lock table (<code>max_locks_per_transaction</code> &times; connections).</p>
+        <p>The limit is not what decides throughput. A server with <i>N</i> cores runs at most <i>N</i> queries at the same instant; every other active connection waits for a core, a lock or the disk. More active connections than that doesn't add work done per second. It adds:</p>
+        <ul>
+          <li><b>Context switches and cache misses.</b> The operating system rotates hundreds of processes over a few cores, and each one finds the CPU caches full of someone else's data.</li>
+          <li><b>Contention on shared structures.</b> Every backend competes for the same internal locks: buffer mapping partitions, the WAL insertion locks, the lock manager, the procarray. Waits grow faster than linearly with the number of competitors.</li>
+          <li><b>Memory.</b> Each active backend may claim <code>work_mem</code> several times over, and the page cache shrinks to make room.</li>
+          <li><b>Latency.</b> Throughput flat or falling while concurrency rises means each request waits longer, by Little's law (below): latency = concurrency &divide; throughput.</li>
+        </ul>
+        <p>The widget shows it on a database limited to 2 cores, driven by pgbench from 2 other cores (scale 50, about 750 MB). Read-only throughput peaked at 8 clients (35,600 to 39,600 transactions per second in three runs) and fell to 15,700 to 24,800 at 1,000 clients, while the average latency went from 0.2 ms to 40 to 64 ms. Through PgBouncer with only 8 server connections, the same 1,000 clients got 48,800 to 49,300 transactions per second at about 20 ms. The PostgreSQL wiki's rule of thumb for the number of <i>active</i> connections, <code>(core count &times; 2) + effective spindle count</code>, comes from the same observation; treat it as a starting point and measure.</p>
+      </div>
+<div class="bench" id="tc">
+  <header><h3>Throughput by number of busy connections</h3><span class="eyebrow">Recorded on PostgreSQL 18, 2 cores</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Workload</span><div class="seg" id="tcW"><button type="button" data-v="0">Read-only (pgbench -S)</button><button type="button" data-v="1">Read-write (TPC-B-like)</button></div></div>
+      <label class="ctl"><span>Clients</span><input type="range" id="tcC" min="0" max="10" step="1" value="10"><output id="tcCo"></output></label>
+    </div>
+    <div class="scroll-x"><svg class="diag" id="tcSvg" viewBox="0 0 680 290" role="img" aria-label="Line chart of transactions per second against the number of clients, from 1 to 1,000 on a logarithmic axis, for direct connections and for PgBouncer with 8 server connections."></svg></div>
+    <div class="kpis" id="tcKp"></div>
+    <div class="nf-why" id="tcWhy"></div>
+    <p class="figcap">pgbench, 12 s per point; three runs read-only and two read-write (the line is their mean; the numbers below give the range). Database: <code>--cpuset-cpus=0,1</code>, default settings except <code>max_connections = 1100</code>. pgbench and PgBouncer share the other two cores, so at the highest client counts part of the limit is the client side; PgBouncer is single-threaded and used under one core here.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Read-only, direct connections peak at 8 clients (4 per core, because each backend waits for the client's next query between transactions) and lose more than half of the peak by 1,000. With PgBouncer, 8 server connections stay busy without gaps, so throughput holds and latency at 1,000 clients is about a third of the direct one. Read-write peaks earlier and lower: 50 branch rows and the WAL flush limit it, and at 1,000 direct clients the average transaction takes half a second.</div>
+</div>
+</div>
+</section>
+<section class="sec cp-lesson" id="pools" data-title="Pools in the app and in the middle">
+<div class="slide">
+<h2 id="h-pools">Pools in the application and in the middle</h2>
+<div class="prose">
+        <p>An <b>application-side pool</b> lives inside each application process: HikariCP in Java, SQLAlchemy's <code>QueuePool</code>, <code>pgxpool</code> or <code>database/sql</code> in Go, the pool in most ORMs. It opens connections ahead of time, lends one to a request for the duration of a transaction, and makes the next request wait (up to a timeout, 30 s by default in HikariCP) when all are lent out. It removes the login cost, and its maximum size caps how many connections that process can open. What it can't do is share connections between processes: 200 pods with a pool of 20 each own 4,000 connections, even if only 30 are busy at any moment.</p>
+        <p>An <b>external pooler</b> sits between the applications and the database and does share them. Clients connect to it as if it were PostgreSQL; it keeps a small pool of real server connections and hands one to a client only while the client needs it. <b>PgBouncer</b> is the standard one: a single-threaded C program that uses a few kB per client connection, so 10,000 client connections cost it almost nothing. Others in the same role: Odyssey and PgCat (multi-threaded), Pgpool-II (also routes and balances), and managed ones such as Amazon RDS Proxy and Supabase's Supavisor. For MySQL the common one is <b>ProxySQL</b>.</p>
+      </div>
+<figure class="diagram">
+        <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram (scrolls sideways on small screens)"><svg viewBox="0 0 760 300" role="img" aria-label="Two topologies. Left, without a pooler: 200 pods each with an application pool of 20 connections connect straight to PostgreSQL, 4,000 connections, which is far above max_connections of 100, and even if allowed would be 4,000 processes; only about 30 are busy at once. Right, with PgBouncer in transaction mode: the 200 pods, with pools of 5, open 1,000 client connections to PgBouncer, which keeps 20 server connections to PostgreSQL; a client gets a server connection only for the length of a transaction.">
+          <text class="sv-head" x="14" y="22" style="fill:currentColor">Without a pooler</text>
+          <rect class="soft-box" x="14" y="36" width="160" height="200" rx="8"/>
+          <text class="sv-text" x="94" y="58" text-anchor="middle">200 pods</text>
+          <rect class="acc-box" x="30" y="72" width="128" height="26" rx="5"/><text class="sv-tiny" x="94" y="89" text-anchor="middle">pod 1: pool of 20</text>
+          <rect class="acc-box" x="30" y="106" width="128" height="26" rx="5"/><text class="sv-tiny" x="94" y="123" text-anchor="middle">pod 2: pool of 20</text>
+          <text class="sv-small" x="94" y="154" text-anchor="middle">&#8942;</text>
+          <rect class="acc-box" x="30" y="170" width="128" height="26" rx="5"/><text class="sv-tiny" x="94" y="187" text-anchor="middle">pod 200: pool of 20</text>
+          <path class="arrow-warn" d="M176 90 H262 M176 120 H262 M176 184 H262"/>
+          <text class="sv-small" x="219" y="76" text-anchor="middle">4,000</text>
+          <rect class="warn-box" x="266" y="60" width="104" height="140" rx="8"/>
+          <text class="sv-text" x="318" y="86" text-anchor="middle">PostgreSQL</text>
+          <text class="sv-tiny" x="318" y="106" text-anchor="middle">max_connections</text>
+          <text class="sv-tiny" x="318" y="120" text-anchor="middle">= 100</text>
+          <text class="sv-tiny" x="318" y="146" text-anchor="middle">"sorry, too many</text>
+          <text class="sv-tiny" x="318" y="160" text-anchor="middle">clients already"</text>
+          <text class="sv-small" x="14" y="262">4,000 connections asked for; about 30 busy</text>
+          <text class="sv-small" x="14" y="280">at any moment (10,000 req/s &times; 3 ms)</text>
+          <text class="sv-head" x="400" y="22" style="fill:currentColor">With PgBouncer, transaction mode</text>
+          <rect class="soft-box" x="400" y="36" width="140" height="200" rx="8"/>
+          <text class="sv-text" x="470" y="58" text-anchor="middle">200 pods</text>
+          <rect class="acc-box" x="414" y="72" width="112" height="26" rx="5"/><text class="sv-tiny" x="470" y="89" text-anchor="middle">pool of 5</text>
+          <rect class="acc-box" x="414" y="106" width="112" height="26" rx="5"/><text class="sv-tiny" x="470" y="123" text-anchor="middle">pool of 5</text>
+          <text class="sv-small" x="470" y="154" text-anchor="middle">&#8942;</text>
+          <rect class="acc-box" x="414" y="170" width="112" height="26" rx="5"/><text class="sv-tiny" x="470" y="187" text-anchor="middle">pool of 5</text>
+          <path class="arrow" d="M542 90 L570 120 M542 120 H570 M542 184 L570 140"/>
+          <text class="sv-small" x="560" y="80" text-anchor="middle">1,000</text>
+          <rect class="ok-box" x="572" y="96" width="74" height="64" rx="8"/>
+          <text class="sv-text" x="609" y="124" text-anchor="middle">PgBouncer</text>
+          <text class="sv-tiny" x="609" y="142" text-anchor="middle">queue</text>
+          <path class="arrow-acc" d="M648 128 H670 M662 122 l8 6 -8 6"/>
+          <text class="sv-small" x="659" y="116" text-anchor="middle">20</text>
+          <rect class="acc-box" x="672" y="96" width="78" height="64" rx="8"/>
+          <text class="sv-tiny" x="711" y="124" text-anchor="middle">PostgreSQL</text><text class="sv-tiny" x="711" y="140" text-anchor="middle">20 processes</text>
+          <text class="sv-small" x="400" y="262">client connections are cheap for PgBouncer;</text>
+          <text class="sv-small" x="400" y="280">a server connection is lent per transaction</text>
+        </svg></div>
+        <figcaption>The application pools still matter with PgBouncer: they cap what each pod can open and save the client-side login. They just no longer decide how many PostgreSQL processes exist.</figcaption>
+      </figure>
+</div>
+</section>
+<section class="sec cp-lesson" id="modes" data-title="PgBouncer's three modes">
+<div class="slide">
+<h2 id="h-modes">PgBouncer's three pool modes</h2>
+<div class="prose">
+        <p>The <b>pool mode</b> decides when PgBouncer takes a server connection back from a client. It is set per pooler, database or user (<code>pool_mode</code>), and <code>default_pool_size</code> (20 by default) sets how many server connections each database-and-user pair may have.</p>
+        <ul>
+          <li><b>Session</b> (the default): a client gets a server connection when it first sends a query and keeps it until it disconnects. Everything works as with a direct connection, and when the client leaves PgBouncer runs <code>server_reset_query</code> (<code>DISCARD ALL</code>) to clean the session before the next client gets it. It saves the login cost but doesn't multiplex: 1,000 connected clients still need 1,000 server connections, and with a pool of 2, the third client waits until one of the first two disconnects.</li>
+          <li><b>Transaction</b>: a client holds a server connection only from the start of a transaction to its end (for a statement outside a transaction, just that statement). Between transactions the server connection goes back to the pool and the client's next transaction may run on a different one. This is the mode that lets 1,000 clients share 20 server connections, and the mode almost everyone means by "use PgBouncer". The price: anything that lives in the <i>session</i>, longer than one transaction, now lives on a server connection that other clients share.</li>
+          <li><b>Statement</b>: the server connection goes back after every statement, so multi-statement transactions are refused outright: <code>BEGIN</code> through it gave <code>FATAL: transaction blocks not allowed in statement pooling mode</code> and closed the connection. It suits only autocommit workloads, such as a read-only cache of single queries.</li>
+        </ul>
+      </div>
+<figure class="diagram">
+        <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram (scrolls sideways on small screens)"><svg viewBox="0 0 760 300" role="img" aria-label="Timelines of three clients and two server connections. Session mode: client A holds server 1 and client B holds server 2 for their whole sessions, including idle time between transactions; client C waits until A disconnects. Transaction mode: each client's transactions are short bars; between transactions the server connection returns to the pool, so A's first transaction runs on server 1, its second on server 2, and C's transactions fit into the gaps; no one waits for a whole session.">
+          <text class="sv-head" x="14" y="22" style="fill:currentColor">Session mode: a server per connected client</text>
+          <text class="sv-small" x="14" y="56">client A</text><text class="sv-small" x="14" y="86">client B</text><text class="sv-small" x="14" y="116">client C</text>
+          <rect class="p1" x="80" y="44" width="420" height="18" rx="4"/><text class="sv-tiny" x="88" y="57">A on server 1: tx, idle, tx, idle, tx</text>
+          <rect class="p2" x="80" y="74" width="560" height="18" rx="4"/><text class="sv-tiny" x="88" y="87">B on server 2 for its whole session</text>
+          <rect class="warn-box" x="80" y="104" width="420" height="18" rx="4" style="stroke-dasharray:4 3"/><text class="sv-tiny" x="88" y="117">C waits (cl_waiting) until A disconnects</text>
+          <rect class="p1" x="502" y="104" width="160" height="18" rx="4"/><text class="sv-tiny" x="510" y="117">C on server 1</text>
+          <text class="sv-head" x="14" y="166" style="fill:currentColor">Transaction mode: a server per running transaction</text>
+          <text class="sv-small" x="14" y="200">client A</text><text class="sv-small" x="14" y="230">client B</text><text class="sv-small" x="14" y="260">client C</text>
+          <rect class="p1" x="80" y="188" width="70" height="18" rx="4"/><text class="sv-tiny" x="86" y="201">tx on 1</text>
+          <rect class="p2" x="300" y="188" width="70" height="18" rx="4"/><text class="sv-tiny" x="306" y="201">tx on 2</text>
+          <rect class="p1" x="520" y="188" width="70" height="18" rx="4"/><text class="sv-tiny" x="526" y="201">tx on 1</text>
+          <rect class="p2" x="110" y="218" width="90" height="18" rx="4"/><text class="sv-tiny" x="116" y="231">tx on 2</text>
+          <rect class="p1" x="400" y="218" width="70" height="18" rx="4"/><text class="sv-tiny" x="406" y="231">tx on 1</text>
+          <rect class="p1" x="190" y="248" width="80" height="18" rx="4"/><text class="sv-tiny" x="196" y="261">tx on 1</text>
+          <rect class="p2" x="420" y="248" width="80" height="18" rx="4"/><text class="sv-tiny" x="426" y="261">tx on 2</text>
+          <rect class="p2" x="620" y="248" width="70" height="18" rx="4"/><text class="sv-tiny" x="626" y="261">tx on 2</text>
+          <path class="sv-axis" d="M80 284 H740"/><text class="sv-tiny" x="740" y="296" text-anchor="end">time</text>
+        </svg></div>
+        <figcaption>Two server connections, three clients. In transaction mode, client A's second transaction ran on server 2: whatever its first transaction left in the session on server 1 (a setting, a prepared statement, a temp table, a lock) is not there, and the next client on server 1 finds it instead.</figcaption>
+      </figure>
+</div>
+</section>
+<section class="sec cp-lesson" id="breaks" data-title="What transaction pooling breaks">
+<div class="slide">
+<h2 id="h-breaks">What transaction pooling breaks</h2>
+<div class="prose">
+        <p>Session state is anything a connection remembers after a transaction ends. In transaction mode that state stays on the server connection, so two things go wrong at once: the client that created it may not find it on its next transaction, and some <i>other</i> client that lands on that server connection inherits it. The widget replays both, recorded through PgBouncer 1.26.2 with a pool of 2 server connections, so you can see the server process ids change.</p>
+        <p>One detail makes these bugs hard to catch: PgBouncer hands out the <i>most recently used</i> free server connection. A single developer clicking through the app gets the same server connection every time, and everything works. The bugs appear only when another client takes that connection between two of yours, which means under load, in production. The recordings force that with a second client that holds the connection for 3 seconds.</p>
+      </div>
+<div class="bench" id="pm">
+  <header><h3>What survives transaction pooling?</h3><span class="eyebrow">Recorded through PgBouncer 1.26</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Feature</span><div class="seg" id="pmF"></div></div>
+      <div class="ctl"><span>Pool mode</span><div class="seg" id="pmM"><button type="button" data-v="0">Transaction</button><button type="button" data-v="1">Session</button></div></div>
+    </div>
+    <div class="kpis" id="pmKp"></div>
+    <pre class="cp-out" id="pmOut"></pre>
+    <div class="nf-why" id="pmWhy"></div>
+    <p class="figcap">psql through PgBouncer 1.26.2 (<code>default_pool_size = 2</code>) to PostgreSQL 18.7. "Other client" is a second psql started from the first one with <code>\!</code>, so the timing is the same on every run. Transcripts are trimmed to the lines that matter; the full scripts are in lab Part D.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> In transaction mode, look at the server process id on each line: whenever it changes, the session state stayed behind. <code>SET statement_timeout</code> is the nastiest case: client A's setting was lost for A and applied to the next client instead, whose 3-second query was cancelled. <code>search_path</code> survived because PgBouncer 1.26 tracks it. Switch to Session mode: every feature works, at the price of one server connection per connected client.</div>
+</div>
+</div>
+<div class="slide">
+<div class="tbl-wrap"><table class="cmp">
+        <thead><tr><th scope="col">Feature</th><th scope="col">Transaction mode</th><th scope="col">What to do instead</th></tr></thead>
+        <tbody>
+          <tr><th scope="row"><code>SET</code> / <code>RESET</code> of most settings</th><td>lost for you, leaks to others</td><td><code>SET LOCAL</code> inside the transaction; <code>ALTER ROLE ... SET</code> or <code>ALTER DATABASE ... SET</code>; settings in the connection's startup packet</td></tr>
+          <tr><th scope="row">Settings the server reports (<code>search_path</code>, <code>TimeZone</code>, <code>DateStyle</code>, <code>application_name</code>, ...)</th><td>kept per client by PgBouncer (it re-sends them when you change servers)</td><td>fine; PgBouncer 1.26 tracks every parameter the server reports, which includes <code>search_path</code> on PostgreSQL 18</td></tr>
+          <tr><th scope="row">Protocol-level prepared statements (driver's <code>Parse</code>/<code>Bind</code>)</th><td>work since 1.21 with <code>max_prepared_statements</code> &gt; 0 (200 by default since 1.24)</td><td>keep it on; with it at 0, <code>pgbench -M prepared</code> failed with <code>prepared statement "P_0" already exists</code></td></tr>
+          <tr><th scope="row">SQL <code>PREPARE</code> / <code>EXECUTE</code> / <code>DEALLOCATE</code></th><td>broken</td><td>let the driver prepare at protocol level</td></tr>
+          <tr><th scope="row">Session advisory locks (<code>pg_advisory_lock</code>)</th><td>broken: the lock stays on the server connection after you leave, and the next client on it "owns" it</td><td><code>pg_advisory_xact_lock</code>, released at commit (lesson <a href="#m03-l04">III.4</a>)</td></tr>
+          <tr><th scope="row">Temporary tables that outlive a transaction</th><td>broken, and visible to the next client on that server</td><td><code>ON COMMIT DROP</code>, or a real table keyed by session</td></tr>
+          <tr><th scope="row"><code>LISTEN</code></th><td>broken: notifications go to whichever client is on that server</td><td>a dedicated direct (or session-mode) connection for listeners; <code>NOTIFY</code> itself is fine</td></tr>
+          <tr><th scope="row"><code>WITH HOLD</code> cursors, <code>LOAD</code></th><td>broken</td><td>ordinary cursors inside one transaction</td></tr>
+        </tbody>
+      </table></div>
+<div class="prose"><p>The table follows PgBouncer's own feature list, updated with what the recordings showed on 1.26. Two settings matter for safety in transaction mode. <code>server_reset_query</code> runs only in session mode unless you set <code>server_reset_query_always = 1</code>, so in transaction mode nothing cleans a server connection between clients. And <code>query_wait_timeout</code> (120 s by default) is how long a client may wait for a free server connection before PgBouncer disconnects it; with a healthy pool waits are milliseconds, so lowering it turns a stuck pool into fast errors instead of a two-minute pile-up.</p></div>
+</div>
+</section>
+<section class="sec cp-lesson" id="sizing" data-title="Sizing the pool">
+<div class="slide">
+<h2 id="h-sizing">Sizing the pool with Little's law</h2>
+<div class="prose">
+        <p><b>Little's law</b> says that in any stable system, the average number of items inside equals the arrival rate times the average time each item stays: <i>L</i> = <i>&lambda;</i> &times; <i>W</i>. For a pool, the items are requests holding a connection. If a service handles 10,000 requests per second and each holds a connection for 3 ms, then on average 10,000 &times; 0.003 = <b>30 connections are busy</b>. That number, not the number of pods or threads, is what the database has to serve.</p>
+        <p>Now the interview question. 200 pods &times; 20 connections = 4,000 connections. Against the default <code>max_connections = 100</code>, the first 97 connect and the rest fail at startup with <code>too many clients</code>; pods crash-loop, retry and make it worse. Raise the limit to 4,100 and the database runs 4,000 processes (about 5 GB idle, before any query), and at the first traffic spike or slow query far more than the 30 average become active at once, which on a 16-core server means the throughput collapse from the chart above, exactly when you need throughput. The fix has three parts:</p>
+        <ul>
+          <li><b>Size each pod's pool from its own load.</b> 10,000 requests/s over 200 pods is 50 per pod, &times; 3 ms = 0.15 busy connections per pod on average. A pool of 3 to 5 per pod gives almost no waiting, and 200 &times; 5 = 1,000 client connections.</li>
+          <li><b>Put PgBouncer in transaction mode between the pods and the database</b>, with a server pool sized for the database, not the clients: a small multiple of its cores (start near 2 to 4 &times; cores and measure), and a total across all pools below <code>max_connections</code> minus what admin tools, replication and migrations need.</li>
+          <li><b>Keep transactions short</b>, because <i>W</i> is the lever: halving the time a request holds a connection halves the connections it needs.</li>
+        </ul>
+        <p>Little's law gives the average. Requests arrive unevenly, so a pool sized at exactly the average makes requests queue. The calculator below uses the standard queueing formula for <i>c</i> servers with random arrivals (Erlang C, the M/M/c queue) to show how often a request has to wait for a connection at a given pool size.</p>
+      </div>
+<div class="bench" id="ps">
+  <header><h3>Size the pool</h3><span class="eyebrow">Exact arithmetic (Little's law, Erlang C)</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <label class="ctl"><span>Pods</span><input type="range" id="psPods" min="1" max="400" step="1" value="200"><output id="psPodso"></output></label>
+      <label class="ctl"><span>Pool per pod</span><input type="range" id="psPool" min="1" max="50" step="1" value="20"><output id="psPoolo"></output></label>
+      <label class="ctl"><span>Requests/s (all pods)</span><input type="range" id="psRps" min="0" max="12" step="1" value="6"><output id="psRpso"></output></label>
+      <label class="ctl"><span>Time holding a connection</span><input type="range" id="psMs" min="0" max="9" step="1" value="3"><output id="psMso"></output></label>
+      <label class="ctl"><span>max_connections</span><input type="range" id="psMax" min="0" max="5" step="1" value="0"><output id="psMaxo"></output></label>
+      <label class="ctl"><span>Database cores</span><input type="range" id="psCores" min="0" max="5" step="1" value="3"><output id="psCoreso"></output></label>
+    </div>
+    <div class="kpis" id="psKp"></div>
+    <div class="nf-why" id="psWhy"></div>
+    <p class="figcap">Model: each pod receives an equal share of the requests at random (Poisson) times and has its own pool; a request holds one connection for the whole time set above; Erlang C gives the probability that a request finds all of its pod's connections busy and the average wait. Real traffic is burstier than Poisson, so leave headroom. Busy connections over cores compares the average load with the database's ability to run queries at once.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Start at the interview's numbers: 4,000 connections, 30 busy, and <code>max_connections</code> refuses 3,903 of them. Lower the pool per pod: at 3 per pod the chance of waiting is still tiny, because each pod has only 0.15 busy connections on average. Then raise the time holding a connection to 50 ms (an HTTP call inside the transaction): the busy count jumps to 500, far beyond 16 cores, and no pool size fixes that.</div>
+</div>
+</div>
+<div class="slide">
+<h3>Don't hold a connection while you wait for something else</h3>
+<div class="prose"><p>The time in Little's law is the time a request <i>holds</i> the connection, not the time the database works. A handler that opens a transaction, reads a row, calls a payment API for 50 ms and then writes, holds its connection for the whole 50 ms. Through a pool of 8, that caps the service at 8 &divide; 0.05 = 160 transactions per second however fast the database is. Moving the call outside the transaction (read, commit, call, then a short write transaction with a check, lesson <a href="#m03-l05">III.5</a>) frees the connection during the wait.</p></div>
+<div class="bench" id="hc">
+  <header><h3>Where the slow call sits</h3><span class="eyebrow">Recorded</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>The 50 ms call</span><div class="seg" id="hcW"><button type="button" data-v="0">Inside the transaction</button><button type="button" data-v="1">Outside it</button></div></div>
+      <div class="ctl"><span>Connections</span><div class="seg" id="hcR"><button type="button" data-v="0">PgBouncer, 8 server connections</button><button type="button" data-v="1">Direct, 100 connections</button></div></div>
+    </div>
+    <div class="cp-tx" id="hcTx"></div>
+    <div class="kpis" id="hcKp"></div>
+    <div class="nf-why" id="hcWhy"></div>
+    <p class="figcap">pgbench, 100 clients, 15 s, two runs (both shown). Each transaction reads one account, waits 50 ms (<code>\sleep 50 ms</code>, standing in for an HTTP call), and updates it. "Inside": the wait is between <code>BEGIN</code> and <code>COMMIT</code>; "outside": the read and the wait come first, then a short update transaction.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Through the pool, the call inside the transaction cuts throughput twelvefold (154 against 1,928 per second) and makes each request wait 650 ms for a connection. Direct with 100 connections the throughput looks fine, but 100 backends sit idle in transaction for 50 ms at a time, holding row locks and the xmin horizon; that is the same problem, paid in database sessions instead of waiting.</div>
+</div>
+<div class="prose">
+        <p><b>Timeouts that keep a pool healthy.</b> Every layer has one, and they should agree:</p>
+        <ul>
+          <li><b>Waiting for a connection:</b> HikariCP <code>connectionTimeout</code> (30 s default), PgBouncer <code>query_wait_timeout</code> (120 s). Set it to what a user would wait, a few seconds, so an exhausted pool fails fast and visibly.</li>
+          <li><b>Idle inside a transaction:</b> PostgreSQL <code>idle_in_transaction_session_timeout</code> (off by default) ends a session that sits in an open transaction; PgBouncer's <code>idle_transaction_timeout</code> does the same at the pooler. This is the guard against the handler above and against a crashed client.</li>
+          <li><b>Statement length:</b> <code>statement_timeout</code>, set per role or with <code>SET LOCAL</code> (not plain <code>SET</code> behind transaction pooling).</li>
+          <li><b>Connection lifetime:</b> HikariCP <code>maxLifetime</code> (30 min) and PgBouncer <code>server_lifetime</code> (3,600 s) retire connections so that memory held by long-lived backends is returned and connections move to new servers after a change. Keep the pool's lifetime shorter than any timeout in between (a load balancer or NAT that drops idle TCP sessions, MySQL's <code>wait_timeout</code> of 8 hours, PostgreSQL 14's <code>idle_session_timeout</code>), or the pool hands out connections the other side already closed.</li>
+        </ul>
+      </div>
+</div>
+</section>
+<section class="sec cp-lesson" id="routing" data-title="Replicas, restarts and failover">
+<div class="slide">
+<h2 id="h-routing">Pools, replicas, restarts and failover</h2>
+<div class="prose">
+        <p>Lesson <a href="#m04-l01">IV.1</a> left two questions to this one: where reads get sent to replicas, and what a failover does to pooled connections.</p>
+        <p><b>Routing reads and writes.</b> PgBouncer doesn't look at your SQL; each entry in its <code>[databases]</code> section points at one server. The usual setups are:</p>
+        <ul>
+          <li><b>Two pools in the application</b>, one to the primary and one to the replicas, with the code choosing per request (and sending a user's reads to the primary right after their write, lesson <a href="#m04-l01">IV.1</a>). Most frameworks support this directly. Behind PgBouncer it means two database entries, say <code>app_rw</code> pointing at the primary and <code>app_ro</code> at a replica or a load balancer over replicas.</li>
+          <li><b>libpq multi-host connection strings</b>: <code>host=db1,db2,db3 target_session_attrs=read-write</code> tries each host and keeps the first that accepts writes; <code>primary</code>, <code>standby</code>, <code>read-only</code> and <code>prefer-standby</code> select the others (the last four since PostgreSQL 14's libpq), and <code>load_balance_hosts=random</code> (16) spreads connections. After a failover, a new connection finds the new primary without any DNS change. Java's pgJDBC has the same idea as <code>targetServerType</code>.</li>
+          <li><b>A proxy that knows roles</b>: HAProxy with a health check that asks each server <code>pg_is_in_recovery()</code>, Pgpool-II, a cloud proxy, or for MySQL, ProxySQL with query rules that send <code>SELECT</code>s to replicas.</li>
+        </ul>
+        <p><b>What a restart or failover does to a pool.</b> Every server connection to the old primary dies. The question is what the clients see. In a recorded test, 20 clients sent a query every 10 ms while the server restarted (0.3 to 0.6 s). Connected directly, all 20 lost their connection and every later query failed until the client reconnected. Through PgBouncer in transaction mode, 7 to 11 of the 20 lost their connection, in three runs: those that had a query running got <code>terminating connection due to administrator command</code>, and those that asked for a server during the restart got <code>server login has been failing, cached error: the database system is shutting down</code>. The other 9 to 13 never noticed: their connection to PgBouncer stayed open and their next query ran on a fresh server connection. So a pooler shortens the outage and hides it from idle clients, but it can't replay a query that was running, and it doesn't make a commit that was in flight less ambiguous. Clients still need reconnect logic, retries for safe operations and idempotency keys for the rest (lesson <a href="#m03-l05">III.5</a>). Pools also need to drop broken connections rather than hand them out: HikariCP tests a connection when lending it after it has been idle a while, and PgBouncer checks idle server connections with <code>server_check_query</code> after <code>server_check_delay</code> (30 s).</p>
+      </div>
+</div>
+</section>
+<section class="sec cp-lesson" id="mysql" data-title="MySQL: threads and the thread cache">
+<div class="slide">
+<h2 id="h-mysql">MySQL: threads, the thread cache and ProxySQL</h2>
+<div class="prose">
+        <p>MySQL's thread per connection makes each connection much cheaper than a PostgreSQL process. On MySQL 8.4 here, 1,000 idle connections raised the server's private memory by about 320 MB, 0.33 MB each, and that memory stayed with the server after they disconnected, ready for the next ones. A new connection without TLS took 0.8 ms from the same client (PostgreSQL: 4.3 to 4.9 ms), for two reasons: <code>caching_sha2_password</code>, the default, does the expensive hash once and then checks later logins against a cached value, and finished threads wait in the <b>thread cache</b> (<code>thread_cache_size</code>, 9 by default: 8 + <code>max_connections</code>/100) instead of being destroyed. After 4,215 connections, <code>Threads_created</code> was 3. With TLS, which MySQL clients negotiate by default because the server generates certificates at startup, the same login took 6.6 ms, most of it TLS setup in the client.</p>
+        <p>Per-connection buffers in MySQL (<code>sort_buffer_size</code> 256 KB, <code>join_buffer_size</code> 256 KB, <code>read_buffer_size</code> 128 KB) are allocated when a query needs them, not at login, and each thread reserves a 1 MB stack (<code>thread_stack</code>) of address space that it mostly doesn't touch. So MySQL tolerates thousands of idle connections better than PostgreSQL. It does not tolerate thousands of <i>active</i> ones any better: InnoDB has the same cores to share and its own internal contention, which is why MySQL Enterprise Edition, Percona Server and MariaDB offer a <b>thread pool</b> (<code>thread_handling = pool-of-threads</code> in Percona and MariaDB) that runs many connections on a few worker threads, the server-side equivalent of a pooler. MySQL Community has none.</p>
+        <p><b>ProxySQL</b> is MySQL's external pooler and router. It multiplexes client connections over fewer server connections, like PgBouncer's transaction mode, and has the same problem with session state, which it handles by detecting it: when a client uses a user variable (<code>SET @x</code>), creates a temporary table, takes <code>GET_LOCK()</code> or leaves a transaction open, ProxySQL stops multiplexing that client and pins it to its server connection. That is safer than PgBouncer's behaviour, at the cost of quietly losing the multiplexing for clients that do these things.</p>
+        <p>Two defaults to know: <code>wait_timeout</code> is 28,800 s (8 hours), after which the server closes an idle connection, so a pool that keeps connections longer gets "MySQL server has gone away" errors; and <code>max_connections = 151</code> plus one connection reserved for <code>CONNECTION_ADMIN</code>, with <code>max_user_connections</code> (0, unlimited) to cap one account. MySQL 8.0.14 also added <code>admin_port</code>, a separate listener for administrators that isn't counted against the limit.</p>
+      </div>
+</div>
+</section>
+<section class="sec cp-lesson" id="compare" data-title="PostgreSQL vs MySQL">
+<div class="slide">
+<h2 id="h-compare">PostgreSQL vs MySQL</h2>
+<div class="tbl-wrap"><table class="cmp">
+        <thead><tr><th scope="col"></th><th scope="col">PostgreSQL 18</th><th scope="col">MySQL 8.4</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">A connection is</th><td>a forked process (backend)</td><td>a thread in mysqld, reused from a thread cache</td></tr>
+          <tr><th scope="row">New connection, measured (no TLS)</th><td>4.3 to 4.9 ms; server side 4.0 ms, of which SCRAM 2.7 ms</td><td>0.8 ms (cached <code>caching_sha2_password</code>, cached thread)</td></tr>
+          <tr><th scope="row">Idle connection, measured</th><td>1.33 MB private memory, freed when it disconnects</td><td>0.33 MB, kept for reuse</td></tr>
+          <tr><th scope="row">Default limit</th><td><code>max_connections = 100</code>, 3 reserved for superusers; restart to change</td><td><code>max_connections = 151</code> + 1 for <code>CONNECTION_ADMIN</code>; changeable at runtime</td></tr>
+          <tr><th scope="row">Too many</th><td><code>FATAL: sorry, too many clients already</code></td><td>error 1040, <code>Too many connections</code></td></tr>
+          <tr><th scope="row">Built-in pooling</th><td>none in the server</td><td>thread cache; thread pool only in Enterprise (and Percona, MariaDB)</td></tr>
+          <tr><th scope="row">External pooler</th><td>PgBouncer (session / transaction / statement), Odyssey, PgCat, Pgpool-II, RDS Proxy</td><td>ProxySQL (multiplexing, pins clients with session state), MySQL Router (routing; connection sharing and reuse since 8.0.29), RDS Proxy</td></tr>
+          <tr><th scope="row">Idle server timeout</th><td><code>idle_session_timeout</code> (off), <code>idle_in_transaction_session_timeout</code> (off)</td><td><code>wait_timeout</code> 8 h</td></tr>
+          <tr><th scope="row">Finding the primary</th><td>libpq <code>target_session_attrs</code>, proxies</td><td>MySQL Router, ProxySQL, connectors' multi-host failover</td></tr>
+        </tbody>
+      </table></div>
+</div>
+</section>
+<section class="sec cp-lesson" id="production" data-title="Production signals">
+<div class="slide">
+<h2 id="h-prod">Production signals</h2>
+<div class="tbl-wrap"><table class="cmp">
+        <thead><tr><th scope="col">Symptom</th><th scope="col">Likely cause</th><th scope="col">How you confirm it</th><th scope="col">Fix</th></tr></thead>
+        <tbody>
+          <tr><td>New pods crash at startup with <code>too many clients</code></td><td>pods &times; pool size above <code>max_connections</code></td><td><code>SELECT count(*), usename, application_name FROM pg_stat_activity GROUP BY 2, 3</code></td><td>smaller pools per pod; PgBouncer in transaction mode</td></tr>
+          <tr><td>Database CPU at 100%, throughput down, hundreds of active sessions</td><td>more active connections than cores</td><td><code>pg_stat_activity</code> with <code>state = 'active'</code> far above core count; LWLock wait events</td><td>cap concurrency with a smaller server pool; queue in the pooler, not the database</td></tr>
+          <tr><td>Requests time out waiting for a connection while the database is idle</td><td>connections held during slow non-database work</td><td>many sessions <code>idle in transaction</code>; pool metrics: active = max, DB CPU low</td><td>move external calls out of transactions; <code>idle_in_transaction_session_timeout</code></td></tr>
+          <tr><td>Random <code>prepared statement "x" does not exist</code> after adding PgBouncer</td><td>SQL <code>PREPARE</code>, or protocol-level with <code>max_prepared_statements = 0</code></td><td>PgBouncer version and <code>SHOW CONFIG</code></td><td>PgBouncer 1.21+ with <code>max_prepared_statements</code> &gt; 0; no SQL <code>PREPARE</code></td></tr>
+          <tr><td>Queries cancelled by a <code>statement_timeout</code> nobody set for them</td><td>a client ran <code>SET</code> behind transaction pooling</td><td>grep the code for <code>SET </code> without <code>LOCAL</code></td><td><code>SET LOCAL</code>, per-role settings</td></tr>
+          <tr><td>Advisory-lock based job runs twice, or never</td><td>session advisory locks behind transaction pooling</td><td><code>pg_locks</code> with <code>locktype = 'advisory'</code> held by an idle session</td><td><code>pg_advisory_xact_lock</code></td></tr>
+          <tr><td>Memory pressure with many connections and big <code>shared_buffers</code></td><td>page tables of thousands of backends</td><td><code>PageTables</code> in <code>/proc/meminfo</code></td><td><code>huge_pages = on</code>; fewer connections</td></tr>
+          <tr><td>PgBouncer at 100% of one core</td><td>it is single-threaded and saturated</td><td>CPU of the pgbouncer process; <code>SHOW STATS</code></td><td>several PgBouncer processes (<code>so_reuseport</code>) or a multi-threaded pooler</td></tr>
+          <tr><td>MySQL "server has gone away" after quiet nights</td><td>pool keeps connections longer than <code>wait_timeout</code></td><td>connection age in the pool vs 28,800 s</td><td>pool max lifetime below <code>wait_timeout</code>; validation on borrow</td></tr>
+        </tbody>
+      </table></div>
+</div>
+</section>
+<section class="sec cp-lesson" id="lab" data-title="Lab: connections, limits, PgBouncer">
+<div class="slide">
+<h2 id="h-lab">Lab: what connections cost, the limit, and what PgBouncer breaks</h2>
+<div class="prose"><p>You need Docker and about 2 GB of memory. Every step runs in one terminal on your laptop (a bash-like shell). The database runs in <code>cp-pg</code>, and the clients (psql, pgbench) run in a second container, <code>cp-cli</code>, so connections cross a network as in production. PgBouncer comes from the widely used community image <code>edoburu/pgbouncer</code>, pinned to PgBouncer 1.26.2; the PgBouncer project doesn't publish an image. Timings depend on your machine's cores; the lab gives the values we saw on a 4-core VM.</p></div>
+</div>
+<div class="slide">
+<h3>Part A: what a connection costs</h3>
+<ol class="lab-steps" id="cp-lab-a" data-ticks>
+        <li class="lab-step">
+          <h3 class="lab-t">Start PostgreSQL and a client container</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker network create cp-net
+docker run -d --name cp-pg --network cp-net -e POSTGRES_PASSWORD=pg postgres:18 -c log_connections=setup_durations
+docker run -d --name cp-cli --network cp-net -e PGPASSWORD=pg -e PGDATABASE=postgres --entrypoint sleep postgres:18 infinity
+sleep 6
+docker exec cp-cli psql -h cp-pg -U postgres -Atc "SHOW max_connections" -c "SHOW superuser_reserved_connections" -c "SHOW password_encryption"</code></pre>
+          <p class="lab-look">three ids, then <code>100</code>, <code>3</code>, <code>scram-sha-256</code>. <code>cp-cli</code> is the same image used only for its client programs; it connects over the Docker network with a password, so every login goes through SCRAM.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">See one process per connection</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>for i in 1 2 3; do docker exec -d cp-cli psql -h cp-pg -U postgres -c "SELECT pg_sleep(30)"; done
+sleep 2
+docker top cp-pg -o pid,rss,args</code></pre>
+          <p class="lab-look">the postmaster (<code>postgres</code>), the background processes (<code>io worker</code>, <code>checkpointer</code>, <code>background writer</code>, <code>walwriter</code>, <code>autovacuum launcher</code>, ...) and three lines like <code>postgres: postgres postgres 172.18.0.3(48712) SELECT</code>, one process per client, each with an RSS around 15,000 KB. Most of that RSS is shared memory; Step 5 measures the real cost.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Time one login</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker exec cp-cli psql -h cp-pg -U postgres -c "SELECT 1" > /dev/null
+docker logs cp-pg 2>&amp;1 | grep "connection ready" | tail -1</code></pre>
+          <p class="lab-look">a line like <code>connection ready: setup total=6.2 ms, fork=0.5 ms, authentication=4.1 ms</code> (we saw totals of 5.7 to 7.1 ms here). Authentication, the SCRAM exchange, is most of it; the fork is under a millisecond. The first logins after a start are the slowest; the 1,800 to 2,100 logins of the next step averaged 4.1 to 4.7 ms each.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Reuse a connection vs open one per transaction</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker exec cp-cli pgbench -h cp-pg -U postgres -i -s 10 -q
+docker exec cp-cli pgbench -h cp-pg -U postgres -n -S -c 1 -T 10
+docker exec cp-cli pgbench -h cp-pg -U postgres -n -S -c 1 -T 10 -C</code></pre>
+          <p class="lab-look">for the first run, <code>latency average</code> about 0.06 ms and <code>tps</code> about 14,800 to 17,700; for the second (<code>-C</code>, a new connection for every transaction), <code>latency average</code> about 4.6 to 5.4 ms, <code>average connection time</code> about 4.1 to 4.7 ms and <code>tps</code> about 185 to 216. Same query, about 80 times less throughput. Your numbers will differ; the ratio won't by much.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Measure what 90 idle connections really cost</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker exec cp-cli bash -c 'echo "\sleep 20 s" > /tmp/idle.sql'
+docker stats --no-stream --format "{{.MemUsage}}" cp-pg
+docker exec -d cp-cli pgbench -h cp-pg -U postgres -n -c 90 -T 20 -f /tmp/idle.sql
+sleep 8
+docker stats --no-stream --format "{{.MemUsage}}" cp-pg
+docker exec cp-pg psql -U postgres -Atc "SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend'"</code></pre>
+          <p class="lab-look">memory going from about <code>300MiB</code> to about <code>431MiB</code> (we saw 305.7 to 436.9 and 327.9 to 460.1; yours will start elsewhere, so look at the difference), and <code>91</code> client backends (90 idle ones plus the query itself). About 130 MB for 90 connections: roughly 1.5 MB each, not the 15 MB the RSS column suggested. <code>docker stats</code> leaves out the page cache, so the difference is the processes' own memory.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part B: the limit, and what too many busy connections do</h3>
+<ol class="lab-steps" id="cp-lab-b" data-ticks>
+        <li class="lab-step">
+          <h3 class="lab-t">Fill the slots an ordinary role may use</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker restart cp-pg
+sleep 5
+docker exec cp-pg psql -U postgres -c "CREATE ROLE app LOGIN PASSWORD 'app'"
+docker exec -d cp-cli env PGPASSWORD=app pgbench -h cp-pg -U app -n -c 97 -T 20 -f /tmp/idle.sql
+sleep 8
+docker exec cp-cli env PGPASSWORD=app psql -h cp-pg -U app -d postgres -c "SELECT 1"</code></pre>
+          <p class="lab-look"><code>CREATE ROLE</code>, then <code>FATAL:  remaining connection slots are reserved for roles with the SUPERUSER attribute</code>. The restart clears any sessions left from Part A. 97 connections are all an ordinary role gets out of <code>max_connections = 100</code>.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Use the superuser slots, then hit the hard limit</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>for i in 1 2 3; do docker exec -d cp-cli psql -h cp-pg -U postgres -c "SELECT pg_sleep(20)"; done
+sleep 2
+docker exec cp-cli psql -h cp-pg -U postgres -c "SELECT 1"</code></pre>
+          <p class="lab-look"><code>FATAL:  sorry, too many clients already</code>. Even a superuser is refused now. On a real server this is the moment you can't log in to see what is using the connections, which is why the reserved slots exist.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Raise the limit and compare 8 busy clients with 500</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker restart cp-pg
+sleep 5
+docker exec cp-pg psql -U postgres -c "ALTER SYSTEM SET max_connections = 600"
+docker restart cp-pg
+sleep 5
+docker exec cp-cli pgbench -h cp-pg -U postgres -n -c 8 -j 4 -T 15
+docker exec cp-cli pgbench -h cp-pg -U postgres -n -c 500 -j 4 -T 15</code></pre>
+          <p class="lab-look">for 8 clients, <code>latency average</code> about 0.9 ms and <code>tps</code> about 8,700 to 9,000; for 500, <code>latency average</code> about 158 to 172 ms and <code>tps</code> about 2,900 to 3,170. Five hundred clients got about a third of the throughput of eight, and each transaction took 170 to 190 times as long. This is pgbench's read-write transaction (five statements, three updates). The first restart frees the slots that Steps 6 and 7 filled; the second applies the setting, which needs a restart because <code>max_connections</code> sizes shared memory.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part C: PgBouncer in transaction mode</h3>
+<ol class="lab-steps" id="cp-lab-c" data-ticks>
+        <li class="lab-step">
+          <h3 class="lab-t">Start PgBouncer with 8 server connections</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker run -d --name cp-bouncer --network cp-net -e DATABASE_URL=postgres://postgres:pg@cp-pg/postgres -e AUTH_TYPE=scram-sha-256 -e POOL_MODE=transaction -e DEFAULT_POOL_SIZE=8 -e MAX_CLIENT_CONN=1000 edoburu/pgbouncer:v1.26.2-p0
+sleep 3
+docker exec cp-cli psql -h cp-bouncer -U postgres -d pgbouncer -c "SHOW CONFIG" | grep -E " (pool_mode|default_pool_size|max_client_conn|max_prepared_statements|server_reset_query|query_wait_timeout) "</code></pre>
+          <p class="lab-look">six settings, each with its value and its default: <code>pool_mode</code> <code>transaction</code> (default <code>session</code>), <code>default_pool_size</code> <code>8</code> (default <code>20</code>), <code>max_client_conn</code> <code>1000</code> (default <code>100</code>), <code>max_prepared_statements</code> <code>200</code>, <code>server_reset_query</code> <code>DISCARD ALL</code> and <code>query_wait_timeout</code> <code>120</code>. The <code>pgbouncer</code> database is PgBouncer's admin console.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Send the same 500 clients through it</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker exec cp-cli pgbench -h cp-bouncer -U postgres -n -c 500 -j 4 -T 15</code></pre>
+          <p class="lab-look"><code>latency average</code> about 120 to 128 ms and <code>tps</code> about 3,900 to 4,200: about a third more throughput than the 500 direct clients and lower latency, from 8 PostgreSQL processes instead of 500. It doesn't reach the 8,700 to 9,000 of 8 direct clients, because each of the five statements now makes an extra hop through PgBouncer while the transaction holds its server connection, and PgBouncer competes with pgbench for your laptop's cores. Run it again with <code>-S</code> (one tiny query per transaction) and PgBouncer's single thread becomes the limit: here 36,000 per second through it against 53,000 direct.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Watch the queue while it runs</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker exec -d cp-cli pgbench -h cp-bouncer -U postgres -n -c 500 -j 4 -T 15
+sleep 6
+docker exec cp-cli bash -c 'psql -h cp-bouncer -U postgres -d pgbouncer -A -c "SHOW POOLS" | cut -d"|" -f1-4,7,10'
+docker exec cp-pg psql -U postgres -Atc "SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend' AND application_name = 'pgbench'"</code></pre>
+          <p class="lab-look">for <code>postgres | postgres</code>: <code>cl_active</code> plus <code>cl_waiting</code> adding up to about 500, <code>sv_active</code> up to <code>8</code>; then <code>8</code> pgbench sessions in PostgreSQL. 500 clients, 8 server processes: the clients queue in PgBouncer instead of competing inside the database.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part D: what transaction mode breaks</h3>
+<div class="prose"><p>Two small poolers with only 2 server connections each make the server switches visible: <code>cp-btx</code> in transaction mode and <code>cp-bses</code> in session mode. Watch the server process ids.</p></div>
+<ol class="lab-steps" id="cp-lab-d" data-ticks>
+        <li class="lab-step">
+          <h3 class="lab-t">Start a transaction-mode and a session-mode pooler</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker run -d --name cp-btx --network cp-net -e DATABASE_URL=postgres://postgres:pg@cp-pg/postgres -e AUTH_TYPE=scram-sha-256 -e POOL_MODE=transaction -e DEFAULT_POOL_SIZE=2 edoburu/pgbouncer:v1.26.2-p0
+docker run -d --name cp-bses --network cp-net -e DATABASE_URL=postgres://postgres:pg@cp-pg/postgres -e AUTH_TYPE=scram-sha-256 -e POOL_MODE=session -e DEFAULT_POOL_SIZE=2 edoburu/pgbouncer:v1.26.2-p0
+sleep 3</code></pre>
+          <p class="lab-look">two container ids.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">A setting leaks to the next client</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker exec cp-cli psql -h cp-btx -U postgres -c "SET statement_timeout = '1s'" -Atc "SELECT 'A on server ' || pg_backend_pid() || ': ' || current_setting('statement_timeout')"
+docker exec cp-cli psql -h cp-btx -U postgres -Atc "SELECT 'B on server ' || pg_backend_pid() || ': ' || current_setting('statement_timeout')"
+docker exec cp-cli psql -h cp-btx -U postgres -c "SELECT pg_sleep(2)"</code></pre>
+          <p class="lab-look"><code>A on server 230: 1s</code>, then <code>B on server 230: 1s</code> (another client, same server, A's timeout), then <code>ERROR:  canceling statement due to statement timeout</code> for a third client that never set a timeout. Your process ids will differ; what matters is that they are equal.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">The same in session mode</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker exec cp-cli psql -h cp-bses -U postgres -c "SET statement_timeout = '1s'" -Atc "SELECT 'A on server ' || pg_backend_pid() || ': ' || current_setting('statement_timeout')"
+docker exec cp-cli psql -h cp-bses -U postgres -Atc "SELECT 'B on server ' || pg_backend_pid() || ': ' || current_setting('statement_timeout')"</code></pre>
+          <p class="lab-look"><code>A on server 240: 1s</code>, then <code>B on server 240: 0</code>: same server, but PgBouncer ran <code>DISCARD ALL</code> when A disconnected.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">A prepared statement goes missing</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker restart cp-btx
+sleep 2
+docker exec -i cp-cli psql -h cp-btx -U postgres &lt;&lt;'SQL'
+SELECT pg_backend_pid() AS server_pid;
+PREPARE q AS SELECT 42 AS answer;
+EXECUTE q;
+\! psql -h cp-btx -U postgres -Atc "SELECT 'other client took server ' || pg_backend_pid(), pg_sleep(3)" &amp;
+\! sleep 1
+EXECUTE q;
+SELECT pg_backend_pid() AS server_pid;
+\! sleep 3
+SQL</code></pre>
+          <p class="lab-look">a server pid (say <code>250</code>), <code>PREPARE</code>, <code>42</code>, then <code>ERROR:  prepared statement "q" does not exist</code> and a different server pid (<code>251</code>), and finally <code>other client took server 250|</code>. The restart closes the server connection that still had Step 2's timeout on it. <code>\!</code> runs a shell command from inside psql: here, a second client that takes your server connection for 3 seconds.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">An advisory lock outlives its client</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker exec cp-cli psql -h cp-btx -U postgres -Atc "SELECT 'A on server ' || pg_backend_pid() || ' took lock 42: ' || pg_try_advisory_lock(42)"
+docker exec cp-pg psql -U postgres -c "SELECT l.pid, l.objid AS key, a.state, a.query FROM pg_locks l JOIN pg_stat_activity a USING (pid) WHERE l.locktype = 'advisory'"</code></pre>
+          <p class="lab-look"><code>A on server 251 took lock 42: true</code>, then one row: that server pid, key <code>42</code>, state <code>idle</code>. Client A is gone, but its lock is still held by a server connection that other clients will use. <code>pg_advisory_xact_lock</code> would have been released at commit.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Driver prepared statements do work</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker exec cp-cli pgbench -h cp-btx -U postgres -n -S -M prepared -c 4 -j 2 -T 5</code></pre>
+          <p class="lab-look"><code>number of failed transactions: 0 (0.000%)</code> and a <code>tps</code> figure. <code>-M prepared</code> uses protocol-level prepared statements (Parse/Bind), which PgBouncer 1.21+ re-prepares on whichever server each client gets, because <code>max_prepared_statements</code> is 200.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part E: MySQL: threads and the limit</h3>
+<ol class="lab-steps" id="cp-lab-e" data-ticks>
+        <li class="lab-step">
+          <h3 class="lab-t">Start MySQL and look at the defaults</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker run -d --name cp-my --network cp-net -e MYSQL_ROOT_PASSWORD=my mysql:8.4
+sleep 30
+docker exec -e MYSQL_PWD=my cp-my mysql -uroot -e "SELECT @@max_connections, @@thread_cache_size, @@thread_handling, @@wait_timeout"</code></pre>
+          <p class="lab-look"><code>151  9  one-thread-per-connection  28800</code>. If you get <code>Can't connect</code>, MySQL is still initializing; wait 10 seconds and run the last line again.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Connect 200 times and count the threads created</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker exec -e MYSQL_PWD=my cp-my bash -c 'for i in $(seq 200); do mysql -uroot -e "SELECT 1" > /dev/null; done'
+docker exec -e MYSQL_PWD=my cp-my mysql -uroot -e "SHOW GLOBAL STATUS WHERE Variable_name IN ('Connections', 'Threads_created', 'Threads_cached')"</code></pre>
+          <p class="lab-look"><code>Connections  209</code>, <code>Threads_cached  0</code> and <code>Threads_created  1</code> (or 2): each new connection reused the thread the previous one left in the cache, and the thread serving this query is that cached thread.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Hit MySQL's limit</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker exec -e MYSQL_PWD=my cp-my mysql -uroot -e "CREATE USER app IDENTIFIED BY 'app'; SET GLOBAL max_connections = 5"
+for i in 1 2 3 4 5; do docker exec -d -e MYSQL_PWD=app cp-my mysql -uapp -e "SELECT SLEEP(20)"; done
+sleep 2
+docker exec -e MYSQL_PWD=app cp-my mysql -uapp -e "SELECT 1"
+docker exec -e MYSQL_PWD=my cp-my mysql -uroot -e "SELECT 'root still gets in' AS note, COUNT(*) AS sessions FROM performance_schema.threads WHERE type = 'FOREGROUND'"</code></pre>
+          <p class="lab-look"><code>ERROR 1040 (08004): Too many connections</code> for <code>app</code>, then <code>root still gets in</code>: MySQL keeps one extra connection for an account with <code>CONNECTION_ADMIN</code> (root has it).</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Clean up</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker rm -f cp-pg cp-cli cp-bouncer cp-btx cp-bses cp-my
+docker network rm cp-net</code></pre>
+          <p class="lab-look">the six names, then <code>cp-net</code>.</p>
+        </li>
+      </ol>
+<div class="callout"><b>Things to try next.</b> In Part C, start the 500 clients against a session-mode pooler with <code>DEFAULT_POOL_SIZE=8</code> and see in <code>SHOW POOLS</code> that the waiting clients never get a server. In Part D, try <code>SET search_path = audit, public</code> through <code>cp-btx</code> and see that the next client does not inherit it (PgBouncer 1.26 tracks it). Create a temporary table through <code>cp-btx</code>, disconnect, and read it from a new client. Run Part A's Step 4 through <code>cp-bouncer</code> with <code>-C</code> and compare the connection time with the direct one.</div>
+</div>
+</section>
+<section class="sec cp-lesson" id="cheats" data-title="Flip cards">
+<div class="slide"><h2 id="h-cards">Flip cards</h2><div class="prose"><p>Say the answer out loud before you flip. Click or press Enter on a card.</p></div><div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div><div class="cards" id="cards"></div></div>
+</section>
+<section class="sec cp-lesson" id="quiz" data-title="Quiz">
+<div class="slide"><h2 id="h-quiz">Quiz</h2><div class="prose"><p>Ten questions, most built on the behaviour recorded in this lesson. Results are saved in this browser.</p></div><div class="quiz-summary"><div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div><div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div><p class="muted small" style="flex:1 1 240px">Every option has an explanation, shown after you check.</p><button class="btn sm" type="button" id="qsReset">Reset answers</button></div></div><div class="qlist" id="qlist"></div>
+</section>
+<section class="sec cp-lesson" id="interview" data-title="Interview answers">
+<div class="slide"><h2 id="h-iv">Interview answers</h2><div class="prose"><p>Answer each question aloud first, then open the model answer. The Middle answer is what passes; the Senior points add the mechanism, the numbers and the failure cases.</p></div></div><div class="qlist" id="oelist"></div>
+</section>
+<section class="sec cp-lesson" id="mistakes" data-title="Common wrong answers">
+<div class="slide">
+<h2 id="h-wrong">Common wrong answers</h2>
+<div class="prose"><p>What weak candidates say about connections and pooling, and the fact from this lesson that answers each.</p></div>
+<div class="wrong-list" id="wrong"></div>
+</div>
+<div class="slide">
+<h3>Where to go next</h3>
+<div class="bridge">
+        <a href="#m04-l03"><span class="eyebrow">IV.3 &middot; Running and scaling</span><b>Partitioning a large table</b><span class="muted small">Range, list and hash partitions, pruning, and keeping a big table manageable</span></a>
+        <a href="#m04-l04"><span class="eyebrow">IV.4 &middot; Running and scaling</span><b>Sharding</b><span class="muted small">When one primary is not enough: shard keys, routing and rebalancing</span></a>
+        <a href="#m03-l05"><span class="eyebrow">III.5 &middot; Transactions</span><b>Concurrency bugs in application code</b><span class="muted small">Retries and idempotency keys for the requests a failover interrupts</span></a>
+        <a href="#m04-l01"><span class="eyebrow">IV.1 &middot; Running and scaling</span><b>Replication</b><span class="muted small">Read replicas, lag and failover, the other side of routing reads</span></a>
+      </div>
+</div>
+</section>
