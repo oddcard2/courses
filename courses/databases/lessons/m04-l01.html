@@ -1,0 +1,808 @@
+<!-- Lesson IV.1: Replication. Widgets, cards, quiz and interview answers live in m04-l01.js.
+     Recorded numbers come from PostgreSQL 18.7 (docker postgres:18) and MySQL 8.4.13 (docker mysql:8.4) runs on 2026-12-20,
+     on a 4 vCPU VM with default settings; the lab at the end repeats the key ones. -->
+<section class="sec rp-lesson" id="intro" data-title="Introduction"><div class="slide hero">
+      <div class="eyebrow">Lesson IV.1 &middot; Running and scaling relational databases</div>
+      <h1>Replication</h1>
+      <p class="lede">A user changes their name, the page reloads, and the old name is back. Nothing is broken: the read went to a replica that hadn't replayed the write yet. Replication copies every change from one server to others, and almost every replication question in an interview is about the gap between "committed here" and "visible there". This lesson shows how PostgreSQL ships its WAL and how MySQL ships its binlog, physical vs logical replication, what synchronous, asynchronous and semi-synchronous really wait for (with commit latencies measured at four network distances), the read-your-writes and monotonic-read bugs and their fixes, how lag is measured and why it grows, and what failover does to transactions the client was told were committed. Every number is recorded on PostgreSQL 18 and MySQL 8.4.</p>
+      <div class="meta">
+        <span class="pill">About 75 min</span>
+        <span class="pill">PostgreSQL 18</span>
+        <span class="pill">MySQL 8.4</span>
+        <span class="pill pri-important">Interview weight: high</span>
+      </div>
+    </div></section>
+<section class="sec rp-lesson" id="hook" data-title="Interview hook">
+<div class="slide">
+<h2 id="h-hook">Interview hook</h2>
+<div class="prose"><p>Replication questions sound like trivia ("sync or async?") but the interviewer wants to hear you reason about two clocks: when the primary said "committed", and when each replica can show it. A candidate who says "we use synchronous replication, so replicas are always up to date" has just failed the follow-up. One who says "synchronous replication protects the data; it doesn't make replica reads fresh unless you wait for replay" is on track.</p></div>
+<ul class="hook">
+        <li>Async vs sync replication: what are the trade-offs, and what do you lose on failover with each?</li>
+        <li>A user updates their profile and sees the old one. Why, and how do you fix it without sending every read to the primary?</li>
+        <li>Physical or logical replication: which would you use for a major-version upgrade, and why?</li>
+        <li>The primary dies. Walk me through failover. What is split brain and how do you prevent it?</li>
+      </ul>
+<div class="prose"><p><b>Depth tiers in this lesson.</b> <i>Middle:</i> what a replica is for, that PostgreSQL ships WAL and MySQL ships the binlog, async vs sync and the trade (latency against data loss), replication lag and read-your-writes. <i>Senior:</i> the four <code>synchronous_commit</code> levels and what each survives, quorum commit, MySQL semi-sync and its silent fallback, statement vs row binlog, LSN- and GTID-based read-your-writes, monotonic reads, measuring lag correctly, replication slots and the disk they can fill, standby query conflicts, failover data loss, fencing. <i>Senior+:</i> <code>hot_standby_feedback</code> and its bloat, logical replication's gaps (DDL, sequences) and conflicts, timelines and <code>pg_rewind</code>, and how to prove a failover lost nothing.</p></div>
+</div>
+</section>
+<section class="sec rp-lesson" id="why" data-title="What replication is for">
+<div class="slide">
+<h2 id="h-why">What replication is for, and what it isn't</h2>
+<div class="prose">
+        <p><b>Replication</b> keeps copies of a database on other servers by sending them every change the <b>primary</b> (the one server that accepts writes) makes. The copies are called <b>replicas</b> or <b>standbys</b>; PostgreSQL says standby, MySQL says replica, and this lesson uses both. Teams replicate for four reasons, and each one wants something different from it:</p>
+        <ul>
+          <li><b>High availability.</b> When the primary dies, promote a replica and keep serving. This wants the replica as close to the primary as possible, ideally with no committed transaction missing.</li>
+          <li><b>Read scaling.</b> Send reads to replicas so the primary has CPU and I/O left for writes. This wants fresh enough data and many replicas, and tolerates some lag.</li>
+          <li><b>Disaster recovery.</b> A replica in another region survives the loss of a whole data center. This wants distance, which means latency, which usually means asynchronous.</li>
+          <li><b>Offloading and moving data.</b> Reports, backups, analytics, change data capture, a major-version upgrade. This often wants only some tables, or a different version on the other side: logical replication.</li>
+        </ul>
+        <p><b>Replication is not a backup.</b> It copies mistakes as faithfully as it copies data: a <code>DROP TABLE</code> or an <code>UPDATE</code> without <code>WHERE</code> reaches every replica within milliseconds. Backups and point-in-time recovery are lesson <a href="#m04-l06">IV.6</a>. A <b>delayed replica</b> (<code>recovery_min_apply_delay</code> in PostgreSQL, <code>SOURCE_DELAY</code> in MySQL) is a middle ground: it receives changes at once but applies them, say, an hour late, so you have an hour to stop it before the mistake lands. The lab uses a 5-second delay to make lag visible.</p>
+      </div>
+</div>
+</section>
+<section class="sec rp-lesson" id="physical" data-title="Physical replication">
+<div class="slide">
+<h2 id="h-phys">Physical replication: shipping the WAL</h2>
+<div class="prose">
+        <p>Lesson <a href="#m01-l01">I.1</a> showed that PostgreSQL writes every change to the <b>write-ahead log (WAL)</b> before it touches the data files, so that it can replay the log after a crash. A standby is a server that is permanently replaying a crash: it receives the primary's WAL as it is written and applies it to its own copy of the data files, byte for byte. That is <b>physical</b> (or streaming) replication. The standby is an exact copy of the whole cluster: every database, every index, every dead row version. It must run the same major version on the same architecture, and it can't have tables of its own.</p>
+        <p>Two processes do the shipping. On the primary a <b>walsender</b> reads the WAL and streams it over a normal PostgreSQL connection; on the standby a <b>walreceiver</b> writes what arrives to its own <code>pg_wal</code> and reports back how far it got. A third process, the <b>startup process</b>, replays the WAL into the data files. A standby that allows read-only queries while it replays is a <b>hot standby</b> (the default). Positions in the WAL are <b>LSNs</b> (log sequence numbers), written like <code>0/3B517BB8</code>: a byte offset into the log, so the difference between two LSNs is a number of bytes.</p>
+      </div>
+<figure class="diagram">
+        <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram (scrolls sideways on small screens)"><svg viewBox="0 0 760 360" role="img" aria-label="The path of one commit through physical replication. On the primary: step 1, the backend writes the commit record into WAL buffers; step 2, the WAL is flushed to pg_wal on disk; step 3, the walsender reads it and sends it (sent_lsn). Over the network to the standby: step 4, the walreceiver writes it to the operating system (write_lsn); step 5, the walreceiver flushes it to disk (flush_lsn); step 6, the startup process replays it into the data files, and queries on the standby can now see it (replay_lsn). The standby sends feedback with the three positions back to the primary. Below, the five synchronous_commit levels: off returns before step 2; local waits for step 2; remote_write waits for steps 2 and 4; on waits for steps 2 and 5; remote_apply waits for steps 2 and 6.">
+          <text class="sv-head" x="14" y="22" style="fill:currentColor">One commit, primary to standby</text>
+          <rect class="soft-box" x="14" y="36" width="276" height="186" rx="10"/>
+          <text class="sv-head" x="28" y="58" style="fill:currentColor">Primary</text>
+          <rect class="acc-box" x="28" y="70" width="248" height="34" rx="6"/>
+          <text class="sv-text" x="38" y="92">1  COMMIT record into WAL buffers</text>
+          <rect class="acc-box" x="28" y="120" width="248" height="34" rx="6"/>
+          <text class="sv-text" x="38" y="142">2  flush WAL to pg_wal (fsync)</text>
+          <rect class="soft-box" x="28" y="170" width="248" height="34" rx="6"/>
+          <text class="sv-text" x="38" y="192">3  walsender sends it</text>
+          <text class="sv-tiny" x="268" y="200" text-anchor="end">sent_lsn</text>
+          <path class="arrow" d="M152 104 v14 M146 112 l6 6 6 -6"/>
+          <path class="arrow" d="M152 154 v14 M146 162 l6 6 6 -6"/>
+          <rect class="soft-box" x="470" y="36" width="276" height="186" rx="10"/>
+          <text class="sv-head" x="484" y="58" style="fill:currentColor">Standby</text>
+          <rect class="ok-box" x="484" y="70" width="248" height="34" rx="6"/>
+          <text class="sv-text" x="494" y="92">4  walreceiver writes it (OS)</text>
+          <text class="sv-tiny" x="724" y="100" text-anchor="end">write_lsn</text>
+          <rect class="ok-box" x="484" y="120" width="248" height="34" rx="6"/>
+          <text class="sv-text" x="494" y="142">5  walreceiver flushes it (fsync)</text>
+          <text class="sv-tiny" x="724" y="150" text-anchor="end">flush_lsn</text>
+          <rect class="ok-box" x="484" y="170" width="248" height="34" rx="6"/>
+          <text class="sv-text" x="494" y="192">6  startup process replays it</text>
+          <text class="sv-tiny" x="724" y="200" text-anchor="end">replay_lsn</text>
+          <path class="arrow" d="M608 104 v14 M602 112 l6 6 6 -6"/>
+          <path class="arrow" d="M608 154 v14 M602 162 l6 6 6 -6"/>
+          <path class="arrow-acc" d="M290 180 H462 M454 174 l8 6 -8 6"/>
+          <text class="sv-small" x="376" y="172" text-anchor="middle">WAL stream</text>
+          <path class="arrow-warn" d="M470 210 H298 M306 204 l-8 6 8 6"/>
+          <text class="sv-small" x="384" y="232" text-anchor="middle">feedback: written, flushed, replayed up to LSN x</text>
+          <text class="sv-small" x="608" y="240" text-anchor="middle">after step 6, standby queries see the row</text>
+          <text class="sv-head" x="14" y="270" style="fill:currentColor">What COMMIT waits for, by synchronous_commit</text>
+          <rect class="soft-box" x="14" y="282" width="140" height="58" rx="6"/>
+          <text class="sv-text" x="24" y="304">off</text><text class="sv-small" x="24" y="324">returns before step 2</text>
+          <rect class="soft-box" x="164" y="282" width="140" height="58" rx="6"/>
+          <text class="sv-text" x="174" y="304">local</text><text class="sv-small" x="174" y="324">waits for step 2</text>
+          <rect class="soft-box" x="314" y="282" width="140" height="58" rx="6"/>
+          <text class="sv-text" x="324" y="304">remote_write</text><text class="sv-small" x="324" y="324">waits for 2 and 4</text>
+          <rect class="acc-box" x="464" y="282" width="140" height="58" rx="6"/>
+          <text class="sv-text" x="474" y="304">on (default)</text><text class="sv-small" x="474" y="324">waits for 2 and 5</text>
+          <rect class="soft-box" x="614" y="282" width="132" height="58" rx="6"/>
+          <text class="sv-text" x="624" y="304">remote_apply</text><text class="sv-small" x="624" y="324">waits for 2 and 6</text>
+        </svg></div>
+        <figcaption>The four standby positions are the columns of <code>pg_stat_replication</code> on the primary. The remote levels wait for a standby only if one is listed in <code>synchronous_standby_names</code>; with that list empty (the default), <code>on</code>, <code>remote_write</code> and <code>remote_apply</code> all behave like <code>local</code>, and replication is asynchronous.</figcaption>
+      </figure>
+</div>
+<div class="slide">
+<div class="prose">
+        <p><b>Setting one up</b> takes three commands, and the lab runs them: a role with the <code>REPLICATION</code> attribute and a <code>replication</code> line in <code>pg_hba.conf</code> on the primary; then <code>pg_basebackup -R</code>, which copies the whole data directory over a replication connection, writes <code>standby.signal</code> and puts <code>primary_conninfo</code> into <code>postgresql.auto.conf</code>. Start PostgreSQL on that copy and it connects, catches up and streams. Two details bite people. Without <code>-c fast</code>, <code>pg_basebackup</code> waits for a normal "spread" checkpoint, which on a busy server can take minutes (it did here after a pgbench run). And <code>-R</code> writes the replication password in plain text into <code>postgresql.auto.conf</code> if you passed it in the environment; use a <code>.pgpass</code> file in production.</p>
+        <p><b>Replication slots.</b> The primary recycles old WAL segments after each checkpoint. If a standby falls far enough behind, the WAL it needs is gone and it can't continue: you rebuild it from a fresh base backup. A <b>replication slot</b> (<code>-C -S standby1</code> above) prevents that: the primary keeps every segment the slot's consumer hasn't confirmed. The price is the opposite failure. A standby that is switched off and forgotten keeps its slot, and the primary keeps WAL for it until the disk fills and the primary stops. In the lab, a stopped standby makes the primary hold on to WAL for every change since; <code>max_slot_wal_keep_size</code> caps it (the default <code>-1</code> means no cap), and PostgreSQL 18's <code>idle_replication_slot_timeout</code> invalidates slots nobody has used for a while (default <code>0</code>, off). Check <code>pg_replication_slots</code> for <code>active = false</code> slots in every health check.</p>
+      </div>
+<div class="tbl-wrap"><table class="cmp">
+        <thead><tr><th scope="col">Where</th><th scope="col">Query</th><th scope="col">What it tells you</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Primary</th><td><code>pg_stat_replication</code></td><td>one row per connected standby: <code>state</code>, <code>sync_state</code> (async, sync, quorum, potential), <code>sent_lsn</code>, <code>write_lsn</code>, <code>flush_lsn</code>, <code>replay_lsn</code>, and the times <code>write_lag</code>, <code>flush_lag</code>, <code>replay_lag</code></td></tr>
+          <tr><th scope="row">Primary</th><td><code>pg_replication_slots</code></td><td>every slot, <code>active</code> or not, its <code>restart_lsn</code> and <code>wal_status</code> (reserved, extended, unreserved, lost)</td></tr>
+          <tr><th scope="row">Standby</th><td><code>pg_is_in_recovery()</code></td><td><code>t</code> on a standby; after promotion, <code>f</code></td></tr>
+          <tr><th scope="row">Standby</th><td><code>pg_last_wal_receive_lsn()</code>, <code>pg_last_wal_replay_lsn()</code></td><td>how far it has received and how far it has applied; the gap is WAL that arrived but isn't visible yet</td></tr>
+          <tr><th scope="row">Standby</th><td><code>pg_stat_wal_receiver</code></td><td>whether the walreceiver is connected, and to which primary</td></tr>
+        </tbody>
+      </table></div>
+<div class="prose"><p>A standby can also feed other standbys (<b>cascading replication</b>), which keeps the primary's walsender count and outbound bandwidth down when you have many replicas or a remote region with several.</p></div>
+</div>
+</section>
+<section class="sec rp-lesson" id="logical" data-title="Logical replication and the binlog">
+<div class="slide">
+<h2 id="h-logical">Logical replication and the MySQL binlog</h2>
+<div class="prose">
+        <p><b>Logical replication</b> sends rows, not bytes: "insert this row into <code>customers</code>", "update the row with id 1 so that name is 'Ann Lee'". PostgreSQL produces these changes by <b>logical decoding</b> of the same WAL (it needs <code>wal_level = logical</code>, which needs a restart). The primary declares a <b>publication</b> (a set of tables); another server, which can be any PostgreSQL 10 or later and is a normal writable database, creates a <b>subscription</b> to it. The subscriber copies the existing rows first, then applies changes in commit order through a logical replication slot on the publisher.</p>
+        <p>Because it works at the row level, logical replication can do what physical can't: replicate some tables only, between different major versions (the standard near-zero-downtime upgrade), into a database that has its own tables and indexes, or out to other systems (change data capture tools such as Debezium read the same decoded stream). It pays for that with gaps you must know before you rely on it:</p>
+        <ul>
+          <li><b>DDL is not replicated.</b> Add a column on the publisher and insert a row that uses it, and the subscriber's apply worker stops with <code>logical replication target relation "public.customers" is missing replicated column: "tier"</code>, retrying every few seconds until you add the column there too (lab Part D). Change the schema on the subscriber first, then on the publisher.</li>
+          <li><b>Sequences are not replicated.</b> Rows arrive with their ids, but the subscriber's sequence stays where it was. After a cutover, the first insert on the new primary tried id 1 and failed with a duplicate key. Copy sequence values as part of the switchover.</li>
+          <li><b><code>UPDATE</code> and <code>DELETE</code> need a replica identity</b>: the primary key by default. A published table without one rejects updates on the publisher.</li>
+          <li><b>Conflicts stop the stream.</b> A row written directly on the subscriber that collides with a replicated one makes the apply worker fail and retry. PostgreSQL 18 logs it as <code>conflict detected on relation "public.customers": conflict=insert_exists</code> and counts it in <code>pg_stat_subscription_stats</code>; until you fix it, the publisher's slot holds WAL.</li>
+        </ul>
+        <p>PostgreSQL 17 added two helpers worth naming: <code>pg_createsubscriber</code> turns a physical standby into a logical subscriber without copying the data again, and logical slots can be synchronized to a standby (<code>failover = true</code>, <code>sync_replication_slots</code>) so subscribers survive a failover of the publisher.</p>
+      </div>
+</div>
+<div class="slide">
+<div class="prose">
+        <p><b>MySQL's replication is logical by design.</b> InnoDB has its own redo log for crash recovery, but replicas never see it. What they receive is the <b>binary log (binlog)</b>, a separate server-level log of committed changes, written at commit (with <code>sync_binlog = 1</code>, the default, it is flushed on every commit). On the replica, an I/O (receiver) thread copies the binlog into a local <b>relay log</b>, and applier threads execute it: since MySQL 8.0.27, four workers in parallel by default (<code>replica_parallel_workers = 4</code>), still committing in the source's order (<code>replica_preserve_commit_order = ON</code>). With <b>GTIDs</b> (global transaction ids, <code>source_uuid:sequence</code>) every transaction has a name, so a replica knows exactly which ones it has executed and can switch sources without counting file offsets.</p>
+        <p>The binlog has three formats, and the choice is an interview staple. <b>STATEMENT</b> logs the SQL text and the replica runs it again. It is tiny, but any statement whose result depends on where it runs produces a different result there: MySQL flags <code>UPDATE ... LIMIT 1</code> (even with <code>ORDER BY</code>), <code>UUID()</code> and <code>SYSDATE()</code> as unsafe. <b>ROW</b> (the default since 5.7.7) logs the changed rows, so the replica gets the result, not the recipe. <b>MIXED</b> logs statements and switches to rows for unsafe ones. Setting <code>binlog_format</code> is deprecated since 8.0.34; ROW is where MySQL is going.</p>
+      </div>
+<div class="bench" id="bf">
+  <header><h3>One UPDATE, three binlog formats</h3><span class="eyebrow">Recorded on MySQL 8.4</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Format</span><div class="seg" id="bfF"><button type="button" data-v="0">ROW, full image</button><button type="button" data-v="1">ROW, minimal image</button><button type="button" data-v="2">STATEMENT</button></div></div>
+    </div>
+    <div class="ap-rows" id="bfRows"></div>
+    <div class="kpis" id="bfKp"></div>
+    <div class="nf-why" id="bfWhy"></div>
+    <p class="figcap"><code>UPDATE app.t SET v = v + 1</code> on 100,000 rows of <code>t(id int PRIMARY KEY, v int, pad char(100))</code>, MySQL 8.4.13. Size is the growth of the binlog file (<code>SHOW BINARY LOG STATUS</code>, position before and after), session-level <code>binlog_format</code> and <code>binlog_row_image</code>.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> The same change costs 2.41 MB as full rows, 1.00 MB as minimal rows (primary key in the before image, changed column in the after image) and 303 bytes as a statement. That size is network, replica I/O and disk, for every replica and every CDC consumer. Statement format is small only because the replica does all the work again, and it trusts that the work gives the same answer.</div>
+</div>
+</div>
+<div class="slide">
+<div class="tbl-wrap"><table class="cmp">
+        <thead><tr><th scope="col"></th><th scope="col">PostgreSQL physical</th><th scope="col">PostgreSQL logical</th><th scope="col">MySQL binlog (row)</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">What travels</th><td>WAL bytes: page changes</td><td>decoded row changes</td><td>row events (before and after images)</td></tr>
+          <tr><th scope="row">Copy of</th><td>the whole cluster</td><td>chosen tables</td><td>whole server, or filtered schemas and tables</td></tr>
+          <tr><th scope="row">Versions</th><td>same major version</td><td>any to any (10+)</td><td>replica same or newer</td></tr>
+          <tr><th scope="row">Replica writable</th><td>no (read-only hot standby)</td><td>yes, and conflicts stop the stream</td><td>yes unless <code>read_only</code> / <code>super_read_only</code></td></tr>
+          <tr><th scope="row">DDL</th><td>replicated (it's in the WAL)</td><td>not replicated</td><td>replicated (logged as a statement)</td></tr>
+          <tr><th scope="row">Apply</th><td>one startup process replays</td><td>apply workers (parallel apply of large transactions since 16)</td><td>parallel workers, commit order kept</td></tr>
+          <tr><th scope="row">Typical use</th><td>HA, read replicas, DR</td><td>upgrades, subsets, CDC, consolidation</td><td>everything: HA, reads, CDC</td></tr>
+        </tbody>
+      </table></div>
+</div>
+</section>
+<section class="sec rp-lesson" id="sync" data-title="Sync, async, semi-sync">
+<div class="slide">
+<h2 id="h-sync">Synchronous, asynchronous, semi-synchronous</h2>
+<div class="prose">
+        <p>The real question behind "sync or async" is: <b>when the client hears "committed", how many machines have the transaction?</b> With <b>asynchronous</b> replication, one: the primary flushes its own WAL, answers, and ships the WAL whenever it can. If the primary dies before the standby received the tail, those transactions are gone from the new primary, even though their clients were told they were committed. In the lab, a standby cut off from the network and a primary that kept committing lost 20 acknowledged orders at failover. With <b>synchronous</b> replication, the primary doesn't answer until at least one standby confirms it has the WAL, so a failover to that standby loses nothing that was acknowledged.</p>
+        <p>The price is one network round trip per commit, paid by every transaction, plus an availability risk: if the synchronous standby goes away, commits wait. PostgreSQL waits forever (lesson <a href="#m03-l01">III.1</a> reproduces a commit hanging on a standby that never answers, and what the client should do about it). That is why production setups list more than one candidate: <code>synchronous_standby_names = 'FIRST 1 (s1, s2)'</code> uses s1 and falls back to s2, and <code>'ANY 1 (s1, s2, s3)'</code> (<b>quorum commit</b>) waits for whichever answers first. The setting can be changed per transaction: <code>SET LOCAL synchronous_commit = local</code> for a click-stream insert, <code>remote_apply</code> for the one write a user is about to read back.</p>
+      </div>
+<div class="bench" id="cw">
+  <header><h3>What a commit waits for</h3><span class="eyebrow">Recorded on PostgreSQL 18</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Round trip to the standby</span><div class="seg" id="cwR"><button type="button" data-v="0">0 ms (same host)</button><button type="button" data-v="1">2 ms (same zone)</button><button type="button" data-v="2">10 ms (nearby zone)</button><button type="button" data-v="3">50 ms (other region)</button></div></div>
+      <div class="ctl"><span>Clients</span><div class="seg" id="cwC"><button type="button" data-v="0">1</button><button type="button" data-v="1">16</button></div></div>
+    </div>
+    <div class="ap-rows" id="cwRows"></div>
+    <div class="kpis" id="cwKp"></div>
+    <div class="nf-why" id="cwWhy"></div>
+    <p class="figcap">pgbench <code>-N</code> (one <code>UPDATE</code>, one <code>SELECT</code>, one <code>INSERT</code> per transaction), scale 10, 8-second runs, one synchronous standby (<code>synchronous_standby_names = 'standby1'</code>) on the same 4 vCPU VM. The round trip is added by a small TCP proxy in front of the replication connection that holds every packet for half of it in each direction. Two runs; the bars show the first, the text gives both where they differ by more than 10%. <code>local</code> is what asynchronous replication costs.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> At 0 ms the remote levels halve one client's throughput compared with <code>local</code> (sixteen clients lose less, at most about 40%, because their commits share flushes and round trips), from the extra hop through the standby and its feedback message. Add distance and the commit latency becomes the round trip plus 1.5 to 3 ms: 3.4 ms at a 2 ms round trip, 12 ms at 10 ms, 53 ms at 50 ms. One client then manages 19 commits a second instead of 2,000. <code>remote_write</code>, <code>on</code> and <code>remote_apply</code> are almost the same here because this standby flushed and replayed in well under a millisecond; on a slow disk or a busy standby they separate. <code>off</code> and <code>local</code> never wait for the standby, so distance doesn't touch them.</div>
+</div>
+</div>
+<div class="slide">
+<div class="prose">
+        <p><b>What each level survives.</b> Read the levels as guarantees for the moment <code>COMMIT</code> returns:</p>
+      </div>
+<div class="tbl-wrap"><table class="cmp">
+        <thead><tr><th scope="col"><code>synchronous_commit</code></th><th scope="col">Primary's OS crashes</th><th scope="col">Primary lost, fail over</th><th scope="col">Primary and standby OS crash together</th><th scope="col">Read on the standby right after</th></tr></thead>
+        <tbody>
+          <tr><th scope="row"><code>off</code></th><td>may lose the last ~0.6 s (3 &#215; <code>wal_writer_delay</code>)</td><td>may lose</td><td>may lose</td><td>may be stale</td></tr>
+          <tr><th scope="row"><code>local</code> (async)</th><td>safe</td><td>may lose the WAL not yet sent</td><td>safe on the primary's disk only</td><td>may be stale</td></tr>
+          <tr><th scope="row"><code>remote_write</code></th><td>safe</td><td>safe, unless the standby's OS also crashed</td><td>may lose (standby had it only in OS memory)</td><td>may be stale</td></tr>
+          <tr><th scope="row"><code>on</code> (sync)</th><td>safe</td><td>safe</td><td>safe</td><td><b>may be stale</b>: flushed is not replayed</td></tr>
+          <tr><th scope="row"><code>remote_apply</code></th><td>safe</td><td>safe</td><td>safe</td><td>fresh on the synchronous standbys</td></tr>
+        </tbody>
+      </table></div>
+<div class="prose">
+        <p><b>MySQL semi-synchronous replication</b> is MySQL's version of "wait for one replica". With the <code>rpl_semi_sync_source</code> plugin, the source waits after writing the binlog until <code>rpl_semi_sync_source_wait_for_replica_count</code> (default 1) replicas confirm they have written the transaction to their relay log and flushed it to disk: roughly PostgreSQL's <code>on</code>, durable on the replica but not yet applied there. The wait point matters: <code>AFTER_SYNC</code> (the default, "lossless") waits before the commit is visible to anyone; the older <code>AFTER_COMMIT</code> commits in InnoDB first, so other sessions can read a row that a failover then loses. And there is a timeout: if no replica answers within <code>rpl_semi_sync_source_timeout</code> (10,000 ms by default), the source <b>gives up and continues asynchronously</b>. We stopped the replica's receiver thread: the next commit took 10.09 s, the following one 0.08 s, and <code>Rpl_semi_sync_source_status</code> had turned <code>OFF</code>. Availability wins over durability, silently, unless you alert on that status. PostgreSQL makes the opposite default choice.</p>
+        <p>Above both sit consensus-based systems (MySQL Group Replication and InnoDB Cluster, and the storage layers of managed services) that commit only when a majority of nodes agree; lesson <a href="#m06-l03">VI.3</a> covers how that works.</p>
+      </div>
+</div>
+</section>
+<section class="sec rp-lesson" id="lag" data-title="Lag and the bugs users see">
+<div class="slide">
+<h2 id="h-lag">Replication lag and the bugs users see</h2>
+<div class="prose">
+        <p><b>Replication lag</b> is how far a replica's visible state is behind the primary. Even with synchronous replication, unless you use <code>remote_apply</code>, there is a window after every commit in which the primary shows the new row and a replica still shows the old one. Applications that send writes to the primary and reads to replicas see that window as bugs, and they have names.</p>
+        <p><b>Read-your-writes</b> (or read-after-write) consistency means a user always sees their own changes. It breaks in the classic way: <code>PUT /profile</code> commits on the primary, the page reloads, <code>GET /profile</code> goes to a replica, and the old name is back. The window is usually small, and that is exactly why the bug gets through testing: it looks impossible on a quiet system. It isn't.</p>
+      </div>
+<div class="bench" id="sr">
+  <header><h3>How stale is a replica with "no lag"?</h3><span class="eyebrow">Recorded on PostgreSQL 18</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Primary</span><div class="seg" id="srL"><button type="button" data-v="0">Idle</button><button type="button" data-v="1">Busy (8 pgbench clients)</button><button type="button" data-v="2">Idle again</button></div></div>
+    </div>
+    <div class="kpis" id="srKp"></div>
+    <div class="rp-dots" id="srDots" role="img" aria-label=""></div>
+    <div class="rp-legend"><span class="rp-l-ok">read saw the new name</span><span class="rp-l-bad">read saw the old name</span></div>
+    <p class="figcap">A Python client (psycopg 3) with one connection to the primary and one to an asynchronous standby on the same Docker network: 1,000 times, <code>UPDATE profiles SET display_name = &lt;new&gt;</code> in autocommit on the primary, then at once <code>SELECT display_name</code> on the standby; if it was old, poll until it changes. Three runs; each square is 1% of a run's 1,000 reads.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> This standby was about a third of a millisecond behind, the kind of replica a dashboard calls "0 s lag". Yet 86 to 91% of reads sent right after the write returned the old name, because the read reached the standby before the WAL record had been replayed. Under load the median stayed at 0.33 ms but the worst case grew to 20 ms. Read-your-writes is not a problem of slow replicas; any replica that isn't waited for can serve it.</div>
+</div>
+</div>
+<div class="slide">
+<figure class="diagram">
+        <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram (scrolls sideways on small screens)"><svg viewBox="0 0 760 300" role="img" aria-label="Read-your-writes timeline with three lanes: user, primary, replica. The user saves a new name; the primary commits at time t0 and answers. The WAL travels to the replica and is replayed at time t1. Between t0 and t1 the replica still holds the old row: the stale window. The user's page reload sends GET profile to the replica inside the window and gets the old name back. After t1 the replica returns the new name. Three fixes are listed: read from the primary for this user for a few seconds after a write; send the commit's LSN with the session and read from a replica only when its replay LSN has passed it; or commit with synchronous_commit = remote_apply so the commit returns only after the synchronous standby replayed it.">
+          <text class="sv-head" x="14" y="22" style="fill:currentColor">The stale window after every commit</text>
+          <text class="sv-head" x="14" y="66" style="fill:currentColor">User</text>
+          <text class="sv-head" x="14" y="136" style="fill:currentColor">Primary</text>
+          <text class="sv-head" x="14" y="206" style="fill:currentColor">Replica</text>
+          <line class="sv-axis" x1="110" y1="62" x2="740" y2="62"/>
+          <line class="sv-axis" x1="110" y1="132" x2="740" y2="132"/>
+          <line class="sv-axis" x1="110" y1="202" x2="740" y2="202"/>
+          <rect class="warn-box" x="230" y="186" width="270" height="32" rx="4"/>
+          <text class="sv-small" x="365" y="206" text-anchor="middle">stale window: old row visible</text>
+          <rect class="ok-box" x="500" y="186" width="240" height="32" rx="4"/>
+          <text class="sv-small" x="620" y="206" text-anchor="middle">new row visible</text>
+          <text class="sv-mono" x="110" y="44">PUT /profile "Ann Lee"</text>
+          <path class="arrow-acc" d="M150 66 L222 128 M212 124 l10 4 -4 -10"/>
+          <circle cx="230" cy="132" r="5" class="acc-box"/>
+          <text class="sv-mono" x="168" y="152">t0 COMMIT</text>
+          <path class="arrow" d="M234 136 L492 198 M481 199 l11 -1 -8 -8"/>
+          <text class="sv-small" x="470" y="160">WAL sent, written, flushed,</text>
+          <text class="sv-small" x="470" y="174">then replayed at t1</text>
+          <circle cx="500" cy="202" r="5" class="ok-box"/>
+          <text class="sv-mono" x="506" y="236">t1 replayed</text>
+          <text class="sv-mono" x="300" y="44">GET /profile</text>
+          <path class="arrow-warn" d="M330 66 L352 184 M344 176 l8 8 4 -11"/>
+          <path class="arrow-warn" d="M372 184 L396 70 M387 80 l9 -10 4 12"/>
+          <text class="sv-mono" x="404" y="86">"Ann" (old!)</text>
+          <text class="sv-head" x="14" y="262" style="fill:currentColor">Fixes</text>
+          <text class="sv-small" x="70" y="262">1. read from the primary after a write</text>
+          <text class="sv-small" x="400" y="262">2. wait until the replica passes the write's LSN</text>
+          <text class="sv-small" x="70" y="282">3. remote_apply: COMMIT returns at t1, not t0</text>
+          <text class="sv-small" x="400" y="282">4. pin a user to one replica (monotonic reads)</text>
+        </svg></div>
+        <figcaption>The window from t0 to t1 exists on every replica that the commit didn't wait for. The fixes either avoid the replica inside the window, wait out the window, or move the commit's answer to the end of the window.</figcaption>
+      </figure>
+<div class="prose">
+        <p><b>Monotonic reads</b> means a user never sees time go backwards. With two replicas at different lag, a user's first request can land on the fresh one and show a new comment, and the next on the lagging one, where the comment has vanished. Pinning each user (or session) to one replica, for example by hashing the user id, fixes it; read-your-writes doesn't. <b>Consistent prefix</b> means you see changes in an order that makes sense; physical replication and MySQL's ordered commit keep that within one database, but it breaks across shards or between a database and a cache (lesson <a href="#m06-l02">VI.2</a>).</p>
+      </div>
+</div>
+<div class="slide">
+<div class="bench" id="ry">
+  <header><h3>Read your own write</h3><span class="eyebrow">Recorded transcripts</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Case</span><div class="seg" id="ryC"><button type="button" data-v="0">Read from the replica</button><button type="button" data-v="1">Wait for the LSN</button><button type="button" data-v="2">Synchronous (on)</button><button type="button" data-v="3">remote_apply</button><button type="button" data-v="4">Two replicas</button><button type="button" data-v="5">MySQL: wait for the GTID</button></div></div>
+      <div class="sim-buttons"><button class="btn sm" type="button" id="ryBack">Back</button><button class="btn sm primary" type="button" id="ryNext">Next step</button><button class="btn sm" type="button" id="ryAll">Show all</button><span class="small muted" id="ryPos"></span></div>
+    </div>
+    <div class="rp-tl" id="ryTx"></div>
+    <div class="nf-why" id="ryWhy"></div>
+    <p class="figcap">A Python script with one connection per server (psycopg 3, PyMySQL), PostgreSQL 18.7 and MySQL 8.4.13. To make the window long enough to see, replica 2 runs with <code>recovery_min_apply_delay = '2s'</code> and the MySQL replica with <code>SOURCE_DELAY = 2</code>; replica 1 has no delay. Times are as measured from the client.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> The replica had already <i>received</i> the write (its receive LSN equals the primary's) but not replayed it, so the read was stale. Waiting until <code>pg_last_wal_replay_lsn()</code> passes the write's LSN fixes it for this user without slowing anyone else. Making the standby synchronous with <code>on</code> did not fix it: the commit came back in 1.8 ms and the standby still answered "Ann". Only <code>remote_apply</code> did, and that commit took 2,003 ms because every commit now waits for replay. With two replicas, the user's second read went back in time.</div>
+</div>
+</div>
+<div class="slide">
+<div class="tbl-wrap"><table class="cmp">
+        <thead><tr><th scope="col">Fix</th><th scope="col">How</th><th scope="col">Costs</th><th scope="col">Gets you</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Read from the primary after a write</th><td>after a user writes, route their reads to the primary for N seconds (a cookie or session flag holding the time of the last write); or always read data the user just edited, like their own profile, from the primary</td><td>primary load; N must exceed the worst lag, which you don't know</td><td>read-your-writes, simply</td></tr>
+          <tr><th scope="row">LSN or GTID token</th><td>after the write, <code>SELECT pg_current_wal_lsn()</code> (MySQL: the GTID); store it with the session; on read, use a replica whose <code>pg_last_wal_replay_lsn()</code> has passed it, or wait (MySQL <code>WAIT_FOR_EXECUTED_GTID_SET(gtid, timeout)</code>), or fall back to the primary</td><td>plumbing in the data layer; a short wait on some reads</td><td>read-your-writes without guessing N; works across devices if the token is stored server-side</td></tr>
+          <tr><th scope="row"><code>remote_apply</code></th><td><code>SET LOCAL synchronous_commit = remote_apply</code> for the writes users read back, with the read replicas listed as synchronous</td><td>every such commit waits for replay; a slow or blocked standby stalls the primary's writers</td><td>fresh reads on the synchronous standbys for everyone</td></tr>
+          <tr><th scope="row">Pin users to a replica</th><td>route by hash of user or session id</td><td>uneven load; a failed replica moves its users</td><td>monotonic reads (not read-your-writes)</td></tr>
+          <tr><th scope="row">Don't read it back</th><td>the write returns the new state (<code>RETURNING *</code>), the client renders that</td><td>only works for the response to the write itself</td><td>no read at all</td></tr>
+        </tbody>
+      </table></div>
+<div class="callout"><b>In an interview</b> name the bug first ("read-your-writes violation from replica lag"), then the cheapest fix that is correct: return the new state from the write and send the user's own reads to the primary for a short time. Offer the LSN token as the precise version, and say why "make replication synchronous" is not the answer: <code>on</code> waits for the flush, not for replay.</div>
+</div>
+</section>
+<section class="sec rp-lesson" id="measure" data-title="Measuring lag">
+<div class="slide">
+<h2 id="h-measure">Measuring lag, and why it grows</h2>
+<div class="prose">
+        <p>"How far behind is the replica?" has two honest answers: in bytes of WAL, and in seconds. Bytes are exact and cheap: on the primary, <code>pg_wal_lsn_diff(pg_current_wal_lsn(), replay_lsn)</code> from <code>pg_stat_replication</code>. Seconds are what users feel, and they are harder. PostgreSQL's <code>write_lag</code>, <code>flush_lag</code> and <code>replay_lag</code> measure how long it took recent WAL to reach each stage; when the standby has caught up and nothing is being written, they show the last value for a moment and then <code>NULL</code>. The tempting standby-side query, <code>now() - pg_last_xact_replay_timestamp()</code>, measures the time since the last <i>replayed commit</i>, so on a quiet primary it grows forever while the standby is perfectly current (in the read-your-writes recording it said 3.06 s on a replica whose apply delay was 2 s, because the last commit was a second older than that).</p>
+        <p>MySQL's <code>Seconds_Behind_Source</code> in <code>SHOW REPLICA STATUS</code> has the same family of traps. It compares the replica's clock with the source timestamp of the event being applied, so it only measures what has already arrived: if the receiver thread is behind, or the network is down, it can read 0 while the replica is minutes stale. It is <code>NULL</code> when the applier isn't running, and it jumps when one long transaction starts applying. The robust method works on both engines: a <b>heartbeat table</b>. Write the current time into a one-row table on the primary every second (pt-heartbeat does this for MySQL), and on each replica compute <code>now() - ts</code>. Lag is then measured in the same terms the user experiences.</p>
+        <p><b>Why lag grows.</b> The usual causes, roughly in order of how often they bite:</p>
+        <ul>
+          <li><b>Queries on the standby block replay.</b> Replaying a change that removes row versions a standby query can still see (vacuum, or pruning during normal updates) would pull rows out from under that query. PostgreSQL pauses replay instead, for up to <code>max_standby_streaming_delay</code> (30 s by default), then cancels the query. The widget below shows all three ways to set this.</li>
+          <li><b>Replay is one process in PostgreSQL.</b> A primary with many write connections can produce WAL faster than one startup process applies it. MySQL applies in parallel (<code>replica_parallel_workers</code>, 4 by default) but a single huge transaction is still applied by one worker, start to finish.</li>
+          <li><b>Big transactions and bulk operations.</b> A 10-million-row <code>UPDATE</code>, an index build or a <code>VACUUM FULL</code> produces gigabytes of WAL in one burst; in MySQL row format, the row events for every changed row.</li>
+          <li><b>The network or the replica's disk.</b> A cross-region link, a replica on cheaper storage, or a replica that also runs backups and reports.</li>
+        </ul>
+      </div>
+</div>
+<div class="slide">
+<div class="bench" id="cf">
+  <header><h3>A standby query holds up replay</h3><span class="eyebrow">Recorded on PostgreSQL 18</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Standby setting</span><div class="seg" id="cfM"><button type="button" data-v="0">Default: cancel after 30 s</button><button type="button" data-v="1">hot_standby_feedback = on</button><button type="button" data-v="2">max_standby_streaming_delay = -1</button></div></div>
+    </div>
+    <div class="scroll-x"><svg class="diag" id="cfSvg" viewBox="0 0 680 260" role="img" aria-label="Replay lag over time"></svg></div>
+    <div class="kpis" id="cfKp"></div>
+    <div class="nf-why" id="cfWhy"></div>
+    <p class="figcap">A 60-second Repeatable Read transaction on the standby (<code>SELECT count(*) FROM pgbench_accounts</code>, <code>pg_sleep(60)</code>, the count again) while pgbench <code>-N</code> writes 500 transactions a second on the primary; an explicit <code>VACUUM pgbench_accounts</code> at 5 s. Lag is <code>replay_lag</code> from <code>pg_stat_replication</code>, sampled every second; it reads 0 when the standby has caught up. Two runs per setting gave the same shape: 29.6 and 29.9 s peak and a cancel at 30 s by default, no lag with feedback.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> By default, replay stopped as soon as the primary pruned row versions the standby's snapshot still needed, lag grew one second per second, and at 30 s the query was cancelled with <code>canceling statement due to conflict with recovery</code> (SQLSTATE 40001). With <code>hot_standby_feedback</code> the standby tells the primary which rows it still needs: no lag and no cancel, but the primary's VACUUM left about 3,000 dead rows behind instead of about 30, which is bloat paid on the primary for a query on the replica. With <code>-1</code>, the query finished and the replica fell a full minute behind, and every read on it was a minute stale.</div>
+</div>
+<div class="prose"><p>Pick by what the replica is for. An HA standby should never fall behind: keep the default (or lower) delay and send long reports elsewhere. A reporting replica can use <code>hot_standby_feedback</code> if the primary can afford the bloat, or a large delay if nobody needs it fresh. One replica cannot be both a hot spare and a place for hour-long queries.</p></div>
+</div>
+</section>
+<section class="sec rp-lesson" id="failover" data-title="Failover and split brain">
+<div class="slide">
+<h2 id="h-failover">Failover, split brain and fencing</h2>
+<div class="prose">
+        <p><b>Failover</b> is making a replica the new primary when the old one fails. The mechanics are one call, <code>SELECT pg_promote()</code> (MySQL: stop the replica threads, make it writable, repoint the others). PostgreSQL then starts a new <b>timeline</b>: the log after the promotion is history 2, so WAL from the old primary's timeline 1 that never reached this server can't be replayed into it by mistake. The hard parts are around the call:</p>
+        <ul>
+          <li><b>Deciding the primary is dead.</b> A primary that is slow, or cut off from the monitor but not from its clients, looks dead too. Promote too eagerly and you have two primaries; too slowly and you are down.</li>
+          <li><b>Choosing the replica.</b> With asynchronous replicas, promote the one with the highest received LSN (or the largest GTID set): it lost the least.</li>
+          <li><b>Counting what was lost.</b> With async replication, transactions the old primary acknowledged but never sent are gone from the new primary. In the lab, the standby was cut off from the network, the primary committed 20 more orders (and <code>pg_stat_replication</code> still said <code>streaming</code>: the primary only notices a silent standby after <code>wal_sender_timeout</code>, 60 s by default), the primary was killed and the standby promoted. It had 100 orders; the clients had been told 120.</li>
+          <li><b>Moving the clients.</b> Applications must find the new primary: a DNS name or virtual IP that moves, a proxy (HAProxy, PgBouncer, ProxySQL), or libpq's multi-host connection string with <code>target_session_attrs=read-write</code>, which tries each host until one accepts writes. In-flight transactions fail; the retry and idempotency rules from lesson <a href="#m03-l05">III.5</a> are the client half of failover.</li>
+        </ul>
+        <p><b>Split brain</b> is the failure that turns lost data into contradictory data: two servers both believe they are the primary and both accept writes. In the lab, the old primary was simply started again after the promotion. It came up as a primary (nothing told it otherwise), still holding its 20 extra orders, and accepted order 121; the new primary meanwhile accepted a different order with id 101. Two databases, one id, two different rows, and no automatic way to merge them.</p>
+      </div>
+</div>
+<div class="slide">
+<figure class="diagram">
+        <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram (scrolls sideways on small screens)"><svg viewBox="0 0 760 330" role="img" aria-label="Three panels. Panel 1, normal: node A is primary and holds the leader key in the consensus store (etcd); node B is a standby streaming from A; clients write to A. Panel 2, a network partition without fencing: A is cut off from B and the store but still reachable by some clients and keeps accepting writes; B is promoted and other clients write to it; two primaries diverge, for example two different orders with id 101. Panel 3, with fencing: A cannot renew its leader lease, so it demotes itself to read-only (or is powered off by the cluster manager) before B is promoted; all clients reconnect to B with target_session_attrs=read-write; later A is rewound with pg_rewind and rejoins as a standby of B.">
+          <text class="sv-head" x="14" y="22" style="fill:currentColor">Split brain, and how fencing prevents it</text>
+          <text class="sv-head" x="20" y="52" style="fill:currentColor">1. Normal</text>
+          <rect class="soft-box" x="14" y="62" width="236" height="250" rx="10"/>
+          <rect class="soft-box" x="74" y="76" width="116" height="34" rx="6"/><text class="sv-small" x="132" y="97" text-anchor="middle">etcd: leader = A</text>
+          <rect class="acc-box" x="30" y="150" width="90" height="46" rx="6"/><text class="sv-text" x="75" y="170" text-anchor="middle">A</text><text class="sv-tiny" x="75" y="186" text-anchor="middle">primary</text>
+          <rect class="ok-box" x="144" y="150" width="90" height="46" rx="6"/><text class="sv-text" x="189" y="170" text-anchor="middle">B</text><text class="sv-tiny" x="189" y="186" text-anchor="middle">standby</text>
+          <path class="arrow-acc" d="M120 173 H138 M132 168 l6 5 -6 5"/>
+          <path class="arrow" d="M75 110 V146 M70 140 l5 6 5 -6"/>
+          <text class="sv-small" x="75" y="250" text-anchor="middle">clients</text>
+          <path class="arrow" d="M75 236 V202 M70 208 l5 -6 5 6"/>
+          <text class="sv-tiny" x="132" y="290" text-anchor="middle">A renews its lease every few seconds</text>
+          <text class="sv-head" x="268" y="52" style="fill:currentColor">2. Partition, no fencing</text>
+          <rect class="soft-box" x="262" y="62" width="236" height="250" rx="10"/>
+          <rect class="soft-box" x="322" y="76" width="116" height="34" rx="6"/><text class="sv-small" x="380" y="97" text-anchor="middle">etcd: leader = B</text>
+          <rect class="bad-box" x="278" y="150" width="90" height="46" rx="6"/><text class="sv-text" x="323" y="170" text-anchor="middle">A</text><text class="sv-tiny" x="323" y="186" text-anchor="middle">still primary</text>
+          <rect class="bad-box" x="392" y="150" width="90" height="46" rx="6"/><text class="sv-text" x="437" y="170" text-anchor="middle">B</text><text class="sv-tiny" x="437" y="186" text-anchor="middle">promoted</text>
+          <path class="arrow-warn" d="M380 132 V214"/>
+          <text class="sv-small" x="323" y="250" text-anchor="middle">clients</text><text class="sv-small" x="437" y="250" text-anchor="middle">clients</text>
+          <path class="arrow" d="M323 236 V202 M318 208 l5 -6 5 6"/>
+          <path class="arrow" d="M437 236 V202 M432 208 l5 -6 5 6"/>
+          <text class="sv-tiny" x="380" y="280" text-anchor="middle">order 101 on A: "after the standby fell behind"</text>
+          <text class="sv-tiny" x="380" y="296" text-anchor="middle">order 101 on B: "written on the NEW primary"</text>
+          <text class="sv-head" x="516" y="52" style="fill:currentColor">3. With fencing</text>
+          <rect class="soft-box" x="510" y="62" width="236" height="250" rx="10"/>
+          <rect class="soft-box" x="570" y="76" width="116" height="34" rx="6"/><text class="sv-small" x="628" y="97" text-anchor="middle">etcd: leader = B</text>
+          <rect class="soft-box" x="526" y="150" width="90" height="46" rx="6"/><text class="sv-text" x="571" y="170" text-anchor="middle">A</text><text class="sv-tiny" x="571" y="186" text-anchor="middle">demoted, fenced</text>
+          <rect class="acc-box" x="640" y="150" width="90" height="46" rx="6"/><text class="sv-text" x="685" y="170" text-anchor="middle">B</text><text class="sv-tiny" x="685" y="186" text-anchor="middle">primary</text>
+          <path class="arrow" d="M685 110 V146 M680 140 l5 6 5 -6"/>
+          <text class="sv-small" x="628" y="250" text-anchor="middle">all clients</text>
+          <path class="arrow" d="M640 238 L678 202 M670 204 l8 -2 -2 8"/>
+          <text class="sv-tiny" x="628" y="280" text-anchor="middle">A lost its lease, so it stopped writing first</text>
+          <text class="sv-tiny" x="628" y="296" text-anchor="middle">later: pg_rewind, rejoin as B's standby</text>
+        </svg></div>
+        <figcaption>The rule that prevents split brain: a node may act as primary only while it holds a lease it can lose, and the new primary is promoted only after the old one's lease has expired or the old node has been cut off (fenced).</figcaption>
+      </figure>
+<div class="prose">
+        <p><b>Fencing</b> makes sure the old primary can't accept writes before a new one is promoted. Three common ways: <b>a lease</b> (Patroni keeps a leader key with a time-to-live in etcd, Consul or ZooKeeper; a primary that can't renew it demotes itself, and a replica is promoted only after the key expires); <b>STONITH</b> ("shoot the other node in the head": power it off through the hypervisor or a power switch before promoting); and <b>fencing tokens</b> (every new leader gets a higher number, and storage or downstream services reject writes carrying an older one). The consensus store is what makes the decision safe: a majority of its nodes must agree who the leader is, so the side of a partition without the majority can't elect one. Lesson <a href="#m06-l03">VI.3</a> explains why that works.</p>
+        <p><b>Bringing the old primary back.</b> It can't simply follow the new one: its WAL has a tail (orders 101 to 120 and order 121) that the new timeline doesn't contain. <code>pg_rewind</code> fixes that by copying back the blocks that changed since the timelines forked, from the new primary, after which the old primary starts as a standby. It needs data checksums or <code>wal_log_hints = on</code>; PostgreSQL 18's <code>initdb</code> enables checksums by default. In the lab, after the rewind the old primary had exactly the new primary's 101 orders: its 21 extra ones were discarded. If you need them, extract them before rewinding.</p>
+      </div>
+</div>
+<div class="slide">
+<div class="bench" id="fo">
+  <header><h3>Fail over the primary</h3><span class="eyebrow">Model of documented behaviour</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Replication</span><div class="seg" id="foM"><button type="button" data-v="0">Asynchronous</button><button type="button" data-v="1">Synchronous, one standby</button><button type="button" data-v="2">Quorum: ANY 1 of 2</button></div></div>
+      <div class="ctl"><span>Old primary</span><div class="seg" id="foF"><button type="button" data-v="0">Not fenced</button><button type="button" data-v="1">Fenced</button></div></div>
+      <div class="sim-buttons"><button class="btn sm" type="button" id="foBack">Back</button><button class="btn sm primary" type="button" id="foNext">Next step</button><button class="btn sm" type="button" id="foAll">Show all</button><span class="small muted" id="foPos"></span></div>
+    </div>
+    <div class="scroll-x"><svg class="diag" id="foSvg" viewBox="0 0 680 220" role="img" aria-label="Failover state"></svg></div>
+    <div class="kpis" id="foKp"></div>
+    <div class="nf-why" id="foWhy"></div>
+    <p class="figcap">Orders 1 to 100 are on every server; then standby B loses its network link while clients keep sending orders 101 to 120. The asynchronous, unfenced path is what lab Part C records (20 orders lost, then two different orders with id 101); the other paths follow PostgreSQL's documentation for synchronous and quorum commit and Patroni's lease rule.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Asynchronous replication loses the 20 acknowledged orders. Synchronous replication with one standby loses none, because those 20 commits never returned: they hung, which is an outage of writes instead of data loss (and a client that timed out doesn't know whether its order exists). A quorum over two standbys keeps writing through the loss of one and loses nothing, as long as the failover promotes the standby that has everything. Fencing changes only the last step, and that step decides whether you end with one primary or two.</div>
+</div>
+</div>
+</section>
+<section class="sec rp-lesson" id="compare" data-title="PostgreSQL vs MySQL">
+<div class="slide">
+<h2 id="h-compare">PostgreSQL vs MySQL</h2>
+<div class="tbl-wrap"><table class="cmp">
+        <thead><tr><th scope="col"></th><th scope="col">PostgreSQL 18</th><th scope="col">MySQL 8.4</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">What replicas receive</th><td>the WAL (physical), or decoded rows (logical)</td><td>the binlog: row events by default, a log separate from InnoDB's redo log</td></tr>
+          <tr><th scope="row">Positions</th><td>LSN, plus a timeline id that changes at promotion</td><td>GTID sets (<code>uuid:1-19</code>), or file and offset</td></tr>
+          <tr><th scope="row">Waiting for replicas</th><td><code>synchronous_commit</code> + <code>synchronous_standby_names</code> (FIRST n / ANY n); waits forever if no standby answers</td><td>semi-sync plugin; waits <code>rpl_semi_sync_source_timeout</code> (10 s), then continues asynchronously</td></tr>
+          <tr><th scope="row">Fresh reads on a replica</th><td><code>remote_apply</code>, or poll <code>pg_last_wal_replay_lsn()</code></td><td><code>WAIT_FOR_EXECUTED_GTID_SET()</code>; Group Replication's <code>group_replication_consistency</code></td></tr>
+          <tr><th scope="row">Apply on the replica</th><td>one startup process; queries can block it (conflicts)</td><td>parallel workers (4), commit order preserved</td></tr>
+          <tr><th scope="row">Replica can be written to</th><td>physical: never; logical: yes</td><td>yes unless <code>super_read_only</code>; a stray write breaks replication later</td></tr>
+          <tr><th scope="row">Delayed replica</th><td><code>recovery_min_apply_delay</code></td><td><code>SOURCE_DELAY</code></td></tr>
+          <tr><th scope="row">Automatic failover</th><td>not built in: Patroni, pg_auto_failover, repmgr, or a managed service</td><td>Group Replication / InnoDB Cluster (built in, consensus), or Orchestrator for async topologies</td></tr>
+          <tr><th scope="row">Rejoining the old primary</th><td><code>pg_rewind</code></td><td>with GTIDs, find and remove its extra transactions (errant GTIDs) or rebuild it from a clone</td></tr>
+        </tbody>
+      </table></div>
+</div>
+</section>
+<section class="sec rp-lesson" id="production" data-title="Production signals">
+<div class="slide">
+<h2 id="h-prod">Production signals</h2>
+<div class="tbl-wrap"><table class="cmp">
+        <thead><tr><th scope="col">Symptom</th><th scope="col">Likely cause</th><th scope="col">How you confirm it</th><th scope="col">Fix</th></tr></thead>
+        <tbody>
+          <tr><td>Users see their change disappear after a reload</td><td>reads routed to replicas right after writes</td><td>the request log shows the GET on a replica within milliseconds of the PUT</td><td>primary reads after writes, LSN/GTID token, <code>RETURNING</code></td></tr>
+          <tr><td>Primary disk filling with WAL</td><td>an inactive replication slot</td><td><code>pg_replication_slots</code>: <code>active = f</code>, old <code>restart_lsn</code></td><td>drop the slot or bring the replica back; set <code>max_slot_wal_keep_size</code></td></tr>
+          <tr><td>Replica lag climbs to 30 s and drops, repeatedly</td><td>long standby queries in conflict with replay</td><td><code>pg_stat_database_conflicts</code>; "conflict with recovery" errors on the standby</td><td>move reports elsewhere; <code>hot_standby_feedback</code> if bloat is acceptable</td></tr>
+          <tr><td>Commit latency jumped after adding a replica</td><td>it was listed as synchronous, and it is far away</td><td><code>sync_state</code> in <code>pg_stat_replication</code>; wait event <code>IPC:SyncRep</code> on the primary</td><td>async for remote replicas; quorum of nearby standbys</td></tr>
+          <tr><td>All writes hang, reads work</td><td>the only synchronous standby is gone</td><td>sessions waiting on <code>SyncRep</code>; <code>pg_stat_replication</code> empty</td><td>list several candidates (FIRST / ANY); alert on <code>sync_state</code></td></tr>
+          <tr><td>MySQL commits took 10 s once, then are fast</td><td>semi-sync timed out and fell back to async</td><td><code>Rpl_semi_sync_source_status = OFF</code>, <code>Rpl_semi_sync_source_no_tx</code> rising</td><td>alert on the status; fix the replica; decide if async is acceptable</td></tr>
+          <tr><td><code>Seconds_Behind_Source</code> is 0 but the replica is stale</td><td>receiver behind or disconnected</td><td><code>Replica_IO_Running</code>, retrieved vs executed GTID sets</td><td>heartbeat table for lag</td></tr>
+          <tr><td>Rows missing or duplicated after a failover</td><td>async loss, or split brain</td><td>compare the old primary's WAL or binlog tail with the new primary</td><td>fencing, synchronous or quorum commit for data you can't lose</td></tr>
+        </tbody>
+      </table></div>
+</div>
+</section>
+<section class="sec rp-lesson" id="lab" data-title="Lab: replicate, lag, fail over">
+<div class="slide">
+<h2 id="h-lab">Lab: replicate, lag, fail over</h2>
+<div class="prose"><p>You need Docker and about 2 GB of memory. Every step runs in one terminal on your laptop (a bash-like shell), and each command talks to a container with <code>docker exec</code>, so you always see which server answers: <code>rp-primary</code>, <code>rp-standby</code>, and later <code>rp-pub</code>, <code>rp-sub</code> and two MySQL servers. Paste each block as a whole. LSNs, ids and timings will differ a little on your machine; the lab gives the values we saw.</p></div>
+</div>
+<div class="slide">
+<h3>Part A: a primary and a streaming standby</h3>
+<ol class="lab-steps" id="rp-lab-a" data-ticks>
+        <li class="lab-step">
+          <h3 class="lab-t">Start the primary</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker network create rp-net
+docker run -d --name rp-primary --network rp-net -e POSTGRES_PASSWORD=pg postgres:18
+sleep 6
+docker exec rp-primary psql -U postgres -Atc "SHOW wal_level" -c "SHOW max_wal_senders" -c "SHOW data_checksums"</code></pre>
+          <p class="lab-look">a network id and a container id, then <code>replica</code>, <code>10</code>, <code>on</code>: the defaults already allow streaming replication, and PostgreSQL 18 turns on data checksums, which <code>pg_rewind</code> needs in Part C.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Allow a replication connection</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker exec rp-primary bash -c 'echo "host replication all all scram-sha-256" >> "$PGDATA/pg_hba.conf"'
+docker exec rp-primary psql -U postgres -c "CREATE ROLE replicator REPLICATION LOGIN PASSWORD 'rep'" -c "SELECT pg_reload_conf()"</code></pre>
+          <p class="lab-look"><code>CREATE ROLE</code> and <code>t</code>. The image's <code>pg_hba.conf</code> allows normal connections from anywhere but replication connections only from localhost; the new line opens replication to the Docker network.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Clone the primary into a standby and start it</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker run -d --name rp-standby --network rp-net --user postgres -e PGPASSWORD=rep postgres:18 bash -c 'test -s "$PGDATA/PG_VERSION" || pg_basebackup -h rp-primary -U replicator -D "$PGDATA" -R -X stream -c fast -C -S standby1 -d application_name=standby1 || exit 1; exec postgres'
+sleep 8
+docker logs rp-standby 2>&amp;1 | tail -3</code></pre>
+          <p class="lab-look">ending with <code>database system is ready to accept read-only connections</code> and <code>started streaming WAL from primary at 0/3000000 on timeline 1</code>. <code>-C -S standby1</code> created a replication slot on the primary, <code>-R</code> wrote the settings that make this copy a standby. The <code>test</code> at the start skips the copy when the container is restarted later.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">See what <code>-R</code> wrote</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker exec rp-standby bash -c 'ls "$PGDATA"/standby.signal; cat "$PGDATA"/postgresql.auto.conf'</code></pre>
+          <p class="lab-look">the file <code>standby.signal</code>, then <code>primary_conninfo = 'user=replicator password=rep ... application_name=standby1 ...'</code> and <code>primary_slot_name = 'standby1'</code>. The password from <code>PGPASSWORD</code> sits there in plain text; in production use a <code>.pgpass</code> file.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Look at the standby from the primary</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker exec rp-primary psql -U postgres -x -c "SELECT application_name, state, sync_state, sent_lsn, write_lsn, flush_lsn, replay_lsn, replay_lag FROM pg_stat_replication"</code></pre>
+          <p class="lab-look">one row: <code>standby1</code>, <code>streaming</code>, <code>async</code>, four equal LSNs (we saw <code>0/3000000</code> and <code>0/3000060</code>), and a <code>replay_lag</code> of a few milliseconds or empty.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Write on the primary, read on the standby</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker exec rp-primary psql -U postgres -c "CREATE TABLE profiles (user_id int PRIMARY KEY, display_name text)" -c "INSERT INTO profiles VALUES (42, 'Ann')"
+docker exec rp-standby psql -U postgres -c "SELECT * FROM profiles" -c "INSERT INTO profiles VALUES (43, 'Bob')"</code></pre>
+          <p class="lab-look"><code>CREATE TABLE</code>, <code>INSERT 0 1</code>, then the standby returns <code>42 | Ann</code> and refuses the insert: <code>ERROR: cannot execute INSERT in a read-only transaction</code>.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Stop the standby and watch the slot keep WAL</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker stop rp-standby
+docker exec rp-primary psql -U postgres -c "CREATE TABLE filler AS SELECT g, repeat('x', 500) AS pad FROM generate_series(1, 100000) g" -c "SELECT slot_name, active, wal_status, pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)) AS kept_for_slot FROM pg_replication_slots"</code></pre>
+          <p class="lab-look"><code>SELECT 100000</code>, then <code>standby1 | f | reserved | 54 MB</code>. The primary keeps all of it until the standby comes back; a forgotten standby makes this grow until the disk is full.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Bring the standby back</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker start rp-standby
+sleep 5
+docker exec rp-primary psql -U postgres -Atc "SELECT slot_name, active, pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)) FROM pg_replication_slots"
+docker exec rp-standby psql -U postgres -Atc "SELECT count(*) FROM filler"</code></pre>
+          <p class="lab-look"><code>standby1|t|0 bytes</code> (or a few hundred bytes), then <code>100000</code>: the standby replayed what it missed.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part B: lag you can see</h3>
+<ol class="lab-steps" id="rp-lab-b" data-ticks>
+        <li class="lab-step">
+          <h3 class="lab-t">Make the standby apply changes 5 seconds late</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker exec rp-standby psql -U postgres -c "ALTER SYSTEM SET recovery_min_apply_delay = '5s'" -c "SELECT pg_reload_conf()"</code></pre>
+          <p class="lab-look"><code>ALTER SYSTEM</code> and <code>t</code>. The standby still receives WAL at once; it waits 5 s after each commit's time before replaying it.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Update on the primary, read the standby at once</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker exec rp-primary psql -U postgres -c "UPDATE profiles SET display_name = 'Ann Lee' WHERE user_id = 42"
+docker exec rp-standby psql -U postgres -Atc "SELECT display_name FROM profiles WHERE user_id = 42" -c "SELECT pg_last_wal_receive_lsn(), pg_last_wal_replay_lsn()"</code></pre>
+          <p class="lab-look"><code>UPDATE 1</code>, then <code>Ann</code>: the old name. The second line shows a receive LSN ahead of the replay LSN (we saw <code>0/6693F60|0/6693F38</code>): the update has arrived and is waiting to be applied.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Read again after the delay</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>sleep 5
+docker exec rp-standby psql -U postgres -Atc "SELECT display_name FROM profiles WHERE user_id = 42"</code></pre>
+          <p class="lab-look"><code>Ann Lee</code>.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Read your write with an LSN token</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>LSN=$(docker exec rp-primary psql -U postgres -Atc "UPDATE profiles SET display_name = 'Ann L.' WHERE user_id = 42" -c "SELECT pg_current_wal_lsn()" | tail -1)
+echo "write committed at $LSN"
+start=$(date +%s)
+until [ "$(docker exec rp-standby psql -U postgres -Atc "SELECT pg_last_wal_replay_lsn() >= '$LSN'")" = t ]; do sleep 0.2; done
+echo "standby passed it after $(( $(date +%s) - start )) s"
+docker exec rp-standby psql -U postgres -Atc "SELECT display_name FROM profiles WHERE user_id = 42"</code></pre>
+          <p class="lab-look"><code>write committed at 0/6693FD8</code> (your LSN differs), <code>standby passed it after 5 s</code> (4 to 6), then <code>Ann L.</code>. This is what a data layer does with the token: read the replica only once it has replayed past the write.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Make the standby synchronous</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker exec rp-primary psql -U postgres -c "ALTER SYSTEM SET synchronous_standby_names = 'standby1'" -c "SELECT pg_reload_conf()"
+docker exec rp-primary psql -U postgres -Atc "SELECT application_name, sync_state FROM pg_stat_replication"</code></pre>
+          <p class="lab-look"><code>ALTER SYSTEM</code>, <code>t</code>, then <code>standby1|sync</code>.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Commit with <code>on</code> and read the standby</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker exec rp-primary psql -U postgres -c '\timing on' -c "UPDATE profiles SET display_name = 'Ann (on)' WHERE user_id = 42"
+docker exec rp-standby psql -U postgres -Atc "SELECT display_name FROM profiles WHERE user_id = 42"</code></pre>
+          <p class="lab-look"><code>UPDATE 1</code> and <code>Time: 1.734 ms</code> (a few milliseconds), then <code>Ann L.</code>: the standby confirmed it had flushed the WAL, so the commit is safe, but it hasn't replayed it, so the read is stale.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Commit with <code>remote_apply</code></h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker exec -e PGOPTIONS="-c synchronous_commit=remote_apply" rp-primary psql -U postgres -c '\timing on' -c "UPDATE profiles SET display_name = 'Ann (remote_apply)' WHERE user_id = 42"
+docker exec rp-standby psql -U postgres -Atc "SELECT display_name FROM profiles WHERE user_id = 42"</code></pre>
+          <p class="lab-look"><code>Time: 5002.552 ms (00:05.003)</code>, then <code>Ann (remote_apply)</code>. The commit waited for the replay, including the 5-second delay: every writer on a primary with a slow synchronous standby pays this.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Back to asynchronous, no delay</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker exec rp-primary psql -U postgres -c "ALTER SYSTEM RESET synchronous_standby_names" -c "SELECT pg_reload_conf()"
+docker exec rp-standby psql -U postgres -c "ALTER SYSTEM RESET recovery_min_apply_delay" -c "SELECT pg_reload_conf()"</code></pre>
+          <p class="lab-look"><code>ALTER SYSTEM</code> and <code>t</code>, twice.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part C: failover loses acknowledged orders, then split brain</h3>
+<ol class="lab-steps" id="rp-lab-c" data-ticks>
+        <li class="lab-step">
+          <h3 class="lab-t">100 orders, on both servers</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker exec rp-primary psql -U postgres -c "CREATE TABLE orders (id int PRIMARY KEY, note text)" -c "INSERT INTO orders SELECT g, 'before' FROM generate_series(1, 100) g"
+sleep 1
+docker exec rp-standby psql -U postgres -Atc "SELECT count(*) FROM orders"</code></pre>
+          <p class="lab-look"><code>CREATE TABLE</code>, <code>INSERT 0 100</code>, then <code>100</code> on the standby.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Cut the standby off, keep taking orders</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker network disconnect rp-net rp-standby
+docker exec rp-primary psql -U postgres -c "INSERT INTO orders SELECT g, 'after the standby fell behind' FROM generate_series(101, 120) g"
+docker exec rp-primary psql -U postgres -Atc "SELECT count(*) FROM orders" -c "SELECT application_name, state FROM pg_stat_replication"</code></pre>
+          <p class="lab-look"><code>INSERT 0 20</code>, <code>120</code>, and <code>standby1|streaming</code>: every one of those 20 commits returned success, and the primary still believes the standby is streaming (it notices a silent standby only after <code>wal_sender_timeout</code>, 60 s).</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">The primary dies; promote the standby</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker kill rp-primary
+docker network connect rp-net rp-standby
+docker exec rp-standby psql -U postgres -Atc "SELECT pg_promote()"
+docker exec rp-standby psql -U postgres -Atc "SELECT pg_is_in_recovery(), count(*), max(id) FROM orders"
+docker logs rp-standby 2>&amp;1 | grep "selected new timeline"</code></pre>
+          <p class="lab-look"><code>rp-primary</code>, <code>t</code>, then <code>f|100|100</code>: the new primary has 100 orders. The clients were told 120. The log shows <code>selected new timeline ID: 2</code>.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">The old primary comes back on its own</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker start rp-primary
+sleep 5
+docker exec rp-primary psql -U postgres -Atc "SELECT pg_is_in_recovery(), count(*) FROM orders" -c "INSERT INTO orders VALUES (121, 'written on the OLD primary')"
+docker exec rp-standby psql -U postgres -Atc "INSERT INTO orders VALUES (101, 'written on the NEW primary')"</code></pre>
+          <p class="lab-look"><code>f|120</code> and <code>INSERT 0 1</code> on the old primary, <code>INSERT 0 1</code> on the new one. Both accept writes: split brain.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Compare order 101 on both</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker exec rp-primary psql -U postgres -Atc "SELECT 'old', id, note FROM orders WHERE id IN (101, 121) ORDER BY id"
+docker exec rp-standby psql -U postgres -Atc "SELECT 'new', id, note FROM orders WHERE id IN (101, 121) ORDER BY id"</code></pre>
+          <p class="lab-look"><code>old|101|after the standby fell behind</code>, <code>old|121|written on the OLD primary</code>, then <code>new|101|written on the NEW primary</code>. One id, two different orders.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Fence the old primary and rewind it</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker stop rp-primary
+docker exec rp-standby psql -U postgres -Atc "SELECT pg_create_physical_replication_slot('old_primary')" -c "CHECKPOINT"
+docker run --rm --network rp-net --user postgres --volumes-from rp-primary postgres:18 bash -c 'pg_rewind --target-pgdata="$PGDATA" --source-server="host=rp-standby user=postgres password=pg" &amp;&amp; touch "$PGDATA/standby.signal" &amp;&amp; printf "%s\n" "primary_conninfo = '"'"'host=rp-standby user=replicator password=rep application_name=old_primary'"'"'" "primary_slot_name = '"'"'old_primary'"'"'" >> "$PGDATA/postgresql.auto.conf"'</code></pre>
+          <p class="lab-look"><code>rp-primary</code>, <code>(old_primary,)</code>, <code>CHECKPOINT</code>, then <code>pg_rewind: servers diverged at WAL location 0/... on timeline 1</code>, <code>pg_rewind: rewinding from last common checkpoint ...</code> and <code>pg_rewind: Done!</code>. Stopping it is the fencing here; the rewind copies back the blocks that changed after the fork.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Start the old primary as a standby of the new one</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker start rp-primary
+sleep 6
+docker exec rp-standby psql -U postgres -Atc "SELECT application_name, state FROM pg_stat_replication"
+docker exec rp-primary psql -U postgres -Atc "SELECT pg_is_in_recovery(), count(*), max(id) FROM orders" -c "SELECT note FROM orders WHERE id = 101"</code></pre>
+          <p class="lab-look"><code>old_primary|streaming</code>, then <code>t|101|101</code> and <code>written on the NEW primary</code>. The old primary's 21 extra orders are gone; if you needed them, you would have exported them before the rewind.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part D: logical replication and its gaps</h3>
+<ol class="lab-steps" id="rp-lab-d" data-ticks>
+        <li class="lab-step">
+          <h3 class="lab-t">Start a publisher and a subscriber</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker run -d --name rp-pub --network rp-net -e POSTGRES_PASSWORD=pg postgres:18 -c wal_level=logical
+docker run -d --name rp-sub --network rp-net -e POSTGRES_PASSWORD=pg postgres:18
+sleep 6
+docker exec rp-pub psql -U postgres -Atc "SHOW wal_level"</code></pre>
+          <p class="lab-look">two container ids, then <code>logical</code>. On an existing server this setting needs a restart.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Publish a table</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker exec rp-pub psql -U postgres -c "CREATE TABLE customers (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, email text NOT NULL, name text)" -c "INSERT INTO customers (email, name) VALUES ('ann@example.com', 'Ann'), ('bob@example.com', 'Bob')" -c "CREATE PUBLICATION shop_pub FOR TABLE customers"</code></pre>
+          <p class="lab-look"><code>CREATE TABLE</code>, <code>INSERT 0 2</code>, <code>CREATE PUBLICATION</code>.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Create the table on the subscriber and subscribe</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker exec rp-sub psql -U postgres -c "CREATE TABLE customers (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, email text NOT NULL, name text)" -c "CREATE SUBSCRIPTION shop_sub CONNECTION 'host=rp-pub user=postgres password=pg dbname=postgres' PUBLICATION shop_pub"
+sleep 2
+docker exec rp-sub psql -U postgres -Atc "SELECT * FROM customers ORDER BY id"</code></pre>
+          <p class="lab-look"><code>CREATE TABLE</code>, <code>NOTICE: created replication slot "shop_sub" on publisher</code>, <code>CREATE SUBSCRIPTION</code>, then the two rows: the initial copy.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Changes flow as rows</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker exec rp-pub psql -U postgres -c "UPDATE customers SET name = 'Ann Lee' WHERE id = 1" -c "INSERT INTO customers (email, name) VALUES ('cy@example.com', 'Cy')"
+sleep 1
+docker exec rp-sub psql -U postgres -Atc "SELECT * FROM customers ORDER BY id"</code></pre>
+          <p class="lab-look"><code>1|ann@example.com|Ann Lee</code>, <code>2|bob@example.com|Bob</code>, <code>3|cy@example.com|Cy</code>.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Change the schema on the publisher only</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker exec rp-pub psql -U postgres -c "ALTER TABLE customers ADD COLUMN tier text DEFAULT 'free'" -c "INSERT INTO customers (email, name, tier) VALUES ('dee@example.com', 'Dee', 'pro')"
+sleep 3
+docker exec rp-sub psql -U postgres -Atc "SELECT count(*) FROM customers"
+docker logs rp-sub 2>&amp;1 | grep "missing replicated column" | tail -1</code></pre>
+          <p class="lab-look"><code>3</code> rows on the subscriber, and <code>ERROR: logical replication target relation "public.customers" is missing replicated column: "tier"</code>. DDL isn't replicated, and the apply worker stops at the first row it can't apply, retrying every few seconds.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Add the column on the subscriber</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker exec rp-sub psql -U postgres -c "ALTER TABLE customers ADD COLUMN tier text DEFAULT 'free'"
+sleep 8
+docker exec rp-sub psql -U postgres -Atc "SELECT id, name, tier FROM customers ORDER BY id"</code></pre>
+          <p class="lab-look"><code>ALTER TABLE</code>, then four rows ending <code>4|Dee|pro</code>. Nothing was lost; the slot on the publisher kept the change until the subscriber could apply it.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">The sequence trap after a cutover</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker exec rp-sub psql -U postgres -c "INSERT INTO customers (email, name) VALUES ('eve@example.com', 'Eve')"
+docker exec rp-pub psql -U postgres -Atc "SELECT last_value FROM customers_id_seq"
+docker exec rp-sub psql -U postgres -Atc "SELECT last_value FROM customers_id_seq"</code></pre>
+          <p class="lab-look"><code>ERROR: duplicate key value violates unique constraint "customers_pkey"</code>, <code>DETAIL: Key (id)=(1) already exists.</code>, then <code>4</code> on the publisher and <code>1</code> on the subscriber. Rows were replicated; the sequence wasn't. If this subscriber were your upgraded new primary, every insert would fail until you set its sequences.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part E: MySQL: binlog formats, a GTID replica, semi-sync</h3>
+<ol class="lab-steps" id="rp-lab-e" data-ticks>
+        <li class="lab-step">
+          <h3 class="lab-t">Start a source and a replica with GTIDs</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker run -d --name rp-msrc --network rp-net -e MYSQL_ROOT_PASSWORD=my mysql:8.4 --server-id=1 --gtid-mode=ON --enforce-gtid-consistency=ON
+docker run -d --name rp-mrep --network rp-net -e MYSQL_ROOT_PASSWORD=my mysql:8.4 --server-id=2 --gtid-mode=ON --enforce-gtid-consistency=ON
+sleep 40
+docker exec -e MYSQL_PWD=my rp-msrc mysql -uroot -e "SELECT @@binlog_format, @@binlog_row_image, @@sync_binlog, @@replica_parallel_workers"</code></pre>
+          <p class="lab-look">two container ids, then <code>ROW  FULL  1  4</code>. MySQL takes longer than PostgreSQL to initialize; if the last command says it can't connect, wait 10 s and run it again.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">One UPDATE of 100,000 rows in two formats</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker exec -i -e MYSQL_PWD=my rp-msrc mysql -uroot &lt;&lt;'SQL'
+CREATE DATABASE app;
+CREATE TABLE app.t (id int PRIMARY KEY, v int, pad char(100));
+SET SESSION cte_max_recursion_depth = 200000;
+INSERT INTO app.t WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n &lt; 100000) SELECT n, 0, 'x' FROM s;
+FLUSH BINARY LOGS;
+SHOW BINARY LOG STATUS;
+UPDATE app.t SET v = v + 1;
+SHOW BINARY LOG STATUS;
+SET SESSION binlog_format = 'STATEMENT';
+UPDATE app.t SET v = v + 1;
+SHOW BINARY LOG STATUS;
+UPDATE app.t SET v = 0 ORDER BY id LIMIT 1;
+SHOW WARNINGS;
+SQL</code></pre>
+          <p class="lab-look">three status lines for <code>binlog.000003</code> with positions <code>198</code>, <code>2411064</code> and <code>2411367</code>: 2.41 MB of row events against 303 bytes for the same change as a statement. Then a note 1592: <code>Unsafe statement written to the binary log using statement format ... because it uses a LIMIT clause</code>.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Look inside the binlog</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>F=$(docker exec -e MYSQL_PWD=my rp-msrc mysql -uroot -N -e "FLUSH BINARY LOGS; UPDATE app.t SET v = 7 WHERE id = 42; SHOW BINARY LOG STATUS" | cut -f1)
+docker exec -e MYSQL_PWD=my rp-msrc mysql -uroot -e "SHOW BINLOG EVENTS IN '$F'"</code></pre>
+          <p class="lab-look">six events: <code>Format_desc</code>, <code>Previous_gtids</code>, <code>Gtid</code> (<code>SET @@SESSION.GTID_NEXT= '...:N'</code>), <code>Query BEGIN</code>, <code>Table_map</code> (<code>app.t</code>), <code>Update_rows</code>, <code>Xid COMMIT</code>. The transaction has a global name (the GTID) and carries the row, not the SQL.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Connect the replica</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker exec -e MYSQL_PWD=my rp-msrc mysql -uroot -e "CREATE USER repl@'%' IDENTIFIED BY 'rep'; GRANT REPLICATION SLAVE ON *.* TO repl@'%'"
+docker exec -e MYSQL_PWD=my rp-mrep mysql -uroot -e "SET PERSIST super_read_only = ON; CHANGE REPLICATION SOURCE TO SOURCE_HOST='rp-msrc', SOURCE_USER='repl', SOURCE_PASSWORD='rep', SOURCE_AUTO_POSITION=1, GET_SOURCE_PUBLIC_KEY=1; START REPLICA"
+sleep 5
+docker exec -e MYSQL_PWD=my rp-mrep mysql -uroot -e "SHOW REPLICA STATUS\G" | grep -E "Running:|Seconds_Behind|Executed_Gtid"
+docker exec -e MYSQL_PWD=my rp-mrep mysql -uroot -e "SELECT count(*), sum(v) FROM app.t"</code></pre>
+          <p class="lab-look"><code>Replica_IO_Running: Yes</code>, <code>Replica_SQL_Running: Yes</code>, <code>Seconds_Behind_Source: 0</code>, an executed GTID set like <code>...:1-14</code>, then <code>100000  200003</code>: the replica asked for every transaction it didn't have, from the first (<code>SOURCE_AUTO_POSITION</code>). <code>super_read_only</code> stops even root from writing on the replica; the replication threads are exempt.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">A lagging replica, and waiting for a GTID</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker exec -e MYSQL_PWD=my rp-mrep mysql -uroot -e "STOP REPLICA; CHANGE REPLICATION SOURCE TO SOURCE_DELAY = 3; START REPLICA"
+G=$(docker exec -e MYSQL_PWD=my rp-msrc mysql -uroot -N -e "UPDATE app.t SET v = -1 WHERE id = 1; SELECT @@global.gtid_executed")
+echo "source executed $G"
+docker exec -e MYSQL_PWD=my rp-mrep mysql -uroot -e "SELECT v FROM app.t WHERE id = 1; SELECT WAIT_FOR_EXECUTED_GTID_SET('$G', 10) AS waited; SELECT v FROM app.t WHERE id = 1"</code></pre>
+          <p class="lab-look"><code>source executed ...:1-15</code>, then on the replica <code>v = 0</code> (stale), <code>waited 0</code> after about 3 s (0 means the set arrived before the 10-second timeout), and <code>v = -1</code>.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Turn on semi-sync</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker exec -e MYSQL_PWD=my rp-msrc mysql -uroot -e "INSTALL PLUGIN rpl_semi_sync_source SONAME 'semisync_source.so'; SET GLOBAL rpl_semi_sync_source_enabled = 1"
+docker exec -e MYSQL_PWD=my rp-mrep mysql -uroot -e "SET GLOBAL super_read_only = OFF; INSTALL PLUGIN rpl_semi_sync_replica SONAME 'semisync_replica.so'; SET GLOBAL super_read_only = ON; SET GLOBAL rpl_semi_sync_replica_enabled = 1; STOP REPLICA; CHANGE REPLICATION SOURCE TO SOURCE_DELAY = 0; START REPLICA"
+sleep 2
+docker exec -e MYSQL_PWD=my rp-msrc mysql -uroot -e "SELECT @@rpl_semi_sync_source_wait_point, @@rpl_semi_sync_source_timeout; SHOW STATUS WHERE Variable_name IN ('Rpl_semi_sync_source_status', 'Rpl_semi_sync_source_clients')"</code></pre>
+          <p class="lab-look"><code>AFTER_SYNC  10000</code>, <code>Rpl_semi_sync_source_clients  1</code> and <code>Rpl_semi_sync_source_status  ON</code>: one replica now acknowledges each commit. Installing a plugin is a write to a system table, so the step lifts <code>super_read_only</code> for it.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Lose the replica and time a commit</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker exec -e MYSQL_PWD=my rp-mrep mysql -uroot -e "STOP REPLICA IO_THREAD"
+time docker exec -e MYSQL_PWD=my rp-msrc mysql -uroot -e "UPDATE app.t SET v = 1 WHERE id = 1"
+time docker exec -e MYSQL_PWD=my rp-msrc mysql -uroot -e "UPDATE app.t SET v = 2 WHERE id = 1"
+docker exec -e MYSQL_PWD=my rp-msrc mysql -uroot -e "SHOW STATUS LIKE 'Rpl_semi_sync_source_status'"</code></pre>
+          <p class="lab-look"><code>real 0m10.1s</code> for the first commit, <code>real 0m0.1s</code> for the second, and <code>Rpl_semi_sync_source_status  OFF</code>. The source waited its 10-second timeout once, then carried on asynchronously without telling the client anything.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Clean up</h3>
+          <p class="lab-where">Terminal</p>
+          <pre class="lab-cmd"><code>docker rm -f rp-primary rp-standby rp-pub rp-sub rp-msrc rp-mrep
+docker network rm rp-net</code></pre>
+          <p class="lab-look">the six names, then <code>rp-net</code>.</p>
+        </li>
+      </ol>
+<div class="callout"><b>Things to try next.</b> In Part B, set <code>synchronous_standby_names = 'standby1'</code>, stop the standby and run an <code>UPDATE</code> on the primary: it waits until you start the standby again (lesson <a href="#m03-l01">III.1</a> shows what to do about that in the client). Add a second standby and try <code>'ANY 1 (standby1, standby2)'</code> with one of them stopped. In Part C, repeat the failover with the standby synchronous and see that the 20 orders don't commit at all. In Part E, set <code>SET GLOBAL rpl_semi_sync_source_wait_point = 'AFTER_COMMIT'</code> and think about what another session could read during the 10-second wait.</div>
+</div>
+</section>
+<section class="sec rp-lesson" id="cheats" data-title="Flip cards">
+<div class="slide"><h2 id="h-cards">Flip cards</h2><div class="prose"><p>Say the answer out loud before you flip. Click or press Enter on a card.</p></div><div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div><div class="cards" id="cards"></div></div>
+</section>
+<section class="sec rp-lesson" id="quiz" data-title="Quiz">
+<div class="slide"><h2 id="h-quiz">Quiz</h2><div class="prose"><p>Ten questions, most built on the behaviour recorded in this lesson. Results are saved in this browser.</p></div><div class="quiz-summary"><div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div><div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div><p class="muted small" style="flex:1 1 240px">Every option has an explanation, shown after you check.</p><button class="btn sm" type="button" id="qsReset">Reset answers</button></div></div><div class="qlist" id="qlist"></div>
+</section>
+<section class="sec rp-lesson" id="interview" data-title="Interview answers">
+<div class="slide"><h2 id="h-iv">Interview answers</h2><div class="prose"><p>Answer each question aloud first, then open the model answer. The Middle answer is what passes; the Senior points add the exact guarantees, the failure cases and the numbers.</p></div></div><div class="qlist" id="oelist"></div>
+</section>
+<section class="sec rp-lesson" id="mistakes" data-title="Common wrong answers">
+<div class="slide">
+<h2 id="h-wrong">Common wrong answers</h2>
+<div class="prose"><p>What weak candidates say about replication, and the fact from this lesson that answers each.</p></div>
+<div class="wrong-list" id="wrong"></div>
+</div>
+<div class="slide">
+<h3>Where to go next</h3>
+<div class="bridge">
+        <a href="#m04-l02"><span class="eyebrow">IV.2 &middot; Running and scaling</span><b>Connections and pooling</b><span class="muted small">Why connections are expensive, PgBouncer modes, and routing reads and writes</span></a>
+        <a href="#m04-l06"><span class="eyebrow">IV.6 &middot; Running and scaling</span><b>Backup, restore and disaster recovery</b><span class="muted small">What replication doesn't protect you from: RPO, RTO and point-in-time recovery</span></a>
+        <a href="#m06-l02"><span class="eyebrow">VI.2 &middot; Distributed data</span><b>Consistency models</b><span class="muted small">Read-your-writes, monotonic reads and linearizability, named properly</span></a>
+        <a href="#m06-l03"><span class="eyebrow">VI.3 &middot; Distributed data</span><b>Consensus and leader election</b><span class="muted small">Why a majority vote makes failover safe</span></a>
+      </div>
+</div>
+</section>
