@@ -6,7 +6,7 @@
  * pri: from each part's interview weight in the plan doc (Very high → core, High → important, Practice → practice).
  */
 window.COURSE = {
-  version: "26",
+  version: "27",
   title: "Databases for Backend Interviews",
   storeKey: "dbcourse",
   markComplete: true,
@@ -70,6 +70,7 @@ window.COURSE = {
     "m04-l07": { q: 10, min: 75 },
     "m05-l01": { q: 10, min: 75 },
     "m05-l02": { q: 10, min: 80 },
-    "m05-l03": { q: 10, min: 85 }
+    "m05-l03": { q: 10, min: 85 },
+    "m05-l04": { q: 10, min: 85 }
   }
 };

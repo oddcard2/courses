@@ -1,0 +1,776 @@
+<!-- Lesson V.4: Atomicity and coordination patterns. Widgets, cards, quiz and interview answers live in m05-l04.js.
+     Recorded numbers come from Redis 8.12.2 (docker redis:8.12.2) and PostgreSQL 18.7 (docker postgres:18.7), default settings
+     unless named, runs on 2026-12-20 on one 4 vCPU VM with 16 GB of memory; clients (Python 3.13, redis-py 6.4, psycopg 3)
+     ran on the same VM as separate processes. A small asyncio proxy added network delay where a widget says so.
+     The lab at the end repeats the key behaviour on two containers. -->
+<section class="sec at-lesson" id="intro" data-title="Introduction"><div class="slide hero">
+      <div class="eyebrow">Lesson V.4 &middot; NoSQL engines</div>
+      <h1>Atomicity and coordination patterns</h1>
+      <p class="lede">Redis runs commands one at a time, so people use it to coordinate whole fleets of services: counters, locks, rate limiters, job queues. Each of those depends on knowing exactly what is atomic and what isn't. This lesson measures it: when a pipeline is torn by another client and a transaction isn't, what an error inside <code>MULTI</code> or a Lua script leaves behind, what optimistic locking with <code>WATCH</code> costs under contention, what a slow script does to every other client, why a correctly written Redis lock still lost a quarter of the updates it guarded until the database checked a fencing token, which rate limiters let too many requests through, and what Pub/Sub loses that Streams keep. Every number was recorded on Redis 8.12 and PostgreSQL 18.</p>
+      <div class="meta">
+        <span class="pill">About 85 min</span>
+        <span class="pill">Redis 8.12</span>
+        <span class="pill">PostgreSQL 18</span>
+        <span class="pill">Locks &amp; fencing</span>
+        <span class="pill pri-important">Interview weight: high</span>
+      </div>
+    </div></section>
+<section class="sec at-lesson" id="hook" data-title="Interview hook">
+<div class="slide">
+<h2 id="h-hook">Interview hook</h2>
+<div class="prose"><p>These three questions come up in almost every backend loop that mentions Redis. The weak answers are short: "Redis is single-threaded, so it's atomic", "use <code>SETNX</code> with a TTL", "a counter with <code>INCR</code>". The strong answers say what each guarantee covers and where it stops: which group of commands runs without another client in between, what happens on an error halfway, what a lock means when its holder pauses past the TTL or the primary fails over, and how the rest of the system notices.</p></div>
+<ul class="hook">
+        <li>Implement a distributed lock correctly.</li>
+        <li>Redis transaction vs PostgreSQL transaction: what's the difference?</li>
+        <li>Design a rate limiter for an API.</li>
+        <li>MULTI/EXEC, Lua or pipelining: when do you use which?</li>
+        <li>Pub/Sub or Streams for a job queue?</li>
+      </ul>
+<div class="prose"><p><b>Depth tiers in this lesson.</b> <i>Middle:</i> every single command is atomic; <code>MULTI</code>/<code>EXEC</code> runs a queue of commands without another client in between but has no rollback; Lua scripts run atomically; a pipeline only saves round trips; a lock is <code>SET key token NX PX ttl</code> and is released only by its owner; fixed window vs sliding window vs token bucket; Pub/Sub loses messages, Streams keep them. <i>Senior:</i> what each error does to a transaction or a script, <code>WATCH</code> as check-and-set and its cost under contention, why a long script stalls the server and when it can't be killed, why a lease-based lock can be held by two clients at once and how fencing tokens fix it, rate-limit races and boundary bursts, consumer groups, pending entries and redelivery. <i>Senior+:</i> torn pipelines measured, the Redlock debate in both directions, Redis 8.4's compare-and-delete commands, script cache eviction, idempotent stream producers, and how to verify each claim on a live system.</p></div>
+</div>
+</section>
+<section class="sec at-lesson" id="atomic" data-title="What is atomic in Redis">
+<div class="slide">
+<h2 id="h-atomic">What is atomic in Redis, and what only looks atomic</h2>
+<div class="prose">
+        <p>Redis executes commands on one main thread (lesson <a href="#m05-l01">V.1</a>). One command, however much work it does, runs from start to finish before the next one starts, so <b>every single command is atomic</b>: <code>INCR</code>, <code>SET ... NX</code>, <code>HINCRBY</code>, <code>LMOVE</code>, <code>ZADD</code> with several members, <code>MSET</code> with many keys. No other client sees half of it. That is why the first answer to most coordination questions is "find the one command that does it": a counter is <code>INCR</code>, "create if missing" is <code>SET NX</code>, moving a job between lists is <code>LMOVE</code>.</p>
+        <p>The trouble starts when one logical operation needs several commands. Redis offers three ways to send several commands, and they promise very different things:</p>
+        <ul>
+          <li><b>Pipelining</b> sends many commands without waiting for each reply. It saves round trips. It promises nothing about other clients: their commands can run between yours.</li>
+          <li><b><code>MULTI</code> &hellip; <code>EXEC</code></b> queues commands on the server and runs the whole queue at <code>EXEC</code>, with no other client's command in between (<a href="https://redis.io/docs/latest/develop/using-commands/transactions/" target="_blank" rel="noopener">transactions docs</a>). It is isolated, but it can't read a value and decide what to do next, and it doesn't roll back.</li>
+          <li><b>A Lua script</b> (<code>EVAL</code>, or a <i>function</i> called with <code>FCALL</code>) runs on the server as one command: it can read, decide and write, and nothing else runs until it returns.</li>
+        </ul>
+      </div>
+<figure class="diagram">
+<div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram of how the main thread orders commands from two clients, scrolls sideways on small screens">
+<svg viewBox="0 0 760 330" role="img" aria-label="Three rows show the order in which the server's main thread runs commands from client A, which increments a and b, and client B, which reads both with MGET. Pipeline: A's INCR a runs, then B's MGET runs between A's commands and sees a one higher than b, then A's INCR b. MULTI and EXEC: A's commands are queued and answered QUEUED; at EXEC both increments run back to back, so B's MGET runs either before or after both. Lua script: one EVAL runs both increments as a single command.">
+  <text x="20" y="26" class="sv-head" fill="currentColor">The order the main thread runs commands in: client A increments a and b, client B reads both</text>
+  <text x="20" y="72" class="sv-head" fill="currentColor">Pipeline</text>
+  <rect x="150" y="54" width="110" height="30" rx="5" class="p1"/><text x="205" y="73" text-anchor="middle" class="sv-mono">A: INCR a</text>
+  <rect x="270" y="54" width="130" height="30" rx="5" class="p1"/><text x="335" y="73" text-anchor="middle" class="sv-mono">A: SET pad &hellip;</text>
+  <rect x="410" y="54" width="120" height="30" rx="5" class="bad-box"/><text x="470" y="73" text-anchor="middle" class="sv-mono">B: MGET a b</text>
+  <rect x="540" y="54" width="110" height="30" rx="5" class="p1"/><text x="595" y="73" text-anchor="middle" class="sv-mono">A: INCR b</text>
+  <text x="150" y="102" class="sv-small">B arrived while A's commands were still being read: it sees a = b + 1 (a torn read)</text>
+  <text x="20" y="150" class="sv-head" fill="currentColor">MULTI / EXEC</text>
+  <rect x="150" y="132" width="150" height="30" rx="5" class="soft-box"/><text x="225" y="151" text-anchor="middle" class="sv-mono">A: MULTI, INCR a &rarr; QUEUED</text>
+  <rect x="310" y="132" width="110" height="30" rx="5" class="ok-box"/><text x="365" y="151" text-anchor="middle" class="sv-mono">B: MGET a b</text>
+  <rect x="430" y="132" width="90" height="30" rx="5" class="soft-box"/><text x="475" y="151" text-anchor="middle" class="sv-mono">A: INCR b</text>
+  <rect x="530" y="128" width="210" height="38" rx="6" class="acc-box"/><text x="635" y="143" text-anchor="middle" class="sv-mono">A: EXEC</text><text x="635" y="158" text-anchor="middle" class="sv-tiny">runs INCR a, INCR b back to back</text>
+  <text x="150" y="182" class="sv-small">queued commands do nothing until EXEC; B sees both increments or neither</text>
+  <text x="20" y="230" class="sv-head" fill="currentColor">Lua script</text>
+  <rect x="150" y="212" width="110" height="30" rx="5" class="ok-box"/><text x="205" y="231" text-anchor="middle" class="sv-mono">B: MGET a b</text>
+  <rect x="270" y="208" width="300" height="38" rx="6" class="acc-box"/><text x="420" y="223" text-anchor="middle" class="sv-mono">A: EVAL "INCR a; INCR b" 2 a b</text><text x="420" y="238" text-anchor="middle" class="sv-tiny">one command: can read, decide and write; nothing else runs meanwhile</text>
+  <rect x="580" y="212" width="110" height="30" rx="5" class="ok-box"/><text x="635" y="231" text-anchor="middle" class="sv-mono">B: MGET a b</text>
+  <text x="20" y="290" class="sv-small">None of the three rolls back: a command that fails at run time leaves the earlier writes in place.</text>
+  <text x="20" y="308" class="sv-small">Isolation comes from the single thread, not from locks, so other clients wait while EXEC or a script runs.</text>
+</svg>
+</div>
+<figcaption>Where the torn read comes from: Redis executes each client's commands as it parses them from that client's input buffer. A pipeline that arrives in several network reads can have another client's command run in the gap.</figcaption>
+</figure>
+</div>
+<div class="slide">
+<h3>Measured: a pipeline is not a transaction</h3>
+<div class="prose">
+        <p>Client A kept two counters equal: it incremented <code>a</code> and then <code>b</code>, over and over, for 5 s. Client B, a separate process, read both with <code>MGET a b</code> (one command, so its own read is atomic) as fast as it could and counted the reads where <code>a</code> and <code>b</code> differed. We tried each way of sending A's two increments, and for pipelines and transactions we also put 10, 100 or 1,000 <code>SET</code> commands of 1 KB between the two increments, to make the batch bigger. Two runs each.</p>
+      </div>
+<div class="bench" id="pi">
+  <header><h3>Reads that saw a but not b</h3><span class="eyebrow">Recorded on Redis 8.12.2</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Commands between the two increments</span><div class="seg" id="piP"><button type="button" data-v="0">none</button><button type="button" data-v="1">10 &times; SET 1 KB</button><button type="button" data-v="2">100</button><button type="button" data-v="3">1,000</button></div></div>
+    </div>
+    <div class="ap-rows" id="piRows"></div>
+    <div class="nf-why" id="piWhy"></div>
+    <p class="figcap">Two runs of 5 s each; the bar is the share of B's reads that saw <code>a</code> &ne; <code>b</code> (both runs on the right). "Separate commands" and the Lua script have no padding variant. Client and server on the same VM, round trip about 0.06 ms.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Two separate commands are torn about half the time. A small pipeline was never torn in our runs, because its two commands arrived in one network read and Redis ran them back to back. That is luck, not a guarantee: with 10 KB of other commands in between, 2 to 3% of reads were torn, and with 100 or 1,000 commands, 16 to 21%. <code>MULTI</code>/<code>EXEC</code> and the Lua script were never torn, whatever the size.</div>
+</div>
+</div>
+<div class="slide">
+<h3>What pipelines are for: round trips</h3>
+<div class="prose">
+        <p>Pipelining is still the right tool when you only care about speed: a batch of independent writes, warming a cache, reading many keys. We timed a batch of 100 increments sent four ways, 300 batches per method, directly on the VM and through a proxy that delays every packet (a round trip of about 3 ms, like a client in another availability zone or region).</p>
+      </div>
+<div class="bench" id="bt">
+  <header><h3>Time for 100 increments</h3><span class="eyebrow">Recorded on Redis 8.12.2</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Network</span><div class="seg" id="btN"><button type="button" data-v="0">same machine (0.06 ms round trip)</button><button type="button" data-v="1">3 ms round trip</button></div></div>
+    </div>
+    <div class="ap-rows" id="btRows"></div>
+    <div class="nf-why" id="btWhy"></div>
+    <p class="figcap">Median and 99th percentile per batch, two runs (300 batches each on the same machine, 100 through the proxy). The Lua script runs a loop of 100 <code>INCR</code> calls on the server.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Separate commands pay one round trip each: 6 ms for 100 on the same machine, about 305 ms at 3 ms per round trip. A pipeline, a pipelined <code>MULTI</code>/<code>EXEC</code> and a script all pay one round trip for the batch. A pipelined transaction costs about the same as a plain pipeline, so when the commands belong together, the isolation is nearly free.</div>
+</div>
+</div>
+<div class="slide">
+<h3>Errors inside MULTI: no rollback</h3>
+<div class="prose">
+        <p>A Redis transaction has two kinds of error, and they behave differently (<a href="https://redis.io/docs/latest/develop/using-commands/transactions/" target="_blank" rel="noopener">transactions docs</a>):</p>
+        <ul>
+          <li><b>An error while queuing</b>, such as a wrong number of arguments or an unknown command. The server replies with an error instead of <code>QUEUED</code>, remembers it, and refuses the whole transaction at <code>EXEC</code> with <code>EXECABORT</code>. Nothing runs.</li>
+          <li><b>An error while running</b>, such as <code>INCR</code> on a key that holds text. Redis can't know that before it runs the command, so the queue runs anyway: that one command returns an error in the <code>EXEC</code> reply, and every other command, before and after it, takes effect. There is no rollback.</li>
+        </ul>
+        <p>The Redis documentation defends this: runtime errors in a transaction are programming errors (the wrong type of key) that a test should have found, and leaving out rollback keeps Redis simple and fast. In an interview, say it plainly: <b><code>MULTI</code>/<code>EXEC</code> gives isolation, not atomicity in the all-or-nothing sense of ACID</b> (lesson <a href="#m03-l01">III.1</a>). Lua scripts behave the same way: writes made before an error stay.</p>
+      </div>
+<div class="bench" id="er">
+  <header><h3>What an error leaves behind</h3><span class="eyebrow">Recorded on Redis 8.12.2</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Case</span><div class="seg" id="erC"><button type="button" data-v="0">MULTI: error while queuing</button><button type="button" data-v="1">MULTI: error while running</button><button type="button" data-v="2">Lua: error after a write</button><button type="button" data-v="3">Lua: pcall catches the error</button><button type="button" data-v="4">Lua: validate first, write last</button><button type="button" data-v="5">PostgreSQL, for comparison</button></div></div>
+    </div>
+    <div class="at-two">
+      <div class="at-col"><div class="at-eng">Session</div><pre class="at-out" id="erIn"></pre></div>
+      <div class="at-col"><div class="at-eng">Result</div><div class="kpis" id="erK"></div><div class="nf-why" id="erWhy"></div></div>
+    </div>
+    <p class="figcap">Transcripts from <code>redis-cli</code> 8.12.2 and <code>psql</code> 18.7. Every case starts from <code>balance = 100</code> and <code>name = "ann"</code> (a string, so <code>INCR name</code> fails at run time).</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Only the queuing error protects you: <code>EXECABORT</code> and nothing changed. The runtime error left <code>balance</code> at 70 and still wrote <code>audit</code>. The Lua script also kept its first write. <code>redis.pcall</code> lets a script catch the error and return a clear message, but the debit before it stays. To get all-or-nothing in Redis, validate first and write last: the script that checked <code>name</code> before its first write refused cleanly and left <code>balance</code> at 100. PostgreSQL rolls back the whole transaction on any error.</div>
+</div>
+</div>
+<div class="slide">
+<h3>WATCH: optimistic locking for read-then-write</h3>
+<div class="prose">
+        <p><code>MULTI</code> can't read a value and decide, because queued commands don't run until <code>EXEC</code>. The classic fix is <b>check-and-set</b> with <code>WATCH</code>: watch the keys you will read, read them with ordinary commands, then send <code>MULTI</code> &hellip; <code>EXEC</code>. If any watched key was modified by anyone between <code>WATCH</code> and <code>EXEC</code>, <code>EXEC</code> returns a null reply and runs nothing; the client reads again and retries. It is optimistic concurrency control, the same idea as a version column in SQL (lesson <a href="#m03-l05">III.5</a>).</p>
+        <p>We checked what counts as "modified" on 8.12. Another client's <code>SET</code> aborted the transaction even when it wrote the same value. Another client's <code>GET</code> or a write to a different key didn't. A watched key that expired before <code>EXEC</code> aborted it, and so did <code>FLUSHALL</code>. <code>EXEC</code>, <code>DISCARD</code> or a dropped connection clears the watches.</p>
+        <p>The cost of optimism is retries. We ran 1 to 50 client processes, each incrementing a counter for 5 s with <code>WATCH</code>, <code>GET</code>, <code>MULTI</code>, <code>SET value+1</code>, <code>EXEC</code> and a retry loop, and compared a Lua script that does the same read and write, and plain <code>INCR</code>.</p>
+      </div>
+<div class="bench" id="wt">
+  <header><h3>Successful increments per second, and aborted EXECs</h3><span class="eyebrow">Recorded on Redis 8.12.2</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Clients</span><div class="seg" id="wtN"><button type="button" data-v="0">1</button><button type="button" data-v="1">4</button><button type="button" data-v="2">16</button><button type="button" data-v="3">50</button></div></div>
+    </div>
+    <div class="ap-rows" id="wtRows"></div>
+    <div class="nf-why" id="wtWhy"></div>
+    <p class="figcap">Two runs of 5 s; mean in the bar, both runs on the right. Every final counter matched the number of successful increments, so all methods were correct; they differ in cost. Python clients on the same 4 vCPU VM as Redis: with many clients, the clients' own CPU is part of the limit, which is why <code>INCR</code> tops out near 60,000.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> With one client, <code>WATCH</code> costs three round trips per increment (<code>WATCH</code>, <code>GET</code>, then <code>MULTI</code>, <code>SET</code> and <code>EXEC</code> together): 4,600 a second against 14,000 for <code>INCR</code>. With 50 clients on one hot key, only 1,200 to 1,300 increments a second succeeded while about 18,000 transactions a second were thrown away, 14 aborts for every success, and total throughput fell as clients were added. The same 50 clients on 50 different keys had no aborts at all. <code>WATCH</code> suits keys that rarely conflict; for a hot key, use a single command or a script.</div>
+</div>
+</div>
+</section>
+<section class="sec at-lesson" id="scripts" data-title="Lua scripts and functions">
+<div class="slide">
+<h2 id="h-scripts">Lua scripts and functions: read, decide and write in one step</h2>
+<div class="prose">
+        <p>A script runs inside Redis with the keys and arguments you pass: <code>EVAL script numkeys key1 &hellip; arg1 &hellip;</code>. Inside it, <code>redis.call()</code> runs a command and raises an error on failure, <code>redis.pcall()</code> returns the error as a value instead. The whole script is one command to the rest of the server: no other client runs in the middle (<a href="https://redis.io/docs/latest/develop/programmability/eval-intro/" target="_blank" rel="noopener">scripting docs</a>). This is how most real coordination code is written: a lock release that checks the owner, a token bucket that reads, refills and spends, a "debit if the balance allows".</p>
+        <p>Things to know before you rely on it:</p>
+        <ul>
+          <li><b>Declare every key in <code>KEYS</code>.</b> On a single server, a script can touch a key it didn't declare. In Redis Cluster it must not: Redis routes the script by its declared keys, all of which must be in one hash slot, or you get <code>CROSSSLOT</code> (lesson <a href="#m05-l03">V.3</a>). Keys that belong together get a hash tag, such as <code>{order:42}:lock</code> and <code>{order:42}:fence</code>.</li>
+          <li><b>Scripts are replicated by their effects.</b> Replicas and the AOF receive the write commands a script executed, not the script itself (the default since Redis 5.0 and the only mode since 7.0), so a script may use random values or the time. Inside a script the clock is frozen: we called <code>TIME</code> before and after a loop of 30 million iterations and got the same microsecond both times. Expiry is judged against that frozen time too.</li>
+          <li><b>EVAL scripts are a cache, not storage.</b> <code>EVALSHA</code> runs a script by its SHA1 digest; after a restart, a failover, or eviction from the cache, Redis answers <code>NOSCRIPT</code> and the client must send the body again (most client libraries do this for you). Since 7.4 the cache of <code>EVAL</code> scripts is capped: after 1,000 different script bodies we saw 500 cached and <code>evicted_scripts:500</code> in <code>INFO</code>. A script loaded with <code>SCRIPT LOAD</code> wasn't evicted. Building script text with values inside it (instead of passing them as arguments) fills the cache with one-off scripts.</li>
+          <li><b>Functions are scripts that are part of the data.</b> Since Redis 7.0, <code>FUNCTION LOAD</code> installs a library of named functions that you call with <code>FCALL name numkeys keys args</code>. Functions are saved in RDB and AOF files and replicated, so they survive restarts and failovers, and the application calls them by name instead of shipping code (<a href="https://redis.io/docs/latest/develop/programmability/functions-intro/" target="_blank" rel="noopener">functions docs</a>). In the lab, the function survives a restart while the <code>EVALSHA</code> digest doesn't.</li>
+        </ul>
+      </div>
+</div>
+<div class="slide">
+<h3>The price of atomic: a slow script stops everyone</h3>
+<div class="prose">
+        <p>Atomic because nothing else runs means that nothing else runs. A probe client sent <code>PING</code> every millisecond while another client ran a script that only counts in a loop. Redis doesn't interrupt a script; after <code>busy-reply-threshold</code> (5,000 ms by default, formerly <code>lua-time-limit</code>) it starts answering other clients with a <code>BUSY</code> error and accepts <code>SCRIPT KILL</code> and <code>SHUTDOWN NOSAVE</code>.</p>
+      </div>
+<div class="bench" id="ls">
+  <header><h3>What another client sees while a script runs</h3><span class="eyebrow">Recorded on Redis 8.12.2</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Script</span><div class="seg" id="lsC"><button type="button" data-v="0">0.23 s loop</button><button type="button" data-v="1">long loop, SCRIPT KILL at 6.5 s</button><button type="button" data-v="2">write, then a long loop, SCRIPT KILL at 6.5 s</button></div></div>
+    </div>
+    <div class="scroll-x"><svg class="diag" id="lsSvg" viewBox="0 0 680 170" role="img" aria-label="Timeline of the script and of the probe client's PING replies: waiting with no reply, BUSY errors, and normal replies"></svg></div>
+    <div class="kpis" id="lsK"></div>
+    <p class="figcap">Two runs each; run 1 drawn. Times from the start of the script. The probe reports every reply that took longer than 50 ms and counts <code>BUSY</code> errors.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> A script of 0.23 s delayed every other client by 0.23 s, which already breaks a 100 ms latency target. A long one gave the probe no reply at all for 5 s, then about 1,000 <code>BUSY</code> errors. <code>SCRIPT KILL</code> stopped the read-only script, but once a script has written, Redis refuses with <code>UNKILLABLE</code>: killing it would leave half its writes, so the only choices are to wait or <code>SHUTDOWN NOSAVE</code>, which loses everything since the last save. Keep scripts short and bounded (no loops over unbounded collections), as you would any O(N) command (lesson <a href="#m05-l01">V.1</a>).</div>
+</div>
+</div>
+<div class="slide">
+<h3>Which tool for which job</h3>
+<div class="tbl-wrap"><table class="cmp">
+<thead><tr><th>Need</th><th>Use</th><th>Why not the others</th></tr></thead>
+<tbody>
+<tr><th>One counter, one flag, create-if-missing, move a job</th><td>A single command: <code>INCR</code>, <code>SET NX</code>, <code>HSETNX</code>, <code>LMOVE</code>, <code>ZADD GT</code></td><td>Already atomic; anything more is extra round trips</td></tr>
+<tr><th>Many independent commands, fast</th><td>Pipeline</td><td>No isolation needed; a transaction would only add <code>MULTI</code>/<code>EXEC</code></td></tr>
+<tr><th>Several writes that others must see together</th><td><code>MULTI</code>/<code>EXEC</code>, pipelined</td><td>A plain pipeline can be torn (measured above)</td></tr>
+<tr><th>Read, decide, write; low contention</th><td><code>WATCH</code> + <code>MULTI</code>/<code>EXEC</code></td><td>Works from any client without server code, but retries explode on a hot key</td></tr>
+<tr><th>Read, decide, write; any contention</th><td>Lua script or function</td><td>One round trip, no retries; must stay short</td></tr>
+<tr><th>Logic shared by many services</th><td>Function (<code>FUNCTION LOAD</code>, <code>FCALL</code>)</td><td>Survives restarts and failovers, versioned in one place</td></tr>
+</tbody></table></div>
+</div>
+</section>
+<section class="sec at-lesson" id="compare" data-title="Redis vs PostgreSQL transactions">
+<div class="slide">
+<h2 id="h-compare">Redis transaction vs PostgreSQL transaction</h2>
+<div class="prose"><p>This is the question as interviewers ask it. The short answer: a Redis transaction is a batch that runs without interruption; a PostgreSQL transaction is a unit of work that can read, decide, wait for locks, fail and roll back, while other transactions run at the same time.</p></div>
+<div class="tbl-wrap"><table class="cmp">
+<thead><tr><th></th><th>Redis <code>MULTI</code>/<code>EXEC</code> (and scripts)</th><th>PostgreSQL <code>BEGIN</code>/<code>COMMIT</code></th></tr></thead>
+<tbody>
+<tr><th>Isolation</th><td>Total: nothing else runs during <code>EXEC</code> or a script, because there is one thread</td><td>Snapshot-based (lesson <a href="#m03-l03">III.3</a>), Read Committed by default; others run concurrently</td></tr>
+<tr><th>Atomicity on error</th><td>None for runtime errors: earlier writes stay. Queuing errors abort with <code>EXECABORT</code></td><td>All or nothing: any error aborts the transaction and <code>ROLLBACK</code> undoes everything</td></tr>
+<tr><th>Read then decide</th><td>Not inside <code>MULTI</code> (commands only queue). Use <code>WATCH</code> or a script</td><td>Yes: <code>SELECT</code>, then <code>UPDATE</code> based on it, with <code>FOR UPDATE</code> locks if needed</td></tr>
+<tr><th>Concurrency control</th><td>Optimistic (<code>WATCH</code>) or none needed (script)</td><td>Row locks, MVCC, Serializable with retry (lesson <a href="#m03-l02">III.2</a>)</td></tr>
+<tr><th>Duration</th><td>Must be short: it blocks the whole server</td><td>Can be long (though long transactions cause bloat and lock waits)</td></tr>
+<tr><th>Durability</th><td>Depends on <code>appendfsync</code>; replication is asynchronous (lesson <a href="#m05-l03">V.3</a>)</td><td>Committed means in the WAL on disk, by default</td></tr>
+<tr><th>Interactive</th><td>No: the client can't run its own code between queued commands</td><td>Yes: the application talks to the database between statements</td></tr>
+</tbody></table></div>
+<div class="callout"><b>The one-sentence version for an interview</b>A Redis transaction guarantees that no other command runs between yours; a PostgreSQL transaction guarantees that either all of your changes happen or none do, and that concurrent transactions see a consistent snapshot. Redis gives you the first cheaply, and doesn't give you the second at all.</div>
+</div>
+</section>
+<section class="sec at-lesson" id="locks" data-title="Distributed locks">
+<div class="slide">
+<h2 id="h-locks">Distributed locks: what a Redis lock can and can't promise</h2>
+<div class="prose">
+        <p>A distributed lock lets one process at a time do something across many machines: run a nightly job once, send one payment for an order, rebuild one cache entry. With a single Redis server the textbook lock is two commands (<a href="https://redis.io/docs/latest/develop/clients/patterns/distributed-locks/" target="_blank" rel="noopener">Redis docs on locks</a>):</p>
+      </div>
+<pre class="at-out at-in">SET lock:report 7f3a9c&hellip; NX PX 30000     # acquire: only if absent, expires in 30 s
+&hellip; do the work &hellip;
+DELEX lock:report IFEQ 7f3a9c&hellip;         # release: delete only if it still holds my token</pre>
+<div class="prose">
+        <ul>
+          <li><b><code>NX</code></b> makes acquiring atomic: of many clients, exactly one gets <code>OK</code>, the rest get nil. The old two-command <code>SETNX</code> then <code>EXPIRE</code> is broken: a client that dies between them leaves a lock that never expires.</li>
+          <li><b><code>PX</code> (a lease)</b> makes the lock expire if its holder dies, so a crashed process can't block everyone forever. The lease is also the source of every problem below: the lock can expire while its holder is still working.</li>
+          <li><b>A random token per acquisition</b> (a UUID, not the host name) identifies the owner, so that a client can tell its own lock from the next holder's.</li>
+          <li><b>Release only if the token matches.</b> A plain <code>DEL</code> deletes whoever's lock is there now. Until Redis 8.4 this needed a script: <code>if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end return 0</code>. Redis 8.4 added <code>DELEX key IFEQ value</code> and <code>SET key value IFEQ old</code> (compare-and-delete and compare-and-set as single commands; <a href="https://redis.io/docs/latest/commands/delex/" target="_blank" rel="noopener">DELEX</a>). Extending a lease that you still own is <code>SET key token IFEQ token PX 30000</code>.</li>
+        </ul>
+        <p>That lock is correct as far as Redis can see. The question is what it means for the work it guards.</p>
+      </div>
+</div>
+<div class="slide">
+<h3>The lease problem: two holders at once</h3>
+<div class="prose">
+        <p>Client 1 acquires the lock with a 10 s lease and starts writing a file. It then stops for 15 s: a garbage collection pause, a swapped-out page, a VM migration, a slow network call. Its lease expires after 10 s, client 2 acquires the lock and starts its own write. Client 1 wakes up, doesn't know that time passed, and finishes its write on top of client 2's. Both "held the lock". No choice of TTL fixes this, because a pause can always be longer than the TTL, and checking "do I still hold it?" just before writing doesn't help either: the pause can happen right after the check. Martin Kleppmann's essay <a href="https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html" target="_blank" rel="noopener">How to do distributed locking</a> (2016) made this argument famous.</p>
+        <p>The fix is a <b>fencing token</b>: a number that grows with every acquisition, handed out with the lock, and checked <i>by the resource being protected</i>. In Redis, acquire and increment in one script (<code>SET NX PX</code>, then <code>INCR lock:report:fence</code>). The database then refuses writes that carry an older token than one it has already seen. The lock still decides who should work; the storage makes sure a late holder can't do damage.</p>
+      </div>
+<figure class="diagram">
+<div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram of a lock expiring during a pause and a fencing token rejecting the late write, scrolls sideways on small screens">
+<svg viewBox="0 0 760 300" role="img" aria-label="Timeline. Client 1 acquires the lock and gets fencing token 33, then pauses. The lease expires. Client 2 acquires the lock with token 34 and writes to PostgreSQL with token 34, which is accepted and recorded. Client 1 wakes up and writes with token 33; PostgreSQL rejects it because 33 is lower than 34.">
+  <text x="20" y="24" class="sv-head" fill="currentColor">A lease expires during a pause, and the fencing token saves the data</text>
+  <line x1="120" y1="250" x2="740" y2="250" class="sv-axis"/>
+  <text x="120" y="270" class="sv-tiny">0 s</text><text x="430" y="270" class="sv-tiny" text-anchor="middle">10 s: lease expires</text><text x="738" y="270" class="sv-tiny" text-anchor="end">20 s</text>
+  <text x="20" y="64" class="sv-head" fill="currentColor">Redis lock</text>
+  <rect x="120" y="48" width="310" height="26" rx="4" class="p1"/><text x="275" y="65" text-anchor="middle" class="sv-tiny">held by client 1 (token 33)</text>
+  <rect x="460" y="48" width="240" height="26" rx="4" class="p2"/><text x="580" y="65" text-anchor="middle" class="sv-tiny">held by client 2 (token 34)</text>
+  <text x="20" y="114" class="sv-head" fill="currentColor">Client 1</text>
+  <rect x="120" y="98" width="60" height="26" rx="4" class="ok-box"/><text x="150" y="115" text-anchor="middle" class="sv-tiny">reads</text>
+  <rect x="180" y="98" width="450" height="26" rx="4" class="warn-box"/><text x="405" y="115" text-anchor="middle" class="sv-tiny">paused 15 s (GC, VM, slow call): it can't notice the lease expired</text>
+  <rect x="630" y="98" width="70" height="26" rx="4" class="bad-box"/><text x="665" y="115" text-anchor="middle" class="sv-tiny">writes, 33</text>
+  <text x="20" y="164" class="sv-head" fill="currentColor">Client 2</text>
+  <rect x="460" y="148" width="60" height="26" rx="4" class="ok-box"/><text x="490" y="165" text-anchor="middle" class="sv-tiny">reads</text>
+  <rect x="540" y="148" width="80" height="26" rx="4" class="ok-box"/><text x="580" y="165" text-anchor="middle" class="sv-tiny">writes, 34</text>
+  <text x="20" y="214" class="sv-head" fill="currentColor">PostgreSQL</text>
+  <rect x="540" y="198" width="80" height="26" rx="4" class="ok-box"/><text x="580" y="215" text-anchor="middle" class="sv-tiny">fence = 34</text>
+  <rect x="630" y="198" width="110" height="26" rx="4" class="bad-box"/><text x="685" y="215" text-anchor="middle" class="sv-tiny">33 &lt; 34: UPDATE 0</text>
+  <path d="M580 174 V198" class="arrow-acc"/><path d="M665 124 V198" class="arrow-warn"/>
+</svg>
+</div>
+<figcaption>Without the check in the last row, client 1's write would silently replace client 2's. The resource has to remember the newest token: Redis can't stop a client that has already decided to write.</figcaption>
+</figure>
+</div>
+<div class="slide">
+<h3>Try it: a lease, a pause and a late write</h3>
+<div class="prose"><p>An exact simulation of three clients sharing one lock and one database row. Client 1 takes the lock at 0 s, reads the row, pauses, then writes <i>value + 1</i> and releases. Client 2 and client 3 keep trying from 0.3 s and, once they hold the lock, read, work for 2 s (client 3: 1 s), write <i>value + 1</i> and release. Every client that writes successfully expects the counter to go up by one.</p></div>
+<div class="bench" id="lk">
+  <header><h3>Lock timeline simulator</h3><span class="eyebrow">Exact simulation</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <label class="ctl"><span>Lease (TTL)</span><input type="range" id="lkT" min="1" max="10" step="0.5" value="3"><output id="lkTo"></output></label>
+      <label class="ctl"><span>Client 1 pauses for</span><input type="range" id="lkP" min="0" max="8" step="0.5" value="5"><output id="lkPo"></output></label>
+      <div class="ctl"><span>Release with</span><div class="seg" id="lkR"><button type="button" data-v="0">DEL</button><button type="button" data-v="1">DELEX IFEQ token</button></div></div>
+      <div class="ctl"><span>Database checks</span><div class="seg" id="lkF"><button type="button" data-v="0">nothing</button><button type="button" data-v="1">token on write</button><button type="button" data-v="2">claim token first, check on write</button></div></div>
+    </div>
+    <div class="scroll-x"><svg class="diag" id="lkSvg" viewBox="0 0 680 250" role="img" aria-label="Timeline of who holds the lock and when each client reads and writes"></svg></div>
+    <div class="kpis" id="lkK"></div>
+    <div class="nf-why" id="lkWhy"></div>
+  </div>
+  <div class="note"><b>What to notice.</b> With the defaults, client 1's 5 s pause outlasts the 3 s lease: client 2 takes the lock while client 1 is still inside, and one increment is lost. Switch the release to <code>DEL</code>: client 1's late release deletes whoever's lock is there now. Compare-and-delete fixes the release but not the overlap. Choose "token on write": the database has already seen token 2, so client 1's stale write is rejected. Now set the pause to 4 s: client 1 wakes up after client 2 read the row but before it wrote, the database hasn't seen token 2 yet and accepts token 1, and client 2's write then replaces it with a value computed from the old read. One increment is lost again. Only claiming the token when the work starts, so the database learns token 2 the moment client 2 begins, rejects every stale write.</div>
+</div>
+</div>
+<div class="slide">
+<h3>Measured: four workers, 200 critical sections, one row</h3>
+<div class="prose"><p>Four worker processes each ran 50 critical sections on one PostgreSQL row: take the Redis lock (<code>SET NX PX 500</code>, retry every 5 ms), read the value, work 20 ms, write value + 1, release. One section in ten paused for 800 ms after reading, longer than the 500 ms lease, the way a GC pause would. The same random pauses in every configuration (21 of the 200 sections paused). Two runs each.</p></div>
+<div class="bench" id="lr">
+  <header><h3>Lost updates by lock configuration</h3><span class="eyebrow">Recorded on Redis 8.12.2 and PostgreSQL 18.7</span></header>
+  <div class="bench-body">
+    <div class="ap-rows" id="lrRows"></div>
+    <div class="nf-why" id="lrWhy"></div>
+    <p class="figcap">"Overlaps" counts pairs of critical sections that were running at the same moment (from each worker's monotonic clock on one machine). "Freed another's lock": a release found a different token in the key and deleted it anyway. Lost = successful writes &minus; final value of the counter.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> The lock with a plain <code>DEL</code> was barely better than no lock: 36 to 49 times a client deleted a lock that belonged to someone else. Compare-and-delete stopped that, yet 53 to 58 of 200 increments were still lost, all from the 21 pauses longer than the lease. Checking the token only on write cut the loss to 0 and 1: the one lost update in run 2 is the case from the simulator, a stale holder writing before the new holder's first write. Claiming the token in the database at the start of each section lost nothing in both runs, rejecting the 19 to 21 stale writes. The workers whose write was rejected must treat it as "I lost the lock" and stop.</div>
+</div>
+</div>
+<div class="slide">
+<h3>Failovers, Redlock and the debate</h3>
+<div class="prose">
+        <p>A single Redis server is a single point of failure, and a replica doesn't fix the lock: replication is asynchronous, so a lock acquired just before the primary died may not exist on the new primary. In lesson <a href="#m05-l03">V.3</a> an asynchronous failover lost 296 to 1,140 acknowledged writes when the primary's host died, and a 30 s split brain let an isolated primary accept about 2,900 writes; any of those could be a lock, and then two clients hold it. <code>WAIT</code> doesn't close the gap, because it doesn't roll back when it times out.</p>
+        <p><b>Redlock</b> is antirez's answer: run 5 independent Redis primaries (no replication), acquire the lock on each with the same token and TTL, and treat it as held only if a majority (3) said <code>OK</code> within a time much shorter than the TTL; the validity is the TTL minus the time spent acquiring, minus an allowance for clock drift. A crashed node should stay down for at least one TTL before rejoining, or it may grant the lock again. Kleppmann's critique: Redlock depends on timing (bounded pauses, network delays and clock drift), which real systems violate, and it produces no fencing token, so it can't protect the resource when a holder pauses. Antirez replied in <a href="http://antirez.com/news/101" target="_blank" rel="noopener">Is Redlock safe?</a> that the algorithm assumes clocks that advance at roughly the same rate rather than synchronized clocks, that the random token can be checked by the resource with compare-and-set, and that the pause problem applies to every lock with a lease.</p>
+        <p>What a senior answer does with this: separate the two uses of a lock. <b>For efficiency</b> (avoid doing the same work twice; an occasional duplicate is harmless) a single Redis instance with <code>SET NX PX</code> and a safe release is enough, and Redlock adds cost for little. <b>For correctness</b> (two holders would corrupt data or charge a customer twice) no lease-based lock is enough on its own: the protected resource must reject stale holders with a fencing token or a compare-and-set, and the lock service should be one built on consensus, such as etcd or ZooKeeper, whose revision numbers or zxids work as fencing tokens (lesson <a href="#m06-l03">VI.3</a>).</p>
+      </div>
+<div class="tbl-wrap"><table class="cmp">
+<thead><tr><th>Lock</th><th>What happens if the holder dies</th><th>Fencing token</th><th>Good for</th></tr></thead>
+<tbody>
+<tr><th>Redis <code>SET NX PX</code>, one primary</th><td>Lease expires after the TTL</td><td>Add one: <code>INCR</code> in the acquire script</td><td>Efficiency locks; with fencing, many correctness cases on one primary</td></tr>
+<tr><th>Redlock, 5 primaries</th><td>Lease expires; survives 2 node failures</td><td>None built in</td><td>Disputed; mostly efficiency at higher availability</td></tr>
+<tr><th>PostgreSQL advisory lock (<code>pg_advisory_lock</code>)</th><td>Released when the session ends; no lease to guess</td><td>Not needed if the work is in the same database and transaction</td><td>Jobs whose data is in that database. Session locks break behind a transaction-mode pooler (lesson <a href="#m04-l02">IV.2</a>); <code>pg_advisory_xact_lock</code> doesn't</td></tr>
+<tr><th><code>SELECT &hellip; FOR UPDATE</code> on a row</th><td>Released at commit or rollback</td><td>Not needed: the row lock and the write are one transaction</td><td>When the protected thing is itself a row (lesson <a href="#m03-l04">III.4</a>)</td></tr>
+<tr><th>etcd lease / ZooKeeper ephemeral node</th><td>Session or lease expires</td><td>Revision or zxid</td><td>Leader election, correctness locks across services</td></tr>
+</tbody></table></div>
+</div>
+</section>
+<section class="sec at-lesson" id="ratelimit" data-title="Rate limiters">
+<div class="slide">
+<h2 id="h-ratelimit">Rate limiters: four algorithms and the race inside each</h2>
+<div class="prose">
+        <p>"Design a rate limiter" is a system design question with a Redis question inside it. The design part is where to limit (gateway or service), by what key (user, API key, IP, endpoint), what to return (HTTP 429 with <code>Retry-After</code>), and whether to fail open or closed when Redis is down. The Redis part is the algorithm and making it atomic. Four algorithms cover nearly every answer:</p>
+        <ul>
+          <li><b>Fixed window counter.</b> One key per user per window, such as <code>rl:user42:29963393</code> for minute 29,963,393; <code>INCR</code> it, set a TTL on first use, reject above the limit. Cheapest (one small string per user), but a client can send the full limit at the end of one window and again at the start of the next: up to twice the limit within one window length.</li>
+          <li><b>Sliding window log.</b> A sorted set of request timestamps per user: drop entries older than the window (<code>ZREMRANGEBYSCORE</code>), count (<code>ZCARD</code>), add the new one. Exact, but memory grows with the limit: one entry per allowed request.</li>
+          <li><b>Sliding window counter.</b> Two fixed-window counters, the current and the previous, with the previous weighted by how much of it still overlaps the sliding window. Almost as cheap as the fixed window, smooths the boundary, but it's an estimate that assumes requests in the previous window were spread evenly.</li>
+          <li><b>Token bucket.</b> A bucket holds up to <i>capacity</i> tokens and refills at <i>rate</i> per second; each request spends one. Store the token count and the last refill time in a hash and compute the refill on each request, so nothing runs in the background. It allows bursts up to the capacity by design, then the steady rate. GCRA (the generic cell rate algorithm, used by the <code>redis-cell</code> module and many API gateways) is the same policy stored as a single timestamp.</li>
+        </ul>
+      </div>
+<div class="bench" id="rs">
+  <header><h3>Rate limiter simulator: limit 10 per second</h3><span class="eyebrow">Exact simulation</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Algorithm</span><div class="seg" id="rsA"><button type="button" data-v="0">Fixed window</button><button type="button" data-v="1">Sliding log</button><button type="button" data-v="2">Sliding counter</button><button type="button" data-v="3">Token bucket (10, 10/s)</button></div></div>
+      <div class="ctl"><span>Traffic</span><div class="seg" id="rsT"><button type="button" data-v="0">20 at the window edge</button><button type="button" data-v="1">steady 15/s</button><button type="button" data-v="2">quiet, then a burst of 30</button></div></div>
+    </div>
+    <div class="scroll-x"><svg class="diag" id="rsSvg" viewBox="0 0 680 200" role="img" aria-label="Requests over four seconds, accepted ones in the upper row and rejected ones in the lower row, with window boundaries marked"></svg></div>
+    <div class="kpis" id="rsK"></div>
+    <div class="nf-why" id="rsWhy"></div>
+  </div>
+  <div class="note"><b>What to notice.</b> With 20 requests around the window edge, the fixed window accepts all 20 within 0.2 s, twice the limit, because 10 fall just before the boundary and 10 just after. The sliding log accepts exactly 10 in any one second. The sliding counter lands in between, and the token bucket accepts the first 10 at once (its capacity) and then one every 0.1 s. Under steady traffic all four settle at about 10 a second; they differ at the edges and in bursts.</div>
+</div>
+</div>
+<div class="slide">
+<h3>Measured: the read-then-increment race, and a TTL that is too short</h3>
+<div class="prose"><p>Fifty client processes hammered one user's limit of 100 requests per 1 s window for about 5 s, each sending the next request as soon as the last returned. We counted the requests let through in each full window and the most let through in any sliding 1 s. Six implementations, two runs each.</p></div>
+<div class="bench" id="rr">
+  <header><h3>Requests let through, limit 100 per second</h3><span class="eyebrow">Recorded on Redis 8.12.2</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Measure</span><div class="seg" id="rrM"><button type="button" data-v="0">per fixed 1 s window</button><button type="button" data-v="1">most in any 1 s</button></div></div>
+    </div>
+    <div class="ap-rows" id="rrRows"></div>
+    <div class="nf-why" id="rrWhy"></div>
+    <p class="figcap">Four full windows per run; the bar shows the largest window (or the largest sliding second), both runs on the right. Window keys are named from the client's clock, as most implementations do; all clients ran on one machine, so their clocks agree.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> <code>GET</code>, compare, then <code>INCR</code> let 110 to 124 requests through per window: many clients read 99 at the same time and all incremented. Incrementing first and checking the returned value is exact (100 every window, with <code>INCR</code> and <code>PEXPIRE</code> in one <code>MULTI</code>). The Lua fixed window that set the TTL equal to the window let 101 to 103 through now and then: the key expired a few milliseconds before the window ended, and a late request created it again at 1. Give the key a TTL longer than the window. And note the "most in any 1 s" view: the exact fixed window still allowed 200 across a boundary, the sliding log 103 and the token bucket 199, which is its capacity plus one second of refill, exactly as designed.</div>
+</div>
+</div>
+<div class="slide">
+<h3>Which to choose, and what each costs</h3>
+<div class="prose"><p>Memory per user, measured with <code>MEMORY USAGE</code> after 100 requests in a 60 s window, and throughput with 50 clients spread over 10,000 users (each decision one script call):</p></div>
+<div class="tbl-wrap"><table class="cmp">
+<thead><tr><th>Algorithm</th><th class="num">Memory per user</th><th class="num">Decisions/s, 50 clients</th><th>Boundary burst</th><th>Use when</th></tr></thead>
+<tbody>
+<tr><th>Fixed window</th><td class="num">43 B (one string)</td><td class="num">49,000 to 55,000</td><td>Up to 2&times; the limit</td><td>Coarse quotas (per day, per hour) where the edge doesn't matter</td></tr>
+<tr><th>Sliding window counter</th><td class="num">2 &times; 42 B</td><td class="num">43,000 to 49,000</td><td>Small (125 vs 100 recorded)</td><td>The default for API limits: cheap and close to exact</td></tr>
+<tr><th>Token bucket</th><td class="num">81 B (a hash)</td><td class="num">48,000 to 49,000</td><td>Capacity + rate, on purpose</td><td>When short bursts are fine but the average must hold</td></tr>
+<tr><th>Sliding window log</th><td class="num">2,830 B (100 entries)</td><td class="num">47,000 to 49,000</td><td>None (103 recorded)</td><td>Low limits that must be exact (logins, OTP sends)</td></tr>
+</tbody></table></div>
+<div class="prose">
+        <p>All four were limited by the Python clients, not by Redis, so throughput doesn't separate them; memory does. A limit of 1,000 a minute for a million users is about 43 MB as fixed windows and several gigabytes as sliding logs. Production details worth naming: compute time on the server (the script's frozen <code>TIME</code>) or accept client clock skew; return the remaining quota and reset time in headers; in Redis Cluster all of a user's keys go in one slot (<code>rl:{user42}:&hellip;</code>); and decide what happens when Redis is unreachable. Most APIs fail open (allow) for general limits and fail closed for abuse-sensitive ones like login attempts.</p>
+      </div>
+</div>
+</section>
+<section class="sec at-lesson" id="messaging" data-title="Pub/Sub and Streams">
+<div class="slide">
+<h2 id="h-messaging">Pub/Sub vs Streams: fire-and-forget vs a log</h2>
+<div class="prose">
+        <p><b>Pub/Sub</b> (<code>PUBLISH</code>, <code>SUBSCRIBE</code>) delivers a message to the clients subscribed to a channel at that moment and keeps nothing. <code>PUBLISH</code> returns how many subscribers received it. A subscriber that is disconnected, restarting or slow misses messages, and there is no acknowledgement or replay. In Redis Cluster, plain Pub/Sub broadcasts every message to every node; sharded Pub/Sub (<code>SPUBLISH</code>, <code>SSUBSCRIBE</code>, since 7.0) keeps a channel on the node that owns its slot. Pub/Sub fits signals that are useless when late: cache invalidation hints, "new message" notifications that a client can recover from by re-reading, live dashboards.</p>
+        <p><b>Streams</b> (<code>XADD</code>, <code>XREAD</code>, since 5.0) are an append-only log stored as a key, with IDs of the form <i>milliseconds-sequence</i>. Entries stay until trimmed (<code>XADD &hellip; MAXLEN ~ 1000000</code> or <code>XTRIM</code>). A <b>consumer group</b> gives Kafka-like work sharing on top: <code>XREADGROUP GROUP workers c1 &hellip; STREAMS jobs &gt;</code> hands each new entry to one consumer of the group and records it in the group's <b>pending entries list</b> (PEL) until the consumer sends <code>XACK</code>. A consumer that crashes leaves its entries pending; another consumer takes them over with <code>XAUTOCLAIM</code> (or <code>XCLAIM</code>) once they've been idle long enough, and each entry's delivery count goes up. That is <b>at-least-once delivery</b>: a consumer that did the work but died before <code>XACK</code> will see the entry processed again, so handlers must be idempotent (lesson <a href="#m03-l05">III.5</a>).</p>
+      </div>
+<div class="bench" id="ps">
+  <header><h3>A consumer that goes away, and one that can't keep up</h3><span class="eyebrow">Recorded on Redis 8.12.2</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Case</span><div class="seg" id="psC"><button type="button" data-v="0">consumer away for 3 s</button><button type="button" data-v="1">Pub/Sub subscriber stops reading</button></div></div>
+    </div>
+    <div class="ap-rows" id="psRows"></div>
+    <div class="kpis" id="psK"></div>
+    <div class="nf-why" id="psWhy"></div>
+    <p class="figcap">Away: a publisher sent 1,000 events a second for 9 s, each one both to a Pub/Sub channel and to a stream (<code>PUBLISH</code> and <code>XADD</code> in one pipeline); one Pub/Sub subscriber and one stream consumer in a group were both disconnected from 3 s to 6 s. Slow: a raw socket subscribed and never read while 1 KB messages were published as fast as possible. Two runs each.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> The Pub/Sub subscriber lost exactly the 3 s it was away (about 3,000 messages, and <code>PUBLISH</code> told the publisher so by returning 0). The stream consumer came back, read from where its group stopped and got all 9,000, with no duplicates and a lag of 0. The subscriber that stopped reading was disconnected after 1.1 s: Redis buffers Pub/Sub output per client and closes the client when the buffer passes 32 MB (<code>client-output-buffer-limit pubsub 32mb 8mb 60</code>), to protect its own memory. A stream has no such limit on the consumer side because the consumer pulls; the cost moves to the stream's memory, which you bound by trimming.</div>
+</div>
+</div>
+<div class="slide">
+<h3>A consumer crashes before XACK</h3>
+<div class="prose"><p>From the lab (Part E), recorded on Redis 8.12.2. Three jobs, a group, and consumer <code>c1</code> that reads them and dies without acknowledging.</p></div>
+<div class="deriv" data-steps>
+  <h3><span class="eyebrow">Streams</span> Pending entries and redelivery, step by step</h3>
+  <ol class="steps">
+    <li><div><p>Create the group at the end of an empty stream, then add three jobs with explicit IDs.</p><pre class="at-out">&gt; XGROUP CREATE jobs workers $ MKSTREAM
+OK
+&gt; XADD jobs 1-1 task resize-1        (and 1-2, 1-3)
+"1-1"</pre></div></li>
+    <li><div><p>Consumer <code>c1</code> reads the new entries (<code>&gt;</code>). They move into the group's pending entries list under <code>c1</code>, which then crashes without <code>XACK</code>.</p><pre class="at-out">&gt; XREADGROUP GROUP workers c1 COUNT 3 STREAMS jobs &gt;
+1) 1) "jobs"
+   2) 1) 1) "1-1"
+         2) 1) "task"
+            2) "resize-1"
+      2) 1) "1-2" &hellip;
+      3) 1) "1-3" &hellip;</pre></div></li>
+    <li><div><p>The group remembers: three entries pending, all with <code>c1</code>. Another consumer reading with <code>&gt;</code> gets nothing, because those entries were already delivered to this group.</p><pre class="at-out">&gt; XPENDING jobs workers
+1) (integer) 3
+2) "1-1"
+3) "1-3"
+4) 1) 1) "c1"
+      2) "3"
+&gt; XREADGROUP GROUP workers c2 COUNT 3 STREAMS jobs &gt;
+(nil)</pre></div></li>
+    <li><div><p>Once the entries have been idle for 5 s, <code>c2</code> claims them. Each entry now has delivery count 2: the handler is about to process them a second time.</p><pre class="at-out">&gt; XAUTOCLAIM jobs workers c2 5000 0-0 COUNT 10
+1) "0-0"
+2) 1) 1) "1-1" &hellip;  2) 1) "1-2" &hellip;  3) 1) "1-3" &hellip;
+3) (empty array)
+&gt; XPENDING jobs workers - + 10
+1) 1) "1-1"
+   2) "c2"
+   3) (integer) 52        (ms idle since the claim)
+   4) (integer) 2         (times delivered)
+&hellip; the same for 1-2 and 1-3</pre></div></li>
+    <li><div><p><code>c2</code> does the work and acknowledges. Nothing is pending and the group's lag is 0.</p><pre class="at-out">&gt; XACK jobs workers 1-1 1-2 1-3
+(integer) 3
+&gt; XINFO GROUPS jobs
+&hellip; "pending" 0 &hellip; "last-delivered-id" "1-3" &hellip; "lag" 0</pre></div></li>
+  </ol>
+  <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+</div>
+</div>
+<div class="prose">
+        <p>Newer Redis versions shorten this loop: <code>XREADGROUP &hellip; CLAIM min-idle</code> (8.4) returns idle pending entries together with new ones, <code>XACKDEL</code> (8.2) acknowledges and deletes in one command, and <code>XNACK</code> (8.8) hands an entry back for redelivery. On the producer side, <code>XADD key IDMP producer-id idempotency-key * &hellip;</code> (8.6) makes a retried <code>XADD</code> return the original entry's ID instead of adding a duplicate; we added the same order twice and got one entry and <code>iids-duplicates 1</code> in <code>XINFO STREAM</code>. Redis remembers those keys for a limited time and count (<code>idmp-duration</code> and <code>idmp-maxsize</code>, both 100 by default, changed with <code>XCFGSET</code>), so it protects against quick retries, not against a replay hours later.</p>
+      </div>
+<div class="tbl-wrap"><table class="cmp">
+<thead><tr><th></th><th>Pub/Sub</th><th>Streams + consumer group</th><th>List as a queue (<code>LMOVE</code>/<code>BLMOVE</code>)</th></tr></thead>
+<tbody>
+<tr><th>Stored</th><td>No</td><td>Yes, until trimmed</td><td>Yes, until popped</td></tr>
+<tr><th>Delivery</th><td>At most once, to whoever is connected</td><td>At least once, with ack and redelivery</td><td>At least once with the reliable-queue pattern (move to a processing list)</td></tr>
+<tr><th>Fan-out</th><td>Every subscriber gets every message</td><td>Every group gets every entry; consumers in a group share</td><td>One consumer per item</td></tr>
+<tr><th>Replay and history</th><td>None</td><td>By ID range (<code>XRANGE</code>), new groups can start at 0</td><td>None</td></tr>
+<tr><th>Slow consumer</th><td>Disconnected at the output buffer limit</td><td>Falls behind; lag visible in <code>XINFO GROUPS</code></td><td>Queue grows</td></tr>
+</tbody></table></div>
+<div class="prose"><p>Streams are not Kafka: a stream is one key on one node (one shard in a cluster), it lives in memory, and its durability is Redis's (lesson <a href="#m05-l03">V.3</a>): an asynchronous failover can lose acknowledged <code>XADD</code>s. For a high-volume, long-retention event log, or when losing an event is unacceptable, use Kafka or the database itself with an outbox (lesson <a href="#m06-l04">VI.4</a>). Streams fit job queues and event fan-out inside one system, at moderate volume, where the producer can retry.</p></div>
+</div>
+</section>
+<section class="sec at-lesson" id="production" data-title="Production signals">
+<div class="slide">
+<h2 id="h-production">Production signals</h2>
+<div class="tbl-wrap"><table class="cmp">
+<thead><tr><th>Symptom</th><th>Likely cause</th><th>How to check</th><th>Fix</th></tr></thead>
+<tbody>
+<tr><th>Latency spikes on every command, <code>BUSY</code> errors</th><td>A long script or function</td><td><code>SLOWLOG GET</code> shows <code>EVAL</code>/<code>FCALL</code>; log line "Slow script detected"</td><td>Bound the work per call; move loops to the client; <code>SCRIPT KILL</code> if it hasn't written</td></tr>
+<tr><th><code>NOSCRIPT</code> errors after a failover or restart</th><td><code>EVALSHA</code> of a script the new server never saw</td><td>Client errors; <code>SCRIPT EXISTS</code></td><td>Clients that fall back to <code>EVAL</code>, or functions</td></tr>
+<tr><th><code>evicted_scripts</code> rising, <code>used_memory_scripts_eval</code> high</th><td>Script text built with values inside</td><td><code>INFO stats</code>, <code>INFO memory</code></td><td>Pass values as <code>KEYS</code>/<code>ARGV</code>; one script per operation</td></tr>
+<tr><th>Many aborted transactions, CPU high, throughput low</th><td><code>WATCH</code> retries on a hot key</td><td>Client retry counters; <code>INFO commandstats</code> (<code>cmdstat_exec</code> vs <code>cmdstat_watch</code>)</td><td>A script, or a single command</td></tr>
+<tr><th>Duplicate work done "under a lock"</th><td>Lease expired during a pause; or release with plain <code>DEL</code></td><td>Log the token on every write; compare holders' timelines</td><td>Compare-and-delete release, fencing token checked by the resource</td></tr>
+<tr><th>Users rate-limited forever</th><td><code>INCR</code> succeeded, <code>EXPIRE</code> never ran (two separate calls)</td><td><code>TTL</code> on limiter keys returns -1</td><td>Set the TTL in the same script or <code>MULTI</code></td></tr>
+<tr><th>Subscribers missing messages, <code>client_output_buffer_limit_disconnections</code> rising</th><td>Slow Pub/Sub subscribers hit the 32 MB limit</td><td><code>INFO stats</code>; log "scheduled to be closed ASAP for overcoming of output buffer limits"</td><td>Faster consumers, or Streams</td></tr>
+<tr><th>Stream memory growing, entries pending for hours</th><td>No trimming; consumers dead or never <code>XACK</code></td><td><code>XINFO GROUPS</code> (<code>pending</code>, <code>lag</code>), <code>XPENDING</code> with idle times</td><td><code>MAXLEN</code>/<code>MINID</code> trimming, <code>XAUTOCLAIM</code>, dead-letter after N deliveries</td></tr>
+</tbody></table></div>
+</div>
+</section>
+<section class="sec at-lesson" id="lab" data-title="Lab: transactions, scripts, locks, limits, streams">
+<div class="slide">
+<h2 id="h-lab">Lab: transactions and errors, scripts, a lock with fencing, rate limiters, Pub/Sub and Streams</h2>
+<div class="prose"><p>You need Docker and two terminals (three in Part C). Everything runs in two containers, <code>at-redis</code> (Redis 8.12.2) and <code>at-pg</code> (PostgreSQL 18.7). Commands are typed at the <code>redis-cli</code> prompt unless the step says a shell. The lab takes about 30 minutes.</p></div>
+<h3>Part A: MULTI, its two kinds of error, and WATCH</h3>
+<ol class="lab-steps" id="at-lab-a" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Start Redis and open redis-cli</h3>
+    <p class="lab-where">Terminal A (shell)</p>
+    <pre class="lab-cmd"><code>docker run --name at-redis -d redis:8.12.2
+docker exec -it at-redis redis-cli</code></pre>
+    <p class="lab-look">a container id, then the prompt <code>127.0.0.1:6379&gt;</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">An error while queuing aborts everything</h3>
+    <p class="lab-where">Terminal A (redis-cli)</p>
+    <pre class="lab-cmd"><code>SET balance 100
+MULTI
+DECRBY balance 30
+INCRBY
+EXEC
+GET balance</code></pre>
+    <p class="lab-look"><code>OK</code>, <code>OK</code>, <code>QUEUED</code>, <code>(error) ERR wrong number of arguments for 'incrby' command</code>, then <code>(error) EXECABORT Transaction discarded because of previous errors.</code> and <code>"100"</code>: nothing ran.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">An error while running doesn't roll back</h3>
+    <p class="lab-where">Terminal A (redis-cli)</p>
+    <pre class="lab-cmd"><code>SET name ann
+MULTI
+DECRBY balance 30
+INCR name
+SET audit debit-30
+EXEC
+GET balance</code></pre>
+    <p class="lab-look">three <code>QUEUED</code>, then the <code>EXEC</code> reply <code>1) (integer) 70</code>, <code>2) (error) ERR value is not an integer or out of range</code>, <code>3) OK</code>, and <code>"70"</code>: the debit and the audit record stayed although a command in the middle failed.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Open a second client</h3>
+    <p class="lab-where">Terminal B (shell)</p>
+    <pre class="lab-cmd"><code>docker exec -it at-redis redis-cli</code></pre>
+    <p class="lab-look">the prompt <code>127.0.0.1:6379&gt;</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Watch the balance and queue a debit</h3>
+    <p class="lab-where">Terminal A (redis-cli)</p>
+    <pre class="lab-cmd"><code>WATCH balance
+GET balance
+MULTI
+DECRBY balance 10</code></pre>
+    <p class="lab-look"><code>OK</code>, <code>"70"</code>, <code>OK</code>, <code>QUEUED</code>. Don't send <code>EXEC</code> yet.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Another client writes the same value</h3>
+    <p class="lab-where">Terminal B (redis-cli)</p>
+    <pre class="lab-cmd"><code>SET balance 70</code></pre>
+    <p class="lab-look"><code>OK</code>. The value didn't change, but the key was written.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">EXEC refuses to run</h3>
+    <p class="lab-where">Terminal A (redis-cli)</p>
+    <pre class="lab-cmd"><code>EXEC
+GET balance</code></pre>
+    <p class="lab-look"><code>(nil)</code> for <code>EXEC</code> (the transaction was dropped) and <code>"70"</code>. A real client would now read the balance again and retry.</p>
+  </li>
+</ol>
+<h3>Part B: Lua scripts, a function, and a script that won't stop</h3>
+<ol class="lab-steps" id="at-lab-b" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">A script keeps its writes when it fails</h3>
+    <p class="lab-where">Terminal A (redis-cli)</p>
+    <pre class="lab-cmd"><code>EVAL "redis.call('DECRBY', KEYS[1], 30); redis.call('INCR', KEYS[2]); return 'done'" 2 balance name
+GET balance</code></pre>
+    <p class="lab-look"><code>(error) ERR value is not an integer or out of range script: &hellip;, on @user_script:1.</code> and <code>"40"</code>: the first write stayed.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Install a function</h3>
+    <p class="lab-where">Terminal A (redis-cli)</p>
+    <pre class="lab-cmd"><code>FUNCTION LOAD "#!lua name=bank\nredis.register_function('debit', function(keys, args) local b = tonumber(redis.call('GET', keys[1]) or '0'); local amt = tonumber(args[1]); if b &lt; amt then return redis.error_reply('INSUFFICIENT funds') end; return redis.call('DECRBY', keys[1], amt) end)"
+FCALL debit 1 balance 30
+FCALL debit 1 balance 30</code></pre>
+    <p class="lab-look"><code>"bank"</code>, then <code>(integer) 10</code>, then <code>(error) INSUFFICIENT funds</code>: the check and the write happen in one atomic step, so two clients can't both pass the check.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Load a script by digest</h3>
+    <p class="lab-where">Terminal A (redis-cli)</p>
+    <pre class="lab-cmd"><code>SCRIPT LOAD "return redis.call('GET', KEYS[1])"
+EVALSHA d3c21d0c2b9ca22f82737626a27bcaf5d288f99f 1 balance</code></pre>
+    <p class="lab-look"><code>"d3c21d0c2b9ca22f82737626a27bcaf5d288f99f"</code> (the SHA1 of the script text) and <code>"10"</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Restart Redis</h3>
+    <p class="lab-where">Terminal B (shell: type <code>exit</code> first if redis-cli is still open)</p>
+    <pre class="lab-cmd"><code>docker restart at-redis</code></pre>
+    <p class="lab-look"><code>at-redis</code>. <code>docker restart</code> stops Redis with SIGTERM, and Redis saves an RDB file on shutdown because save points are configured. The restart also ends the redis-cli in Terminal A, which drops back to the shell.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Open redis-cli again</h3>
+    <p class="lab-where">Terminal A (shell)</p>
+    <pre class="lab-cmd"><code>docker exec -it at-redis redis-cli</code></pre>
+    <p class="lab-look">the prompt <code>127.0.0.1:6379&gt;</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">The function survived, the script didn't</h3>
+    <p class="lab-where">Terminal A (redis-cli)</p>
+    <pre class="lab-cmd"><code>FCALL debit 1 balance 5
+EVALSHA d3c21d0c2b9ca22f82737626a27bcaf5d288f99f 1 balance</code></pre>
+    <p class="lab-look"><code>(integer) 5</code>, then <code>(error) NOSCRIPT No matching script. Please use EVAL.</code> Functions are saved with the data; the script cache starts empty.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Start a long script</h3>
+    <p class="lab-where">Terminal A (redis-cli)</p>
+    <pre class="lab-cmd"><code>EVAL "local n = 0; for i = 1, 2000000000 do n = n + 1 end return n" 0</code></pre>
+    <p class="lab-look">no reply: the script is counting to two billion. Go to Terminal B straight away.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Everyone else waits, then gets BUSY</h3>
+    <p class="lab-where">Terminal B (shell)</p>
+    <pre class="lab-cmd"><code>docker exec -it at-redis redis-cli PING</code></pre>
+    <p class="lab-look">nothing for up to 5 s (until the script has run 5 s), then <code>(error) BUSY Redis is busy running a script. You can only call SCRIPT KILL or SHUTDOWN NOSAVE.</code></p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Kill it</h3>
+    <p class="lab-where">Terminal B (shell)</p>
+    <pre class="lab-cmd"><code>docker exec -it at-redis redis-cli SCRIPT KILL</code></pre>
+    <p class="lab-look"><code>OK</code> here, and in Terminal A <code>(error) ERR Script killed by user with SCRIPT KILL... script: &hellip;</code>. If Terminal A already shows a number, the script finished first: start it again and be quicker. A script that had written something would get <code>UNKILLABLE</code> instead.</p>
+  </li>
+</ol>
+<h3>Part C: a lock, its lease, a safe release and a fencing token</h3>
+<ol class="lab-steps" id="at-lab-c" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Client 1 takes the lock and a token</h3>
+    <p class="lab-where">Terminal A (redis-cli)</p>
+    <pre class="lab-cmd"><code>EVAL "if redis.call('SET', KEYS[1], ARGV[1], 'NX', 'PX', ARGV[2]) then return redis.call('INCR', KEYS[2]) end return false" 2 lock:report fence:report c1 15000</code></pre>
+    <p class="lab-look"><code>(integer) 1</code>: client 1 holds the lock for 15 s, with fencing token 1.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Client 2 can't, until the lease runs out</h3>
+    <p class="lab-where">Terminal B (shell)</p>
+    <pre class="lab-cmd"><code>docker exec -it at-redis redis-cli</code></pre>
+    <p class="lab-look">the prompt. Then type the same <code>EVAL</code> with <code>c2</code> in place of <code>c1</code> (next step).</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Try, wait, try again</h3>
+    <p class="lab-where">Terminal B (redis-cli)</p>
+    <pre class="lab-cmd"><code>EVAL "if redis.call('SET', KEYS[1], ARGV[1], 'NX', 'PX', ARGV[2]) then return redis.call('INCR', KEYS[2]) end return false" 2 lock:report fence:report c2 15000
+PTTL lock:report</code></pre>
+    <p class="lab-look"><code>(nil)</code> and the milliseconds left on client 1's lease. Pretend client 1 is now paused. Run <code>PTTL</code> again until it returns <code>-2</code> (the key is gone), then repeat the <code>EVAL</code>: <code>(integer) 2</code>. Client 2 holds the lock with token 2.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Client 1 wakes up and releases safely</h3>
+    <p class="lab-where">Terminal A (redis-cli)</p>
+    <pre class="lab-cmd"><code>DELEX lock:report IFEQ c1
+GET lock:report</code></pre>
+    <p class="lab-look"><code>(integer) 0</code> and <code>"c2"</code>: the compare-and-delete saw someone else's token and left the lock alone.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">The unsafe release</h3>
+    <p class="lab-where">Terminal A (redis-cli)</p>
+    <pre class="lab-cmd"><code>DEL lock:report
+GET lock:report</code></pre>
+    <p class="lab-look"><code>(integer) 1</code> and <code>(nil)</code>: a plain <code>DEL</code> just deleted client 2's lock, and a third client could take it now.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Start PostgreSQL and create the protected row</h3>
+    <p class="lab-where">Terminal C (shell)</p>
+    <pre class="lab-cmd"><code>docker run --name at-pg -e POSTGRES_PASSWORD=pg -d postgres:18.7
+sleep 10
+docker exec -it at-pg psql -U postgres</code></pre>
+    <p class="lab-look">a container id, then the prompt <code>postgres=#</code>. If psql can't connect yet, wait a few seconds and run the last line again.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">The resource checks the token</h3>
+    <p class="lab-where">Terminal C (psql)</p>
+    <pre class="lab-cmd"><code>CREATE TABLE report (id int PRIMARY KEY, body text, fence bigint NOT NULL DEFAULT 0);
+INSERT INTO report VALUES (1, '', 0);
+UPDATE report SET body = 'from client 2', fence = 2 WHERE id = 1 AND fence &lt; 2;
+UPDATE report SET body = 'from client 1', fence = 1 WHERE id = 1 AND fence &lt; 1;
+SELECT * FROM report;</code></pre>
+    <p class="lab-look"><code>CREATE TABLE</code>, <code>INSERT 0 1</code>, <code>UPDATE 1</code> for client 2 and <code>UPDATE 0</code> for client 1, whose token is stale, and the row <code>1 | from client 2 | 2</code>. Client 1 must treat <code>UPDATE 0</code> as "I lost the lock".</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">A PostgreSQL advisory lock has no lease</h3>
+    <p class="lab-where">Terminal C (psql)</p>
+    <pre class="lab-cmd"><code>SELECT pg_try_advisory_lock(42);</code></pre>
+    <p class="lab-look"><code>t</code>: this session holds advisory lock 42.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Another session can't get it</h3>
+    <p class="lab-where">Terminal B (shell: type <code>exit</code> first if redis-cli is still open)</p>
+    <pre class="lab-cmd"><code>docker exec at-pg psql -U postgres -tAc "SELECT pg_try_advisory_lock(42)"</code></pre>
+    <p class="lab-look"><code>f</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">The lock dies with the session</h3>
+    <p class="lab-where">Terminal C (psql), then Terminal B (shell)</p>
+    <pre class="lab-cmd"><code>\q
+docker exec at-pg psql -U postgres -tAc "SELECT pg_try_advisory_lock(42)"</code></pre>
+    <p class="lab-look">Type <code>\q</code> in Terminal C to end its session, then run the second line in Terminal B: <code>t</code>. The lock lasted exactly as long as its session, with no TTL to guess; the price is that it only protects work done through that database.</p>
+  </li>
+</ol>
+<h3>Part D: two rate limiters</h3>
+<ol class="lab-steps" id="at-lab-d" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">A fixed window: 5 requests per 10 s</h3>
+    <p class="lab-where">Terminal B (shell)</p>
+    <pre class="lab-cmd"><code>docker exec at-redis redis-cli -r 8 EVAL "local w = math.floor(redis.call('TIME')[1] / 10); local k = KEYS[1] .. ':' .. w; local c = redis.call('INCR', k); if c == 1 then redis.call('EXPIRE', k, 20) end; if c &gt; tonumber(ARGV[1]) then return 0 end; return 1" 1 rl:fixed:u1 5</code></pre>
+    <p class="lab-look">five lines <code>1</code> (allowed) and three lines <code>0</code> (rejected). Run it again after the next multiple of 10 seconds and five more are allowed at once: that reset is where the double burst comes from. The key's TTL (20 s) is longer than the window on purpose.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">A token bucket: 5 tokens, refilling 1 a second</h3>
+    <p class="lab-where">Terminal B (shell)</p>
+    <pre class="lab-cmd"><code>docker exec at-redis redis-cli -r 20 -i 0.2 EVAL "local cap = tonumber(ARGV[1]); local rate = tonumber(ARGV[2]); local t = redis.call('TIME'); local now = t[1] + t[2] / 1000000; local h = redis.call('HMGET', KEYS[1], 'tokens', 'ts'); local tokens = tonumber(h[1]) or cap; local ts = tonumber(h[2]) or now; tokens = math.min(cap, tokens + (now - ts) * rate); local ok = 0; if tokens &gt;= 1 then tokens = tokens - 1; ok = 1 end; redis.call('HSET', KEYS[1], 'tokens', tokens, 'ts', now); redis.call('EXPIRE', KEYS[1], 60); return ok" 1 rl:tb:u1 5 1 | sort | uniq -c</code></pre>
+    <p class="lab-look">after about 4 s, two counts: about <code>12 0</code> (rejected) and <code>8 1</code> (allowed), give or take one. The first 5 requests emptied the full bucket at once; after that, one token came back each second of the run.</p>
+  </li>
+</ol>
+<h3>Part E: Pub/Sub forgets, a stream remembers</h3>
+<ol class="lab-steps" id="at-lab-e" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Subscribe</h3>
+    <p class="lab-where">Terminal B (shell)</p>
+    <pre class="lab-cmd"><code>docker exec -it at-redis redis-cli SUBSCRIBE news</code></pre>
+    <p class="lab-look"><code>1) "subscribe"</code>, <code>2) "news"</code>, <code>3) (integer) 1</code>, and the subscriber waits.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Publish while subscribed</h3>
+    <p class="lab-where">Terminal A (redis-cli)</p>
+    <pre class="lab-cmd"><code>PUBLISH news first</code></pre>
+    <p class="lab-look"><code>(integer) 1</code> here (one subscriber got it) and <code>1) "message"</code>, <code>2) "news"</code>, <code>3) "first"</code> in Terminal B.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Publish while nobody listens</h3>
+    <p class="lab-where">Terminal B: press Ctrl+C. Then Terminal A (redis-cli)</p>
+    <pre class="lab-cmd"><code>PUBLISH news second</code></pre>
+    <p class="lab-look"><code>(integer) 0</code>. The message is gone; subscribing again won't bring it back.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">A stream with a consumer group</h3>
+    <p class="lab-where">Terminal A (redis-cli)</p>
+    <pre class="lab-cmd"><code>XGROUP CREATE jobs workers $ MKSTREAM
+XADD jobs 1-1 task resize-1
+XADD jobs 1-2 task resize-2
+XADD jobs 1-3 task resize-3</code></pre>
+    <p class="lab-look"><code>OK</code>, <code>"1-1"</code>, <code>"1-2"</code>, <code>"1-3"</code>. We give explicit IDs so the next steps can name them; normally you pass <code>*</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Consumer c1 reads three jobs and "crashes"</h3>
+    <p class="lab-where">Terminal A (redis-cli)</p>
+    <pre class="lab-cmd"><code>XREADGROUP GROUP workers c1 COUNT 3 STREAMS jobs &gt;
+XPENDING jobs workers</code></pre>
+    <p class="lab-look">the three entries, then the pending summary <code>1) (integer) 3</code>, <code>2) "1-1"</code>, <code>3) "1-3"</code>, <code>4) 1) 1) "c1" 2) "3"</code>. c1 never acknowledges them.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">New reads don't see them</h3>
+    <p class="lab-where">Terminal A (redis-cli)</p>
+    <pre class="lab-cmd"><code>XREADGROUP GROUP workers c2 COUNT 3 STREAMS jobs &gt;</code></pre>
+    <p class="lab-look"><code>(nil)</code>: <code>&gt;</code> means "never delivered to this group", and these were delivered to c1.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Claim them for c2</h3>
+    <p class="lab-where">Terminal A (redis-cli; at least 5 s after the read)</p>
+    <pre class="lab-cmd"><code>XAUTOCLAIM jobs workers c2 5000 0-0 COUNT 10
+XPENDING jobs workers - + 10</code></pre>
+    <p class="lab-look">the three entries under <code>2)</code>, then each pending entry with consumer <code>"c2"</code> and delivery count <code>(integer) 2</code>. If <code>XAUTOCLAIM</code> returns an empty list, less than 5 s have passed: run it again.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Acknowledge</h3>
+    <p class="lab-where">Terminal A (redis-cli)</p>
+    <pre class="lab-cmd"><code>XACK jobs workers 1-1 1-2 1-3
+XINFO GROUPS jobs</code></pre>
+    <p class="lab-look"><code>(integer) 3</code>, then the group with <code>pending</code> <code>0</code> and <code>lag</code> <code>0</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Clean up</h3>
+    <p class="lab-where">Terminal A: type <code>exit</code>, then the shell</p>
+    <pre class="lab-cmd"><code>docker rm -f at-redis at-pg</code></pre>
+    <p class="lab-look"><code>at-redis</code> and <code>at-pg</code>.</p>
+  </li>
+</ol>
+<div class="optional"><span class="eyebrow">Things to try next</span><p>In Part A, <code>WATCH</code> a key with a TTL of 2 s, wait 3 s and <code>EXEC</code>: the expiry also aborts the transaction. In Part B, start the long script with a write first (<code>redis.call('SET', 'x', 1);</code> before the loop) and try <code>SCRIPT KILL</code>: <code>UNKILLABLE</code>. In Part C, extend client 2's lease while it still owns the lock with <code>SET lock:report c2 IFEQ c2 PX 15000</code>. In Part E, add a producer retry guard with <code>XADD orders IDMP shop1 order-42 * amount 10</code> twice and check <code>XLEN orders</code>, and run <code>SUBSCRIBE news</code> in Terminal B while you <code>PUBLISH</code> 100,000 large messages from a script to watch <code>client_output_buffer_limit_disconnections</code> in <code>INFO stats</code>.</p></div>
+</div>
+</section>
+<section class="sec at-lesson" id="cheats" data-title="Flip cards">
+<div class="slide"><h2 id="h-cards">Flip cards</h2><div class="prose"><p>Say the answer out loud before you flip. Click or press Enter on a card.</p></div><div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div><div class="cards" id="cards"></div></div>
+</section>
+<section class="sec at-lesson" id="quiz" data-title="Quiz">
+<div class="slide"><h2 id="h-quiz">Quiz</h2><div class="prose"><p>Ten questions, most built on the behaviour recorded in this lesson. Results are saved in this browser.</p></div><div class="quiz-summary"><div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div><div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div><p class="muted small" style="flex:1 1 240px">Every option has an explanation, shown after you check.</p><button class="btn sm" type="button" id="qsReset">Reset answers</button></div></div><div class="qlist" id="qlist"></div>
+</section>
+<section class="sec at-lesson" id="interview" data-title="Interview answers">
+<div class="slide"><h2 id="h-iv">Interview answers</h2><div class="prose"><p>Answer each question aloud first, then open the model answer. The Middle answer is what passes; the Senior points add the mechanism, the numbers and the failure cases.</p></div></div><div class="qlist" id="oelist"></div>
+</section>
+<section class="sec at-lesson" id="mistakes" data-title="Common wrong answers">
+<div class="slide">
+<h2 id="h-wrong">Common wrong answers</h2>
+<div class="prose"><p>What weak candidates say about Redis atomicity, locks, limiters and queues, and the fact from this lesson that answers each.</p></div>
+<div class="wrong-list" id="wrong"></div>
+</div>
+<div class="slide">
+<h3>Where to go next</h3>
+<div class="bridge">
+        <a href="#m05-l05"><span class="eyebrow">V.5 &middot; NoSQL engines</span><b>Document modeling</b><span class="muted small">MongoDB: embedding vs referencing, and single-document atomicity</span></a>
+        <a href="#m06-l03"><span class="eyebrow">VI.3 &middot; Distributed data</span><b>Consensus and leader election</b><span class="muted small">The locks and leases that survive failures: etcd, ZooKeeper, Raft</span></a>
+        <a href="#m06-l04"><span class="eyebrow">VI.4 &middot; Distributed data</span><b>Distributed transactions and messaging</b><span class="muted small">Outbox, sagas and exactly-once claims</span></a>
+        <a href="#m03-l05"><span class="eyebrow">III.5 &middot; Transactions</span><b>Concurrency bugs in application code</b><span class="muted small">Lost updates, idempotency keys and retries in SQL</span></a>
+      </div>
+</div>
+</section>
