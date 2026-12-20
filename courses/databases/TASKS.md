@@ -54,14 +54,14 @@ Done when: correct answers in III.2 are spread over positions, checked in a brow
 ## Done
 
 ## T-017 · Correct the "update that changes an indexed column" row in II.1
-Status: done (2026-12-20, PR #PRNUM) · Lesson: II.1 → m02-l01 · Owner: agent · From: —
+Status: done (2026-12-20, PR #106) · Lesson: II.1 → m02-l01 · Owner: agent · From: —
 What: the table "What the two layouts cost" in `m02-l01.html` says an update that changes an indexed column writes every index "(unless HOT applies)". HOT cannot apply when a column of a non-summarizing index changes (PostgreSQL docs, heap-only tuples); only BRIN-indexed columns are exempt (PostgreSQL 16+). II.2 measured it: 0 of 50,000 updates HOT after indexing the updated column. Reword the cell, for example "every index gets a new entry; HOT is impossible unless the column is only in BRIN indexes".
 Done when: the cell is corrected, checked in a browser, catalog version bumped.
 
 Result (2026-12-20): the cell now reads "every index gets a new entry: HOT is impossible unless the changed columns are only in BRIN indexes (PostgreSQL 16+)", linked to the PostgreSQL 18 docs on heap-only tuples. Checked against the docs for 15 (no BRIN exemption), 16 and 18 (summarizing indexes excluded; BRIN is the only one in core). Not checked in a browser (no browser available in this session). Catalog version 12.
 
 ## T-014 · Spread the correct quiz answers in I.2 and I.3
-Status: done (2026-12-20, PR #PRNUM) · Lessons: I.2 → m01-l02, I.3 → m01-l03 · Owner: agent · From: —
+Status: done (2026-12-20, PR #106) · Lessons: I.2 → m01-l02, I.3 → m01-l03 · Owner: agent · From: —
 What: the shared quiz shows options in the order given, and every single-answer question in I.2 (6) and I.3 (7) has the correct option first, so a reader can learn the pattern. Reorder the options (or move them at load time, as `m01-l04.js` does) so the correct one sits in different positions; keep each option's explanation with it.
 Done when: correct answers in both lessons are spread over positions, checked in a browser, catalog version bumped.
 

@@ -2,7 +2,7 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
-## 2026-12-20 · Claude · branch databases/fix-quiz-order-and-hot-cell · PR #PRNUM
+## 2026-12-20 · Claude · branch databases/fix-quiz-order-and-hot-cell · PR #106
 Done: T-014 and T-017, the two agent fixes. I.2 and I.3 quizzes: options are reordered at load time (as in `m01-l04.js`), so the correct answers now sit in all four positions instead of always first; the two multi-answer questions were spread too. Moved questions get the id suffix `-r` so answers saved under the old order are cleared rather than shown against a different option (decision in PLAN.md). II.1: the "update that changes an indexed column" cell now says HOT is impossible unless the changed columns are only in BRIN indexes (PostgreSQL 16+), linked to the docs. Catalog version 12. T-020 added: III.2's quiz has the correct answer second in 7 of 9 questions.
 Checked: both lesson scripts run in Node with every correct position holding the option whose explanation starts "Correct"; I.4 and II.1 to II.4 already spread their answers. HOT wording checked against the PostgreSQL 15, 16 and 18 docs. Not checked in a browser: no browser was available in this session.
 Next: III.1 "ACID, letter by letter" (`m03-l01`) in plan order. Your reviews: T-013, T-015, T-016, T-018, T-019. Agents: T-020.
