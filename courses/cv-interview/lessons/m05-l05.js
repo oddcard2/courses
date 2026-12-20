@@ -406,7 +406,7 @@ const Lbg = (function () {
     const tEnd = Math.max(...events.map(e => e[3] + e[4]));
     const ty0 = 122, lh = 22, tx0 = 92, tW = 568, ts = tW / tEnd;
     const laneY = { cpu: k => ty0 + Math.min(k, 3) * (lh - 6), copy: () => ty0 + lanes * (lh - 6) + 8, gpu: () => ty0 + lanes * (lh - 6) + 8 + lh + 4 };
-    txt(svg, { x: x0, y: ty0 - 12, class: "ks-t" }, `Six frames, ${piped ? "pipelined" : "serial"}: ${(1000 * N / tEnd).toFixed(0)} frames/s over this window`);
+    txt(svg, { x: x0, y: ty0 - 12, class: "ks-t" }, `Six frames waiting at time 0, ${piped ? "pipelined" : "serial"}: the last is done at ${tEnd.toFixed(0)} ms`);
     txt(svg, { x: x0, y: laneY.cpu(0) + 12 }, lanes > 1 ? `CPU ×${W}` : "CPU");
     if (cp) txt(svg, { x: x0, y: laneY.copy() + 13 }, "copy");
     txt(svg, { x: x0, y: laneY.gpu() + 13 }, o.pinned ? "GPU" : "GPU+copy");
