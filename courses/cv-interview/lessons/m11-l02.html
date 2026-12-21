@@ -1,0 +1,359 @@
+    <!-- ===================== OVERVIEW ===================== -->
+    <section class="sec" id="intro" data-title="Overview">
+      <div class="slide hero">
+        <div class="eyebrow">Module 11 · Self-Supervised Representation Learning</div>
+        <h1>Contrastive learning</h1>
+        <p class="lede">Contrastive learning trains an encoder without labels by playing a matching game. Take one image, make two random views of it (different crops, different colours), and ask the network to pick the second view out of a crowd of views of other images. To win, the encoder must map the two views of one image close together and views of different images far apart, so it learns to keep what survives the augmentations (shape, object parts, layout) and to drop what does not (exact position, colour cast). Between 2018 and 2021 this game, scored with a softmax loss called InfoNCE, closed most of the gap to supervised ImageNet pretraining: SimCLR's ResNet-50 (4×) matched a supervised ResNet-50 at 76.5% linear-probe accuracy. This lesson explains the loss and its temperature, the two classic recipes (SimCLR with huge batches, MoCo with a queue and a slowly moving encoder), what the loss actually optimizes (alignment and uniformity), why negatives are both its engine and its weakness, and where contrastive learning still pays off today. You will also train a small contrastive encoder in your browser and watch temperature and batch size change what it learns.</p>
+        <div class="meta">
+          <span class="pill core">Core · InfoNCE, SimCLR, MoCo, temperature</span>
+          <span class="pill">≈ 115 min</span>
+          <span class="pill">Builds on <a href="#m11-l01">11.1</a>, <a href="#m08-l03">8.3</a></span>
+          <span class="pill">Leads to <a href="#m11-l03">11.3</a>, <a href="#m12-l01">12.1</a></span>
+        </div>
+      </div>
+      <div class="slide">
+        <h3>After this lesson you can</h3>
+        <ul class="objectives">
+          <li><span>write the InfoNCE loss, explain it as an N-way classification, derive its gradient, and explain what the temperature does to it;</span></li>
+          <li><span>explain why InfoNCE is a lower bound on mutual information, why that bound can never exceed log N, and why the mutual-information story does not explain why the method works;</span></li>
+          <li><span>describe SimCLR (augmentations, projection head, NT-Xent, large batches with LARS and global BatchNorm) and say why each part is there, with the paper's numbers;</span></li>
+          <li><span>describe MoCo v1, v2 and v3: why a queue needs a momentum encoder, what shuffling BN fixes, and why ViTs needed a frozen patch projection;</span></li>
+          <li><span>explain alignment and uniformity, temperature as hardness weighting, hard and false negatives, and dimensional collapse, and judge when a contrastive objective is still the right tool.</span></li>
+        </ul>
+        <details class="why"><summary data-k="How to use">How the "Why?" blocks in this lesson work</summary><div class="why-body">
+          <p>The main text gives every claim with a short reason. Blocks like this one hold the full explanation: the step-by-step argument, a worked example with numbers, and what to say in an interview. They are optional. Skip them on a first read if the short reason is enough, and open them when you could not defend the claim to an interviewer who keeps asking "why?". The buttons in the overview open or close all of them at once.</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== HISTORY ===================== -->
+    <section class="sec" id="history" data-title="Where this comes from">
+      <div class="slide">
+        <h2>Where this comes from</h2>
+        <div class="prose">
+          <p><b>The problem in 2018.</b> Lesson 11.1 showed the pretext tasks of 2014–2018: predict the rotation, solve a jigsaw, colorize a grey image. Each forces the network to learn something about images, but each also leaves shortcuts, and linear probes on their features stayed far below supervised features. In CPC's 2018 comparison, the best pretext-task features from a ResNet reached 39.6% linear-probe top-1 on ImageNet (colorization) and 36.2% (context prediction), against about 76% for a supervised ResNet-50. The question was whether a single, general objective could replace hand-designed puzzles.</p>
+          <p><b>Every image is its own class.</b> Wu, Xiong, Yu and Lin (CVPR 2018) proposed <i>instance discrimination</i>: treat each of the 1.28 million ImageNet training images as a separate class, and train the network to recognize an augmented image as "itself" among all the others. A normal classifier with 1.28 million output classes would need a 1.28M × 128 weight matrix that changes every step. Instead they stored one 128-dimensional, L2-normalized feature per image in a <b>memory bank</b>, used it in place of the class weights, and refreshed an image's entry each time the image was seen. The softmax over 1.28 million entries was approximated with noise-contrastive estimation (NCE) using 4,096 sampled negatives, at a temperature of 0.07. A ResNet-50 reached 54.0% linear-probe top-1, and 46.5% with a weighted k-nearest-neighbour classifier (11.1).</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does "recognize yourself among 1.28 million images" teach anything useful?</summary><div class="why-body">
+          <p>On its face, the task is memorization: the network could store a fingerprint of each photo. Two things stop that from being enough.</p>
+          <ol>
+            <li><b>The query is augmented.</b> The network sees a random crop with changed colours and must still find the right image. A fingerprint of exact pixels or exact colours fails, so the features must describe what survives cropping and colour changes: object parts, shapes, textures, layout.</li>
+            <li><b>The capacity is small.</b> 128 numbers per image on a sphere, produced by one shared network, for 1.28 million images. The cheapest way to separate that many images with one network is to reuse features across them, and features shared by many images are the semantic ones. Wu et al. motivated the idea with an observation about supervised networks: their wrong-class probabilities are not random (a leopard image gets more "jaguar" than "bookcase"), so visual similarity emerges even without being asked for.</li>
+          </ol>
+          <p>Nothing in the loss says "cluster dogs together". Two dogs end up close only because the features that best tell instances apart are also the features that make dogs look alike. That is a hope backed by results, not a guarantee, and it has a cost you will meet in part 2: two different photos of the same kind of dog are treated as negatives and pushed apart.</p>
+          <p class="tip"><b>In an interview:</b> "Instance discrimination is a classification task with one class per image. Augmentations make memorizing pixels useless, and the limited capacity forces the network to share features across images, which tend to be semantic."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Contrastive predictive coding and InfoNCE.</b> Van den Oord, Li and Vinyals (arXiv, July 2018) attacked the problem from information theory. Their model predicts the representation of a future part of a signal (later audio, or a lower patch of an image) from a context, and is trained to pick the true future out of a set of N candidates: one positive and N − 1 negatives drawn at random. The loss is the categorical cross-entropy of that choice. They called it <b>InfoNCE</b> and proved that minimizing it maximizes a lower bound on the mutual information between context and target: \(I \ge \log N - \mathcal{L}\). CPC with a ResNet-v2-101 reached 48.7% linear-probe top-1, 9 points above the best earlier result. InfoNCE became the standard contrastive loss; lesson 8.3 (M5) showed that it is the N-pair loss of metric learning with normalized embeddings and a temperature.</p>
+          <p><b>Views beyond crops.</b> Contrastive Multiview Coding (CMC; Tian, Krishnan and Isola, ECCV 2020) used different channels of one image as the two views, for example the lightness channel and the two colour channels of the Lab colour space, and found that more views gave better features. PIRL (Misra and van der Maaten, CVPR 2020) took the jigsaw pretext task of 11.1 and turned it around: instead of predicting the permutation, it asked the representation of the shuffled image to match the representation of the original, with a memory bank of negatives. The common idea: a good representation is the part that two views share.</p>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>The race of 2019–2020.</b> Two papers turned the idea into recipes that everyone copied. <b>MoCo</b> (He, Fan, Wu, Xie and Girshick, Facebook AI; arXiv November 2019, CVPR 2020) replaced the memory bank with a queue of 65,536 recent keys produced by a slowly moving copy of the encoder, and trained on 8 GPUs with batch 256: 60.6% linear-probe top-1 for a ResNet-50. <b>SimCLR</b> (Chen, Kornblith, Norouzi and Hinton, Google; arXiv February 2020, ICML 2020) dropped every memory structure: negatives come from the same batch, which must therefore be huge (4,096 images, on up to 128 TPU cores), and it showed that the choice of augmentations and a small projection head matter more than anything else. It reached 69.3% with a ResNet-50 and 76.5% with a ResNet-50 four times wider. MoCo v2 borrowed SimCLR's head and augmentations a month later and reached 71.1% with batch 256. MoCo v3 (2021) moved the recipe to Vision Transformers.</p>
+          <p><b>What came after.</b> In 2020 BYOL and SimSiam showed that the negatives can be removed altogether if the two branches are made asymmetric (lesson 11.3), and in 2021 masked image modeling (lesson 11.4) offered a different objective. Contrastive learning did not disappear: it moved to image–text pairs (CLIP, lesson 12.1), to dense and medical pretraining, and to retrieval, where a contrastive loss is the natural objective.</p>
+        </div>
+      </div>
+      <div class="slide">
+        <ol class="timeline" aria-label="Milestones">
+          <li><span class="yr">2016</span><span class="ev">N-pair loss in metric learning (lesson 8.3)</span></li>
+          <li><span class="yr">2018</span><span class="ev">Instance discrimination with a memory bank (Wu et al.); CPC and InfoNCE</span></li>
+          <li><span class="yr">2019</span><span class="ev">CMC, PIRL; MoCo: queue and momentum encoder</span></li>
+          <li class="now"><span class="yr">2020</span><span class="ev">SimCLR, MoCo v2, SimCLR v2; alignment and uniformity; debiased and hard-negative losses</span></li>
+          <li><span class="yr">2021</span><span class="ev">MoCo v3 trains ViTs; dense contrastive methods (DenseCL, PixPro, DetCon); CLIP (lesson 12.1)</span></li>
+          <li><span class="yr">2022</span><span class="ev">Dimensional collapse in contrastive learning explained (Jing et al.)</span></li>
+        </ol>
+      </div>
+      <div class="slide">
+        <h3>Papers for this lesson</h3>
+        <div class="papers">
+          <article class="paper">
+            <span class="tag">Milestone</span>
+            <h4><a href="https://arxiv.org/abs/2002.05709" target="_blank" rel="noopener">A Simple Framework for Contrastive Learning of Visual Representations (SimCLR)</a></h4>
+            <span class="cite">Chen, Kornblith, Norouzi &amp; Hinton · ICML · 2020</span>
+            <p class="read"><b>Read:</b> section 3 (augmentation composition, figures 5 and 6, table 1), section 4 (projection head, figure 8 and table 3), section 5 (temperature, table 5; batch size, figure 9).</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Milestone</span>
+            <h4><a href="https://arxiv.org/abs/1911.05722" target="_blank" rel="noopener">Momentum Contrast for Unsupervised Visual Representation Learning (MoCo)</a></h4>
+            <span class="cite">He, Fan, Wu, Xie &amp; Girshick · CVPR · 2020</span>
+            <p class="read"><b>Read:</b> section 3 (dictionary as a queue, momentum update, shuffling BN), figure 3 (the three mechanisms against dictionary size) and the momentum ablation.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Core</span>
+            <h4><a href="https://arxiv.org/abs/1807.03748" target="_blank" rel="noopener">Representation Learning with Contrastive Predictive Coding</a></h4>
+            <span class="cite">van den Oord, Li &amp; Vinyals · arXiv · 2018</span>
+            <p class="read"><b>Read:</b> section 2.3 (InfoNCE) and the mutual-information bound in the appendix.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Core</span>
+            <h4><a href="https://arxiv.org/abs/2005.10242" target="_blank" rel="noopener">Understanding Contrastive Representation Learning through Alignment and Uniformity on the Hypersphere</a></h4>
+            <span class="cite">Wang &amp; Isola · ICML · 2020</span>
+            <p class="read"><b>Read:</b> section 4 (the two metrics and theorem 1) and the experiments that optimize them directly.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Follow-up</span>
+            <h4><a href="https://arxiv.org/abs/2003.04297" target="_blank" rel="noopener">Improved Baselines with Momentum Contrastive Learning (MoCo v2)</a></h4>
+            <span class="cite">Chen, Fan, Girshick &amp; He · arXiv · 2020</span>
+            <p class="read"><b>Read:</b> all two pages: tables 1–3 separate the effect of each SimCLR ingredient from the batch size.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Follow-up</span>
+            <h4><a href="https://arxiv.org/abs/2104.02057" target="_blank" rel="noopener">An Empirical Study of Training Self-Supervised Vision Transformers (MoCo v3)</a></h4>
+            <span class="cite">Chen, Xie &amp; He · ICCV · 2021</span>
+            <p class="read"><b>Read:</b> section 4 (instability, gradient spikes, the random patch projection).</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Senior depth</span>
+            <h4><a href="https://arxiv.org/abs/1907.13625" target="_blank" rel="noopener">On Mutual Information Maximization for Representation Learning</a></h4>
+            <span class="cite">Tschannen, Djolonga, Rubenstein, Gelly &amp; Lucic · ICLR · 2020</span>
+            <p class="read"><b>Read:</b> the introduction and section 3: why maximizing mutual information does not explain the results.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Senior depth</span>
+            <h4><a href="https://arxiv.org/abs/2012.09740" target="_blank" rel="noopener">Understanding the Behaviour of Contrastive Loss</a></h4>
+            <span class="cite">Wang &amp; Liu · CVPR · 2021</span>
+            <p class="read"><b>Read:</b> section 3 (the hardness-aware property of the temperature) and section 4 (the uniformity–tolerance dilemma).</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== INFONCE ===================== -->
+    <section class="sec" id="infonce" data-title="InfoNCE and temperature">
+      <div class="slide">
+        <h2>InfoNCE and temperature</h2>
+        <div class="prose">
+          <p><b>The setup.</b> An encoder \(f\) maps an image to a vector, which is L2-normalized so it lies on the unit sphere. For one <i>anchor</i> view \(q\) there is one <i>positive</i> \(k^+\) (the other view of the same image) and \(N\) <i>negatives</i> \(k_1^-, \dots, k_N^-\) (views of other images). Similarity is the dot product of unit vectors, the cosine, which lies between −1 and 1. The loss is</p>
+          \[ \mathcal{L} = -\log \frac{e^{\,q\cdot k^+/\tau}}{e^{\,q\cdot k^+/\tau} + \sum_{i=1}^{N} e^{\,q\cdot k_i^-/\tau}} . \]
+          <p>Read it as a softmax classifier with \(N+1\) classes, whose "class weights" are the candidate keys and whose correct class is the positive. The loss is the usual cross-entropy. It is 0 only when the softmax puts all its mass on the positive, and it is \(\log(N+1)\) when the network cannot tell the candidates apart (all cosines equal).</p>
+          <div class="eg">
+            <p><b>Example.</b> Take τ = 0.1, a positive at cosine 0.8 and 255 negatives all at cosine 0.2. The positive's logit is 8 and each negative's is 2, so the softmax gives the positive \(e^8 / (e^8 + 255\,e^2) = 2{,}981 / (2{,}981 + 1{,}884) = 0.61\) and the loss is \(-\ln 0.61 = 0.49\) nats. With no learning at all (every cosine equal) the loss would be \(\ln 256 = 5.55\).</p>
+          </div>
+          <p><b>The temperature τ</b> divides every cosine before the softmax. Cosines only span [−1, 1], so without it the logits could differ by at most 2 and the softmax could never be confident: with 255 negatives even a perfect embedding (positive at 1, all negatives at −1) would leave a loss of \(\ln(1 + 255\,e^{-2}) = 3.6\). A small τ such as 0.1 stretches the range to [−10, 10]. It also decides <i>which</i> negatives the loss cares about, which is the main point of the widget below.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why normalize the embeddings at all? Why not use raw dot products?</summary><div class="why-body">
+          <p><b>Without normalization the loss has a cheap way out.</b> With raw dot products, the network can lower the loss by making every vector longer: if the positive already has the largest dot product, multiplying all embeddings by 10 multiplies the gap between it and the negatives by 100 (the dot product scales with both lengths), and the loss falls without any better ordering. Norms grow, training becomes unstable, and the learned directions improve little.</p>
+          <p><b>Normalization removes that degree of freedom.</b> On the sphere, the only way to lower the loss is to change angles: bring positives closer, push negatives away. The temperature then plays the role that the norm played, but as one fixed, global constant chosen by the designer rather than a per-example quantity the network can inflate.</p>
+          <p><b>The evidence.</b> SimCLR's table 5 compared both. With L2 normalization and τ = 0.1, linear-probe accuracy was 64.4%. Without normalization, the best of τ = 10 and τ = 100 gave 57.2%, even though those runs reached higher contrastive accuracy on the pretext task (91.7% against 87.8%). The unnormalized model was better at the game and worse as a representation.</p>
+          <p class="tip"><b>In an interview:</b> "Normalizing puts the embeddings on a sphere, so the loss can only be reduced by changing angles, not by inflating norms. The temperature then sets the scale of the logits: 1/τ is the maximum logit."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>What the gradient does.</b> Write \(s_i = q\cdot k_i/\tau\) and let \(p_i\) be the softmax probability of candidate \(i\). As for any softmax cross-entropy, the gradient with respect to each logit is "predicted minus target":</p>
+          \[ \frac{\partial \mathcal{L}}{\partial (q\cdot k^+)} = -\frac{1 - p^+}{\tau}, \qquad \frac{\partial \mathcal{L}}{\partial (q\cdot k_i^-)} = \frac{p_i^-}{\tau}. \]
+          <p>So the positive is pulled closer with a strength \((1 - p^+)/\tau\), and each negative is pushed away with a strength proportional to its own softmax probability, \(p_i^- \propto e^{\,q\cdot k_i^-/\tau}\). A negative that already looks very different from the anchor gets almost no push; a negative that looks similar gets most of it. The loss mines hard negatives by itself, with soft weights, which is why contrastive methods need no explicit mining step, unlike the triplet loss of lesson 8.3.</p>
+          <p><b>The temperature sets how hard the mining is.</b> The ratio of the push on a negative at cosine 0.8 to the push on one at cosine 0 is \(e^{0.8/\tau}\): about 2.2 at τ = 1, 55 at τ = 0.2, 2,981 at τ = 0.1 and 92,000 at τ = 0.07 (MoCo v1's value). At τ = 1 the loss spreads its effort over all negatives almost evenly. At τ = 0.07 nearly all of it goes to the few closest negatives, which helps if they are true negatives and hurts if they are another photo of the same kind of object.</p>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="bench" id="ctInf">
+          <header><h3>InfoNCE explorer</h3><span class="eyebrow">Exact softmax · fixed negatives</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <label class="ctl"><span>Temperature τ</span><input type="range" id="ctInfT" min="0" max="8" step="1" value="3"><output id="ctInfTo"></output></label>
+              <label class="ctl"><span>Positive cosine</span><input type="range" id="ctInfP" min="30" max="99" step="1" value="70"><output id="ctInfPo"></output></label>
+              <div class="ctl"><span>Negatives N</span><div class="seg" id="ctInfN"><button type="button" data-v="15">15</button><button type="button" data-v="255">255</button><button type="button" data-v="4095">4,095</button><button type="button" data-v="65535">65,535</button></div></div>
+              <label class="check"><input type="checkbox" id="ctInfF"> Add a false negative (same class, cosine 0.85)</label>
+            </div>
+            <div class="scroll-x"><svg class="diag ct2-wide" id="ctInfSvg" viewBox="0 0 680 270" role="img" aria-label="Cosines of the positive and the negatives on a horizontal axis, with arrows showing how strongly the loss pulls the positive and pushes each negative"></svg></div>
+            <div class="results" id="ctInfRes"></div>
+            <p class="figcap">One anchor, one positive and N negatives. The negatives' cosines are fixed draws (seeded): most around 0.1 with spread 0.15, and 2% "hard" ones between 0.5 and 0.75, a shape typical of a partly trained encoder. Arrows show the exact gradient of the loss with respect to each cosine: right (pull) for the positive, left (push) for negatives; for N above 255 only the 64 most similar negatives are drawn. The ceiling is ln(N + 1), the largest value the mutual-information estimate log(N + 1) − L can take.</p>
+          </div>
+          <div class="note" id="ctInfNote"><b>What to notice.</b> …</div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>The mutual-information view, and its ceiling.</b> CPC proved that for any encoder, \(\log(N+1) - \mathcal{L}\) is a lower bound on the mutual information \(I(X;Y)\) between the two views (with \(N+1\) candidates in total). Minimizing the loss raises the bound. But the loss is never negative, so the bound can never exceed \(\log(N+1)\): about 5.5 nats with 255 negatives, 9.0 nats with SimCLR's 8,190 negatives at batch 4,096, and 11.1 nats with MoCo's 65,536-key queue. The true mutual information between two crops of a photo is far larger (two crops share thousands of pixels' worth of detail), so the bound is very loose. This was one argument for more negatives: a higher ceiling. Part 2 explains why it is not the real reason contrastive learning works (M2 has the proof).</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why can a softmax over N + 1 candidates never certify more than log(N + 1) nats?</summary><div class="why-body">
+          <p><b>The counting argument.</b> The estimate is \(\hat I = \log(N+1) - \mathcal{L}\). The loss is minus the log of a probability, so \(\mathcal{L} \ge 0\) and \(\hat I \le \log(N+1)\), whatever the encoder does.</p>
+          <p><b>The intuition.</b> The test behind the loss is "pick the right one out of N + 1". A perfect answer to that test proves only that you can distinguish N + 1 things, which is \(\log(N+1)\) nats of information. Proving that two views share 100 nats would need a test with about \(e^{100}\) candidates.</p>
+          <div class="eg"><p><b>Example.</b> Tschannen et al. note that with a batch of 128 the estimate is capped at \(\ln 128 \approx 4.85\) nats. MoCo's queue lifts the cap to \(\ln 65{,}537 \approx 11.09\) nats, only 2.3 times higher with 512 times more candidates, because the cap grows with the logarithm of N.</p></div>
+          <p><b>Why this does not doom the method.</b> If the score were the mutual information itself, a loose bound would matter. It is not: representations learned with the same bound differ hugely in quality depending on the encoder, the augmentations and the critic, and tighter estimators can give worse features (part 2). The bound is a motivation, not the mechanism.</p>
+          <p class="tip"><b>In an interview:</b> "InfoNCE lower-bounds mutual information by log N minus the loss, so it can never certify more than log N nats: about 9 nats for SimCLR at batch 4,096. Real views share far more. The bound explains why more negatives can help, but not why the features are good; that comes from the augmentations and the architecture."</p>
+        </div></details>
+        <details class="why"><summary data-k="Compare">InfoNCE against the triplet and N-pair losses of lesson 8.3</summary><div class="why-body">
+          <ul>
+            <li><b>Triplet loss:</b> one negative at a time, a hard margin, and hand-made mining to find useful negatives. Most random triplets already satisfy the margin and give zero gradient.</li>
+            <li><b>N-pair loss</b> (Sohn, 2016): one positive against many negatives at once through a log-sum-exp, which is a soft maximum over the negatives. Lesson 8.3, M5, showed this step.</li>
+            <li><b>InfoNCE / NT-Xent:</b> the N-pair loss with L2-normalized embeddings and a temperature. Normalization stops norm inflation; the temperature tunes how hard the soft maximum is. As τ → 0 the loss approaches a triplet loss with margin 0 on the single hardest negative (Wang and Liu, 2021); as τ grows the negatives are weighted more and more equally.</li>
+          </ul>
+          <p class="tip"><b>In an interview:</b> "InfoNCE is the N-pair loss with cosine similarity and a temperature. Small τ approaches a triplet loss on the hardest negative, large τ treats all negatives alike."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== SIMCLR ===================== -->
+    <section class="sec" id="simclr" data-title="SimCLR">
+      <div class="slide">
+        <h2>SimCLR: augmentations, a head and a big batch</h2>
+        <div class="prose">
+          <p><b>The framework</b> has four parts:</p>
+          <ol>
+            <li><b>Two random views</b> \(\tilde x_i, \tilde x_j\) of each image \(x\), from a stochastic augmentation: random crop and resize (with flip), colour distortion, and Gaussian blur.</li>
+            <li><b>An encoder</b> \(h = f(\tilde x)\), a standard ResNet-50, whose 2,048-dimensional output after global average pooling is the <i>representation</i>, the thing you keep.</li>
+            <li><b>A projection head</b> \(z = g(h)\), a small MLP with one hidden layer and a ReLU, mapping to 128 dimensions. The loss is applied to \(z\); after pretraining the head is thrown away.</li>
+            <li><b>The NT-Xent loss</b> (normalized temperature-scaled cross-entropy). A batch of \(N\) images gives \(2N\) views. For each view, its partner is the positive and the other \(2(N-1)\) views in the batch are the negatives, so there is no memory bank: at batch 8,192 each positive pair has 16,382 negatives. The loss is InfoNCE averaged over all \(2N\) views.</li>
+          </ol>
+          <p>Each part was tested by ablation, and the three findings below are what an interviewer expects you to know.</p>
+        </div>
+        <details class="why"><summary data-k="Detail">The exact SimCLR recipe, and why each number is what it is</summary><div class="why-body">
+          <ul>
+            <li><b>Crop:</b> Inception-style random resized crop covering 8% to 100% of the area, aspect ratio 3/4 to 4/3, resized to 224 × 224, then a horizontal flip with probability 0.5 (the same crop scheme as lesson 4.4). Two crops of one image can be far apart, or one can contain the other, which gives both "global to local" and "neighbouring view" prediction.</li>
+            <li><b>Colour distortion</b> of strength \(s = 1\): brightness change up to 0.8, contrast and saturation factors in [0.2, 1.8], hue shift up to 0.2 of the colour circle, applied with probability 0.8; conversion to grayscale with probability 0.2.</li>
+            <li><b>Blur:</b> Gaussian blur with probability 0.5 on ImageNet.</li>
+            <li><b>Optimizer:</b> LARS (lesson 4.7) with learning rate \(0.3 \times \text{batch}/256 = 4.8\) at batch 4,096, weight decay \(10^{-6}\), 10 epochs of linear warmup then cosine decay. The ablations train 100 epochs; the headline 69.3% used 1,000 epochs.</li>
+            <li><b>Temperature:</b> the paper sweeps it in table 5; the released ImageNet configuration uses τ = 0.1, and the CIFAR-10 configuration τ = 0.5.</li>
+            <li><b>Hardware:</b> 32 to 128 Cloud TPU cores, depending on the batch size; a ResNet-50 at batch 4,096 for 100 epochs took about 1.5 hours on 128 cores.</li>
+          </ul>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Finding 1: the augmentations define the task, and the pair crop + colour matters most.</b> To isolate each transformation, the paper first crops every image (to get a common size), then applies one or two target transformations to one branch only and leaves the other branch alone. No single transformation is enough: crop alone gives 33.1%, colour alone 18.8%, blur alone 2.6%. Crop followed by colour distortion gives 56.3%, far above any other pair. The reason is a shortcut: two random crops of one photo have nearly the same colour histogram, so with crops alone the network can solve the matching game by comparing colour statistics, which says nothing about objects. Colour distortion destroys that shortcut and forces the network to match by shape and texture.</p>
+        </div>
+        <div class="bench" id="ctAug">
+          <header><h3>Augmentation pairs in SimCLR</h3><span class="eyebrow">Published numbers · SimCLR figure 5</span></header>
+          <div class="bench-body">
+            <div class="scroll-x"><div id="ctAugTab" class="ct2-aug"></div></div>
+            <div class="readout wrap" id="ctAugInfo"></div>
+            <p class="figcap">ImageNet linear-probe top-1 (%) of a ResNet-50 pretrained with one transformation (diagonal) or two in a row (row first, then column), applied to one branch after a crop to a common size. The last column is the row average. Numbers are as printed in the paper; this asymmetric setting gives lower numbers than the full method. Select a cell for its explanation.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> The brightest cell is crop then colour, 56.3% (colour then crop: 55.8%). Crop is the best single transformation (33.1%) and appears in every strong pair: crop + Sobel 46.0%, crop + noise 39.9%. Colour alone is weak (18.8%), but it is the best partner for crop. Blur and rotation alone score 2.6%, barely better than nothing, because without cropping the two views are almost the same image.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>See the shortcut yourself.</b> The widget below draws 32 simple scenes, takes two random crops of each, and tries to match every first crop to its partner among the 32 second crops, using nothing but a colour histogram (64 bins: 4 levels per channel). No learning is involved. If colour statistics alone can win the game, a network will learn to compute them, because it is the easiest path to a low loss.</p>
+        </div>
+        <div class="bench" id="ctHist">
+          <header><h3>Colour-histogram matcher</h3><span class="eyebrow">Live · no learning</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Colour distortion</span><div class="seg" id="ctHistJ"><button type="button" data-v="0">None</button><button type="button" data-v="1">SimCLR s = 0.5</button><button type="button" data-v="2">SimCLR s = 1</button></div></div>
+              <button class="btn sm" type="button" id="ctHistNew">New scenes and crops</button>
+              <button class="btn sm" type="button" id="ctHistNext">Next query</button>
+            </div>
+            <div class="scroll-x"><svg class="diag ct2-wide" id="ctHistSvg" viewBox="0 0 680 250" role="img" aria-label="A query crop, its true partner crop and the best histogram match, with their colour histograms"></svg></div>
+            <div class="results" id="ctHistRes"></div>
+            <p class="figcap">Scenes are procedurally drawn (sky, ground and three objects with random colours). Crops cover 15–60% of the scene. The distortion follows SimCLR's recipe (brightness, contrast, saturation and hue with probability 0.8, grayscale with probability 0.2), applied independently to each crop. Matching uses the L1 distance between normalized histograms. Accuracy is averaged over 20 rounds of 32 scenes. The scene colours are the data, so they do not follow the page theme.</p>
+          </div>
+          <div class="note" id="ctHistNote"><b>What to notice.</b> …</div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Colour distortion is not free.</b> SimCLR's table 1 varied the colour distortion strength. For SimCLR, linear-probe accuracy rose from 59.6% at strength 1/8 to 63.2% at strength 1, and to 64.5% with blur added. For a supervised ResNet-50 the same distortions <i>lowered</i> accuracy, from 77.0% to 75.7% (75.4% with blur). The contrastive model needs strong distortion to block the shortcut; the supervised model does not, because its labels already tell it what matters, and strong distortion only removes information it could have used. AutoAugment, a policy searched for supervised training, gave 61.1% for SimCLR, worse than simple strong colour distortion. The lesson: augmentations for self-supervision are a different design problem from augmentations for supervised training (lesson 4.4), and they encode a prior about which information to throw away (lesson 11.1 shows when that prior is wrong, for flowers or stained slides).</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does the same augmentation help one objective and hurt the other?</summary><div class="why-body">
+          <p><b>Supervised training.</b> The label is the target. Augmentation helps when it creates new images with the same label (more data) and hurts when it destroys information the label depends on. Strong colour distortion destroys colour, which is useful for some classes (a goldfinch, an orange), so accuracy drops a little.</p>
+          <p><b>Contrastive training.</b> The augmentation <i>is</i> the target: the only information the loss asks the encoder to keep is what the two views share after augmentation. Everything the augmentation preserves is a possible feature, including bad ones. If colour statistics are preserved, the encoder can win with them and has no reason to learn shapes. Strong distortion removes that option, so the features that remain usable are the semantic ones.</p>
+          <div class="eg"><p><b>Example.</b> Strength 1/8 versus 1: SimCLR +3.6 points (59.6% → 63.2%), supervised −1.3 points (77.0% → 75.7%). The same knob moves the two objectives in opposite directions.</p></div>
+          <p class="tip"><b>In an interview:</b> "In contrastive learning the augmentations define what the network must be invariant to, so they are the supervision. They must remove shortcuts such as colour histograms. In supervised learning they only add data, so strong distortions that remove label information hurt."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Finding 2: put a nonlinear projection head on top, and probe below it.</b> A two-layer MLP head beat a linear head by about 3 points and no head by more than 10 points of linear-probe accuracy, and the representation \(h\) <i>before</i> the head was more than 10 points better than the head's output \(z\). Why: the loss makes \(z\) invariant to everything the augmentations change, so \(z\) throws away colour, orientation and other details. Some of those details are useful downstream. With a head, the network can discard them only in the last layers and keep them in \(h\).</p>
+          <p>SimCLR's table 3 measured this directly by training a small MLP to predict which transformation had been applied, from \(h\) or from \(z = g(h)\). Rotation (chance 25%): 67.6% from \(h\), 25.6% from \(z\). Original or corrupted (chance 50%): 99.5% from \(h\), 59.6% from \(z\). The head's output has forgotten what the encoder still knows. The lab in part 2 shows the same effect on a toy encoder.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why is a nonlinear head better than a linear one, and why does the head's width matter little?</summary><div class="why-body">
+          <p><b>A linear head can only rotate and squash.</b> If \(z = Wh\), making \(z\) invariant to colour means making \(W\) zero along the directions of \(h\) that carry colour. But \(h\) itself is then trained through \(W\), and the gradient never asks \(h\) to keep anything that \(W\) discards. In practice the invariance leaks into \(h\). A nonlinear head can bend the space: it can map different colours of one object to the same \(z\) while \(h\) still separates them, so more information survives below the head.</p>
+          <p><b>What the evidence says.</b> Figure 8 in the paper varies the head's output size from 32 to 2,048: with a nonlinear head, linear-probe accuracy on \(h\) barely changes. The head's job is to be a buffer between the loss and the representation, not to be big.</p>
+          <p><b>A later explanation.</b> Jing et al. (2022) found that contrastive embeddings collapse into a lower-dimensional subspace (dimensional collapse, part 2), and that the projector absorbs much of that collapse, so the layer below stays higher-dimensional. Their numbers: 66.5% with a two-layer projector, 61.1% with a linear one, 51.5% with none.</p>
+          <p><b>SimCLR v2 took it further:</b> a deeper, three-layer head, and fine-tuning from the head's first layer instead of from \(h\), which helped most when only 1% of the labels were available.</p>
+          <p class="tip"><b>In an interview:</b> "The contrastive loss makes its input invariant to the augmentations, which throws away information. The projection head takes that hit, so the encoder's output keeps colour, orientation and detail. That's why we probe or fine-tune below the head: in SimCLR, more than 10 points better."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Finding 3: the temperature and the batch size both matter.</b> Table 5 of the paper, 100 epochs, batch 4,096: with normalized embeddings, τ = 0.05 gave 59.7%, τ = 0.1 gave 64.4%, τ = 0.5 gave 60.7% and τ = 1 gave 58.0%. Too low and the loss concentrates on a few hardest negatives, some of which are similar images that should not be pushed apart; too high and it weights all negatives almost alike, so the many easy ones dilute the signal from the informative ones. Larger batches helped, especially in short training: with linear learning-rate scaling, batch 256 gave 57.5% at 100 epochs and 66.6% at 800, while batch 8,192 gave 64.8% and 69.0%. More negatives per step help, but the gap shrinks with longer training, because over many steps every image eventually meets many negatives anyway.</p>
+          <p><b>The engineering cost of a big batch.</b> SGD with momentum becomes unstable when the learning rate is scaled up for batch 4,096, so SimCLR used <b>LARS</b>, which gives each layer its own step size proportional to the ratio of its weight norm to its gradient norm (lesson 4.7). And BatchNorm needed care: with ordinary per-device BN, the two views of an image sit on the same device and share batch statistics, which leak information the network can use to find its partner. SimCLR computes BN statistics over all devices (<b>global BN</b>), the alternative to MoCo's shuffling BN (lesson 3.4). The 2N × 2N similarity matrix itself is cheap: at batch 4,096 it is 8,192 × 8,192 × 128 ≈ 8.6 G multiply-adds, under 0.03% of the ResNet-50 forward passes for the same 8,192 views (M5). The cost is in holding 8,192 views' activations at once, spread over many accelerators.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does BatchNorm let the network "cheat", and why does gathering statistics over all devices fix it?</summary><div class="why-body">
+          <ol>
+            <li><b>What leaks.</b> In training mode, BN normalizes each channel with the mean and variance of the current batch on that device. Every output therefore carries a small signature of its batch-mates.</li>
+            <li><b>Why it helps the game.</b> Both views of an image are on the same device, and their batch statistics are computed from the same set of images. The network can learn to detect "these two vectors were normalized with the same statistics", a property of the batch, not of the image. MoCo saw the result: without a fix, pretext accuracy jumps above 99.9% while k-NN accuracy falls.</li>
+            <li><b>Global BN.</b> If every view is normalized with the statistics of the whole global batch (all devices), every view shares the same statistics, so the signature no longer distinguishes partners from non-partners.</li>
+            <li><b>Shuffling BN (MoCo).</b> Shuffle the key views across GPUs before the key encoder, so a query and its positive key are normalized with different sub-batches. Lesson 3.4 has the details.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Per-device BN gives both views of an image the same batch statistics, a side channel the network can use to match them. Fix it with global BN (SimCLR), shuffled BN (MoCo), or a normalization without batch statistics."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Results, and SimCLR v2.</b> At 1,000 epochs SimCLR reached 69.3% top-1 (89.0% top-5) with a ResNet-50, 74.2% with a ResNet-50 (2×) and 76.5% with a ResNet-50 (4×), the accuracy of a supervised ResNet-50 but with a network about four times wider. Fine-tuned with 1% of ImageNet's labels, the ResNet-50 (4×) reached 85.8% top-5. SimCLR v2 (Chen et al., NeurIPS 2020) scaled the idea: a ResNet-152 three times wider with selective kernels reached 79.8% linear-probe top-1; with a three-layer head and a MoCo-style memory of 65,536 negatives (worth about 1 point, little because the batch was already 4,096), then fine-tuning and self-distillation, it reached 76.6% top-1 with 1% of the labels and 80.9% with 10%. Its message: big self-supervised models are strong semi-supervised learners, and the knowledge can then be distilled into smaller networks (lesson 4.6).</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== MOCO ===================== -->
+    <section class="sec" id="moco" data-title="MoCo">
+      <div class="slide">
+        <h2>MoCo: a queue and a slowly moving encoder</h2>
+        <div class="prose">
+          <p><b>The dictionary view.</b> MoCo describes contrastive learning as a dictionary lookup: the query \(q\) must find its key \(k^+\) among many keys. The authors argued that the dictionary should be <b>large</b> (more negatives) and <b>consistent</b> (all keys computed by similar encoders, so they are comparable). The earlier designs each got one of the two:</p>
+          <ul>
+            <li><b>End-to-end</b> (as SimCLR would do): keys come from the current batch and the current encoder, so they are perfectly consistent, but the dictionary is only as large as the batch, and the batch is limited by memory.</li>
+            <li><b>Memory bank</b> (Wu et al.): one stored feature per image, so the dictionary is huge, but each entry was computed when its image was last visited, up to an epoch ago, by an encoder that has changed since. The keys are inconsistent.</li>
+          </ul>
+          <p><b>MoCo's answer.</b> Keep a <b>queue</b> of the K most recent keys (K = 65,536). Each step, the current batch's keys are added and the oldest batch is removed, so the dictionary size is decoupled from the batch size. To keep the queued keys consistent, compute them with a separate <b>key encoder</b> whose weights are an exponential moving average of the query encoder's:</p>
+          \[ \theta_k \leftarrow m\,\theta_k + (1 - m)\,\theta_q, \qquad m = 0.999 . \]
+          <p>Only the query encoder gets gradients. Because the key encoder moves slowly, keys computed a few hundred steps apart come from nearly the same function. The defaults: K = 65,536, m = 0.999, τ = 0.07, 128-dimensional output, batch 256 on 8 GPUs, 200 epochs, SGD with learning rate 0.03. ResNet-50: 60.6% linear-probe top-1.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why not simply copy the query encoder into the key encoder at every step?</summary><div class="why-body">
+          <p><b>It is the obvious idea, and it fails.</b> With m = 0 the key encoder is an exact copy of the query encoder at each step. MoCo reports that the training loss oscillates and fails to converge.</p>
+          <p><b>The reason.</b> The query encoder changes quickly: each SGD step moves it by a noisy amount. The queue holds keys from the last K/B = 65,536/256 = 256 steps, so with m = 0 it mixes outputs of 256 noticeably different encoders. A query compared against them faces negatives whose positions on the sphere depend partly on <i>when</i> they were computed. The network can lower the loss by exploiting those differences instead of learning image content, and the targets keep moving under it.</p>
+          <p><b>What the momentum does.</b> With m = 0.999 the key encoder averages roughly the last \(1/(1-m) = 1{,}000\) query encoders (M4). Over 256 steps it moves only a little, and smoothly, because the step-to-step noise is averaged out. All keys in the queue then come from almost the same function.</p>
+          <div class="eg"><p><b>Example.</b> MoCo's ablation with K = 4,096: m = 0 fails; m = 0.9 gives 55.2%; 0.99 gives 57.8%; 0.999 gives 59.0%; 0.9999 gives 58.9%. Accuracy rises as the key encoder gets smoother, and stays flat even at 0.9999, where it averages about 10,000 steps.</p></div>
+          <p class="tip"><b>In an interview:</b> "The queue mixes keys from hundreds of steps. If the key encoder changed as fast as the query encoder, those keys would be inconsistent and the loss would chase the differences. An EMA with m = 0.999 averages about a thousand steps, so the encoder that produced the queue barely changes across it."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="ctStale">
+          <header><h3>Key staleness against momentum</h3><span class="eyebrow">Toy model of weight drift · illustrative units</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Momentum m</span><div class="seg" id="ctStM"><button type="button" data-v="0">0</button><button type="button" data-v="1">0.9</button><button type="button" data-v="2">0.99</button><button type="button" data-v="3">0.999</button><button type="button" data-v="4">0.9999</button></div></div>
+              <div class="ctl"><span>Queue K (batch 256)</span><div class="seg" id="ctStK"><button type="button" data-v="4096">4,096</button><button type="button" data-v="16384">16,384</button><button type="button" data-v="65536">65,536</button></div></div>
+            </div>
+            <div class="scroll-x"><svg class="diag ct2-wide" id="ctStSvg" viewBox="0 0 680 260" role="img" aria-label="Distance between the encoder that produced each queued key and the newest key encoder, against the key's age in steps; also the memory bank's spread for comparison"></svg></div>
+            <div class="results" id="ctStRes"></div>
+            <p class="figcap">The query encoder's weights are simulated as a slow drift plus SGD noise (a 64-dimensional random walk with a constant trend; seeded). The key encoder is their exponential moving average. The curve shows, for each key in the queue, the distance between the encoder that produced it and the encoder that produced the newest key: how inconsistent the dictionary is. The lag is the distance between the current query and key encoders. Units are arbitrary; the shapes, not the values, carry the lesson. Accuracies are MoCo's ablation (K = 4,096, ResNet-50).</p>
+          </div>
+          <div class="note" id="ctStNote"><b>What to notice.</b> …</div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Shuffling BN.</b> MoCo ran into the BatchNorm leak described above: without a fix, pretext-task accuracy rose above 99.9% within a short time while k-NN accuracy fell, a sign that the network matched partners through batch statistics. MoCo shuffles the order of the keys across GPUs before the key encoder and restores it afterwards, so a query and its positive key are normalized with statistics from different sub-batches (lesson 3.4).</p>
+          <p><b>The comparison that mattered.</b> MoCo's figure 3 compared the three mechanisms as the dictionary grows from 256 to 65,536 keys. End-to-end stopped at 1,024 keys, the largest batch that fit on 8 GPUs; the memory bank reached 58.0% at 65,536; MoCo reached 60.6%, 2.6 points better, with the same number of keys. Consistency was worth those points.</p>
+          <p><b>MoCo v2</b> (Chen, Fan, Girshick and He, March 2020) took SimCLR's ingredients one at a time, on 8 GPUs with batch 256: the MLP projection head lifted MoCo from 60.6% to 66.2% (with τ raised from 0.07 to 0.2, which suits the head better: 66.2% against 62.9%), stronger augmentation with blur to 63.4% on its own, both together 67.3%, a cosine schedule 67.5%, and 800 epochs 71.1%. SimCLR at batch 256 and 200 epochs gave 61.9%; at batch 8,192, 66.6%. MoCo v2 beat both with a 256 batch. Training cost: 5.0 GB per GPU and 53 hours for 200 epochs, against 7.4 GB and 65 hours for an end-to-end version at the same batch, and an estimated 93 GB per GPU for end-to-end at batch 4,096. The message: SimCLR's gains came from the head and the augmentations, not from the large batch itself, and a queue gives many negatives cheaply.</p>
+        </div>
+        <details class="why"><summary data-k="Why">If the queue is so cheap, why does anyone use in-batch negatives?</summary><div class="why-body">
+          <ul>
+            <li><b>Staleness is not zero.</b> Queued keys are up to K/B steps old and were computed by an older key encoder. Without gradient flowing through them, they are fixed targets. In-batch negatives are fresh and receive gradient on both sides.</li>
+            <li><b>Two encoders.</b> MoCo keeps a second copy of the network and runs a forward pass through it, which costs memory and compute (but no backward pass).</li>
+            <li><b>Scale changes the balance.</b> When the batch is already thousands of images (CLIP, MoCo v3, SimCLR v2), in-batch negatives are plentiful and the queue adds little: SimCLR v2 measured about 1 point from a 65,536-entry memory at batch 4,096, and MoCo v3 removed the queue.</li>
+            <li><b>Image–text training</b> (lesson 12.1) has two different encoders and very large batches, and uses in-batch negatives gathered across all devices.</li>
+          </ul>
+          <p class="tip"><b>In an interview:</b> "A queue decouples the number of negatives from the batch, at the cost of a momentum encoder and slightly stale keys. With small batches it's the right trade; with batches of thousands, in-batch negatives are enough and simpler."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>MoCo v3: contrastive learning meets ViTs.</b> Chen, Xie and He (ICCV 2021) moved the recipe to the Vision Transformer of lesson 10.3. With batch 4,096, in-batch keys were enough, so the queue was dropped. The rest kept the momentum encoder (m = 0.99 for ViTs), added a two-layer MLP <b>predictor</b> on the query side only (as in BYOL, lesson 11.3), made the loss symmetric (each view acts as query once), and used τ = 0.2 and AdamW.</p>
+          <p><b>The instability.</b> Training did not diverge, but k-NN accuracy showed sudden <b>dips</b> of 1–3 points during training, larger at batch 6,144, as if training partly restarted. Tracking gradient norms showed spikes, and the spikes appeared first in the <b>patch projection</b>, the very first layer that turns 16 × 16 pixel patches into tokens (10.3), and tens of steps later in the last layers. Their fix was blunt: freeze the patch projection at its random initialization. With ViT-B, 100 epochs, batch 4,096 and AdamW, the frozen random projection gave 70.8% against 70.4% at learning rate 0.5e-4, 72.8% against 72.2% at 1.0e-4, and 73.4% against 71.7% at 1.5e-4: the gain grows with the learning rate, because the trick removes the instability that a high learning rate triggers. It also helped SimCLR (+0.8) and BYOL (+1.3) on ViTs. Final linear-probe results: ViT-B 76.7%, ViT-L 77.6%, ViT-H 78.1%, and 81.0% for a ViT-L whose MLP blocks use BatchNorm instead of LayerNorm, with 7 × 7 patches (about six times the compute); a ResNet-50 with the same framework reached 73.8%.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why can a frozen, random first layer work, and why does it stabilize training?</summary><div class="why-body">
+          <p><b>Why random is enough.</b> The patch projection maps each 16 × 16 × 3 = 768-value patch to a 768-dimensional token with one linear map. A random Gaussian matrix of that size is almost surely invertible, so it keeps all the information in the patch: the transformer layers after it can learn whatever they would have learned from the raw pixels. What the layer learns in normal training is a change of basis, which is useful but not essential.</p>
+          <p><b>Why freezing helps.</b> The gradient spikes started in that layer. A sudden large update to the first layer changes every token the transformer sees, so the rest of the network must re-adapt, which shows up as an accuracy dip. Freezing removes the layer from the optimization, so the spikes have nowhere to start. The authors present it as a workaround that reduces, but does not solve, the underlying problem.</p>
+          <p class="tip"><b>In an interview:</b> "MoCo v3 saw gradient spikes start in the patch embedding and cause accuracy dips. A frozen random patch projection is still an invertible linear map, so nothing is lost, and the instability source is gone: +1.7 points at a high learning rate."</p>
+        </div></details>
+      </div>
+    </section>
