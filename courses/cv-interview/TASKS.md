@@ -15,8 +15,8 @@ What: many older widgets draw a wide SVG (viewBox about 680 px) inside `.scroll-
 Done when: every widget's text is readable at 390 px, and `tools/screens.py` shows no unintended change at 1280 px.
 
 ## T-019 · Write module 11 (Self-supervised representation learning), 5 lessons
-Status: todo · Lesson: m11-l01 to m11-l05 · Owner: agent · From: T-004
-What: step 5 of the rewrite order (phase 3), see `PLAN.md` → Decisions. Start after T-022 (module 5, brought forward on 2026-12-19). First propose outlines for all 5 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. New lessons: add them to `ready` in the catalog when they reach `review`. Module 10 (decision 2026-12-07) already teaches ViT architecture practice (registers, QK-norm, FlexiViT, NaViT) in 10.3, DeiT's distillation token in 10.4 and Hiera in 10.5: 11.3, 11.4 and 11.5 link back to them and teach only the self-supervised objectives.
+Status: doing · Lesson: m11-l01 to m11-l05 · Owner: agent · From: T-004
+What: step 5 of the rewrite order (phase 3), see `PLAN.md` → Decisions. Start after T-022 (module 5, brought forward on 2026-12-19). First propose outlines for all 5 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. Outlines approved 2026-12-21, recorded in `outlines/module-11.md`. New lessons: add them to `ready` in the catalog when they reach `review`. Module 10 (decision 2026-12-07) already teaches ViT architecture practice (registers, QK-norm, FlexiViT, NaViT) in 10.3, DeiT's distillation token in 10.4 and Hiera in 10.5: 11.3, 11.4 and 11.5 link back to them and teach only the self-supervised objectives.
 Done when: all 5 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
 
 ## T-020 · Write module 12 (Vision–language and open-vocabulary models), 6 lessons
@@ -144,6 +144,11 @@ Done when: 7.4's figures match a named row of the paper's table 7.
 Status: todo · Lesson: m04-l07 · Owner: agent · From: T-022
 What: the bridge at the end of 4.7 describes 5.5 as "Quantization, batching and serving"; after the module 5 rewrite, quantization is taught in 5.4 and 5.5 is about latency, runtimes and serving. Change the line (for example to "Latency, runtimes and serving") and check other bridges into module 5 against the new lessons.
 Done when: every bridge into 5.1–5.5 describes the rewritten lesson.
+
+## T-046 · Fix lesson 10.3's links to DINO
+Status: todo · Lesson: m10-l03 · Owner: agent · From: T-019
+What: 10.3 sends readers to the wrong lessons for DINO. Part 1 says [CLS] survives in DINO-style models "(lesson 11.4 and module 11)", and part 2 says "DINO and DINOv2 (lesson 11.5)". In the approved module 11 outlines DINO is 11.3, DINOv2 is 11.5, and masked image modeling (iBOT, MAE) is 11.4. Correct both, and check 10.3's other links into module 11 against `outlines/module-11.md`.
+Done when: every link from 10.3 into module 11 names the lesson that teaches the topic.
 
 ## Done
 
