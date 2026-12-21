@@ -71,6 +71,11 @@ Status: todo · Lesson: III.4 → m03-l04 · Owner: agent · From: —
 What: `assets/databases.css` has no base grid rule for `.lk-lesson .ap-row` (only the phone media query), so the optimistic vs pessimistic and SKIP LOCKED rows show name, bar and numbers stacked at every width (computed `display: block`). III.5 adds the rule for `.cb-lesson`; add the same for `.lk-lesson`, before its media query.
 Done when: the rows in III.4's `occw` and `qu` widgets line up on one line at 1280 px and wrap as on other lessons at 390 px.
 
+## T-026 · Review lesson IV.1 (replication)
+Status: todo · Lesson: IV.1 → m04-l01 · Owner: you · From: —
+What: the lesson is new. Read it, try the six widgets (one UPDATE in three binlog formats, what a commit waits for, how stale a replica with "no lag" is, read your own write, a standby query holding up replay, fail over the primary) and, if you like, the Docker lab. Approve it or add entries to `FEEDBACK.md`.
+Done when: IV.1 is `done` in `PLAN.md` or has feedback entries.
+
 ## Done
 
 ## T-021 · Review lesson III.1 (ACID, letter by letter)

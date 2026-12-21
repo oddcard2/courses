@@ -8,7 +8,7 @@ Lesson ids on the shared engine: Part I–VII = module 1–7, so I.1 is `m01-l01
 
 Statuses: `planned` → `draft` → `review` → `done`; `rework` = published but must be rewritten.
 
-**Totals:** 42 lessons in 7 parts. 5 published and approved (`done`), 8 waiting for review (`review`), 29 planned.
+**Totals:** 42 lessons in 7 parts. 5 published and approved (`done`), 9 waiting for review (`review`), 28 planned.
 
 Suggested pace: 3–4 lessons a week, about 3 months. For a short runway: Parts II, III and VI first, then the NoSQL module for the engine named in the job description.
 
@@ -52,7 +52,7 @@ Tune, pool, replicate, partition, and only then shard. Plus migrations and recov
 
 | Id | Lesson | Status | Notes |
 |---|---|---|---|
-| IV.1 | Replication | planned |  |
+| IV.1 | Replication | review | `m04-l01`; numbers and transcripts recorded on PostgreSQL 18.7 and MySQL 8.4.13 (2026-12-20), commit latency through a delaying TCP proxy at four round trips; five-part Docker lab (38 steps) run as written on fresh containers; browser-checked at 390 and 1280 px, light and dark |
 | IV.2 | Connections and pooling | planned |  |
 | IV.3 | Partitioning a large table | planned |  |
 | IV.4 | Sharding | planned |  |
