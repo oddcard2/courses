@@ -156,6 +156,11 @@ Status: todo · Lesson: V.9 → m05-l09 · Owner: you · From: —
 What: the lesson is new. Read it, try the six widgets (where a key lives, six ways to choose tokens, losing a node, token-aware vs round-robin coordinators, replica placement by strategy, adding a fifth node) and the write step-through, and, if you like, the Docker lab (Cassandra 5.0.9, three then four nodes, 27 steps). Approve it or add entries to `FEEDBACK.md`.
 Done when: V.9 is `done` in `PLAN.md` or has feedback entries.
 
+## T-043 · Review lesson V.10 (Write and read paths)
+Status: todo · Lesson: V.10 → m05-l10 · Owner: you · From: —
+What: the lesson is new. Read it, try the six widgets (commit log sync cost, read traces, bloom filter size, four compaction strategies, tombstones in a queue, a deleted row four ways) and, if you like, the Docker lab (Cassandra 5.0.9, one node then three, 30 steps). Approve it or add entries to `FEEDBACK.md`.
+Done when: V.10 is `done` in `PLAN.md` or has feedback entries.
+
 ## Done
 
 ## T-021 · Review lesson III.1 (ACID, letter by letter)

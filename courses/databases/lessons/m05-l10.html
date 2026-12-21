@@ -1,0 +1,795 @@
+<!-- Lesson V.10: Write and read paths. Widgets, cards, quiz and interview answers live in m05-l10.js.
+     Recorded numbers come from Apache Cassandra 5.0.9 (docker cassandra:5.0.9), MAX_HEAP_SIZE=1G unless named, default settings unless named,
+     runs on 2026-12-21 on one 4 vCPU VM with 16 GB of memory; clients (Python 3.13 with cassandra-driver 3.30.1, and cassandra-stress from
+     the image) ran on the same VM. The lab at the end repeats the key behaviour on one node, then three. -->
+<section class="sec wr-lesson" id="intro" data-title="Introduction"><div class="slide hero">
+      <div class="eyebrow">Lesson V.10 &middot; NoSQL engines</div>
+      <h1>Write and read paths</h1>
+      <p class="lede">Lesson V.9 stopped at the coordinator: it showed which nodes hold a partition. This lesson follows a write and a read inside one of those nodes. A write is an append to the commit log and an insert into a memtable, and nothing on disk is ever changed in place. A read merges the memtable with every SSTable that might hold the partition, using token ranges, timestamps, bloom filters and indexes to skip most of them. Compaction keeps that number small, and a delete is just another write, a tombstone, that has to survive long enough to reach every replica. Every trace, count and timing here was recorded on Cassandra 5.0.</p>
+      <div class="meta">
+        <span class="pill">About 85 min</span>
+        <span class="pill">Cassandra 5.0</span>
+        <span class="pill">Commit log, memtable, SSTables</span>
+        <span class="pill">Compaction and tombstones</span>
+        <span class="pill pri-important">Interview weight: high</span>
+      </div>
+    </div></section>
+<section class="sec wr-lesson" id="hook" data-title="Interview hook">
+<div class="slide">
+<h2 id="h-hook">Interview hook</h2>
+<div class="prose"><p>Questions about Cassandra's storage path test whether you can say what happens on one node, step by step, and connect each step to something you would see in production. Weak answers say "writes go to memory, so they're fast" and "deletes are slow because Cassandra is eventually consistent". Strong answers name the commit log and what its sync mode risks, say when a memtable is flushed, walk a read through the checks that let it skip SSTables, pick a compaction strategy for a workload and say what it costs, and explain tombstones, the read-time cost they add, and why <code>gc_grace_seconds</code> exists.</p></div>
+<ul class="hook">
+        <li>Walk me through a write and a read on a Cassandra node.</li>
+        <li>Why do deletes make reads slow?</li>
+        <li>What is a tombstone, and what is <code>gc_grace_seconds</code> for?</li>
+        <li>Which compaction strategy would you choose for this table, and what does it cost?</li>
+        <li>Why does an LSM engine suit write-heavy loads, and when does it stop suiting them?</li>
+      </ul>
+<div class="prose"><p><b>Depth tiers in this lesson.</b> <i>Middle:</i> commit log then memtable then acknowledgement, flush to immutable SSTables, a read merges the memtable and SSTables by timestamp, bloom filters skip SSTables, compaction merges them, deletes write tombstones that live for <code>gc_grace_seconds</code>. <i>Senior:</i> what each commit log sync mode can lose and what it costs, what triggers a flush, how a read skips SSTables by token range and timestamp before it asks a bloom filter, bloom filter memory against false positives, STCS, LCS, TWCS and UCS with their write and read amplification, the queue anti-pattern and the tombstone thresholds, nulls that become tombstones. <i>Senior+:</i> why <code>INSERT</code> and <code>UPDATE</code> read differently, why group commit caps throughput at <code>concurrent_writes</code> divided by the window, the trie memtable and BTI format of 5.0, how deleted data comes back after <code>gc_grace_seconds</code>, and how to check each claim on a live node.</p></div>
+</div>
+</section>
+<section class="sec wr-lesson" id="overview" data-title="The path on one page">
+<div class="slide">
+<h2 id="h-overview">The whole path on one page</h2>
+<div class="prose">
+        <p>Lesson <a href="#m01-l02">I.2</a> built an LSM tree in general and measured the cost of not compacting. This lesson is the Cassandra version, one node at a time. The coordinator (lesson <a href="#m05-l09">V.9</a>) sends each replica the mutation or the read; how many replicas must answer is the consistency level, which lesson <a href="#m05-l11">V.11</a> covers. Everything below happens inside one replica.</p>
+        <p>A Cassandra node keeps one <b>commit log</b> for all tables, one <b>memtable</b> per table in memory, and per table a set of <b>SSTables</b> (sorted string tables) on disk. A write touches only the first two. A read touches the memtable and some of the SSTables. Two background processes connect them: <b>flush</b> turns a full memtable into a new SSTable, and <b>compaction</b> merges SSTables into fewer, bigger ones.</p>
+      </div>
+<figure class="diagram">
+  <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram of the write and read paths on one Cassandra node, scrolls sideways on narrow screens">
+  <svg viewBox="0 0 760 400" role="img" aria-label="Inside one replica. The write path, numbered 1 to 3: the mutation is appended to the commit log on disk, inserted into the table's memtable in memory, and acknowledged; nothing is read. Later, step 4, a full memtable is flushed into a new immutable SSTable, and the commit log segments it covered are recycled. Step 5, compaction merges SSTables into fewer, bigger ones. The read path, lettered a to d: the read checks the memtable, then each SSTable that might hold the partition, using its token range, its newest timestamp and its bloom filter to skip it, then its partition index to find the data, and merges all versions found by timestamp, newest wins, tombstones applied.">
+    <defs>
+      <marker id="wrArr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker>
+    </defs>
+    <rect x="8" y="8" width="744" height="384" rx="14" class="soft-box" fill-opacity=".35"/>
+    <text x="24" y="32" class="sv-head">One replica</text>
+    <text x="24" y="50" class="sv-small">the coordinator (V.9) sends it a mutation or a read</text>
+    <line x1="20" y1="176" x2="740" y2="176" class="sv-muted-line"/>
+    <text x="736" y="70" text-anchor="end" class="sv-small">Memory</text>
+    <text x="736" y="198" text-anchor="end" class="sv-small">Disk</text>
+    <rect x="40" y="72" width="130" height="52" rx="10" class="acc-box"/>
+    <text x="105" y="94" text-anchor="middle" class="sv-head">write</text>
+    <text x="105" y="112" text-anchor="middle" class="sv-small">INSERT / UPDATE / DELETE</text>
+    <rect x="270" y="72" width="200" height="64" rx="10" class="ok-box"/>
+    <text x="370" y="94" text-anchor="middle" class="sv-head">memtable (per table)</text>
+    <text x="370" y="112" text-anchor="middle" class="sv-small">sorted by token, then clustering</text>
+    <text x="370" y="127" text-anchor="middle" class="sv-tiny">skiplist (default) or trie in 5.0</text>
+    <rect x="40" y="214" width="170" height="64" rx="10" class="warn-box"/>
+    <text x="125" y="236" text-anchor="middle" class="sv-head">commit log</text>
+    <text x="125" y="254" text-anchor="middle" class="sv-small">append only, all tables</text>
+    <text x="125" y="269" text-anchor="middle" class="sv-tiny">32 MiB segments, synced every 10 s</text>
+    <line x1="105" y1="126" x2="112" y2="210" class="arrow-acc" marker-end="url(#wrArr)"/>
+    <text x="64" y="166" class="sv-text">1</text>
+    <line x1="172" y1="98" x2="266" y2="100" class="arrow-acc" marker-end="url(#wrArr)"/>
+    <text x="212" y="90" class="sv-text">2</text>
+    <text x="40" y="146" class="sv-small">3 acknowledge: no read, no disk seek</text>
+    <rect x="290" y="232" width="118" height="66" rx="8" class="soft-box"/>
+    <text x="349" y="252" text-anchor="middle" class="sv-head">SSTable 3</text>
+    <text x="349" y="269" text-anchor="middle" class="sv-tiny">newest, immutable</text>
+    <text x="349" y="284" text-anchor="middle" class="sv-tiny">filter, index, data</text>
+    <rect x="420" y="232" width="118" height="66" rx="8" class="soft-box"/>
+    <text x="479" y="252" text-anchor="middle" class="sv-head">SSTable 2</text>
+    <text x="479" y="269" text-anchor="middle" class="sv-tiny">tokens, timestamps</text>
+    <text x="479" y="284" text-anchor="middle" class="sv-tiny">filter, index, data</text>
+    <rect x="550" y="232" width="118" height="66" rx="8" class="soft-box"/>
+    <text x="609" y="252" text-anchor="middle" class="sv-head">SSTable 1</text>
+    <text x="609" y="269" text-anchor="middle" class="sv-tiny">oldest</text>
+    <text x="609" y="284" text-anchor="middle" class="sv-tiny">filter, index, data</text>
+    <line x1="350" y1="138" x2="350" y2="228" class="arrow" marker-end="url(#wrArr)"/>
+    <text x="288" y="190" class="sv-small">4 flush when full</text>
+    <path d="M610,302 C610,350 360,350 352,306" class="arrow" marker-end="url(#wrArr)"/>
+    <text x="400" y="364" class="sv-small">5 compaction merges SSTables, keeps the newest versions,</text>
+    <text x="400" y="380" class="sv-small">drops tombstones older than gc_grace_seconds</text>
+    <rect x="560" y="72" width="120" height="52" rx="10" class="p2"/>
+    <text x="620" y="94" text-anchor="middle" class="sv-head">read</text>
+    <text x="620" y="112" text-anchor="middle" class="sv-small">one partition</text>
+    <line x1="558" y1="98" x2="474" y2="100" class="arrow-warn" marker-end="url(#wrArr)"/>
+    <text x="508" y="90" class="sv-text">a</text>
+    <line x1="590" y1="126" x2="560" y2="226" class="arrow-warn" marker-end="url(#wrArr)"/>
+    <text x="586" y="170" class="sv-text">b</text>
+    <text x="604" y="160" class="sv-tiny">each SSTable that might</text>
+    <text x="604" y="172" class="sv-tiny">hold it: token range,</text>
+    <text x="604" y="184" class="sv-tiny">timestamp, bloom filter,</text>
+    <text x="604" y="196" class="sv-tiny">then the partition index</text>
+    <text x="690" y="250" class="sv-text">c</text>
+    <text x="690" y="266" class="sv-tiny">read the</text>
+    <text x="690" y="278" class="sv-tiny">data chunk</text>
+    <text x="40" y="320" class="sv-text">d</text>
+    <text x="56" y="320" class="sv-small">merge every version found by timestamp:</text>
+    <text x="56" y="336" class="sv-small">newest cell wins, tombstones hide older data</text>
+  </svg>
+  </div>
+  <figcaption>The two paths on one replica. Numbers are the write path, letters the read path. A write never reads anything and never changes a file; a read is the one that pays, by looking in several places and merging what it finds.</figcaption>
+</figure>
+<div class="prose">
+        <p>Three properties fall out of this picture, and most interview answers about Cassandra come back to them:</p>
+        <ul>
+          <li><b>Writes are blind.</b> The node doesn't look at what is already stored. So <code>INSERT</code> and <code>UPDATE</code> are both upserts, a uniqueness check needs a lightweight transaction (lesson <a href="#m05-l11">V.11</a>), and a write costs about the same whether the row exists or not.</li>
+          <li><b>Nothing is changed in place.</b> An update writes a newer version; a delete writes a tombstone. Old versions stay on disk until compaction merges the files they live in.</li>
+          <li><b>Every cell carries a timestamp</b> (microseconds, set by the coordinator or the client). Reads and compaction resolve versions by timestamp alone: the newest wins, and the order in which writes arrived doesn't matter. That is also why clock skew between clients can make an older write win, which lesson <a href="#m05-l11">V.11</a> takes up.</li>
+        </ul>
+      </div>
+</div>
+</section>
+<section class="sec wr-lesson" id="write" data-title="The write path">
+<div class="slide">
+<h2 id="h-write">The write path: commit log, memtable, acknowledgement</h2>
+<div class="prose">
+        <p>When a replica receives a mutation, a thread from its <code>MutationStage</code> pool (32 threads by default, <code>concurrent_writes</code>) does two things and then answers:</p>
+        <ol>
+          <li><b>Append to the commit log.</b> The mutation is serialized into the current commit log segment, a 32 MiB file shared by every table on the node. Appends are sequential. Whether the append is forced to disk before the acknowledgement depends on <code>commitlog_sync</code>, below.</li>
+          <li><b>Insert into the memtable.</b> Each table has its own memtable: an in-memory structure sorted by token and then by clustering key, the same order the SSTable will have. If the partition is already there, the new cells are merged into it; otherwise it is added.</li>
+          <li><b>Acknowledge.</b> The replica tells the coordinator the write is done. No data file was read or written.</li>
+        </ol>
+        <p>Here is that sequence as Cassandra traced it, for one <code>INSERT</code> on a single node (cqlsh with <code>TRACING ON</code>; the last column is microseconds since the request arrived). The first three lines are the coordinator's work; the two lines from <code>MutationStage</code> are the replica's.</p>
+      </div>
+<pre class="wr-out">activity                                                                    | source_elapsed (µs)
+Execute CQL3 query                                                          |      0
+Parsing INSERT INTO shop.events (id, v) VALUES (1, 'a'); [Native-Transport] |  4,758
+Preparing statement                                     [Native-Transport]  |  5,822
+Determining replicas for mutation                       [Native-Transport]  |  7,200
+<b>Appending to commitlog                                  [MutationStage-3]   |  7,850
+Adding to events memtable                               [MutationStage-3]   |  8,148</b>
+Request complete                                                            | 10,029</pre>
+<div class="prose">
+        <p>The replica's part took about 0.3 ms of the 10 ms; the rest was parsing an unprepared statement in cqlsh and tracing itself. A prepared write from the Python driver took 0.26 to 0.29 ms end to end on the same machine (median, one client, recorded below). <b>Why it is fast:</b> no read of existing data, one sequential append, one in-memory insert. Lesson <a href="#m01-l02">I.2</a> has the general argument and a B-tree comparison; the rest of this section is what the Cassandra-specific knobs do.</p>
+        <p><b>Commit log segments.</b> The commit log is a series of 32 MiB segment files (<code>commitlog_segment_size</code>). A segment can be deleted or recycled only when every table that has data in it has flushed that data to SSTables. If the total size of the commit log passes <code>commitlog_total_space</code> (the smaller of 8 GiB and a quarter of the commit log volume), Cassandra flushes the tables holding the oldest segment, so a rarely written table can't pin old segments forever. On restart, Cassandra replays the segments that aren't covered by flushed SSTables, which is how unflushed memtable data comes back after a crash. <code>nodetool drain</code> flushes everything and stops accepting writes, so a restart after it has nothing to replay.</p>
+      </div>
+</div>
+<div class="slide">
+<h3 id="h-sync">What commit log sync costs, and what it protects</h3>
+<div class="prose">
+        <p><code>commitlog_sync</code> decides when the appended bytes are forced to the disk with <code>fsync</code>, and so what a power failure on this one node can lose:</p>
+        <ul>
+          <li><code>periodic</code> (the default, every 10,000 ms): the write is acknowledged straight after the append; a background thread syncs every 10 s. A process crash loses nothing, because the bytes are in the operating system's page cache. A power loss or kernel crash can lose up to the last 10 s of acknowledged writes on this node. If the disk falls so far behind that syncs lag by more than <code>periodic_commitlog_sync_lag_block</code>, writes block until the sync catches up.</li>
+          <li><code>batch</code>: the writing thread waits until its mutation has been synced. Mutations that arrive while a sync runs share the next one, so it is group commit with no wait added.</li>
+          <li><code>group</code> with <code>commitlog_sync_group_window</code>: like batch, but syncs at most once per window. Every write waits for the next sync, up to one window.</li>
+        </ul>
+        <p>The default is a deliberate choice for a replicated database: with RF 3 and QUORUM, an acknowledged write is in the memory of at least two machines, so losing one machine's last 10 s loses nothing the cluster can't give back (hints, read repair and repair, lesson <a href="#m05-l11">V.11</a>). It becomes a real risk when every replica can lose power at once (one rack, one power feed) or when you write at <code>ONE</code> with RF 1. We measured all three modes on one node, with fresh containers for each run.</p>
+      </div>
+<div class="bench" id="ws">
+  <header><h3>What commit log sync costs</h3><span class="eyebrow">Recorded: two runs per mode</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Clients writing at once</span><div class="seg" id="wsC"><button type="button" data-v="1">1</button><button type="button" data-v="16">16</button><button type="button" data-v="128">128</button></div></div>
+      <div class="ctl"><span>Show</span><div class="seg" id="wsM"><button type="button" data-v="tput">Writes per second</button><button type="button" data-v="p50">Median latency</button><button type="button" data-v="p99">p99 latency</button></div></div>
+    </div>
+    <div class="ap-rows" id="wsRows"></div>
+    <div class="readout" id="wsOut"></div>
+    <p class="figcap">One Cassandra 5.0.9 node in Docker, 1 GB heap, 100-byte rows with random <code>bigint</code> keys, prepared <code>INSERT</code>s at <code>ONE</code>. The client is one Python process with N requests in flight, 10 s per point after a 5 s warm-up, on the same 4 vCPU VM. A synced 4 KB write on this VM's disk took about 0.12 ms (<code>dd oflag=dsync</code>); a laptop SSD is similar, a network volume or a spinning disk can take 1 to 10 ms. <code>group</code> used a 10 ms window. The client itself tops out near 12,000 writes a second, so at 128 clients the periodic and batch numbers show the client's limit, not the server's.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> With one client, <code>batch</code> roughly halves throughput (each write waits for an fsync of about 0.2 ms) and <code>group</code> drops to about 100 writes a second, because every write waits for the next 10 ms window. With 16 or 128 clients, <code>batch</code> comes much closer to <code>periodic</code> (about 8,000 against 9,400 to 12,400 writes a second at 16): concurrent writes share one fsync. <code>group</code> doesn't: at 128 clients it stalls near 3,100 writes a second with a 40 ms median. The cause is the 32 <code>MutationStage</code> threads: each one blocks until the next sync, so at most 32 writes can finish per window, 32 / 10 ms = 3,200 a second.</div>
+</div>
+</div>
+</section>
+<section class="sec wr-lesson" id="memtable" data-title="Memtables and flush">
+<div class="slide">
+<h2 id="h-memtable">Memtables and flush</h2>
+<div class="prose">
+        <p>A memtable is the newest, sorted part of a table, kept in memory. All memtables on a node share one budget: <code>memtable_heap_space</code> (and <code>memtable_offheap_space</code> for data kept off the Java heap), each a quarter of the heap by default. A memtable is flushed to a new SSTable when any of these happens:</p>
+        <ul>
+          <li><b>Memory:</b> when memtables that aren't already flushing use more than <code>memtable_cleanup_threshold</code> of the budget, the largest one is flushed. The threshold is 1 / (<code>memtable_flush_writers</code> + 1), and with two flush writers (the default for one data directory) that is 0.33. If flushing can't keep up and the whole budget fills, writes block until a flush finishes.</li>
+          <li><b>Commit log:</b> when the commit log reaches <code>commitlog_total_space</code>, the tables that hold data in the oldest segment are flushed so the segment can be recycled.</li>
+          <li><b>Time</b>, if the table sets <code>memtable_flush_period_in_ms</code> (0, off, by default).</li>
+          <li><b>By hand:</b> <code>nodetool flush</code>, and <code>nodetool drain</code> or a clean shutdown, which flush everything.</li>
+        </ul>
+        <p>The log shows which one fired. Here are the first memory-triggered flushes on two nodes with a 1 GB heap, written to by the same client (100-byte rows with random keys): the default node, and the node started from <code>cassandra_latest.yaml</code>, whose memtables are tries with <code>memtable_allocation_type: offheap_objects</code>.</p>
+      </div>
+<pre class="wr-out">default (SkipListMemtable, heap_buffers):
+Flushing largest CFS(Keyspace='shop', ColumnFamily='w') to free up room. Used total: <b>0.33</b>/0.00, live: 0.33/0.00, flushing: 0.00/0.00, this: 0.33/0.00
+Enqueuing flush of shop.w, Reason: <b>MEMTABLE_LIMIT</b>, Usage: 84.359MiB (33%) on-heap, 0B (0%) off-heap
+Writing Memtable-w@696446192(<b>20.144MiB serialized bytes, 141760 ops</b>, 84.360MiB (33%) on-heap, 0B (0%) off-heap)
+Completed flushing …/shop/w-…/nb-1-big-Data.db (<b>17.827MiB</b>) for commitlog position CommitLogPosition(segmentId=1797827858523, position=22643641)
+
+cassandra_latest.yaml (TrieMemtable, offheap_objects):
+Flushing largest CFS(Keyspace='shop', ColumnFamily='w') to free up room. Used total: <b>0.33</b>/0.20, live: 0.33/0.20, flushing: 0.00/0.00, this: 0.33/0.20
+Enqueuing flush of shop.w, Reason: <b>MEMTABLE_LIMIT</b>, Usage: 85.371MiB (33%) on-heap, 50.898MiB (20%) off-heap
+Writing Memtable-w@217882996(<b>40.123MiB serialized bytes, 298386 ops</b>, 85.372MiB (33%) on-heap, 50.899MiB (20%) off-heap)</pre>
+<div class="tbl-wrap"><table class="cmp">
+  <thead><tr><th>Per write, at the flush</th><th class="num">Skiplist, on heap</th><th class="num">Trie, off-heap objects</th></tr></thead>
+  <tbody>
+    <tr><th>Writes held when the flush started</th><td class="num">141,760</td><td class="num">298,386</td></tr>
+    <tr><th>Serialized size of a write</th><td class="num">149 B</td><td class="num">141 B</td></tr>
+    <tr><th>Heap used per write</th><td class="num">624 B</td><td class="num">300 B</td></tr>
+    <tr><th>Off-heap memory per write</th><td class="num">0 B</td><td class="num">179 B</td></tr>
+  </tbody>
+</table></div>
+<div class="prose">
+        <p><b>What the numbers say.</b> On the default node, a 100-byte row took 624 bytes of Java heap in the memtable, more than four times its serialized size: every cell, row and partition is a Java object, and the skiplist adds nodes and pointers. That overhead is why a memtable flushed at 84 MiB of heap becomes an 18 MiB SSTable (17.8 MiB after LZ4 compression), and why big heaps with many busy tables mean frequent, small flushes and garbage collection pressure. The trie memtable stores the same data in large byte buffers, half of it off the heap here, and held twice as many writes before the same 33% threshold. The default node wrote its file in 0.8 s.</p>
+        <p><b>Small flushes cost later.</b> Every flush is a new SSTable that compaction has to merge, so anything that makes flushes small (a low heap, many active tables sharing the budget, frequent <code>nodetool flush</code>, a short <code>memtable_flush_period_in_ms</code>) adds compaction work and SSTables per read. In the log, look for the flush reason (<code>MEMTABLE_LIMIT</code>, <code>COMMITLOG_DIRTY</code> for the commit log trigger, <code>USER_FORCED</code>) and the size flushed.</p>
+      </div>
+</div>
+</section>
+<section class="sec wr-lesson" id="sstables" data-title="SSTables on disk">
+<div class="slide">
+<h2 id="h-sstables">What an SSTable is made of</h2>
+<div class="prose">
+        <p>A flush writes the memtable out in token order as one SSTable, and an SSTable is never modified after that: compaction writes new ones and deletes the old files. "An SSTable" is really a set of files with a common prefix, one per component. We wrote three rows and flushed on two nodes: one with the default configuration (format <code>big</code>, file names starting <code>nb-</code>), one started from Cassandra 5.0's <code>cassandra_latest.yaml</code>, which selects the newer trie-indexed format <code>bti</code> (file names starting <code>da-</code>, with UUID generation ids).</p>
+      </div>
+<div class="tbl-wrap"><table class="cmp">
+  <thead><tr><th>Component</th><th>BIG format (default)</th><th>BTI format (5.0)</th><th>What it is for</th></tr></thead>
+  <tbody>
+    <tr><th><code>Data.db</code></th><td class="num">61 B</td><td class="num">53 B</td><td>The rows, sorted by token and clustering key, compressed in chunks (LZ4, 16 KB chunks by default)</td></tr>
+    <tr><th><code>CompressionInfo.db</code></th><td class="num">47 B</td><td class="num">47 B</td><td>Where each compressed chunk starts, so a read can jump to one chunk</td></tr>
+    <tr><th><code>Filter.db</code></th><td class="num">16 B</td><td class="num">16 B</td><td>The bloom filter over partition keys, held off heap while the SSTable is open</td></tr>
+    <tr><th><code>Index.db</code> / <code>Partitions.db</code></th><td class="num">24 B</td><td class="num">55 B</td><td>The partition index: from a key to its position in <code>Data.db</code>. BIG keeps a sorted list; BTI keeps a trie (a byte-wise prefix tree) that can be searched in place on disk</td></tr>
+    <tr><th><code>Summary.db</code> / <code>Rows.db</code></th><td class="num">56 B</td><td class="num">0 B</td><td>BIG: a sample of every 128th index entry, kept in memory to find the right part of <code>Index.db</code>. BTI: a row index for wide partitions (empty here, the partitions are one row each)</td></tr>
+    <tr><th><code>Statistics.db</code></th><td class="num">4,798 B</td><td class="num">4,816 B</td><td>Metadata: first and last token, oldest and newest timestamp, a histogram of when tombstones can be dropped, partition size histograms, the compaction level</td></tr>
+    <tr><th><code>Digest.crc32</code>, <code>TOC.txt</code></th><td class="num">10 + 92 B</td><td class="num">9 + 94 B</td><td>A checksum of the data file, and the list of components</td></tr>
+  </tbody>
+</table></div>
+<div class="prose">
+        <p><b>Why the metadata matters for reads.</b> The first and last token and the timestamp range in <code>Statistics.db</code> let a read rule out an SSTable without opening its filter or index, as the traces below show. <code>sstablemetadata</code> prints them (in the image it's in <code>/opt/cassandra/tools/bin</code>). <b>Why BTI exists.</b> The BIG format needs the key cache and the in-memory summary to avoid searching <code>Index.db</code>; the trie can be walked directly from disk with few page reads, so <code>cassandra_latest.yaml</code> also sets <code>key_cache_size: 0MiB</code>. Both formats behave the same in everything else this lesson shows.</p>
+        <details class="deeper"><summary>Go deeper: what <code>cassandra_latest.yaml</code> changes</summary>
+          <p>Cassandra 5.0 ships two configuration files. <code>cassandra.yaml</code> keeps 4.x behaviour so that upgrades are safe; <code>cassandra_latest.yaml</code> turns on the new defaults for new clusters. The differences that matter for this lesson, from a diff of the two files in the 5.0.9 image: <code>sstable: selected_format: bti</code>, <code>memtable</code> default <code>trie</code> with <code>memtable_allocation_type: offheap_objects</code>, <code>default_compaction: UnifiedCompactionStrategy</code> with <code>scaling_parameters: T4</code>, <code>key_cache_size: 0MiB</code>, <code>trickle_fsync: true</code>, <code>concurrent_compactors: 8</code>, and <code>storage_compatibility_mode: NONE</code>, which BTI and other 5.0 formats need. A cluster that started in <code>CASSANDRA_4</code> mode moves through <code>UPGRADING</code> to <code>NONE</code> with rolling restarts.</p>
+        </details>
+      </div>
+</div>
+</section>
+<section class="sec wr-lesson" id="read" data-title="The read path">
+<div class="slide">
+<h2 id="h-read">The read path: from memtable to merged row</h2>
+<div class="prose">
+        <p>For a read of one partition, a <code>ReadStage</code> thread on the replica (32 by default, <code>concurrent_reads</code>) does this:</p>
+        <ol>
+          <li><b>Row cache</b>, if the table enables it (<code>caching = {'rows_per_partition': …}</code>; off by default, and rarely worth it: any write to the partition invalidates the entry).</li>
+          <li><b>Memtables:</b> the current one and any still being flushed.</li>
+          <li><b>Choose SSTables.</b> Only those whose token range contains the partition's token. For a query that names its rows (a whole row by primary key, as here), the SSTables are visited newest first, by their newest timestamp, and the read stops as soon as everything it already found is newer than anything the next SSTable could hold. A partition tombstone newer than an SSTable's newest timestamp skips that SSTable too. Queries that scan a range of rows in a partition can't stop early this way and visit every SSTable that passes the other checks.</li>
+          <li><b>Bloom filter</b> of each remaining SSTable: "definitely not here" skips it.</li>
+          <li><b>Find the partition:</b> BIG checks the key cache, then the in-memory summary and <code>Index.db</code>; BTI walks the trie in <code>Partitions.db</code>.</li>
+          <li><b>Read the data:</b> <code>CompressionInfo.db</code> gives the chunk, the chunk is read and decompressed, and the rows are found inside it.</li>
+          <li><b>Merge</b> everything found, cell by cell: the newest timestamp wins, tombstones hide older data, and expired TTL cells count as tombstones.</li>
+        </ol>
+        <p>To see every branch, we made three SSTables with autocompaction off: flush 1 inserted keys 1 to 1,000; flush 2 re-inserted keys 1 to 300, deleted key 3 and updated key 800; flush 3 re-inserted key 1 and updated key 800 again. Then three writes stayed in the memtable: an insert of key 2,000, an insert of key 5 and an update of key 6. The traces below are Cassandra's own, from cqlsh with <code>TRACING ON</code>.</p>
+      </div>
+<div class="bench" id="rt">
+  <header><h3>Trace a read</h3><span class="eyebrow">Recorded: Cassandra 5.0.9 traces</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Key</span><div class="seg" id="rtK"></div></div>
+      <div class="ctl"><span>SSTable format</span><div class="seg" id="rtF"><button type="button" data-v="big">BIG (default)</button><button type="button" data-v="bti">BTI (cassandra_latest)</button></div></div>
+      <div class="ctl"><span>Read</span><div class="seg" id="rtW"><button type="button" data-v="cold">First read</button><button type="button" data-v="warm">Second read</button></div></div>
+    </div>
+    <div class="wr-two">
+      <div class="wr-col"><div class="wr-eng">Where this key's versions are</div><div class="ap-rows" id="rtWhere"></div></div>
+      <div class="wr-col"><div class="wr-eng">Trace: µs since the request arrived, then the event</div><pre class="wr-out" id="rtTrace"></pre></div>
+    </div>
+    <div class="readout" id="rtOut"></div>
+    <p class="figcap">One node, keyspace with RF 1, table <code>kv3 (id int PRIMARY KEY, v text)</code>, cqlsh on the node, BIG and BTI on two separate nodes with the same writes. "First read" is the first time the key was read after the writes; "second read" is the same query a moment later. Lines for parsing and preparing the statement are left out.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Key 800 was updated in two flushes, so its first read looks in all three SSTables; key 1 was re-inserted in the last flush, and its read stops after one, although both keys exist in all three. Key 1,500 never existed: all three bloom filters say no and no index is touched. Keys 2,000 and 5 never reach an SSTable at all, not even a bloom filter, because the memtable already holds a complete row newer than every SSTable. Switch to the second read: BIG reports "Key cache hit" instead of "Partition index found"; BTI has no key cache and looks the same both times.</div>
+</div>
+</div>
+<div class="slide">
+<div class="prose">
+        <p><b>Why <code>INSERT</code> and <code>UPDATE</code> read differently.</b> An <code>INSERT</code> writes a row marker (the primary key's own liveness, with its timestamp) as well as the cells. An <code>UPDATE</code> writes only the cells it sets. When the newest version found is a full row, nothing older can change the answer, so older SSTables are skipped by timestamp. When it's only some cells, the read has to keep looking for the row marker and the other columns. Keys 1 and 800 above show the difference: one SSTable against three. The general lesson for interviews: the number of SSTables a read touches depends on how the partition was written, not only on how many SSTables exist. <code>nodetool tablehistograms</code> shows the distribution ("SSTables" column, per read), and it is the first number to check when reads slow down.</p>
+        <p><b>Tombstones are found the same way.</b> Key 3's read stopped at the SSTable holding its deletion: the row tombstone is newer than everything in flush 1, so flush 1 was never opened. A tombstone that hides old data is cheap to read past. The expensive case, many tombstones in front of the rows you want, is in the tombstone section below.</p>
+      </div>
+</div>
+</section>
+<section class="sec wr-lesson" id="bloom" data-title="Bloom filters">
+<div class="slide">
+<h2 id="h-bloom">Bloom filters: memory against wasted lookups</h2>
+<div class="prose">
+        <p>A bloom filter answers one question per SSTable: could this partition key be here? It is an array of <i>m</i> bits and <i>k</i> hash functions. Adding a key sets the <i>k</i> bits its hashes point to; a lookup checks those bits, and if any is 0 the key was never added. If all are 1, the key is probably there, but those bits may have been set by other keys: a <b>false positive</b>, which costs one useless search of the partition index. There are no false negatives, so a filter can only save work, never return a wrong answer.</p>
+        <p>For a false-positive rate <i>p</i> and <i>n</i> keys, the best size is \(m/n = -\ln p / (\ln 2)^2\) bits per key with \(k = (m/n)\ln 2\) hash functions: about 4.8 bits per key for 10%, 9.6 for 1%, 14.4 for 0.1%. Every tenfold improvement adds the same 4.8 bits. Cassandra sets <i>p</i> per table with <code>bloom_filter_fp_chance</code>: 0.01 by default, and 0.1 when a table is created with LCS (we checked <code>DESCRIBE TABLE</code> on 5.0.9), because LCS already keeps SSTables per read low. The filters are built when an SSTable is written and held off the Java heap for as long as the SSTable exists, so their memory grows with the number of partitions on the node, not with traffic.</p>
+        <p>We wrote one million partitions with <code>cassandra-stress</code>, compacted them into one SSTable, then for each setting rebuilt the filter (<code>ALTER TABLE</code>, then <code>nodetool upgradesstables -a</code>) and read 100,000 keys that don't exist.</p>
+      </div>
+<div class="bench" id="bf">
+  <header><h3>Bloom filter size against false positives</h3><span class="eyebrow">Recorded: one million partitions</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span><code>bloom_filter_fp_chance</code></span><div class="seg" id="bfP"></div></div>
+    </div>
+    <div class="kpis" id="bfKpi"></div>
+    <div class="ap-rows" id="bfRows"></div>
+    <div class="readout" id="bfOut"></div>
+    <p class="figcap">One Cassandra 5.0.9 node, table <code>keyspace1.standard1</code> from <code>cassandra-stress write n=1000000</code> (10-byte keys), one SSTable of 235 MiB. Sizes are <code>Bloom filter space used</code> and false positives the change in <code>Bloom filter false positives</code> from <code>nodetool tablestats</code>, for 100,000 reads of random keys that were never written.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> The measured rates land on their targets, and each step of ten costs about the same amount of memory, so going from 0.01 to 0.0001 doubles the filter for a saving that only matters when many SSTables are checked per read. Turning the filter off saves the memory but sends every read of a missing key to the partition index of every SSTable that might hold it.</div>
+</div>
+<div class="prose">
+        <p><b>When to change the setting.</b> Lower it (0.001) for a table read mostly by keys that don't exist, on STCS with many SSTables; raise it (0.1) when filters take too much memory on a node with billions of small partitions, and the table uses LCS or most reads find their key. "Bloom filter off heap memory used" in <code>nodetool tablestats</code>, summed over tables, is the memory you're deciding about. A filter helps only point lookups by partition key: a scan of a token range, or a read of a partition that really is in many SSTables, gets nothing from it.</p>
+      </div>
+</div>
+</section>
+<section class="sec wr-lesson" id="compaction" data-title="Compaction strategies">
+<div class="slide">
+<h2 id="h-compaction">Compaction strategies: choosing which files to merge</h2>
+<div class="prose">
+        <p>Compaction reads several SSTables, merges them partition by partition (newest cell wins, shadowed data and purgeable tombstones dropped), writes new SSTables and deletes the inputs. It is what keeps SSTables per read low and gives back the space taken by old versions. It also costs disk bandwidth and CPU, and every byte it writes is <b>write amplification</b> (lesson <a href="#m01-l02">I.2</a> defines the three amplifications). A <b>strategy</b> decides which SSTables to merge and when, and so where on that trade-off a table sits. Strategies are per table: <code>ALTER TABLE … WITH compaction = {'class': …}</code>.</p>
+        <ul>
+          <li><b>SizeTieredCompactionStrategy (STCS)</b>, still the default in <code>cassandra.yaml</code>: when at least <code>min_threshold</code> (4) SSTables of similar size exist (within 50% to 150% of their average; everything under 50 MB counts as one size), merge them into one bigger SSTable, at most <code>max_threshold</code> (32) at a time. Each byte is rewritten about once per tier, so write amplification is low. But SSTables of different sizes are never merged, so an often-updated key can sit in one SSTable of every tier, and a merge of the biggest tier needs free space for its inputs and its output at the same time.</li>
+          <li><b>LeveledCompactionStrategy (LCS):</b> SSTables of a fixed size (<code>sstable_size_in_mb</code>, 160) in levels L1, L2, …, each 10 times the size of the one before (<code>fanout_size</code>), and within a level no two SSTables overlap in tokens. A flush lands in L0; data moves down by merging an SSTable with the SSTables it overlaps in the next level. A read touches at most one SSTable per level, plus L0. The price: pushing data down a level rewrites about 10 times its size. If L0 falls behind (more than 32 SSTables), LCS runs STCS inside L0 as a failsafe.</li>
+          <li><b>TimeWindowCompactionStrategy (TWCS):</b> groups SSTables by the time window of their data (one day by default; aim for 20 to 30 windows), uses STCS inside the current window, and merges each finished window into one SSTable. Meant for time series written once with a TTL: when everything in an SSTable has expired, the whole file is dropped without being rewritten. Updates to old data and read repair mix windows and break that.</li>
+          <li><b>UnifiedCompactionStrategy (UCS)</b>, new in 5.0 and the one the project now recommends for new tables (<a href="https://cassandra.apache.org/doc/stable/cassandra/managing/operating/compaction/overview.html" target="_blank" rel="noopener">compaction overview</a>): one strategy with a per-level <code>scaling_parameters</code> setting that runs from tiered (<code>T4</code>, "STCS with threshold 4", the default) through <code>N</code> to leveled (<code>L10</code>, "the equivalent of legacy LCS"), plus sharding of SSTables by token range so compactions can run in parallel (<a href="https://cassandra.apache.org/doc/stable/cassandra/managing/operating/compaction/ucs.html" target="_blank" rel="noopener">UCS page</a>). Changing the parameter doesn't require rewriting the existing data.</li>
+        </ul>
+      </div>
+<figure class="diagram">
+  <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram comparing size-tiered and leveled compaction, scrolls sideways on narrow screens">
+  <svg viewBox="0 0 760 330" role="img" aria-label="Left, size-tiered compaction: four small flushed SSTables of about the same size merge into one medium SSTable; four medium ones merge into one large one. Versions of one key, marked k, can sit in one SSTable of every tier, so a read may open one SSTable per tier. Right, leveled compaction: L0 holds flushed SSTables that may overlap; L1 is a row of SSTables that cover disjoint token ranges; L2 is ten times bigger, also disjoint. Key k can be in at most one SSTable per level. Moving an L1 SSTable down merges it with the about ten L2 SSTables it overlaps, which is where leveled compaction's write cost comes from.">
+    <defs><marker id="wrArr2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs>
+    <text x="20" y="26" class="sv-head">Size-tiered (STCS, UCS T4)</text>
+    <text x="20" y="44" class="sv-small">merge 4 SSTables of similar size into one</text>
+    <rect x="20" y="64" width="40" height="26" rx="4" class="p1"/><rect x="66" y="64" width="40" height="26" rx="4" class="p1"/><rect x="112" y="64" width="40" height="26" rx="4" class="p1"/><rect x="158" y="64" width="40" height="26" rx="4" class="p1"/>
+    <text x="40" y="81" text-anchor="middle" class="sv-tiny">k</text><text x="132" y="81" text-anchor="middle" class="sv-tiny">k</text>
+    <text x="214" y="81" class="sv-small">flushed</text>
+    <line x1="110" y1="94" x2="110" y2="120" class="arrow" marker-end="url(#wrArr2)"/>
+    <rect x="20" y="126" width="110" height="28" rx="4" class="p1"/><rect x="138" y="126" width="110" height="28" rx="4" class="p1"/>
+    <text x="75" y="144" text-anchor="middle" class="sv-tiny">k</text>
+    <text x="262" y="144" class="sv-small">tier 2</text>
+    <line x1="130" y1="158" x2="130" y2="184" class="arrow" marker-end="url(#wrArr2)"/>
+    <rect x="20" y="190" width="300" height="32" rx="4" class="p1"/>
+    <text x="120" y="210" text-anchor="middle" class="sv-tiny">k</text>
+    <text x="20" y="246" class="sv-small">k lives in one SSTable of each tier until they merge:</text>
+    <text x="20" y="262" class="sv-small">cheap writes (each byte rewritten about once per tier),</text>
+    <text x="20" y="278" class="sv-small">more SSTables per read, temporary space for big merges</text>
+    <line x1="372" y1="20" x2="372" y2="300" class="sv-muted-line"/>
+    <text x="396" y="26" class="sv-head">Leveled (LCS, UCS L10)</text>
+    <text x="396" y="44" class="sv-small">levels 10 times bigger, no overlap inside a level</text>
+    <text x="396" y="81" class="sv-small">L0</text>
+    <rect x="430" y="64" width="60" height="26" rx="4" class="p2"/><rect x="500" y="64" width="60" height="26" rx="4" class="p2"/>
+    <text x="460" y="81" text-anchor="middle" class="sv-tiny">k</text>
+    <text x="574" y="81" class="sv-small">flushed, may overlap</text>
+    <text x="396" y="144" class="sv-small">L1</text>
+    <rect x="430" y="126" width="56" height="28" rx="4" class="p2"/><rect x="490" y="126" width="56" height="28" rx="4" class="acc-box"/><rect x="550" y="126" width="56" height="28" rx="4" class="p2"/><rect x="610" y="126" width="56" height="28" rx="4" class="p2"/><rect x="670" y="126" width="56" height="28" rx="4" class="p2"/>
+    <text x="518" y="144" text-anchor="middle" class="sv-tiny">k</text>
+    <text x="396" y="208" class="sv-small">L2</text>
+    <g>
+      <rect x="430" y="190" width="28" height="32" rx="3" class="p2"/><rect x="460" y="190" width="28" height="32" rx="3" class="p2"/><rect x="490" y="190" width="28" height="32" rx="3" class="acc-box"/><rect x="520" y="190" width="28" height="32" rx="3" class="acc-box"/><rect x="550" y="190" width="28" height="32" rx="3" class="p2"/><rect x="580" y="190" width="28" height="32" rx="3" class="p2"/><rect x="610" y="190" width="28" height="32" rx="3" class="p2"/><rect x="640" y="190" width="28" height="32" rx="3" class="p2"/><rect x="670" y="190" width="28" height="32" rx="3" class="p2"/><rect x="700" y="190" width="28" height="32" rx="3" class="p2"/>
+    </g>
+    <text x="504" y="210" text-anchor="middle" class="sv-tiny">k</text>
+    <path d="M518,158 L504,186" class="arrow-acc" marker-end="url(#wrArr2)"/><path d="M518,158 L534,186" class="arrow-acc" marker-end="url(#wrArr2)"/>
+    <text x="396" y="246" class="sv-small">k is in at most one SSTable per level: few SSTables per read,</text>
+    <text x="396" y="262" class="sv-small">little space overhead; moving one SSTable down rewrites</text>
+    <text x="396" y="278" class="sv-small">the SSTables it overlaps below (about 10 at fanout 10)</text>
+  </svg>
+  </div>
+  <figcaption>The two shapes every strategy is built from. TWCS is size-tiered inside time windows; UCS can be either shape, per level.</figcaption>
+</figure>
+</div>
+<div class="slide">
+<div class="prose">
+        <p>To see the trade-off on one machine, we ran the same update-heavy load under four strategies, each on a fresh node: 800,000 keys written four million times in random order (about five versions of every row) with <code>cassandra-stress</code>, with a minute of random reads running alongside the writes, and the same minute of reads again once compaction had nothing left to do. To get several levels out of a small data set (187 MiB of live data after a final major compaction), memtables were capped at 32 MiB (so each flush is a few MB) and LCS used 2 MB SSTables instead of 160, which scales the levels down with the data; everything else was default.</p>
+      </div>
+<div class="bench" id="cs">
+  <header><h3>Four strategies, one update-heavy load</h3><span class="eyebrow">Recorded: one run per strategy</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Show</span><div class="seg" id="csV"><button type="button" data-v="wa">Write amplification</button><button type="button" data-v="spr">SSTables per read</button><button type="button" data-v="rd">Read throughput</button><button type="button" data-v="sp">Disk space</button><button type="button" data-v="ts">SSTables over time</button></div></div>
+    </div>
+    <div class="kpis" id="csKpi"></div>
+    <div id="csRows" class="ap-rows"></div>
+    <div class="readout" id="csOut"></div>
+    <p class="figcap">One Cassandra 5.0.9 node per strategy, 1 GB heap, <code>memtable_heap_space: 32MiB</code>, <code>compaction_throughput</code> 64 MiB/s (default), <code>cassandra-stress</code> from the image on the same 4 vCPU VM: <code>write n=4000000 -pop dist=uniform(1..800000) -rate threads=48</code>, rows of five 34-byte columns; <code>read duration=60s -rate threads=16</code> starting 25 s into the load, and again after it (read validation off, since a few keys are never written). SSTables per read come from <code>nodetool tablehistograms</code> straight after each read phase; its histograms weight recent reads, so the second also carries some of the first. One run per strategy; treat the throughput figures as a direction, and the amplification and SSTable counts as the mechanism.</p>
+  </div>
+  <div class="note" id="csNote"></div>
+</div>
+</div>
+<div class="slide">
+<div class="tbl-wrap"><table class="cmp">
+  <thead><tr><th>Workload</th><th>Strategy</th><th>Why</th></tr></thead>
+  <tbody>
+    <tr><th>Mostly inserts, few updates, write-heavy, or spinning disks</th><td>STCS, or UCS <code>T4</code></td><td>Lowest write amplification; a row is rarely in more than one SSTable anyway</td></tr>
+    <tr><th>Read-heavy, or rows updated and deleted often</th><td>LCS, or UCS <code>L10</code></td><td>One SSTable per level bounds SSTables per read, and old versions and tombstones are merged away soon</td></tr>
+    <tr><th>Time series written once, read by recent time, expired by TTL</th><td>TWCS (or UCS tuned for it)</td><td>Whole SSTables are dropped when they expire; nothing is rewritten for deletes</td></tr>
+    <tr><th>A new table on 5.0 and you aren't sure</th><td>UCS</td><td>The project's recommendation; you can move between tiered and leveled later by changing one parameter</td></tr>
+  </tbody>
+</table></div>
+<div class="prose">
+        <p><b>Things to say about compaction in production.</b> STCS needs free disk for its biggest merge, so the usual advice is to keep about half the disk free on STCS tables, much less on LCS. A <code>nodetool compact</code> (major compaction) on STCS leaves one huge SSTable that won't be merged again until three more of its size exist, so its old versions and tombstones stay for a long time; the STCS page says plainly that major compactions are "not recommended" (<a href="https://cassandra.apache.org/doc/stable/cassandra/managing/operating/compaction/stcs.html" target="_blank" rel="noopener">STCS page</a>). LCS under a write burst falls behind in L0 and reads pay until it catches up. Changing a table's strategy makes the node recompact the table's data, so do it one node at a time. <code>nodetool compactionstats</code> (pending tasks), <code>tablehistograms</code> (SSTables per read) and <code>compactionhistory</code> are the three commands to watch it with, and <code>compaction_throughput</code> the knob that trades compaction speed against foreground I/O.</p>
+      </div>
+</div>
+</section>
+<section class="sec wr-lesson" id="tombstones" data-title="Tombstones">
+<div class="slide">
+<h2 id="h-tomb">Tombstones: why deletes make reads slow</h2>
+<div class="prose">
+        <p>An LSM engine can't remove a row from an SSTable, because SSTables are never changed. So a delete writes a <b>tombstone</b>: a marker with a timestamp that says "everything older than this, in this scope, is gone". Reads and compactions apply it like any other version. Tombstones come in several sizes:</p>
+      </div>
+<div class="tbl-wrap"><table class="cmp">
+  <thead><tr><th>What you write</th><th>Tombstone</th><th>Scope</th></tr></thead>
+  <tbody>
+    <tr><th><code>DELETE FROM t WHERE pk = ?</code></th><td>Partition tombstone</td><td>The whole partition. One marker, cheap to read past</td></tr>
+    <tr><th><code>DELETE FROM t WHERE pk = ? AND ck = ?</code></th><td>Row tombstone</td><td>One row</td></tr>
+    <tr><th><code>DELETE FROM t WHERE pk = ? AND ck &lt; ?</code></th><td>Range tombstone</td><td>A slice of rows: two bounds, however many rows they cover</td></tr>
+    <tr><th><code>DELETE col FROM …</code>, <code>UPDATE … SET col = null</code>, or a <code>null</code> bound in a prepared <code>INSERT</code></th><td>Cell tombstone</td><td>One column of one row</td></tr>
+    <tr><th>Data written <code>USING TTL</code> or with <code>default_time_to_live</code></th><td>Expired cells</td><td>Each expired cell behaves like a tombstone until compaction purges it</td></tr>
+    <tr><th>Replacing a non-frozen collection (<code>SET tags = {…}</code>)</th><td>Range tombstone over the old collection</td><td>One per write that replaces the whole collection</td></tr>
+  </tbody>
+</table></div>
+<div class="prose">
+        <p><b>Why they slow reads down.</b> A read that wants the first ten live rows of a partition has to step over every deleted row in front of them, in every SSTable that holds part of the partition, and merge the tombstones with the data they hide. The classic case is a <b>queue</b>: a partition per queue, rows clustered by time, consumers read the oldest rows and delete them. After a day the partition is mostly tombstones, and every "give me the next job" reads all of them. Cassandra counts them and has two guards per read: a warning in the log above <code>tombstone_warn_threshold</code> (1,000) and a failed read above <code>tombstone_failure_threshold</code> (100,000).</p>
+        <p>We built that queue on one node: partitions of 100,000 rows, the oldest N deleted, everything flushed, then <code>SELECT * … LIMIT 10</code>. Three ways to have deleted the same rows are compared: one <code>DELETE</code> per row (what a naive consumer does), one range <code>DELETE … AND ts &lt; N</code>, and row deletes again but with the consumer reading from where it stopped (<code>AND ts &gt;= N</code>).</p>
+      </div>
+<div class="bench" id="tb">
+  <header><h3>Reading the head of a queue after deletes</h3><span class="eyebrow">Recorded: 100,000-row partitions</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Rows already consumed</span><div class="seg" id="tbN"></div></div>
+    </div>
+    <div class="kpis" id="tbKpi"></div>
+    <div class="ap-rows" id="tbRows"></div>
+    <div class="readout" id="tbOut"></div>
+    <p class="figcap">One Cassandra 5.0.9 node, table <code>q (q text, ts int, payload text, PRIMARY KEY (q, ts))</code>, 50-byte payloads, autocompaction off, everything flushed to SSTables, reads at <code>ONE</code> from the Python driver on the same VM: median and 90th percentile of 30 reads after 3 warm-up reads. Tombstone counts come from each read's trace (<code>Read 10 live rows and N tombstone cells</code>).</p>
+  </div>
+  <div class="note"><b>What to notice.</b> With one delete per row, both the tombstone count and the latency grow with the rows consumed, until the read that wanted ten rows steps over 99,000 tombstones. The range delete leaves two markers, the range's start and end, however many rows it covers, and no warning; but its latency still grows, to about half the row-by-row figure. The deleted rows are still in the older SSTable, and the read walks past each of them as shadowed data until compaction removes them. Only reading from the consumer's last position stays flat: the slice starts after the deleted rows, so neither tombstones nor shadowed rows are read.</div>
+</div>
+</div>
+<div class="slide">
+<div class="prose" id="tbFailText"></div>
+<div class="prose">
+        <p><b>Nulls are tombstones too.</b> Binding <code>null</code> to a column in a prepared <code>INSERT</code> writes a cell tombstone for that column, because the statement says "this column has no value now". We inserted 10,000 rows with <code>phone = null</code> and 10,000 with <code>phone</code> left unset (the driver's <code>UNSET_VALUE</code>, protocol v4 and later), flushing each batch into its own SSTable:</p>
+      </div>
+<pre class="wr-out" id="tbNulls"></pre>
+<div class="prose">
+        <p><b>How to avoid tombstone trouble.</b></p>
+        <ul>
+          <li><b>Read from a known position.</b> A consumer that remembers the last <code>ts</code> it processed reads <code>WHERE ts &gt; ?</code> and never scans what it already deleted: about 2 ms in every case above.</li>
+          <li><b>Delete in ranges, not row by row,</b> when the deleted rows are contiguous in clustering order: one range tombstone instead of thousands keeps reads away from the warning and failure thresholds, though the deleted rows still cost reads until compaction removes them.</li>
+          <li><b>Don't model queues in Cassandra</b> when a log or queue system (Kafka, a broker) fits; if you must, bucket the partition by time so old buckets are dropped whole (lesson <a href="#m05-l12">V.12</a> on modeling).</li>
+          <li><b>Let TTL and TWCS expire time series</b>, so whole SSTables are dropped instead of tombstones being read.</li>
+          <li><b>Never bind <code>null</code> for "no value"</b>: leave the column unset, or use a different prepared statement.</li>
+          <li><b>Watch for it:</b> the warning lines in the log, "Maximum tombstones per slice" in <code>nodetool tablestats</code>, and the tombstone count in a trace of a slow query.</li>
+        </ul>
+      </div>
+</div>
+</section>
+<section class="sec wr-lesson" id="gcgrace" data-title="gc_grace_seconds">
+<div class="slide">
+<h2 id="h-gcgrace"><code>gc_grace_seconds</code>: how long a tombstone must live</h2>
+<div class="prose">
+        <p>Compaction can drop a tombstone together with the data it hides, but only when two conditions hold: the tombstone is older than the table's <code>gc_grace_seconds</code> (864,000 s, ten days, by default), and every SSTable on this node that could hold older data for that partition is part of the same compaction. Until then the tombstone is copied into the compaction's output like live data.</p>
+        <p><b>Why wait at all?</b> Because the tombstone is the only record of the delete. If one replica missed the delete (it was down, or the write to it was dropped) and the other replicas have already purged their tombstones, the next read or repair finds live data on one replica and nothing on the others. "Nothing" doesn't win against data, so the data is copied back to every replica: the row comes back from the dead, a <b>zombie</b>. <code>gc_grace_seconds</code> is the time you promise to have every replica told about every delete: by hints (kept for <code>max_hint_window</code>, 3 hours by default), by read repair, or by an anti-entropy repair (lesson <a href="#m05-l11">V.11</a>). The operational rule follows: <b>run a full repair of every table more often than <code>gc_grace_seconds</code></b>, and never bring back a node that was down longer than that without wiping it first.</p>
+      </div>
+<figure class="diagram">
+  <div class="diagram-scroll" tabindex="0" role="region" aria-label="Timeline of a deleted row coming back, scrolls sideways on narrow screens">
+  <svg viewBox="0 0 760 270" role="img" aria-label="Three replica lanes, c1, c2 and c3, along a time axis. At the start all three hold the row book. c3 goes down. A delete at QUORUM reaches c1 and c2, which now hold a tombstone; c3, down and without hints, still holds book. After gc_grace_seconds, compaction on c1 and c2 purges the tombstone and the row: they hold nothing. c3 comes back still holding book. A read sees book on c3 and nothing elsewhere; book is the newest version that exists, so it is returned and read repair copies it back to c1 and c2.">
+    <defs><marker id="wrArr3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs>
+    <text x="20" y="62" class="sv-head">c1</text><text x="20" y="112" class="sv-head">c2</text><text x="20" y="162" class="sv-head">c3</text>
+    <line x1="56" y1="57" x2="740" y2="57" class="sv-muted-line"/><line x1="56" y1="107" x2="740" y2="107" class="sv-muted-line"/><line x1="56" y1="157" x2="740" y2="157" class="sv-muted-line"/>
+    <rect x="60" y="44" width="80" height="26" rx="5" class="ok-box"/><text x="100" y="61" text-anchor="middle" class="sv-small">book</text>
+    <rect x="60" y="94" width="80" height="26" rx="5" class="ok-box"/><text x="100" y="111" text-anchor="middle" class="sv-small">book</text>
+    <rect x="60" y="144" width="80" height="26" rx="5" class="ok-box"/><text x="100" y="161" text-anchor="middle" class="sv-small">book</text>
+    <rect x="170" y="144" width="250" height="26" rx="5" class="warn-box"/><text x="295" y="161" text-anchor="middle" class="sv-small">down, no hints: still holds book</text>
+    <rect x="200" y="44" width="110" height="26" rx="5" class="bad-box"/><text x="255" y="61" text-anchor="middle" class="sv-small">tombstone</text>
+    <rect x="200" y="94" width="110" height="26" rx="5" class="bad-box"/><text x="255" y="111" text-anchor="middle" class="sv-small">tombstone</text>
+    <line x1="196" y1="24" x2="196" y2="186" class="ch-mark"/><text x="196" y="18" text-anchor="middle" class="sv-tiny">DELETE at QUORUM</text>
+    <line x1="340" y1="24" x2="340" y2="186" class="ch-mark"/><text x="340" y="18" text-anchor="middle" class="sv-tiny">gc_grace passed, compaction</text>
+    <rect x="346" y="44" width="110" height="26" rx="5" class="soft-box"/><text x="401" y="61" text-anchor="middle" class="sv-small">nothing</text>
+    <rect x="346" y="94" width="110" height="26" rx="5" class="soft-box"/><text x="401" y="111" text-anchor="middle" class="sv-small">nothing</text>
+    <line x1="440" y1="24" x2="440" y2="186" class="ch-mark"/><text x="440" y="18" text-anchor="middle" class="sv-tiny">c3 back</text>
+    <rect x="446" y="144" width="80" height="26" rx="5" class="ok-box"/><text x="486" y="161" text-anchor="middle" class="sv-small">book</text>
+    <line x1="560" y1="24" x2="560" y2="186" class="ch-mark"/><text x="560" y="18" text-anchor="middle" class="sv-tiny">read at ALL</text>
+    <path d="M566,150 C600,130 600,80 610,64" class="arrow-warn" marker-end="url(#wrArr3)"/>
+    <path d="M566,152 C590,140 600,120 610,112" class="arrow-warn" marker-end="url(#wrArr3)"/>
+    <rect x="614" y="44" width="110" height="26" rx="5" class="ok-box"/><text x="669" y="61" text-anchor="middle" class="sv-small">book again</text>
+    <rect x="614" y="94" width="110" height="26" rx="5" class="ok-box"/><text x="669" y="111" text-anchor="middle" class="sv-small">book again</text>
+    <rect x="614" y="144" width="110" height="26" rx="5" class="ok-box"/><text x="669" y="161" text-anchor="middle" class="sv-small">book</text>
+    <text x="56" y="214" class="sv-small">The delete happened, but once c1 and c2 have purged their tombstones there is no record of it left anywhere.</text>
+    <text x="56" y="232" class="sv-small">c3's old row is now the newest version in the cluster, and read repair spreads it back. Repairing c3 before</text>
+    <text x="56" y="250" class="sv-small">gc_grace_seconds ran out, or a hint, would have given c3 the tombstone and nothing would have come back.</text>
+  </svg>
+  </div>
+  <figcaption>The sequence we ran on three nodes with <code>gc_grace_seconds = 60</code>. The widget below has the transcripts.</figcaption>
+</figure>
+<div class="bench" id="zb">
+  <header><h3>A deleted row, four ways</h3><span class="eyebrow">Recorded: three nodes, RF 3</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>While c3 was down</span><div class="seg" id="zbV"><button type="button" data-v="zombie">No hints, no repair</button><button type="button" data-v="hints">Hints on, c3 back after the grace period</button><button type="button" data-v="hintsback">Hints on, c3 back within it</button><button type="button" data-v="repair">No hints, repair within it</button></div></div>
+    </div>
+    <pre class="wr-out" id="zbOut"></pre>
+    <div class="readout" id="zbWhy"></div>
+    <p class="figcap">Three Cassandra 5.0.9 nodes on one Docker network, 512 MB heaps, keyspace with NTS RF 3, table <code>carts (id int PRIMARY KEY, item text) WITH gc_grace_seconds = 60</code>. Each variant ran on fresh containers; times are UTC on that run. "No hints" switched hinted handoff off on c1 and c2 with <code>nodetool disablehandoff</code>, which stands in for a node that stayed down longer than <code>max_hint_window</code>. Output trimmed to the commands and their results.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> In all four runs the delete succeeds at QUORUM and the row reads as gone. What decides the ending is whether c3 hears about the delete before c1 and c2 purge the tombstone: a hint delivered in time, or a repair, gives c3 the tombstone and nothing returns. Without either, and also when the hint is replayed after the grace period, the purge leaves c3's old row as the only version, and the first read at ALL brings it back everywhere.</div>
+</div>
+</div>
+<div class="slide">
+<div class="prose">
+        <p><b>Choosing <code>gc_grace_seconds</code>.</b> Lowering it makes tombstones go away sooner (useful for tables with many deletes), but shortens the time in which every replica must be repaired. It is safe to set it low, even to 0, for a table that is never deleted from by anything but TTL, on a single node, or for data written with RF 1. With the default ten days, a weekly repair leaves a margin. A low value also shortens hints: a hint expires after the smallest <code>gc_grace_seconds</code> of the tables it covers, so a table set below <code>max_hint_window</code> loses hints early. <code>only_purge_repaired_tombstones</code> (a compaction option) goes further: tombstones are purged only from data that incremental repair has marked repaired. Tombstones that expire but aren't compacted still cost reads, so a table with a delete-heavy workload also needs a strategy that compacts them (LCS or UCS leveled, or TWCS with TTL); <code>tombstone_threshold</code> (20% droppable) and <code>unchecked_tombstone_compaction</code> make a strategy compact a single SSTable just to purge its tombstones.</p>
+      </div>
+</div>
+</section>
+<section class="sec wr-lesson" id="fit" data-title="Why LSM fits writes">
+<div class="slide">
+<h2 id="h-fit">Why an LSM engine fits write-heavy loads, and when it stops fitting</h2>
+<div class="prose">
+        <p>Put the pieces together and the answer to "why is Cassandra good at writes?" has three parts, each visible in this lesson:</p>
+        <ol>
+          <li><b>A write does no reads.</b> No index lookup, no page to fetch and modify, no uniqueness check: the trace has two steps on the replica, an append and an insert into memory.</li>
+          <li><b>All disk writes are sequential and batched.</b> The commit log is appended; the memtable is written out as a whole file in one pass; compaction reads and writes whole files. Random writes, the expensive kind on any disk, don't happen.</li>
+          <li><b>The cost is deferred and tunable.</b> Merging versions and removing deleted data is compaction's job, done in the background at a rate you set, with a strategy you choose per table.</li>
+        </ol>
+        <p>It stops fitting when the deferred cost lands on the reads: rows updated many times (more SSTables per read unless the strategy is leveled), deletes in front of the rows you read (tombstones), range scans (bloom filters don't help, every overlapping SSTable is merged), and read-modify-write logic, which needs a read and, to be safe, a lightweight transaction anyway. For a read-mostly workload with small updates in place, a B-tree engine (lesson <a href="#m01-l02">I.2</a>) does less work per read.</p>
+      </div>
+</div>
+</section>
+<section class="sec wr-lesson" id="production" data-title="Production signals">
+<div class="slide">
+<h2 id="h-production">Trade-offs and production signals</h2>
+<div class="tbl-wrap"><table class="cmp">
+  <thead><tr><th>What you see</th><th>Likely cause</th><th>How to confirm</th><th>Fix</th></tr></thead>
+  <tbody>
+    <tr><th>Reads slow down on one table, writes are fine</th><td>Many SSTables per read: compaction behind, or rows updated across many SSTables on STCS</td><td><code>nodetool tablehistograms</code> (SSTables column); <code>nodetool compactionstats</code> pending tasks</td><td>Let compaction catch up (raise <code>compaction_throughput</code> if disks allow); LCS or UCS leveled for update-heavy tables</td></tr>
+    <tr><th>"Read N live rows and M tombstone cells" warnings; some reads fail</th><td>Queue or delete-heavy pattern reading through tombstones</td><td>The log lines name the query; "Maximum tombstones per slice" in <code>tablestats</code>; a trace of the query</td><td>Range deletes, read from the last position, time buckets, TTL with TWCS; never raise the failure threshold as the fix</td></tr>
+    <tr><th>Deleted rows reappear</th><td>A replica missed the delete and the tombstones were purged after <code>gc_grace_seconds</code></td><td>The node was down longer than the grace period, or repairs haven't run within it</td><td>Repair every table more often than <code>gc_grace_seconds</code>; wipe and rebuild a node that was down longer</td></tr>
+    <tr><th>Disk fills up during compaction</th><td>A big STCS merge needs space for inputs and output at once</td><td><code>compactionstats</code> shows a large compaction; space used jumps</td><td>Keep headroom on STCS tables; move to LCS or UCS; never run a major compaction on STCS to "clean up"</td></tr>
+    <tr><th>Writes block, "Flushing largest CFS" all the time, many tiny SSTables</th><td>Flushes can't keep up, or memtable space is shared by too many active tables</td><td>Pending flushes in <code>tablestats</code>; flush sizes and reasons in the log</td><td>Faster data disks, fewer hot tables per node, trie memtables on 5.0; watch the <code>MemtablePool.BlockedOnAllocation</code> metric</td></tr>
+    <tr><th>Write latency rose after changing <code>commitlog_sync</code></th><td><code>batch</code> or <code>group</code> makes every write wait for an fsync or a window</td><td>Write latency in <code>tablestats</code> and client percentiles</td><td>Keep <code>periodic</code> and rely on replication; if you need local durability, put the commit log on its own fast disk</td></tr>
+    <tr><th>Off-heap memory keeps growing with data</th><td>Bloom filters (and index summaries) grow with partitions</td><td>"Bloom filter off heap memory used" per table in <code>tablestats</code></td><td>Raise <code>bloom_filter_fp_chance</code> on tables where most reads find their key, or that use LCS</td></tr>
+    <tr><th>Unexpected tombstones in a table nobody deletes from</th><td>Nulls bound in prepared statements, collection overwrites, TTL</td><td><code>sstablemetadata</code> ("Estimated tombstone drop times"), traces</td><td>Leave columns unset instead of null; append to collections instead of replacing them</td></tr>
+  </tbody>
+</table></div>
+<div class="prose">
+        <p><b>Trade-offs to say out loud.</b> Cassandra makes writes cheap by never reading before writing and never changing a file, and moves the cost to reads and to background compaction. Every knob in this lesson picks a point on that trade-off: the commit log sync mode trades write latency for one machine's durability, bloom filter precision trades memory for wasted index lookups, the compaction strategy trades write amplification for SSTables per read and disk space, and <code>gc_grace_seconds</code> trades how long tombstones cost reads for how long you have to repair.</p>
+      </div>
+</div>
+</section>
+<section class="sec wr-lesson" id="lab" data-title="Lab: inside one node">
+<div class="slide">
+<h2 id="h-lab">Lab: the write and read paths on your laptop</h2>
+<div class="prose"><p>You need Docker and two terminals: <b>Terminal A</b> for docker, nodetool and one-off <code>cqlsh -e</code> commands, <b>Terminal B</b> for an interactive <code>cqlsh</code> on node c1. Parts 1 to 4 use one node; part 5 adds two more to make a deleted row come back. Every node is <code>cassandra:5.0.9</code>, the newest 5.0 image on Docker Hub when this lesson was written, with a 512 MB heap. Traces, file names and counts below are from our runs; timestamps, ids and which bloom filters a read asks will differ on your machine. About 35 minutes, 3 GB of memory for part 5.</p></div>
+<h3>Part 1. The write path on one node</h3>
+<ol class="lab-steps" id="wr-lab-1" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Start one node and wait until it answers CQL</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>docker network create wrlab
+docker run -d --network wrlab -e MAX_HEAP_SIZE=512M -e HEAP_NEWSIZE=128M -e CASSANDRA_SEEDS=c1 --name c1 --hostname c1 cassandra:5.0.9
+until docker exec c1 cqlsh -e 'SELECT now() FROM system.local' &gt;/dev/null 2&gt;&amp;1; do sleep 5; done; echo ready</code></pre>
+    <p class="lab-look">the network's id, a container id, then <code>ready</code> after about a minute.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Open cqlsh on the node</h3>
+    <p class="lab-where">Terminal B</p>
+    <pre class="lab-cmd"><code>docker exec -it c1 cqlsh</code></pre>
+    <p class="lab-look">a <code>cqlsh&gt;</code> prompt. Keep this terminal open; it is terminal B from now on.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Create a keyspace and a table</h3>
+    <p class="lab-where">Terminal B (cqlsh)</p>
+    <pre class="lab-cmd"><code>CREATE KEYSPACE lab WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1};
+CREATE TABLE lab.kv (id int PRIMARY KEY, v text);</code></pre>
+    <p class="lab-look">no output: the prompt comes back.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Trace one write</h3>
+    <p class="lab-where">Terminal B (cqlsh)</p>
+    <pre class="lab-cmd"><code>TRACING ON;
+INSERT INTO lab.kv (id, v) VALUES (1, 'v1');
+TRACING OFF;</code></pre>
+    <p class="lab-look">a trace whose last lines before <code>Request complete</code> are <code>Appending to commitlog [MutationStage-…]</code> and <code>Adding to kv memtable [MutationStage-…]</code>. Nothing reads or writes a data file.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">See the write in the memtable, and no SSTable yet</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>docker exec c1 nodetool tablestats lab.kv | grep -E 'SSTable count|Memtable cell count|Memtable data size'</code></pre>
+    <p class="lab-look"><code>SSTable count: 0</code>, <code>Memtable cell count: 1</code> and a memtable data size of a few dozen bytes.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Look at the commit log</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>docker exec c1 ls -l /var/lib/cassandra/commitlog</code></pre>
+    <p class="lab-look">two or more <code>CommitLog-7-….log</code> files of 33554432 bytes (32 MiB) each. Segments are created at full size and filled in order, and every table on the node shares them.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Flush the memtable and list the SSTable's files</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>docker exec c1 nodetool flush lab kv
+docker exec c1 bash -c 'ls -l /var/lib/cassandra/data/lab/kv-*/'</code></pre>
+    <p class="lab-look">eight files starting <code>nb-1-big-</code>: <code>CompressionInfo.db</code>, <code>Data.db</code>, <code>Digest.crc32</code>, <code>Filter.db</code>, <code>Index.db</code>, <code>Statistics.db</code>, <code>Summary.db</code> and <code>TOC.txt</code>. Together they are one SSTable.</p>
+  </li>
+</ol>
+<h3>Part 2. The read path</h3>
+<ol class="lab-steps" id="wr-lab-2" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Switch off automatic compaction and write three generations, flushing after each</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>docker exec c1 nodetool disableautocompaction lab kv
+docker exec c1 bash -c "seq 1 1000 | sed 's/$/,v1/' &gt; /tmp/v1.csv; seq 1 300 | sed 's/$/,v2/' &gt; /tmp/v2.csv"
+docker exec c1 cqlsh -e "COPY lab.kv (id, v) FROM '/tmp/v1.csv'" | tail -1; docker exec c1 nodetool flush lab kv
+docker exec c1 cqlsh -e "COPY lab.kv (id, v) FROM '/tmp/v2.csv'" | tail -1
+docker exec c1 cqlsh -e "DELETE FROM lab.kv WHERE id = 3; UPDATE lab.kv SET v = 'v2' WHERE id = 800;"; docker exec c1 nodetool flush lab kv
+docker exec c1 cqlsh -e "INSERT INTO lab.kv (id, v) VALUES (1, 'v3'); UPDATE lab.kv SET v = 'v3' WHERE id = 800;"; docker exec c1 nodetool flush lab kv
+docker exec c1 bash -c 'ls /var/lib/cassandra/data/lab/kv-*/ | grep Data.db'</code></pre>
+    <p class="lab-look">two lines like <code>1000 rows imported from 1 files in … seconds</code> and <code>300 rows imported …</code>, then four data files, <code>nb-1</code> to <code>nb-4</code>. <code>nb-1</code> holds the single row from part 1 and stays out of the way. With autocompaction off, each flush stays a separate SSTable: <code>nb-2</code> has keys 1 to 1,000, <code>nb-3</code> keys 1 to 300 again plus the deletion of key 3 and an update of key 800, <code>nb-4</code> key 1 re-inserted and key 800 updated.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Trace a read of a key that was updated twice</h3>
+    <p class="lab-where">Terminal B (cqlsh)</p>
+    <pre class="lab-cmd"><code>TRACING ON;
+SELECT * FROM lab.kv WHERE id = 800;</code></pre>
+    <p class="lab-look"><code>v3</code>, and three lines <code>Partition index found for sstable 4</code>, <code>… 3</code> and <code>… 2</code>: the newest versions were <code>UPDATE</code>s, which carry no row marker, so the read can't stop early.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Trace a read of a key that was re-inserted</h3>
+    <p class="lab-where">Terminal B (cqlsh)</p>
+    <pre class="lab-cmd"><code>SELECT * FROM lab.kv WHERE id = 1;</code></pre>
+    <p class="lab-look"><code>v3</code>, with only <code>Partition index found for sstable 4</code>. The full row in sstable 4 is newer than anything in the older SSTables, so they are skipped by timestamp, not even asked through their bloom filters.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Trace a key that never existed, and a deleted one</h3>
+    <p class="lab-where">Terminal B (cqlsh)</p>
+    <pre class="lab-cmd"><code>SELECT * FROM lab.kv WHERE id = 1500;
+SELECT * FROM lab.kv WHERE id = 3;</code></pre>
+    <p class="lab-look">for 1500: <code>Bloom filter allows skipping sstable</code> lines and no partition index lookup. For 3: no row, one <code>Partition index found for sstable 3</code> (the tombstone) and nothing for sstable 2, which is older than the deletion. Which SSTables are asked depends on whether the key's token falls inside each SSTable's token range, so the exact lines can differ from ours.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Read key 800 again</h3>
+    <p class="lab-where">Terminal B (cqlsh)</p>
+    <pre class="lab-cmd"><code>SELECT * FROM lab.kv WHERE id = 800;
+TRACING OFF;</code></pre>
+    <p class="lab-look">the same three SSTables, now as <code>Key cache hit for sstable 4</code>, <code>3</code> and <code>2</code>: the first read cached each partition's position in each SSTable.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Look at SSTables per read</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>docker exec c1 nodetool tablehistograms lab kv | head -6</code></pre>
+    <p class="lab-look">a table whose <code>SSTables</code> column gives percentiles of SSTables touched per read on this table, between 0 and 3 here. On a real table, this column is the first thing to check when reads get slower.</p>
+  </li>
+</ol>
+<h3>Part 3. Compaction and bloom filters</h3>
+<ol class="lab-steps" id="wr-lab-3" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Compact the table into one SSTable</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>docker exec c1 nodetool compact lab kv
+docker exec c1 bash -c 'ls /var/lib/cassandra/data/lab/kv-*/ | grep Data.db'
+docker exec c1 nodetool compactionhistory | grep -E 'keyspace_name|lab'</code></pre>
+    <p class="lab-look">one data file, <code>nb-5-big-Data.db</code>, and a compaction history line for <code>lab kv</code> with <code>bytes_in</code> larger than <code>bytes_out</code> (old versions of keys 1 to 300 and 800 were dropped) and a <code>rows_merged</code> map, <code>{1:699, 2:299, 3:1, 4:1}</code> in our run: 699 partitions were in one SSTable, 299 in two, one in three and one (key 1, also written in part 1) in all four.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Read key 800 after compaction</h3>
+    <p class="lab-where">Terminal B (cqlsh)</p>
+    <pre class="lab-cmd"><code>TRACING ON;
+SELECT * FROM lab.kv WHERE id = 800;
+TRACING OFF;</code></pre>
+    <p class="lab-look"><code>v3</code> from a single <code>Partition index found for sstable 5</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Check the bloom filter's size, then make it more precise</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>docker exec c1 nodetool tablestats lab.kv | grep 'Bloom filter space used'
+docker exec c1 cqlsh -e "ALTER TABLE lab.kv WITH bloom_filter_fp_chance = 0.0001"
+docker exec c1 nodetool upgradesstables -a lab kv
+docker exec c1 nodetool tablestats lab.kv | grep 'Bloom filter space used'</code></pre>
+    <p class="lab-look">the filter's size before and after. Changing <code>bloom_filter_fp_chance</code> takes effect only for SSTables written after the change; <code>upgradesstables -a</code> rewrites the existing ones. For 1,000 keys the filter grows from a little over 1 KB to about 2.5 KB; the widget above has the same change for a million keys.</p>
+  </li>
+</ol>
+<h3>Part 4. Tombstones in a queue</h3>
+<ol class="lab-steps" id="wr-lab-4" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Create a queue table and load 20,000 jobs into two partitions</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>docker exec c1 cqlsh -e "CREATE TABLE lab.q (q text, ts int, payload text, PRIMARY KEY (q, ts));"
+docker exec c1 bash -c "seq 0 19999 | sed 's/.*/jobs,&amp;,payload/' &gt; /tmp/jobs.csv; seq 0 19999 | sed 's/.*/jobs2,&amp;,payload/' &gt;&gt; /tmp/jobs.csv"
+docker exec c1 cqlsh -e "COPY lab.q (q, ts, payload) FROM '/tmp/jobs.csv'" | tail -1</code></pre>
+    <p class="lab-look"><code>40000 rows imported from 1 files in … seconds</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Consume the first 15,000 jobs of partition jobs, one delete each</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>docker exec c1 bash -c "seq 0 14999 | sed \"s/.*/DELETE FROM lab.q WHERE q = 'jobs' AND ts = &amp;;/\" &gt; /tmp/del.cql"
+time docker exec c1 cqlsh -f /tmp/del.cql
+docker exec c1 nodetool flush lab q</code></pre>
+    <p class="lab-look">no output from cqlsh, and a time of about ten seconds: 15,000 single-row deletes, each a new row tombstone.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Read the next ten jobs the naive way</h3>
+    <p class="lab-where">Terminal B (cqlsh)</p>
+    <pre class="lab-cmd"><code>TRACING ON;
+SELECT ts FROM lab.q WHERE q = 'jobs' LIMIT 10;</code></pre>
+    <p class="lab-look">rows <code>15000</code> to <code>15009</code>, then <code>Warnings :</code> and <code>Read 10 live rows and 15000 tombstone cells for query SELECT * FROM lab.q WHERE q = 'jobs' LIMIT 10 ALLOW FILTERING; token … (see tombstone_warn_threshold)</code> (the server logs the query in its own form), and the same count in the trace. To find ten live rows, the read stepped over 15,000 tombstones: in our two runs the trace's <code>Request complete</code> came at about 50,000 µs.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Do the same with one range delete, on partition jobs2</h3>
+    <p class="lab-where">Terminal B (cqlsh)</p>
+    <pre class="lab-cmd"><code>DELETE FROM lab.q WHERE q = 'jobs2' AND ts &lt; 15000;
+SELECT ts FROM lab.q WHERE q = 'jobs2' LIMIT 10;</code></pre>
+    <p class="lab-look">the same ten rows <code>15000</code> to <code>15009</code>, no warning, and a trace saying <code>Read 10 live rows and 2 tombstone cells</code>: one range tombstone, counted as its start and end, covers all 15,000 rows. Its <code>Request complete</code> still came at 28,000 to 42,000 µs in our two runs, because the 15,000 deleted rows are still in the SSTable and the read walks past them.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Read from where the consumer stopped</h3>
+    <p class="lab-where">Terminal B (cqlsh)</p>
+    <pre class="lab-cmd"><code>SELECT ts FROM lab.q WHERE q = 'jobs' AND ts &gt;= 15000 LIMIT 10;
+TRACING OFF;</code></pre>
+    <p class="lab-look">the same ten rows and <code>Read 10 live rows and 0 tombstone cells</code>, with <code>Request complete</code> at 4,000 to 9,000 µs in our two runs: the slice starts after the deleted rows, so neither the tombstones nor the deleted rows are read.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Find the warning in the log</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>docker exec c1 grep 'tombstone cells' /var/log/cassandra/system.log | tail -1</code></pre>
+    <p class="lab-look">a <code>WARN</code> line with the same text. In production, these lines (and <code>nodetool tablestats</code>, "Maximum tombstones per slice") are how you find the queries that read through tombstones.</p>
+  </li>
+</ol>
+<h3>Part 5. A deleted row comes back</h3>
+<ol class="lab-steps" id="wr-lab-5" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Leave cqlsh and add two nodes</h3>
+    <p class="lab-where">Terminal B (cqlsh)</p>
+    <pre class="lab-cmd"><code>EXIT</code></pre>
+    <p class="lab-look">the shell prompt again.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Start c2 and c3, one after the other</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>wait_up() { until [ "$(docker exec c1 nodetool status 2&gt;/dev/null | grep -c '^UN')" -ge "$1" ]; do sleep 5; done; echo "$1 nodes up"; }
+docker run -d --network wrlab -e MAX_HEAP_SIZE=512M -e HEAP_NEWSIZE=128M -e CASSANDRA_SEEDS=c1 --name c2 --hostname c2 cassandra:5.0.9; wait_up 2
+docker run -d --network wrlab -e MAX_HEAP_SIZE=512M -e HEAP_NEWSIZE=128M -e CASSANDRA_SEEDS=c1 --name c3 --hostname c3 cassandra:5.0.9; wait_up 3</code></pre>
+    <p class="lab-look">a container id and <code>2 nodes up</code>, then another and <code>3 nodes up</code>, about a minute each.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Create a keyspace with RF 3 and a table with a one-minute grace period, and write one row everywhere</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>docker exec c1 cqlsh -e "CREATE KEYSPACE shop WITH replication = {'class': 'NetworkTopologyStrategy', 'datacenter1': 3}; CREATE TABLE shop.carts (id int PRIMARY KEY, item text) WITH gc_grace_seconds = 60;"
+docker exec c1 cqlsh -e "CONSISTENCY ALL; INSERT INTO shop.carts (id, item) VALUES (1, 'book');"
+for n in c1 c2 c3; do docker exec $n nodetool flush shop carts; done</code></pre>
+    <p class="lab-look"><code>Consistency level set to ALL.</code> The row is now in an SSTable on all three nodes.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Stop c3 and switch off hints on c1 and c2</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>docker stop c3
+until docker exec c1 nodetool status | grep -q '^DN'; do sleep 1; done; echo c3 is down
+docker exec c1 nodetool disablehandoff; docker exec c2 nodetool disablehandoff</code></pre>
+    <p class="lab-look"><code>c3</code>, then <code>c3 is down</code> after about 15 seconds. Switching off hints stands in for a node that stayed down longer than <code>max_hint_window</code> (3 hours): no one keeps the delete for c3.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Delete the row at QUORUM while c3 is down</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>docker exec c1 cqlsh -e "CONSISTENCY QUORUM; DELETE FROM shop.carts WHERE id = 1; SELECT * FROM shop.carts WHERE id = 1;"</code></pre>
+    <p class="lab-look"><code>(0 rows)</code>. c1 and c2 hold a tombstone; c3 still holds <code>book</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Let gc_grace_seconds pass, then compact c1 and c2</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>sleep 70
+for n in c1 c2; do docker exec $n nodetool flush shop carts; docker exec $n nodetool compact shop carts; done
+docker exec c1 bash -c 'ls /var/lib/cassandra/data/shop/carts-*/ | grep -c Data.db'</code></pre>
+    <p class="lab-look"><code>0</code>: with the grace period over, compaction dropped the tombstone together with the row it shadowed, and no SSTable is left on c1.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Bring c3 back and read the row</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>docker start c3; wait_up 3
+docker exec c1 cqlsh -e "CONSISTENCY ALL; SELECT * FROM shop.carts WHERE id = 1;"
+docker exec c2 cqlsh -e "CONSISTENCY ONE; SELECT * FROM shop.carts WHERE id = 1;"</code></pre>
+    <p class="lab-look"><code>3 nodes up</code>, then <code>book</code> twice. The read at ALL found the row on c3 and nothing on c1 and c2, so the newest version was c3's row; read repair then wrote it back to c1 and c2, which is why the read at ONE on c2 returns it too. The deleted row is back on every replica.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Clean up</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>docker rm -f c1 c2 c3
+docker network rm wrlab</code></pre>
+    <p class="lab-look">the three names and <code>wrlab</code>.</p>
+  </li>
+</ol>
+</div>
+</section>
+<section class="sec wr-lesson" id="cheats" data-title="Flip cards">
+<div class="slide"><h2 id="h-cards">Flip cards</h2><div class="prose"><p>Say the answer out loud before you flip. Click or press Enter on a card.</p></div><div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div><div class="cards" id="cards"></div></div>
+</section>
+<section class="sec wr-lesson" id="quiz" data-title="Quiz">
+<div class="slide"><h2 id="h-quiz">Quiz</h2><div class="prose"><p>Ten questions, most built on the traces, counts and timings recorded in this lesson. Results are saved in this browser.</p></div><div class="quiz-summary"><div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div><div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div><p class="muted small" style="flex:1 1 240px">Every option has an explanation, shown after you check.</p><button class="btn sm" type="button" id="qsReset">Reset answers</button></div></div><div class="qlist" id="qlist"></div>
+</section>
+<section class="sec wr-lesson" id="interview" data-title="Interview answers">
+<div class="slide"><h2 id="h-iv">Interview answers</h2><div class="prose"><p>Answer each question aloud first, then open the model answer. The Middle answer is what passes; the Senior points add the mechanism, the numbers and the failure cases.</p></div></div><div class="qlist" id="oelist"></div>
+</section>
+<section class="sec wr-lesson" id="mistakes" data-title="Common wrong answers">
+<div class="slide">
+<h2 id="h-wrong">Common wrong answers</h2>
+<div class="prose"><p>What weak candidates say about Cassandra's storage path, and the fact from this lesson that answers each.</p></div>
+<div class="wrong-list" id="wrong"></div>
+</div>
+<div class="slide">
+<h3>Where to go next</h3>
+<div class="bridge">
+        <a href="#m05-l11"><span class="eyebrow">V.11 &middot; NoSQL engines</span><b>Tunable consistency</b><span class="muted small">How many replicas must answer, hints, read repair and anti-entropy repair, last write wins, lightweight transactions</span></a>
+        <a href="#m05-l12"><span class="eyebrow">V.12 &middot; NoSQL engines</span><b>Query-first modeling and DynamoDB comparison</b><span class="muted small">Partitions that stay small, time buckets instead of queues, and the same ideas in DynamoDB</span></a>
+        <a href="#m01-l02"><span class="eyebrow">I.2 &middot; Foundations</span><b>B-tree vs LSM-tree storage engines</b><span class="muted small">The general LSM design and the B-tree it is compared with</span></a>
+        <a href="#m05-l09"><span class="eyebrow">V.9 &middot; NoSQL engines</span><b>Cassandra architecture</b><span class="muted small">The ring, tokens, vnodes and the coordinator that sends this lesson's requests</span></a>
+      </div>
+</div>
+</section>
