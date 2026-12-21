@@ -111,6 +111,11 @@ Status: todo · Lesson: I.1 → m01-l01 · Owner: agent · From: —
 What: I.1's WAL section says the WAL is "the basis of point-in-time recovery (lessons IV.1 and IV.7)". Point-in-time recovery is taught in IV.6 (`m04-l06`); IV.7 is the PostgreSQL vs MySQL comparison. Change the link to IV.6 (keep IV.1 for replication).
 Done when: the sentence links IV.1 and IV.6, catalog version bumped, page checked at 390 and 1280 px.
 
+## T-034 · Review lesson V.1 (Redis architecture and data structures)
+Status: todo · Lesson: V.1 → m05-l01 · Owner: you · From: —
+What: the lesson is new. Read it, try the seven widgets (where a request's time goes, one slow command everyone waits, encoding explorer, what a command costs as the key grows, pick a structure, one million users in eight layouts, SCAN on 100,000 keys) and, if you like, the Docker lab (Redis 8.12 and Valkey 9.2). Approve it or add entries to `FEEDBACK.md`.
+Done when: V.1 is `done` in `PLAN.md` or has feedback entries.
+
 ## Done
 
 ## T-021 · Review lesson III.1 (ACID, letter by letter)
