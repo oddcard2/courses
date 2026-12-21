@@ -1,0 +1,664 @@
+<!-- Lesson V.6: MongoDB indexes and query execution. Widgets, cards, quiz and interview answers live in m05-l06.js.
+     Recorded numbers come from MongoDB 9.0.9 (docker mongo:9.0.9) as a one-node replica set with default settings,
+     runs on 2026-12-20 and 2026-12-21 on one 4 vCPU VM with 16 GB of memory; the client (Python 3.13, PyMongo 4.20) ran on the same VM.
+     Data: 1,000,000 orders and 100,000 customers, generated with a fixed seed. Two runs on fresh containers.
+     The lab at the end repeats the key behaviour on 200,000 orders in one container. -->
+<section class="sec mi-lesson" id="intro" data-title="Introduction"><div class="slide hero">
+      <div class="eyebrow">Lesson V.6 &middot; NoSQL engines</div>
+      <h1>MongoDB indexes and query execution</h1>
+      <p class="lede">MongoDB indexes are B-trees like the ones in Part II, but the questions about them are MongoDB's own: how the planner races candidate plans and caches the winner, how to read <code>explain("executionStats")</code>, why a query runs as a <code>COLLSCAN</code> although an index exists, how to order a compound index with the equality, sort, range (ESR) guideline, and what multikey, partial, sparse, TTL and wildcard indexes can and can't do. Then aggregation: which stages use indexes, which ones hold everything in memory, and why an unindexed <code>$lookup</code> of 1,000 orders took 13 seconds. Every number was recorded on MongoDB 9.0 with one million orders.</p>
+      <div class="meta">
+        <span class="pill">About 85 min</span>
+        <span class="pill">MongoDB 9.0</span>
+        <span class="pill">explain and ESR</span>
+        <span class="pill">Aggregation cost</span>
+        <span class="pill pri-important">Interview weight: high</span>
+      </div>
+    </div></section>
+<section class="sec mi-lesson" id="hook" data-title="Interview hook">
+<div class="slide">
+<h2 id="h-hook">Interview hook</h2>
+<div class="prose"><p>MongoDB index questions are usually a debugging question in disguise: here is a slow query, here is the index, why doesn't it help? Weak answers stop at "add an index". Strong answers read the plan (<code>COLLSCAN</code>, <code>IXSCAN</code>, <code>SORT</code>), compare keys examined, documents examined and documents returned, name the exact reason the index can't be used, and order a compound index by how the query filters and sorts, not by how the fields appear in the document.</p></div>
+<ul class="hook">
+        <li>Why is this query a COLLSCAN despite an index?</li>
+        <li>Design the index for <code>find({status: "shipped", amount: {$gte: 500}}).sort({created: -1}).limit(20)</code>.</li>
+        <li>What do <code>totalKeysExamined</code>, <code>totalDocsExamined</code> and <code>nReturned</code> tell you?</li>
+        <li>How does a multikey index work, and what can't it do? When do you use partial, TTL and wildcard indexes?</li>
+        <li>An aggregation with <code>$lookup</code> is slow. What do you check, and when is <code>$lookup</code> a design smell?</li>
+      </ul>
+<div class="prose"><p><b>Depth tiers in this lesson.</b> <i>Middle:</i> single-field and compound indexes, the prefix rule, <code>COLLSCAN</code> vs <code>IXSCAN</code>, covered queries, the ESR guideline, multikey indexes on arrays, TTL for expiry, <code>$match</code> first in a pipeline. <i>Senior:</i> reading <code>executionStats</code> as ratios, the reasons an index is skipped (prefix, <code>$or</code>, collation, regex, partial filter, sparse, hidden, expressions), ESR vs ERS when the range is selective, <code>$in</code> with a sort, multikey bounds and <code>$elemMatch</code>, the write cost of each index, blocking stages and their memory limits, <code>$lookup</code> needing an index on <code>foreignField</code>. <i>Senior+:</i> the plan race and the plan cache (inactive, active, replanning), 9.0's cost-based fallback, the 200-element limit for <code>$in</code> merging, the three <code>$lookup</code> join strategies and the 10,000-document hash join limit, the 9.0 per-operation memory limit, and how to prove a claim with <code>explain</code> and <code>$indexStats</code>.</p></div>
+</div>
+</section>
+<section class="sec mi-lesson" id="plan" data-title="How a query is planned">
+<div class="slide">
+<h2 id="h-plan">How MongoDB plans and runs a query</h2>
+<div class="prose">
+        <p>A MongoDB index is a B-tree of keys (the indexed field values, in index order) pointing to record ids, exactly like the B-trees of lessons <a href="#m01-l02">I.2</a> and <a href="#m02-l01">II.1</a>. WiredTiger keeps each collection and each index as its own B-tree; every collection has the unique <code>_id</code> index. A query plan is a tree of <b>stages</b>, and <code>explain</code> prints it bottom-up, with the stage that reads data at the leaf:</p>
+        <ul>
+          <li><code>COLLSCAN</code>: read every document of the collection.</li>
+          <li><code>IXSCAN</code>: walk a range of index keys (the <code>indexBounds</code>), returning record ids, or the keys themselves.</li>
+          <li><code>FETCH</code>: load the document for each record id, and apply any filter the index couldn't check.</li>
+          <li><code>SORT</code>: a blocking sort in memory (spilling to disk above 100 MB), needed when no index delivers the order. <code>SORT_MERGE</code> merges several index scans that are each already sorted.</li>
+          <li><code>PROJECTION_COVERED</code>: the answer was built from index keys alone, with no <code>FETCH</code>. <code>LIMIT</code>, <code>SKIP</code>, <code>OR</code>, <code>SUBPLAN</code> (each branch of an <code>$or</code> planned separately) and <code>EQ_LOOKUP</code> (a <code>$lookup</code>) are the others you will meet.</li>
+        </ul>
+        <p>MongoDB doesn't choose a plan by estimating costs, the way PostgreSQL does (lesson <a href="#m02-l03">II.3</a>). It <b>races</b> them (<a href="https://www.mongodb.com/docs/manual/core/query-plans/" target="_blank" rel="noopener">query plans</a>). For each query the planner lists the candidate plans, one per usable index or combination. If there is only one, it runs it. If there are several, it runs them all side by side for a short trial and picks the plan that produced the most results for the least work. On 9.0.9 the trial ends when one plan has returned 101 documents (a full first batch) or after 10,000 units of work, or 30% of the collection's documents if that is more (server parameters <code>internalQueryPlanEvaluationMaxResults</code>, <code>internalQueryPlanEvaluationWorks</code> and <code>internalQueryPlanEvaluationCollFraction</code>).</p>
+        <p>The winner goes to the <b>plan cache</b>, keyed by the query's <i>shape</i> (the filter, sort and projection with the values taken out). The first entry is <i>inactive</i>; when the same shape wins again with no more work, the entry becomes <i>active</i> and later queries of that shape skip the race. If an active plan then needs more than 10 times the work it was cached with (<code>internalQueryCacheEvictionRatio</code> = 10), the planner deactivates it and races again. Creating, dropping or hiding an index clears the collection's plan cache, and so does a restart.</p>
+        <p>Since 8.3, the race has a backup: when no candidate produced a result during the trial, the planner may let the <b>cost-based ranker</b> choose instead, using cardinality estimated from a sample of the collection. MongoDB says it is invoked "only for a small amount of queries". You can tell when it was: the winning plan's stages carry <code>costEstimate</code>, <code>cardinalityEstimate</code> and <code>estimatesMetadata: {ceSource: "Sampling"}</code>. We saw it for <code>{status: "delivered", region: "eu-west", amount: {$gt: 100000}}</code>, a query that matches nothing, with an index on <code>status</code> and one on <code>region</code>: the race found no winner, and the ranker picked the <code>region</code> index from an estimate of about 116,000 keys against about 792,000.</p>
+      </div>
+<figure class="diagram">
+<div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram of how MongoDB chooses a plan, scrolls sideways on small screens">
+<svg viewBox="0 0 760 330" role="img" aria-label="A query arrives. Step one: the planner looks up the query shape in the plan cache. If there is an active entry, the cached plan runs, and if it needs more than ten times its cached work the entry is deactivated and the query is planned again. If there is no active entry, the planner lists candidate plans, one per usable index. With one candidate, it runs. With several, they run side by side for a trial that ends at 101 results or 10,000 units of work. The plan with the most results for the least work wins; if none produced a result, 9.0 may ask the cost-based ranker, which estimates cardinality from a sample. The winner is stored in the plan cache, first as inactive, then active.">
+  <text x="20" y="24" class="sv-head" fill="currentColor">Choosing a plan: race the candidates, cache the winner</text>
+  <rect x="20" y="44" width="130" height="44" rx="6" class="soft-box"/><text x="32" y="64" class="sv-mono">find / aggregate</text><text x="32" y="80" class="sv-tiny">query shape: filter, sort, projection</text>
+  <path d="M150 66 H190" class="arrow"/>
+  <rect x="190" y="44" width="160" height="44" rx="6" class="acc-box"/><text x="202" y="64" class="sv-mono">plan cache lookup</text><text x="202" y="80" class="sv-tiny">active entry for this shape?</text>
+  <path d="M350 66 H400" class="arrow-acc"/><text x="356" y="58" class="sv-tiny">yes</text>
+  <rect x="400" y="44" width="340" height="44" rx="6" class="ok-box"/><text x="412" y="64" class="sv-mono">run the cached plan</text><text x="412" y="80" class="sv-tiny">needs &gt; 10&times; its cached work? deactivate, plan again</text>
+  <path d="M270 88 V118" class="arrow"/><text x="278" y="108" class="sv-tiny">no</text>
+  <rect x="190" y="118" width="160" height="44" rx="6" class="soft-box"/><text x="202" y="138" class="sv-mono">list candidate plans</text><text x="202" y="154" class="sv-tiny">one per usable index (or combination)</text>
+  <path d="M190 140 H130" class="arrow"/><text x="136" y="134" class="sv-tiny">only one</text>
+  <rect x="20" y="118" width="110" height="44" rx="6" class="ok-box"/><text x="30" y="138" class="sv-mono">run it</text><text x="30" y="154" class="sv-tiny">no race at all</text>
+  <path d="M270 162 V192" class="arrow"/><text x="278" y="182" class="sv-tiny">several</text>
+  <rect x="120" y="192" width="300" height="60" rx="6" class="acc-box"/><text x="132" y="212" class="sv-mono">trial: run them side by side</text><text x="132" y="228" class="sv-tiny">stop at 101 results from one plan, or 10,000 works</text><text x="132" y="243" class="sv-tiny">winner: most results for the least work</text>
+  <path d="M420 222 H460" class="arrow"/>
+  <rect x="460" y="192" width="280" height="60" rx="6" class="warn-box"/><text x="472" y="212" class="sv-mono">no plan produced a result?</text><text x="472" y="228" class="sv-tiny">8.3+: the cost-based ranker may decide,</text><text x="472" y="243" class="sv-tiny">from cardinality estimated by sampling</text>
+  <path d="M270 252 V282" class="arrow"/><path d="M600 252 V296 H420" class="arrow"/>
+  <rect x="120" y="282" width="300" height="40" rx="6" class="soft-box"/><text x="132" y="300" class="sv-mono">store the winner in the plan cache</text><text x="132" y="315" class="sv-tiny">inactive first; active once it wins again with no more work</text>
+</svg>
+</div>
+<figcaption>Two consequences matter in interviews. A plan is chosen by a short race, so a plan that is fast for the first rows can win and be cached for a shape whose later values behave differently. And a query with only one usable index is never compared with anything, including a collection scan.</figcaption>
+</figure>
+</div>
+<div class="slide">
+<h3>An index can be slower than no index</h3>
+<div class="prose">
+        <p>The second consequence is easy to demonstrate. With a single index on <code>status</code>, <code>find({status: "delivered"})</code> (80% of the collection, 799,896 documents) has one candidate plan, so it runs <code>IXSCAN</code> then <code>FETCH</code> without a race. Reading the documents in index order jumps around the collection; reading them in storage order doesn't. The server reported 389 ms for the index plan against 218 ms for a hinted collection scan (<code>hint({$natural: 1})</code>). The planner didn't consider the scan: in all our runs, MongoDB never chose a <code>COLLSCAN</code> when any index could answer the query. An index on a field with few distinct values helps only the rare values (the 10,087 cancelled orders took 14 to 18 ms through it) or as the first field of a compound index.</p>
+      </div>
+</div>
+</section>
+<section class="sec mi-lesson" id="explain" data-title="Reading explain">
+<div class="slide">
+<h2 id="h-explain">Reading <code>explain("executionStats")</code></h2>
+<div class="prose">
+        <p><code>explain()</code> has three verbosities. <code>"queryPlanner"</code> shows the winning and rejected plans without running anything. <code>"executionStats"</code> runs the winning plan to completion and adds counters. <code>"allPlansExecution"</code> also shows what each candidate did during the trial. Explain never reads or writes the plan cache, so it always races the plans afresh. Five numbers do most of the work:</p>
+        <ul>
+          <li><code>nReturned</code>: documents the query returned.</li>
+          <li><code>totalKeysExamined</code>: index keys read. Ideally close to <code>nReturned</code>.</li>
+          <li><code>totalDocsExamined</code>: documents loaded. 0 for a covered query; equal to the collection size for a <code>COLLSCAN</code>.</li>
+          <li><code>executionTimeMillis</code>: server time, without the network and the client.</li>
+          <li>The stages, especially a <code>SORT</code> (no index gave the order) and <code>indexBounds</code> (how tightly the index was used: <code>[MinKey, MaxKey]</code> means the whole index).</li>
+        </ul>
+        <p>Read them as ratios. <b>Keys examined much larger than returned</b>: the index is used, but loosely (a range before the field you filter on, an unanchored regex). <b>Documents examined much larger than returned</b>: the filter is checked after <code>FETCH</code>, so a field of the filter is missing from the index. <b>Documents examined equal to returned and keys equal to returned</b>: the index fits the query. A healthy plan for a selective query has all three numbers close.</p>
+      </div>
+<div class="bench" id="ex">
+  <header><h3>Explain reader</h3><span class="eyebrow">Recorded on MongoDB 9.0.9</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Query</span><div class="seg" id="exQ"><button type="button" data-v="0">No index</button><button type="button" data-v="1">Compound index</button><button type="button" data-v="2">Covered</button><button type="button" data-v="3">Filter not in the index</button><button type="button" data-v="4">Blocking sort</button><button type="button" data-v="5">Unanchored regex</button></div></div>
+    </div>
+    <pre class="mi-out mi-in" id="exCmd"></pre>
+    <div class="mi-two">
+      <div class="mi-col"><div class="mi-eng">winning plan (leaf at the bottom)</div><pre class="mi-doc" id="exTree"></pre></div>
+      <div class="mi-col"><div class="mi-eng">executionStats</div><div class="kpis" id="exK"></div></div>
+    </div>
+    <div class="nf-why" id="exWhy"></div>
+    <p class="figcap">One million orders; about 10 per customer. Plans and counters from <code>explain("executionStats")</code>; server time is <code>executionTimeMillis</code> of two runs, client time the median of 30 queries (10 for slow ones) from PyMongo on the same machine, two runs. Plans shortened to stages, index names and bounds.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Go from "No index" to "Compound index": documents examined drop from 1,000,000 to 11 and the time from about 200 ms to 0.2 ms. "Covered" reads no documents at all. "Filter not in the index" reads 1,546 keys and fetches 1,546 orders to return one, because <code>attrs.color</code> isn't in the index, and "Blocking sort" reads 100,163 keys and documents to return 20, because the index has <code>status</code> but not <code>created</code>. "Unanchored regex" reads every key of the index: an <code>IXSCAN</code> can be a full scan in disguise.</div>
+</div>
+</div>
+</section>
+<section class="sec mi-lesson" id="collscan" data-title="COLLSCAN despite an index">
+<div class="slide">
+<h2 id="h-collscan">Why is this query a <code>COLLSCAN</code> despite an index?</h2>
+<div class="prose">
+        <p>This is the plan's "Asked as" question, and it has a short list of answers. An index is usable only when the query's predicate can be turned into bounds on the index's leading keys, with the same collation, and the index is guaranteed to contain every document that could match. Each reason below breaks one of those conditions:</p>
+        <ol>
+          <li><b>Not a prefix.</b> <code>{customer_id: 1, created: -1}</code> can't serve a query on <code>created</code> alone: its keys are sorted by customer first.</li>
+          <li><b><code>$or</code> with an unindexed branch.</b> Each branch is planned on its own (<code>SUBPLAN</code>); if any branch has no index, the whole query scans.</li>
+          <li><b>Collation mismatch.</b> An index built with a case-insensitive collation only serves queries that ask for the same collation; without it, the string comparison is binary and the index can't be used for it.</li>
+          <li><b>Case-insensitive or unanchored regex.</b> <code>/^Ana R/</code> becomes a tight range; <code>/Ruiz/</code> and <code>/^ana/i</code> can't, so the planner scans every key (or the collection).</li>
+          <li><b>Partial index whose filter doesn't cover the query</b>, and <b>sparse index</b> for <code>$exists: false</code> or <code>null</code>: the index lacks some documents that could match, so it can't be used.</li>
+          <li><b>Hidden index</b>, or one still being built.</li>
+          <li><b>A computed condition.</b> <code>$expr</code> that compares a field directly with a constant can use an index; one that computes on the field (<code>{$multiply: ["$amount", 1.2]}</code>) and <code>$where</code> can't.</li>
+        </ol>
+        <p>Two look-alikes aren't collection scans but cause the same complaint: a value of the wrong type (<code>"4242"</code> for a number stored as <code>4242</code>) uses the index and silently returns nothing, and a predicate on a common value uses the index and is slower than a scan (above).</p>
+      </div>
+<div class="bench" id="cs">
+  <header><h3>Why is it a COLLSCAN? Cases and fixes</h3><span class="eyebrow">Recorded on MongoDB 9.0.9</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Case</span><select id="csC" aria-label="Case"></select></div>
+      <div class="ctl"><span>Show</span><div class="seg" id="csF"><button type="button" data-v="0">The problem</button><button type="button" data-v="1">The fix</button></div></div>
+    </div>
+    <div class="mi-two">
+      <div class="mi-col"><div class="mi-eng">index</div><pre class="mi-out mi-in" id="csIx"></pre><div class="mi-eng">query</div><pre class="mi-out mi-in" id="csQ"></pre></div>
+      <div class="mi-col"><div class="mi-eng">plan</div><pre class="mi-doc" id="csPlan"></pre><div class="kpis" id="csK"></div></div>
+    </div>
+    <div class="nf-why" id="csWhy"></div>
+    <p class="figcap">Same one million orders. Each case starts from the index shown; the fix adds or changes one thing. Server time is <code>executionTimeMillis</code>, two runs.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Most problem cases examine all 1,000,000 documents and take 190 to 300 ms on the server; most fixes take under 20 ms. The collation case is the nastiest: the scan also returns <i>nothing</i>, because a binary comparison of <code>"ana ruiz"</code> never equals <code>"Ana Ruiz"</code>. <code>$where</code> took 18 seconds, a hundred times a plain scan, because it runs JavaScript for every document. The type-mismatch case is fast and wrong: no scan, no results.</div>
+</div>
+</div>
+</section>
+<section class="sec mi-lesson" id="esr" data-title="Compound indexes and ESR">
+<div class="slide">
+<h2 id="h-esr">Compound indexes and the ESR guideline</h2>
+<div class="prose">
+        <p>A compound index sorts its keys by the first field, then by the second within equal first values, and so on. Two facts follow. A query can use any <b>prefix</b> of the index (<code>{a, b, c}</code> serves <code>a</code>, <code>a, b</code> and <code>a, b, c</code>, not <code>b</code>). And the index delivers a sort on a later field only where every field before it is fixed by equality: within <code>status = "shipped"</code>, the keys of <code>{status, created}</code> are already in <code>created</code> order.</p>
+        <p>That gives MongoDB's <a href="https://www.mongodb.com/docs/manual/tutorial/equality-sort-range-guideline/" target="_blank" rel="noopener">ESR guideline</a>: put <b>E</b>quality fields first, then <b>S</b>ort fields, then <b>R</b>ange fields. Equality first narrows the scan to one contiguous block of keys. Sort next means the block is read in the order the query wants, so no <code>SORT</code> stage is needed and a <code>limit(20)</code> can stop after 20 matches. Range last is checked on the keys as they are read. Put the range before the sort and the index returns the matching keys in range order: the server must collect all of them and sort them before it can return the first 20.</p>
+        <p>The guideline is a default, not a law, and the docs say so: if the range is very selective, put it before the sort (ERS), because sorting a few hundred documents in memory is cheaper than walking thousands of keys in sort order to find them. <code>$ne</code>, <code>$nin</code> and <code>$regex</code> count as ranges. <code>$in</code> counts as equality, with a limit shown below.</p>
+      </div>
+<figure class="diagram">
+<div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram comparing the ESR and ERS index orders, scrolls sideways on small screens">
+<svg viewBox="0 0 760 300" role="img" aria-label="Left, index status, created descending, amount: within status shipped, keys are in created order, newest first. The query reads keys from the newest, skips those with amount below 500, and stops after 20 matches: 40 keys read, no sort. Right, index status, amount, created: within shipped, keys are in amount order; the 45,656 keys with amount of at least 500 are scattered in time, so all of them are read and sorted by created in memory before the first 20 are returned.">
+  <text x="20" y="24" class="sv-head" fill="currentColor">find({status: "shipped", amount: {$gte: 500}}).sort({created: -1}).limit(20)</text>
+  <text x="20" y="52" class="sv-small">ESR: {status: 1, created: -1, amount: 1}</text>
+  <rect x="20" y="62" width="340" height="190" rx="6" class="ok-box"/>
+  <text x="32" y="82" class="sv-tiny">keys inside status = "shipped", in created order</text>
+  <text x="32" y="104" class="sv-mono">shipped | 12-19 23:58 | 812.4  &#10003;</text>
+  <text x="32" y="122" class="sv-mono">shipped | 12-19 23:41 | 96.1   skip</text>
+  <text x="32" y="140" class="sv-mono">shipped | 12-19 23:30 | 640.0  &#10003;</text>
+  <text x="32" y="158" class="sv-mono">shipped | 12-19 23:12 | 1210.5 &#10003;</text>
+  <text x="32" y="176" class="sv-mono">  &hellip; stop at the 20th &#10003;</text>
+  <text x="32" y="204" class="sv-tiny">read in sort order, range checked on each key</text>
+  <text x="32" y="222" class="sv-tiny">recorded: 40 keys, 20 documents, no SORT stage</text>
+  <text x="32" y="240" class="sv-tiny">LIMIT &lt;- FETCH &lt;- IXSCAN</text>
+  <text x="400" y="52" class="sv-small">ERS: {status: 1, amount: 1, created: -1}</text>
+  <rect x="400" y="62" width="340" height="190" rx="6" class="warn-box"/>
+  <text x="412" y="82" class="sv-tiny">keys inside status = "shipped", in amount order</text>
+  <text x="412" y="104" class="sv-mono">shipped | 500.0  | 2025-03-02</text>
+  <text x="412" y="122" class="sv-mono">shipped | 500.1  | 2026-08-14</text>
+  <text x="412" y="140" class="sv-mono">shipped | 500.3  | 2025-11-30</text>
+  <text x="412" y="158" class="sv-mono">  &hellip; all 45,656 keys up to the top</text>
+  <text x="412" y="176" class="sv-mono">then SORT by created, keep 20</text>
+  <text x="412" y="204" class="sv-tiny">dates come out scattered: must read them all</text>
+  <text x="412" y="222" class="sv-tiny">recorded: 45,656 keys, 20 documents, SORT stage</text>
+  <text x="412" y="240" class="sv-tiny">FETCH &lt;- SORT &lt;- IXSCAN</text>
+  <text x="20" y="282" class="sv-small">With amount &gt;= 3000 (199 matches) the picture flips: ERS reads 199 keys, ESR walks 10,624 keys in date order to find 20.</text>
+</svg>
+</div>
+<figcaption>The sort can come from the index only if nothing between the equality fields and the sort field breaks the order. A range field does: it spreads the matching keys across the whole block.</figcaption>
+</figure>
+</div>
+<div class="slide">
+<h3>Measured: six indexes for one query</h3>
+<div class="prose"><p>The query from the hook, on 100,163 shipped orders, with the six indexes below, each forced with <code>hint()</code>, and once more with all of them present and the planner choosing. Two ranges: <code>amount &gt;= 500</code> matches 45,656 shipped orders (46%), <code>amount &gt;= 3000</code> matches 199.</p></div>
+<div class="bench" id="eo">
+  <header><h3>Index order vs keys read, documents read and time</h3><span class="eyebrow">Recorded on MongoDB 9.0.9</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Range</span><div class="seg" id="esrR"><button type="button" data-v="0">amount &gt;= 500 (broad)</button><button type="button" data-v="1">amount &gt;= 3000 (selective)</button></div></div>
+      <div class="ctl"><span>Bars</span><div class="seg" id="esrM"><button type="button" data-v="0">Time</button><button type="button" data-v="1">Keys examined</button><button type="button" data-v="2">Documents examined</button></div></div>
+    </div>
+    <div class="ap-rows" id="esrRows"></div>
+    <div class="nf-why" id="esrWhy"></div>
+    <p class="figcap">Median of 40 queries per index from the client on the same machine, two runs; keys and documents from <code>explain("executionStats")</code>. "Planner's choice" ran with all six indexes present and no hint. Red rows have a blocking <code>SORT</code> stage.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> With the broad range, ESR reads 40 keys and answers in about half a millisecond; ERS reads all 45,656 matching keys and sorts them (about 15 ms); an index on <code>status</code> alone fetches all 100,163 shipped orders (about 100 ms). Switch to the selective range and ERS wins: 199 keys against 10,624. With all six indexes, the planner's race picked ESR for the broad range and ERS for the selective one, both times correctly. The index starting with the range field (<code>{amount, status}</code>) is the worst for the broad range (162,409 keys), and with the selective range it still reads nine times the keys of ERS: equality comes first.</div>
+</div>
+</div>
+<div class="slide">
+<h3>Sort direction, and <code>$in</code> with a sort</h3>
+<div class="prose">
+        <p><b>Direction.</b> An index can be walked forwards or backwards, so <code>{status: 1, created: -1}</code> serves <code>sort({created: -1})</code> and <code>sort({created: 1})</code> after an equality on <code>status</code>. Across several fields the directions must match the index or be all reversed: <code>{status: 1, created: -1, amount: 1}</code> serves <code>sort({status: -1, created: 1})</code> but not <code>sort({status: 1, created: 1})</code>. Recorded with <code>status</code> in two values: the matching sort read 20 keys; the mismatched one read 160,305 keys and sorted them (87 to 88 ms on the server). For a single-field sort the direction never matters.</p>
+        <p><b><code>$in</code>.</b> <code>{customer_id: {$in: [&hellip;]}}</code> is several equalities. With a sort on the next index field, the planner runs one index scan per value, each already in <code>created</code> order, and merges them (<code>SORT_MERGE</code>), so <code>limit(20)</code> stops early. The docs give the limit: up to 200 values; from 201 the <code>$in</code> is treated like a range, and a blocking <code>SORT</code> comes back. <code>explain</code> says so with <code>maxScansToExplodeReached: true</code>.</p>
+      </div>
+<div class="bench" id="inq">
+  <header><h3>$in with a sort: merged scans vs a blocking sort</h3><span class="eyebrow">Recorded on MongoDB 9.0.9</span></header>
+  <div class="bench-body">
+    <pre class="mi-out mi-in">db.orders.find({customer_id: {$in: ids}}).sort({created: -1}).limit(20)   // index {customer_id: 1, created: -1}</pre>
+    <div class="ap-rows" id="inqRows"></div>
+    <p class="figcap">Random customer ids (about 10 orders each). Median of 30 queries, two runs; keys from <code>explain</code>.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> At 200 values the plan is 200 index scans merged in order: 219 keys read for 20 results. At 201 values the plan switches to one scan plus a <code>SORT</code> of every matching order (2,157 keys), and at 1,000 values it reads 11,129 keys. Still only milliseconds here, because each customer has 10 orders; with customers of 10,000 orders each, the same switch means sorting millions of documents. Batch long id lists, or put <code>$in</code> fields where a range would go.</div>
+</div>
+</div>
+<div class="slide">
+<h3>Design an index for a query, step by step</h3>
+<div class="deriv" data-steps>
+  <h3><span class="eyebrow">Design</span> The fulfilment queue: <code>find({status: "paid", region: "eu-west", created: {$lt: cutoff}}).sort({priority: -1, created: 1}).limit(50)</code></h3>
+  <ol class="steps">
+    <li><div><p><b>Classify every field.</b> Equality: <code>status</code>, <code>region</code>. Sort: <code>priority</code> descending, then <code>created</code> ascending. Range: <code>created &lt; cutoff</code>.</p></div></li>
+    <li><div><p><b>Equality first, in any order among themselves.</b> Put the more selective one first only if other queries need it as a prefix; for this query the order between them doesn't change the keys read. <code>{status: 1, region: 1, &hellip;}</code>.</p></div></li>
+    <li><div><p><b>Then the sort, with the directions of the sort.</b> <code>{status: 1, region: 1, priority: -1, created: 1}</code>. Inside one status and region the keys are now in the order the query returns them.</p></div></li>
+    <li><div><p><b>The range field is already there.</b> <code>created</code> is both a sort key and the range. Being the last sort key, its range is checked on the keys as they are read; no extra field is needed.</p></div></li>
+    <li><div><p><b>Check it with <code>explain</code>.</b> Expect <code>LIMIT &lt;- FETCH &lt;- IXSCAN</code>, no <code>SORT</code>, and <code>totalKeysExamined</code> close to 50. If the range filters out most keys (a very early cutoff), keys examined grows and ERS-style (range earlier) may be worth testing with <code>hint()</code>.</p></div></li>
+    <li><div><p><b>Make it partial if the queue is small.</b> Only paid and new orders ever appear here: <code>partialFilterExpression: {status: {$in: ["new", "paid"]}}</code> makes the index about a tenth of the size (measured below), as long as every query states the status.</p></div></li>
+  </ol>
+  <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+</div>
+</div>
+</section>
+<section class="sec mi-lesson" id="multikey" data-title="Multikey indexes">
+<div class="slide">
+<h2 id="h-multikey">Multikey indexes: one key per array element</h2>
+<div class="prose">
+        <p>Index a field that holds an array and MongoDB makes the index <b>multikey</b> automatically: one index key for each distinct element, all pointing to the same document (<a href="https://www.mongodb.com/docs/manual/core/indexes/index-types/index-multikey/" target="_blank" rel="noopener">docs</a>). An index on <code>items.product_id</code> answers "which orders contain product 12345" directly, which is why embedding line items (lesson <a href="#m05-l05">V.5</a>) doesn't cost you that query. The price is size and write work: our 1,000,000 orders have 5,498,604 line items, and the index holds 5,497,777 keys (a product repeated inside one order is stored once). It took 33.4 MB on disk against 6.5 MB for a one-key-per-order index on <code>customer_id</code>, and every insert or change of an order touches up to 10 keys in it.</p>
+        <p>Three limits come up in interviews:</p>
+        <ul>
+          <li><b>No parallel arrays.</b> A compound index can have at most one array field per document. Creating <code>{tags: 1, "items.product_id": 1}</code> on our orders failed with code 171, <code>cannot index parallel arrays [items] [tags]</code>, because the number of keys would be the product of both array sizes.</li>
+          <li><b>Range bounds can't be combined.</b> <code>{"items.price": {$gte: 100, $lte: 101}}</code> means "some element is at least 100 and some element (maybe another) is at most 101". The index can't intersect the two bounds, so it scans one side, and the query returns orders that have no item priced between 100 and 101. <code>{items: {$elemMatch: {price: {$gte: 100, $lte: 101}}}}</code> asks for one element meeting both, and gets a tight range.</li>
+          <li><b>Covering is limited.</b> A multikey index can't return the array field itself, so a projection of <code>items.product_id</code> still fetches the documents. It can cover other fields of a compound index: <code>{"items.product_id": 1, customer_id: 1}</code> answered <code>find({"items.product_id": 12345}, {_id: 0, customer_id: 1})</code> from the index alone.</li>
+        </ul>
+      </div>
+<figure class="diagram">
+<div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram of a multikey index, scrolls sideways on small screens">
+<svg viewBox="0 0 760 230" role="img" aria-label="Order 1001 has items with product ids 7, 12 and 7 again. The multikey index on items.product_id gets two keys for it, 7 and 12, both pointing to record 1001; the duplicate 7 is stored once. Order 1002 with products 12 and 30 adds keys 12 and 30. A query for product 12 finds both orders through one key range.">
+  <text x="20" y="24" class="sv-head" fill="currentColor">Index {"items.product_id": 1}: keys per element, not per document</text>
+  <rect x="20" y="44" width="300" height="70" rx="6" class="acc-box"/><text x="32" y="64" class="sv-mono">{ _id: 1001, items: [</text><text x="32" y="82" class="sv-mono">  {product_id: 7}, {product_id: 12},</text><text x="32" y="100" class="sv-mono">  {product_id: 7} ] }</text>
+  <rect x="20" y="130" width="300" height="56" rx="6" class="acc-box"/><text x="32" y="150" class="sv-mono">{ _id: 1002, items: [</text><text x="32" y="168" class="sv-mono">  {product_id: 12}, {product_id: 30} ] }</text>
+  <rect x="420" y="44" width="320" height="142" rx="6" class="soft-box"/>
+  <text x="432" y="64" class="sv-tiny">index keys, sorted</text>
+  <text x="432" y="88" class="sv-mono">7  &#8594; 1001</text>
+  <text x="432" y="112" class="sv-mono">12 &#8594; 1001</text>
+  <text x="432" y="136" class="sv-mono">12 &#8594; 1002</text>
+  <text x="432" y="160" class="sv-mono">30 &#8594; 1002</text>
+  <text x="560" y="100" class="sv-tiny">duplicate 7 in one</text><text x="560" y="114" class="sv-tiny">document: one key</text>
+  <path d="M320 80 H420" class="arrow"/><path d="M320 158 H420" class="arrow"/>
+  <text x="340" y="72" class="sv-tiny">2 keys</text><text x="340" y="150" class="sv-tiny">2 keys</text>
+  <text x="20" y="214" class="sv-small">Recorded: 1,000,000 orders with 5,498,604 line items gave 5,497,777 keys (827 repeats of a product inside one order).</text>
+</svg>
+</div>
+<figcaption>The index answers "documents containing this value" through one key range. Everything it costs scales with the number of elements, not the number of documents.</figcaption>
+</figure>
+</div>
+<div class="slide">
+<h3>Measured: a range on an array field, with and without <code>$elemMatch</code></h3>
+<div class="bench" id="mk">
+  <header><h3>"An item priced between 100 and 101"</h3><span class="eyebrow">Recorded on MongoDB 9.0.9</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Query</span><div class="seg" id="mkQ"><button type="button" data-v="0">Two conditions on items.price</button><button type="button" data-v="1">$elemMatch</button><button type="button" data-v="2">Collection scan (hint)</button></div></div>
+    </div>
+    <pre class="mi-out mi-in" id="mkCmd"></pre>
+    <div class="kpis" id="mkK"></div>
+    <div class="nf-why" id="mkWhy"></div>
+    <p class="figcap">Index <code>{"items.price": 1}</code> (multikey, 5.5 million keys). Server time from <code>executionTimeMillis</code>, two runs.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Without <code>$elemMatch</code> the query returned 249,002 orders, a quarter of the collection, most of them with no item anywhere near 100: one item at 250 and another at 5 satisfies both conditions. It also read 298,056 keys and was no faster than the collection scan. With <code>$elemMatch</code> the index scanned only <code>[100, 101]</code>, read 6,012 keys and returned the 5,993 orders that really have such an item. On arrays, the two queries are different questions.</div>
+</div>
+</div>
+</section>
+<section class="sec mi-lesson" id="special" data-title="Partial, sparse, TTL, wildcard">
+<div class="slide">
+<h2 id="h-special">Partial, sparse, TTL and wildcard indexes</h2>
+<div class="prose">
+        <p><b>Partial</b> indexes contain only the documents that match a <code>partialFilterExpression</code> (<a href="https://www.mongodb.com/docs/manual/core/index-partial/" target="_blank" rel="noopener">docs</a>). They are the tool for "index the small, hot subset": open orders, unprocessed jobs, non-deleted users. The planner uses one only when the query's filter implies the partial filter: with <code>{status: {$in: ["new", "paid"]}}</code> as the filter, a query for <code>status: "new"</code> used the index (20 keys read), a query for <code>status: "cancelled"</code> scanned the collection. That check is the planner's, and <code>hint()</code> skips it: in the lab, forcing the partial index onto the cancelled query returned 0 orders instead of 2,079, with no error and no warning. Never hint a partial index from code whose filters can change. A partial index with <code>unique: true</code> enforces uniqueness only inside the subset, which is how "one active subscription per user" or "unique email among non-deleted users" is written.</p>
+        <p><b>Sparse</b> indexes skip documents that lack the field. Partial indexes do the same and more, and the docs recommend them instead. Both make the index useless for "field missing": <code>{note: {$exists: false}}</code> and <code>{note: null}</code> scanned the collection with a sparse index on <code>note</code>.</p>
+        <p><b>TTL</b> indexes delete documents a set time after a date field (<a href="https://www.mongodb.com/docs/manual/core/index-ttl/" target="_blank" rel="noopener">docs</a>). They are single-field indexes on a date (or an array of dates, where the earliest counts) with <code>expireAfterSeconds</code>; <code>expireAfterSeconds: 0</code> with an <code>expireAt</code> field gives each document its own expiry time. A single background thread runs every 60 seconds on the primary, and secondaries replay its deletes. So expiry is approximate: plan for "up to a minute late, more under load", and filter on the date in queries that must not see expired data.</p>
+        <p><b>Wildcard</b> indexes (<code>{"attrs.$**": 1}</code>) index every field under a path, for documents whose field names vary, such as product attributes or user-defined metadata (<a href="https://www.mongodb.com/docs/manual/core/indexes/index-types/index-wildcard/" target="_blank" rel="noopener">docs</a>). Each key stores the path and the value. The <a href="https://www.mongodb.com/docs/manual/core/indexes/index-types/index-wildcard/reference/restrictions/" target="_blank" rel="noopener">restrictions</a> are what interviewers ask about: a wildcard index serves only one field of a query's predicates, can't find documents where a field doesn't exist, can sort only on the same single field the query filters on, and can't be unique, TTL or a shard key. The docs' own advice: use one only when the field names are unknown; when they are known, targeted indexes are better.</p>
+      </div>
+<div class="bench" id="sz">
+  <header><h3>Index sizes for the same one million orders</h3><span class="eyebrow">Recorded on MongoDB 9.0.9</span></header>
+  <div class="bench-body">
+    <div class="ap-rows" id="szRows"></div>
+    <div class="nf-why" id="szWhy"></div>
+    <p class="figcap">Sizes on disk from <code>collStats.indexSizes</code> after a checkpoint (WiredTiger prefix-compresses index keys). Two runs; where they differ, both are shown.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> The partial index on open orders is about a tenth of the full <code>{status, created}</code> index because it holds about 9% of the orders, and the sparse index on <code>note</code> about a fifteenth, for 5% of them. The multikey index is the biggest single-field index, at five keys per order. The wildcard index over <code>attrs</code> (2 to 4 fields per order, 40 possible names) is several times the size of a targeted index on one attribute, and served a lookup on <code>attrs.coupon</code> no faster than that targeted index.</div>
+</div>
+</div>
+<div class="slide">
+<h3>Measured: when does a TTL index delete?</h3>
+<div class="bench" id="ttl">
+  <header><h3>Documents left after they expired</h3><span class="eyebrow">Recorded on MongoDB 9.0.9</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Expiring at once</span><div class="seg" id="ttlN"><button type="button" data-v="0">50,000 documents</button><button type="button" data-v="1">300,000 documents</button></div></div>
+    </div>
+    <div class="scroll-x"><svg class="diag" id="svgTtl" viewBox="0 0 680 230" role="img" aria-label="Line chart of documents remaining over the seconds after their expiry time, two runs"></svg></div>
+    <div class="kpis" id="ttlK"></div>
+    <p class="figcap">A collection with <code>{expireAt: 1}</code>, <code>expireAfterSeconds: 0</code>; every document's <code>expireAt</code> set 15 s after the insert started. The client counted the documents every half second from the expiry time. Two runs per size.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Nothing happened for 11.5 to 45.1 seconds after the documents expired: the thread runs once a minute, and the wait depends only on where in its cycle the expiry falls. When it ran, it deleted 50,000 documents in half a second or less and 300,000 in about one and a half (deletes are batched; a pass deletes up to 50,000 documents or for one second per index, then moves on). On a busy server those deletes compete with your writes and replicate to every secondary: a TTL index on a collection that expires millions of documents an hour is a constant delete workload.</div>
+</div>
+</div>
+</section>
+<section class="sec mi-lesson" id="cost" data-title="What indexes cost">
+<div class="slide">
+<h2 id="h-cost">What every index costs on writes</h2>
+<div class="prose">
+        <p>Each index is another B-tree to update on every insert and delete, and on every update that changes an indexed field. Multikey indexes multiply that by the number of elements, and wildcard indexes by the number of fields under their path. We inserted the same 100,000 orders, in batches of 1,000, into empty collections with more and more indexes.</p>
+      </div>
+<div class="bench" id="wc">
+  <header><h3>Insert throughput by index set</h3><span class="eyebrow">Recorded on MongoDB 9.0.9</span></header>
+  <div class="bench-body">
+    <div class="ap-rows" id="wcRows"></div>
+    <p class="figcap">100,000 orders, <code>insert_many</code> in batches of 1,000, one client on the same machine, two runs per set. The <code>_id</code> index is always there. "4 indexes": <code>{customer_id, created}</code>, <code>{status, created}</code>, <code>{amount}</code>, <code>{region, created}</code>.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Four ordinary indexes halved the insert rate (from 115,000 to 120,000 orders a second down to 60,000 to 67,000). One multikey index on <code>items.product_id</code> halved it again, to 34,000 to 37,000, because each order adds five keys there. The wildcard index on top cost about another 15%. Every index you add for one read is paid by every write; unused ones are pure cost.</div>
+</div>
+<div class="prose">
+        <p>Finding unused indexes: <code>db.orders.aggregate([{$indexStats: {}}])</code> returns, per index, how many operations used it since the server started (<code>accesses.ops</code>). It counts per member, so check every replica set member before deciding. Before dropping an index that looks unused, <b>hide</b> it (<code>db.orders.hideIndex(name)</code>): the planner stops using it but it is still maintained, and <code>unhideIndex</code> brings it back instantly if something gets slow, with no rebuild. Building a new index on a large collection is online but not free: since 4.2 it holds an exclusive lock only at the start and the end, scans the collection, and on a replica set waits for the members to finish (<code>commitQuorum</code>).</p>
+      </div>
+</div>
+</section>
+<section class="sec mi-lesson" id="agg" data-title="Aggregation pipeline cost">
+<div class="slide">
+<h2 id="h-agg">Aggregation pipeline cost</h2>
+<div class="prose">
+        <p>An aggregation is a pipeline of stages, and only the start of it can use an index: a leading <code>$match</code> becomes the query's filter, and a leading <code>$sort</code> (with <code>$limit</code>) can be served by an index. Everything after the first stage that changes the documents (<code>$group</code>, <code>$project</code> with computed fields, <code>$unwind</code>) works on the stream in memory. The optimizer moves stages for you where it can (a <code>$match</code> placed after a <code>$project</code> that doesn't touch its fields is moved before it; <code>$sort</code> followed by <code>$limit</code> keeps only the top N), but it can't move a filter on a field that a <code>$group</code> computed.</p>
+        <p>Blocking stages (<code>$sort</code>, <code>$group</code>, <code>$bucket</code>, <code>$setWindowFields</code>) must see their whole input before producing output, and each may use 100 MB of memory. Above that it spills to disk, which since 6.0 is allowed by default (<code>allowDiskUseByDefault: true</code>); with <code>allowDiskUse: false</code> it fails with code 292. 9.0 adds a limit for the whole operation, 1 GB or 20% of the server's memory, whichever is greater, above which it fails with <code>ExceededMemoryLimit</code> (<a href="https://www.mongodb.com/docs/manual/release-notes/9.0/" target="_blank" rel="noopener">9.0 release notes</a>).</p>
+      </div>
+<div class="bench" id="ag">
+  <header><h3>Pipelines over one million orders</h3><span class="eyebrow">Recorded on MongoDB 9.0.9</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Pipeline</span><div class="seg" id="agP"><button type="button" data-v="0">Group everything</button><button type="button" data-v="1">$match first (indexed)</button><button type="button" data-v="2">$match after $group</button><button type="button" data-v="3">$sort + $limit 10</button><button type="button" data-v="4">$sort everything</button><button type="button" data-v="5">$unwind + $group</button></div></div>
+    </div>
+    <pre class="mi-out mi-in" id="agCmd"></pre>
+    <div class="kpis" id="agK"></div>
+    <div class="nf-why" id="agWhy"></div>
+    <p class="figcap">Index on <code>{created: -1}</code>; "last 30 days" matches 41,782 orders. Median of 3 to 10 runs from the client, two runs; plan stages, memory and spills from <code>explain("executionStats")</code>.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> The same revenue-by-status report takes about 20 ms with the date filter first and 48 to 64 ms with it after a <code>$group</code>, because the filter on a grouped field can no longer reach the index. (It still used the index here: the optimizer pushed the date part of the group key down. Put the filter first yourself rather than rely on that.) <code>$sort</code> + <code>$limit: 10</code> scanned the collection but kept 10 documents (7 KB of memory); sorting all of it hit the 100 MB limit, spilled to disk six times, and took about 1.7 s. With <code>allowDiskUse: false</code> it failed with code 292.</div>
+</div>
+</div>
+<div class="slide">
+<h3><code>$lookup</code>: a join executed once per input document</h3>
+<div class="prose">
+        <p><code>$lookup</code> runs a lookup in the other collection for <i>each</i> document that reaches it. Its cost is the number of input documents times the cost of one lookup, and one lookup is cheap only if <code>foreignField</code> is indexed (<a href="https://www.mongodb.com/docs/manual/reference/operator/aggregation/lookup/" target="_blank" rel="noopener">docs</a>). In 9.0 the simple form (<code>localField</code>, <code>foreignField</code>) runs in the slot-based engine as an <code>EQ_LOOKUP</code> stage, and <code>explain</code> names the join strategy: <code>IndexedLoopJoin</code> (an index lookup per document), <code>HashJoin</code> (build a hash table of the foreign collection once; chosen only when the foreign collection has at most 10,000 documents and 100 MB, per <code>internalQueryCollectionMaxNoOfDocumentsToChooseHashJoin</code>), or <code>NestedLoopJoin</code> (scan the whole foreign collection for every input document). We joined orders to their customers (100,000 documents).</p>
+      </div>
+<div class="bench" id="lk">
+  <header><h3>Joining orders to customers with $lookup</h3><span class="eyebrow">Recorded on MongoDB 9.0.9</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Orders joined</span><div class="seg" id="lkN"><button type="button" data-v="0">100</button><button type="button" data-v="1">1,000</button><button type="button" data-v="2">10,000</button></div></div>
+    </div>
+    <div class="ap-rows" id="lkRows"></div>
+    <div class="nf-why" id="lkWhy"></div>
+    <p class="figcap">A <code>$match</code> on <code>_id</code> picks the orders, then one <code>$lookup</code> into <code>customers</code>. "Indexed": <code>foreignField: "_id"</code>. "No index": the same value in an unindexed field <code>cid</code>. "Pipeline form": <code>let</code> + <code>$expr: {$eq: ["$cid", "$$c"]}</code>. Median of 3 runs (1 for runs over 10 s), two runs. The unindexed forms weren't run with 10,000 orders.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Indexed, the join adds about 0.7 to 0.9 ms per 100 orders on top of reading them. Without the index it scans all 100,000 customers for every order: 10 million documents examined for 100 orders (1.3 s), 100 million for 1,000 (12.8 to 12.9 s). The pipeline form without an index is slower still (2.2 s and 22.0 to 22.2 s); with an index on <code>cid</code> it fell to 26 to 28 ms, since an <code>$expr</code> equality can use an index there.</div>
+</div>
+<div class="prose">
+        <p>One more threshold from the same run: joining 1,000 orders to a copy of the customers cut to 10,000 documents used <code>HashJoin</code> and took 12.0 to 12.1 ms; with 10,001 documents it switched to <code>NestedLoopJoin</code> and took 1.3 to 1.5 s. A collection that grows past 10,000 documents can make an unindexed <code>$lookup</code> a hundred times slower overnight, with no change to the query.</p>
+        <p><b>When is <code>$lookup</code> a smell?</b> When it sits on the main read path of a page (the documents should be modeled so that one read answers it, lesson <a href="#m05-l05">V.5</a>), when its <code>foreignField</code> has no index, when many input documents reach it (put <code>$match</code>, <code>$sort</code> and <code>$limit</code> before it, so it joins 20 documents rather than 20,000), when it fans out into large arrays (each joined array counts toward the 16 MB document limit unless it is followed by <code>$unwind</code>), or when it is the only way two collections that are always read together meet. For occasional reports and admin screens it is fine. MongoDB lists "reduce <code>$lookup</code> operations" among its <a href="https://www.mongodb.com/docs/manual/data-modeling/design-antipatterns/" target="_blank" rel="noopener">schema anti-patterns</a> for this reason.</p>
+      </div>
+</div>
+</section>
+<section class="sec mi-lesson" id="production" data-title="Production signals">
+<div class="slide">
+<h2 id="h-production">Production signals</h2>
+<div class="tbl-wrap"><table class="cmp">
+<thead><tr><th>Symptom</th><th>Likely cause</th><th>How to check</th><th>Fix</th></tr></thead>
+<tbody>
+<tr><th>Slow query log lines with <code>planSummary: COLLSCAN</code> and <code>docsExamined</code> near the collection size</th><td>No usable index for that shape (any reason in <a href="#h-collscan">the list</a>)</td><td><code>explain("executionStats")</code>; compare filter, sort and collation with the index definitions</td><td>The matching compound index (ESR), or rewrite the predicate</td></tr>
+<tr><th><code>keysExamined</code> far above <code>nreturned</code></th><td>Range before sort, unanchored regex, wrong field order</td><td><code>indexBounds</code> in explain; <code>[MinKey, MaxKey]</code> on a field</td><td>Reorder (ESR or ERS), anchor the regex, add the equality field</td></tr>
+<tr><th><code>hasSortStage: true</code> in slow query lines, or <code>usedDisk</code></th><td>No index delivers the sort</td><td><code>SORT</code> stage in the plan; <code>$in</code> over 200 values</td><td>Put the sort fields right after the equality fields; batch long <code>$in</code> lists</td></tr>
+<tr><th>A query shape is suddenly slow without a deploy</th><td>Plan cache picked a plan good for other values; data grew past a threshold</td><td><code>$planCacheStats</code> (<code>isActive</code>, <code>works</code>); <code>explain("allPlansExecution")</code></td><td>Better index so one plan wins for all values; <code>setQuerySettings</code> to pin indexes (8.0+); clear the cache as a stopgap</td></tr>
+<tr><th>Writes slow, many indexes</th><td>Index maintenance, especially multikey and wildcard</td><td><code>$indexStats</code> for indexes with no accesses; count indexes per collection</td><td>Hide, then drop unused ones; merge indexes that share a prefix</td></tr>
+<tr><th>Aggregation slow, <code>EQ_LOOKUP</code> with <code>NestedLoopJoin</code></th><td>No index on <code>foreignField</code></td><td><code>explain("executionStats")</code> on the pipeline: <code>strategy</code>, <code>totalDocsExamined</code></td><td>Index the foreign field; <code>$match</code> and <code>$limit</code> before <code>$lookup</code></td></tr>
+<tr><th>Error 292 or <code>ExceededMemoryLimit</code> in aggregations</th><td>Blocking stage over 100 MB without disk use; a 9.0 operation over the per-operation limit</td><td>Explain memory fields; server log code 12932700</td><td>Filter earlier, sort by an index, project fewer fields before the blocking stage</td></tr>
+<tr><th>"Expired" documents still readable</th><td>TTL runs once a minute and lags under load</td><td><code>serverStatus().metrics.ttl</code> (passes, deleted documents)</td><td>Filter on the expiry date in reads that must not see them</td></tr>
+</tbody></table></div>
+</div>
+</section>
+<section class="sec mi-lesson" id="lab" data-title="Lab: explain, ESR, special indexes, $lookup">
+<div class="slide">
+<h2 id="h-lab">Lab: read plans, find why an index is skipped, order a compound index, and watch special indexes and <code>$lookup</code></h2>
+<div class="prose"><p>You need Docker and one terminal. Everything runs in one container, <code>mi-mongo</code> (MongoDB 9.0.9), with 200,000 generated orders and 20,000 customers; the generator uses a fixed seed, so your counts match the ones below. Commands are typed at the <code>mongosh</code> prompt unless the step says shell; each line is one complete command, so paste one line at a time. Times in milliseconds depend on your machine; keys, documents and plans don't. The lab takes about 30 minutes.</p></div>
+<h3>Part A: data, a helper that summarizes explain, and the first plans</h3>
+<ol class="lab-steps" id="mi-lab-a" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Start MongoDB as a one-node replica set</h3>
+    <p class="lab-where">Terminal (shell)</p>
+    <pre class="lab-cmd"><code>docker run --name mi-mongo -d mongo:9.0.9 --replSet rs0
+sleep 8
+docker exec mi-mongo mongosh --quiet --eval 'rs.initiate().ok'</code></pre>
+    <p class="lab-look">a container id, then <code>1</code>. If you get <code>ECONNREFUSED</code>, the server wasn't up yet: run the last line again.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Open mongosh on the shop database</h3>
+    <p class="lab-where">Terminal (shell)</p>
+    <pre class="lab-cmd"><code>docker exec -it mi-mongo mongosh --quiet shop</code></pre>
+    <p class="lab-look">the prompt <code>rs0 [direct: primary] shop&gt;</code>. If it says <code>secondary</code> or <code>other</code>, the election hasn't finished: type <code>exit</code>, wait five seconds and open it again.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Generate 200,000 orders</h3>
+    <p class="lab-where">mongosh</p>
+    <pre class="lab-cmd"><code>let s = 42; const r = n =&gt; (s = s * 16807 % 2147483647) % n
+const F = ['Ana', 'Ben', 'Chloe', 'Dmitri', 'Elif', 'Farid', 'Grace', 'Hugo'], L = ['Ruiz', 'Smith', 'Ivanova', 'Kim', 'Okafor', 'Rossi'], st = x =&gt; x &lt; 80 ? 'delivered' : x &lt; 90 ? 'shipped' : x &lt; 96 ? 'paid' : x &lt; 99 ? 'new' : 'cancelled'
+for (let b = 0; b &lt; 200; b++) { const d = []; for (let i = 1; i &lt;= 1000; i++) { const id = b * 1000 + i, items = []; for (let k = 0, n = 1 + r(5); k &lt; n; k++) items.push({product_id: 1 + r(2000), qty: 1 + r(3), price: 1 + r(200)}); d.push({_id: id, customer_id: 1 + r(20000), customer_name: F[r(8)] + ' ' + L[r(6)], status: st(r(100)), created: new Date(Date.UTC(2026, 0, 1) + id * 150000), amount: items.reduce((a, x) =&gt; a + x.qty * x.price, 0), items: items, tags: [['gift', 'promo', 'b2b', 'vip'][r(4)]], attrs: {[['color', 'size', 'coupon', 'channel'][r(4)]]: 'v' + r(10)}}) } db.orders.insertMany(d) }; db.orders.countDocuments()</code></pre>
+    <p class="lab-look">nothing for the first two lines, then, after 10 to 20 seconds, <code>200000</code>. The generator is seeded, so the data (and every count below) is the same on every machine.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">A helper that prints the plan and the counters</h3>
+    <p class="lab-where">mongosh</p>
+    <pre class="lab-cmd"><code>const plan = p =&gt; p.stage + (p.indexName ? '(' + p.indexName + ')' : '') + (p.inputStage ? ' &lt;- ' + plan(p.inputStage) : '') + (p.inputStages ? ' &lt;- [' + p.inputStages.map(plan).join(', ') + ']' : '')
+const ex = c =&gt; { const e = c.explain('executionStats'), s = e.executionStats; return {plan: plan(e.queryPlanner.winningPlan.queryPlan || e.queryPlanner.winningPlan), returned: s.nReturned, keys: s.totalKeysExamined, docs: s.totalDocsExamined, ms: s.executionTimeMillis} }
+ex(db.orders.find({customer_id: 4242}))</code></pre>
+    <p class="lab-look">nothing for the two definitions, then <code>{ plan: 'COLLSCAN', returned: 8, keys: 0, docs: 200000, ms: 38 }</code> (the time varies; we got 38 to 39). 200,000 documents read to find 8.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Add a compound index and run the same query</h3>
+    <p class="lab-where">mongosh</p>
+    <pre class="lab-cmd"><code>db.orders.createIndex({customer_id: 1, created: -1})
+ex(db.orders.find({customer_id: 4242}))
+db.orders.find({customer_id: 4242}).explain().queryPlanner.winningPlan.inputStage.indexBounds</code></pre>
+    <p class="lab-look"><code>customer_id_1_created_-1</code>, then <code>plan: 'FETCH &lt;- IXSCAN(customer_id_1_created_-1)'</code> with <code>returned: 8, keys: 8, docs: 8</code> and 0 or 1 ms, then the bounds <code>{ customer_id: [ '[4242, 4242]' ], created: [ '[MaxKey, MinKey]' ] }</code>: one customer's block, whole date range.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">A covered query: no documents read</h3>
+    <p class="lab-where">mongosh</p>
+    <pre class="lab-cmd"><code>ex(db.orders.find({customer_id: 4242}, {_id: 0, customer_id: 1, created: 1}))
+ex(db.orders.find({customer_id: 4242}, {customer_id: 1, created: 1}))</code></pre>
+    <p class="lab-look">first <code>plan: 'PROJECTION_COVERED &lt;- IXSCAN(customer_id_1_created_-1)'</code> with <code>docs: 0</code>; then, with <code>_id</code> left in the projection, <code>'PROJECTION_SIMPLE &lt;- FETCH &lt;- IXSCAN(&hellip;)'</code> with <code>docs: 8</code>. <code>_id</code> isn't in the index, so returning it means reading the documents.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">An index on a common value: no race, and more work than a scan</h3>
+    <p class="lab-where">mongosh</p>
+    <pre class="lab-cmd"><code>db.orders.createIndex({status: 1})
+ex(db.orders.find({status: 'delivered'}))
+ex(db.orders.find({status: 'delivered'}).hint({$natural: 1}))</code></pre>
+    <p class="lab-look"><code>status_1</code>, then <code>plan: 'FETCH &lt;- IXSCAN(status_1)', returned: 159756, keys: 159756, docs: 159756</code> at about 81 to 82 ms, then <code>'COLLSCAN'</code> with the same 159,756 results at about 40 to 41 ms. One candidate, no race: the slower plan ran.</p>
+  </li>
+</ol>
+<h3>Part B: why is it a COLLSCAN despite an index?</h3>
+<ol class="lab-steps" id="mi-lab-b" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Not a prefix</h3>
+    <p class="lab-where">mongosh</p>
+    <pre class="lab-cmd"><code>ex(db.orders.find({created: {$gte: ISODate('2026-12-10')}}))</code></pre>
+    <p class="lab-look"><code>{ plan: 'COLLSCAN', returned: 2433, keys: 0, docs: 200000, &hellip; }</code>: the index starts with <code>customer_id</code>, so it can't find a date range.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">$or with one unindexed branch</h3>
+    <p class="lab-where">mongosh</p>
+    <pre class="lab-cmd"><code>ex(db.orders.find({$or: [{customer_id: 4242}, {'attrs.coupon': 'v1'}]}))</code></pre>
+    <p class="lab-look"><code>plan: 'SUBPLAN &lt;- COLLSCAN', returned: 4983, docs: 200000</code>: the indexed branch doesn't help, because the other branch has no index.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Collation mismatch: slow and wrong</h3>
+    <p class="lab-where">mongosh</p>
+    <pre class="lab-cmd"><code>db.orders.createIndex({customer_name: 1}, {name: 'name_ci', collation: {locale: 'en', strength: 2}})
+ex(db.orders.find({customer_name: 'ana ruiz'}))
+ex(db.orders.find({customer_name: 'ana ruiz'}).collation({locale: 'en', strength: 2}))</code></pre>
+    <p class="lab-look"><code>name_ci</code>; then <code>{ plan: 'COLLSCAN', returned: 0, &hellip; docs: 200000 }</code>: a scan that finds nothing; then, with the index's collation, <code>'FETCH &lt;- IXSCAN(name_ci)'</code> with <code>returned: 4151, keys: 4151</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Anchored vs unanchored regex</h3>
+    <p class="lab-where">mongosh</p>
+    <pre class="lab-cmd"><code>db.orders.createIndex({customer_name: 1}, {name: 'name_1'})
+ex(db.orders.find({customer_name: /^Ana R/}))
+ex(db.orders.find({customer_name: /Ruiz/}))</code></pre>
+    <p class="lab-look"><code>name_1</code>; then the anchored regex reads 8,254 keys for 8,253 results; the unanchored one reads all <code>200000</code> keys for 33,251 results and takes about ten times as long (85 to 95 ms against 10).</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">A hidden index</h3>
+    <p class="lab-where">mongosh</p>
+    <pre class="lab-cmd"><code>db.orders.hideIndex('customer_id_1_created_-1').hidden_new
+ex(db.orders.find({customer_id: 4242})).plan
+db.orders.unhideIndex('customer_id_1_created_-1').hidden_new</code></pre>
+    <p class="lab-look"><code>true</code>, then <code>COLLSCAN</code>, then <code>false</code>. Hidden means maintained but invisible to the planner; unhiding needs no rebuild.</p>
+  </li>
+</ol>
+<h3>Part C: compound index order (ESR vs ERS) and $in with a sort</h3>
+<ol class="lab-steps" id="mi-lab-c" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Two orders of the same three fields</h3>
+    <p class="lab-where">mongosh</p>
+    <pre class="lab-cmd"><code>db.orders.createIndex({status: 1, created: -1, amount: 1}, {name: 'ESR'})
+db.orders.createIndex({status: 1, amount: 1, created: -1}, {name: 'ERS'})
+[400, 2000].map(a =&gt; db.orders.countDocuments({status: 'shipped', amount: {$gte: a}}))</code></pre>
+    <p class="lab-look"><code>ESR</code>, <code>ERS</code>, then <code>[ 12970, 18 ]</code>: of the 20,063 shipped orders, 12,970 have <code>amount &gt;= 400</code> and 18 have <code>amount &gt;= 2000</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Broad range: each index forced with hint()</h3>
+    <p class="lab-where">mongosh</p>
+    <pre class="lab-cmd"><code>['ESR', 'ERS', 'status_1'].map(h =&gt; ex(db.orders.find({status: 'shipped', amount: {$gte: 400}}).sort({created: -1}).limit(20).hint(h)))</code></pre>
+    <p class="lab-look">three summaries: <code>ESR</code> with <code>'LIMIT &lt;- FETCH &lt;- IXSCAN(ESR)', keys: 32, docs: 20</code>; <code>ERS</code> with <code>'FETCH &lt;- SORT &lt;- IXSCAN(ERS)', keys: 12970</code>; <code>status_1</code> with <code>'SORT &lt;- FETCH &lt;- IXSCAN(status_1)', keys: 20063, docs: 20063</code>. Only ESR has no <code>SORT</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Selective range: the order flips</h3>
+    <p class="lab-where">mongosh</p>
+    <pre class="lab-cmd"><code>['ESR', 'ERS'].map(h =&gt; ex(db.orders.find({status: 'shipped', amount: {$gte: 2000}}).sort({created: -1}).limit(20).hint(h)))</code></pre>
+    <p class="lab-look"><code>ESR</code> now reads <code>keys: 20063</code> (every shipped order, in date order) to return 18; <code>ERS</code> reads <code>keys: 18</code> and sorts 18 documents, at 0 ms against 14.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Let the planner choose</h3>
+    <p class="lab-where">mongosh</p>
+    <pre class="lab-cmd"><code>[400, 2000].map(a =&gt; ex(db.orders.find({status: 'shipped', amount: {$gte: a}}).sort({created: -1}).limit(20)).plan)</code></pre>
+    <p class="lab-look"><code>[ 'LIMIT &lt;- FETCH &lt;- IXSCAN(ESR)', 'FETCH &lt;- SORT &lt;- IXSCAN(ERS)' ]</code>: the race picks ESR for the broad range and ERS for the selective one.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">$in with a sort: 200 values vs 201</h3>
+    <p class="lab-where">mongosh</p>
+    <pre class="lab-cmd"><code>const ids = n =&gt; Array.from({length: n}, (_, i) =&gt; i * 97 + 1)
+[200, 201].map(n =&gt; { const e = ex(db.orders.find({customer_id: {$in: ids(n)}}).sort({created: -1}).limit(20)); return [n, e.plan.includes('SORT_MERGE') ? 'SORT_MERGE' : e.plan, e.keys] })</code></pre>
+    <p class="lab-look"><code>[ [ 200, 'SORT_MERGE', 219 ], [ 201, 'FETCH &lt;- SORT &lt;- IXSCAN(customer_id_1_created_-1)', 2245 ] ]</code>: one value more and the merged scans become one scan plus a blocking sort.</p>
+  </li>
+</ol>
+<h3>Part D: multikey, partial, TTL and wildcard indexes, and the plan cache</h3>
+<ol class="lab-steps" id="mi-lab-d" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">A multikey index has one key per array element</h3>
+    <p class="lab-where">mongosh</p>
+    <pre class="lab-cmd"><code>db.orders.createIndex({'items.product_id': 1})
+db.orders.aggregate([{$group: {_id: null, elements: {$sum: {$size: '$items'}}}}])
+db.orders.validate().keysPerIndex</code></pre>
+    <p class="lab-look"><code>items.product_id_1</code>, then <code>elements: 598882</code>, then <code>keysPerIndex</code> with <code>200000</code> for every other index and <code>'items.product_id_1': 598487</code>: one key per element (a few hundred orders hold the same product twice, and each document stores a value once).</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Two arrays in one compound index</h3>
+    <p class="lab-where">mongosh</p>
+    <pre class="lab-cmd"><code>db.orders.createIndex({tags: 1, 'items.product_id': 1})</code></pre>
+    <p class="lab-look"><code>MongoServerError[CannotIndexParallelArrays]</code> ending in <code>cannot index parallel arrays [items] [tags]</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">A range on an array: two conditions vs $elemMatch</h3>
+    <p class="lab-where">mongosh</p>
+    <pre class="lab-cmd"><code>db.orders.createIndex({'items.price': 1})
+ex(db.orders.find({'items.price': {$gte: 100, $lte: 101}}))
+ex(db.orders.find({items: {$elemMatch: {price: {$gte: 100, $lte: 101}}}}))</code></pre>
+    <p class="lab-look"><code>items.price_1</code>; the two-condition query returns <code>123450</code> orders and reads 300,037 keys and 161,653 documents (280 to 344 ms); the <code>$elemMatch</code> query returns <code>5918</code>, reading 5,968 keys (10 to 11 ms). Only the second answers "an item priced 100 to 101".</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">A partial index serves only queries that imply its filter, and hint() can force a wrong one</h3>
+    <p class="lab-where">mongosh</p>
+    <pre class="lab-cmd"><code>db.orders.createIndex({status: 1, created: -1}, {name: 'open', partialFilterExpression: {status: {$in: ['new', 'paid']}}})
+ex(db.orders.find({status: 'new'}).sort({created: -1}).limit(5).hint('open'))
+db.orders.find({status: 'cancelled'}).itcount()
+db.orders.find({status: 'cancelled'}).hint('open').itcount()</code></pre>
+    <p class="lab-look"><code>open</code>; then <code>'LIMIT &lt;- FETCH &lt;- IXSCAN(open)'</code> with 5 keys; then <code>2079</code> cancelled orders without the hint, and <code>0</code> with it. The planner would never use this index for that query, but a hint forces it, and the cancelled orders simply aren't in the index.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">How much smaller it is</h3>
+    <p class="lab-where">mongosh</p>
+    <pre class="lab-cmd"><code>const z = db.orders.stats().indexSizes; ({open: z.open, ESR: z.ESR, status_1: z.status_1})</code></pre>
+    <p class="lab-look"><code>{ open: 225280, ESR: 2912256, status_1: 999424 }</code>: the partial index is 220 KB, under a quarter of the one-field index on <code>status</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">A TTL index deletes up to a minute late</h3>
+    <p class="lab-where">mongosh</p>
+    <pre class="lab-cmd"><code>db.sessions.createIndex({expireAt: 1}, {expireAfterSeconds: 0})
+const exp = new Date(Date.now() + 5000); db.sessions.insertMany(Array.from({length: 1000}, (_, i) =&gt; ({u: i, expireAt: exp}))).acknowledged
+sleep(5000); for (let t = 0; t &lt; 90; t++) { if (db.sessions.countDocuments() === 0) { print('all deleted', t, 's after expiry'); break } sleep(1000) }</code></pre>
+    <p class="lab-look"><code>expireAt_1</code>, <code>true</code>, then, after a wait, <code>all deleted N s after expiry</code> with N between 0 and about 60, depending on when the once-a-minute TTL pass comes round (we got 26 in both runs, because both ran the lab with the same timing from the container's start).</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">A wildcard index: one path at a time, and never for a missing field</h3>
+    <p class="lab-where">mongosh</p>
+    <pre class="lab-cmd"><code>db.orders.createIndex({'attrs.$**': 1})
+ex(db.orders.find({'attrs.coupon': 'v1'}))
+ex(db.orders.find({'attrs.coupon': {$exists: false}}).limit(5)).plan</code></pre>
+    <p class="lab-look"><code>attrs.$**_1</code>; then <code>plan: 'FETCH &lt;- IXSCAN(attrs.$**_1)', returned: 4975, keys: 4975</code>; then <code>LIMIT &lt;- COLLSCAN</code>: the wildcard index has no entry for a missing field.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">What the plan cache holds for a query shape</h3>
+    <p class="lab-where">mongosh</p>
+    <pre class="lab-cmd"><code>for (let i = 0; i &lt; 3; i++) db.orders.find({customer_id: 77, status: 'delivered'}).itcount()
+db.orders.aggregate([{$planCacheStats: {}}, {$match: {'createdFromQuery.query.customer_id': {$exists: true}}}, {$project: {_id: 0, query: '$createdFromQuery.query', isActive: 1, works: 1}}])</code></pre>
+    <p class="lab-look"><code>11</code> (the last count), then one entry: <code>{ isActive: true, works: Long('13'), query: { customer_id: 77, status: 'delivered' } }</code>. After three runs the plan for this shape is active and no longer raced.</p>
+  </li>
+</ol>
+<h3>Part E: $lookup with and without an index</h3>
+<ol class="lab-steps" id="mi-lab-e" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">20,000 customers, and a helper that times a join and names its strategy</h3>
+    <p class="lab-where">mongosh</p>
+    <pre class="lab-cmd"><code>Object.keys(db.customers.insertMany(Array.from({length: 20000}, (_, i) =&gt; ({_id: i + 1, cid: i + 1, name: F[i % 8] + ' ' + L[i % 6]}))).insertedIds).length
+const lk = (from, field) =&gt; [{$match: {_id: {$lte: 1000}}}, {$lookup: {from: from, localField: 'customer_id', foreignField: field, as: 'c'}}]
+const how = p =&gt; { const t = Date.now(); db.orders.aggregate(p).toArray(); return {ms: Date.now() - t, strategy: JSON.stringify(db.orders.explain().aggregate(p)).match(/"strategy":"(\w+)"/)[1]} }</code></pre>
+    <p class="lab-look"><code>20000</code>, then nothing for the two definitions.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Join 1,000 orders on an indexed field, then on an unindexed one</h3>
+    <p class="lab-where">mongosh</p>
+    <pre class="lab-cmd"><code>how(lk('customers', '_id'))
+how(lk('customers', 'cid'))</code></pre>
+    <p class="lab-look"><code>{ ms: 24, strategy: 'IndexedLoopJoin' }</code> (we got 24 and 26), then <code>{ ms: 2317, strategy: 'NestedLoopJoin' }</code> (2,317 and 2,415): every order scans all 20,000 customers.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">A foreign collection of 10,000 documents gets a hash join</h3>
+    <p class="lab-where">mongosh</p>
+    <pre class="lab-cmd"><code>db.customers.aggregate([{$match: {_id: {$lte: 10000}}}, {$out: 'cust10k'}])
+how(lk('cust10k', 'cid'))
+db.cust10k.insertOne({_id: 10001, cid: 10001})
+how(lk('cust10k', 'cid'))</code></pre>
+    <p class="lab-look">nothing for the <code>$out</code>, then <code>strategy: 'HashJoin'</code> at about 20 ms; after one more document, <code>strategy: 'NestedLoopJoin'</code> at about 1,140 to 1,160 ms. The hash join is allowed only up to 10,000 foreign documents.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Index the foreign field</h3>
+    <p class="lab-where">mongosh</p>
+    <pre class="lab-cmd"><code>db.customers.createIndex({cid: 1})
+how(lk('customers', 'cid'))</code></pre>
+    <p class="lab-look"><code>cid_1</code>, then <code>{ ms: 23, strategy: 'IndexedLoopJoin' }</code>: the same join a hundred times faster.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Clean up</h3>
+    <p class="lab-where">mongosh: type <code>exit</code>, then the shell</p>
+    <pre class="lab-cmd"><code>docker rm -f mi-mongo</code></pre>
+    <p class="lab-look"><code>mi-mongo</code>.</p>
+  </li>
+</ol>
+<div class="optional"><span class="eyebrow">Things to try next</span><p>Run <code>db.orders.find({status: 'shipped', amount: {$gte: 400}}).sort({created: -1}).limit(20).explain('allPlansExecution')</code> and read <code>allPlansExecution</code>: what each candidate did during the race. Add <code>.sort({customer_id: 1, created: 1})</code> to a range query on <code>customer_id</code> and look for the <code>SORT</code> stage, then try <code>{customer_id: -1, created: 1}</code>. Turn on the profiler with <code>db.setProfilingLevel(1, {slowms: 20})</code>, run a few of the slow queries above, and read <code>db.system.profile.find().sort({ts: -1}).limit(3)</code>: <code>planSummary</code>, <code>keysExamined</code>, <code>docsExamined</code>. Finally, <code>db.orders.aggregate([{$indexStats: {}}, {$project: {name: 1, ops: '$accesses.ops'}}])</code> shows which of the indexes you made were ever used.</p></div>
+</div>
+</section>
+<section class="sec mi-lesson" id="cheats" data-title="Flip cards">
+<div class="slide"><h2 id="h-cards">Flip cards</h2><div class="prose"><p>Say the answer out loud before you flip. Click or press Enter on a card.</p></div><div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div><div class="cards" id="cards"></div></div>
+</section>
+<section class="sec mi-lesson" id="quiz" data-title="Quiz">
+<div class="slide"><h2 id="h-quiz">Quiz</h2><div class="prose"><p>Ten questions, most built on the plans and numbers recorded in this lesson. Results are saved in this browser.</p></div><div class="quiz-summary"><div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div><div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div><p class="muted small" style="flex:1 1 240px">Every option has an explanation, shown after you check.</p><button class="btn sm" type="button" id="qsReset">Reset answers</button></div></div><div class="qlist" id="qlist"></div>
+</section>
+<section class="sec mi-lesson" id="interview" data-title="Interview answers">
+<div class="slide"><h2 id="h-iv">Interview answers</h2><div class="prose"><p>Answer each question aloud first, then open the model answer. The Middle answer is what passes; the Senior points add the mechanism, the numbers and the failure cases.</p></div></div><div class="qlist" id="oelist"></div>
+</section>
+<section class="sec mi-lesson" id="mistakes" data-title="Common wrong answers">
+<div class="slide">
+<h2 id="h-wrong">Common wrong answers</h2>
+<div class="prose"><p>What weak candidates say about MongoDB indexes and query execution, and the fact from this lesson that answers each.</p></div>
+<div class="wrong-list" id="wrong"></div>
+</div>
+<div class="slide">
+<h3>Where to go next</h3>
+<div class="bridge">
+        <a href="#m05-l07"><span class="eyebrow">V.7 &middot; NoSQL engines</span><b>Replica sets and consistency</b><span class="muted small">Elections, the oplog, write concern and read concern</span></a>
+        <a href="#m05-l08"><span class="eyebrow">V.8 &middot; NoSQL engines</span><b>MongoDB sharding and transactions</b><span class="muted small">Shard keys, targeted vs scatter-gather queries, multi-document transactions</span></a>
+        <a href="#m02-l02"><span class="eyebrow">II.2 &middot; Indexes</span><b>Designing indexes</b><span class="muted small">The same column-order questions in PostgreSQL and MySQL</span></a>
+        <a href="#m02-l04"><span class="eyebrow">II.4 &middot; Indexes</span><b>Query performance troubleshooting playbook</b><span class="muted small">Find the slow query, read its plan, fix the smallest thing</span></a>
+      </div>
+</div>
+</section>

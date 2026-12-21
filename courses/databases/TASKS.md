@@ -136,6 +136,11 @@ Status: todo · Lesson: V.5 → m05-l05 · Owner: you · From: —
 What: the lesson is new. Read it, try the nine widgets (embed or reference, reading an order three ways, the cost of a push as a document grows, how many elements fit in 16 MB, the pattern explorer, the product page with 10,000 reviews, one million readings in three layouts, a rename across 50,000 orders, validation levels and actions) and the orders design step-through, and, if you like, the Docker lab (MongoDB 9.0, one container). Approve it or add entries to `FEEDBACK.md`.
 Done when: V.5 is `done` in `PLAN.md` or has feedback entries.
 
+## T-039 · Review lesson V.6 (MongoDB indexes and query execution)
+Status: todo · Lesson: V.6 → m05-l06 · Owner: you · From: —
+What: the lesson is new. Read it, try the ten widgets (explain reader, why is it a COLLSCAN with 12 cases and fixes, six index orders for one query, $in with a sort, a range on an array with and without $elemMatch, index sizes, TTL deletion delay, insert throughput by index set, aggregation pipelines, $lookup join strategies) and the index design step-through, and, if you like, the Docker lab (MongoDB 9.0, one container). Approve it or add entries to `FEEDBACK.md`.
+Done when: V.6 is `done` in `PLAN.md` or has feedback entries.
+
 ## Done
 
 ## T-021 · Review lesson III.1 (ACID, letter by letter)
