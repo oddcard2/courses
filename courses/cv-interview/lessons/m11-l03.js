@@ -493,7 +493,7 @@ const Rr = (function () {
   function render() {
     const svg = $("#n113Rr"); if (!svg) return; svg.innerHTML = "";
     const R = compute(), ink = css("--ink"), mu = css("--muted"), surf = rgbOf("--surface"), pos = rgbOf("--accent"), neg = rgbOf("--hot"), cw = 44, x0 = 70, y0 = 40;
-    txt(svg, { x: 4, y: 14, "font-size": 12, fill: ink }, "Barlow Twins cross-correlation C (view 1 × view 2)");
+    txt(svg, { x: 4, y: 14, "font-size": 12, fill: ink }, "Cross-correlation C (view 1 × view 2)");
     for (let i = 0; i < D; i++) { txt(svg, { x: x0 + i * cw + cw / 2, y: y0 - 8, "text-anchor": "middle", "font-size": 10.5, fill: mu }, "z'" + (i + 1)); txt(svg, { x: x0 - 8, y: y0 + i * cw + cw / 2 + 4, "text-anchor": "end", "font-size": 10.5, fill: mu }, "z" + (i + 1));
       for (let j = 0; j < D; j++) { const v = R.CC[i][j], m = mix(surf, v >= 0 ? pos : neg, Math.min(1, Math.abs(v)));
         svgEl("rect", { x: x0 + j * cw + 1, y: y0 + i * cw + 1, width: cw - 2, height: cw - 2, rx: 3, fill: `rgb(${m[0]},${m[1]},${m[2]})`, stroke: i === j ? css("--ink") : css("--line"), "stroke-width": i === j ? 1.2 : 0.5 }, svg);
@@ -619,11 +619,11 @@ const QS = [
     stem: "<p>Why can a Barlow Twins model not lower its loss by shrinking all embeddings, the escape that makes plain MSE collapse?</p>",
     options: [
       ["Its λ is too small to matter", "λ weights the off-diagonal terms; the argument is about the diagonal."],
-      ["C is a correlation over the batch, which is scale-free; a near-constant dimension has correlation near 0 between views, which maximizes (1 − Cᵢᵢ)²", "Correct. In the calculator, shrinking to scale 0.02 raises the invariance term to 3.49 of a maximum of 4."],
+      ["C is a correlation over the batch, which is scale-free: shrinking every embedding uniformly leaves C, and so the loss, unchanged; exactly constant embeddings have zero variance, so their correlation is undefined, and with the ε of real implementations they give Cᵢᵢ = 0, the worst value", "Correct. Set the view noise to 0 in the calculator and move the scale slider: Cᵢᵢ stays 0.996 and the invariance term 0.000 from scale 3 down to 0.01."],
       ["It uses a predictor and stop-gradient", "It needs neither; adding both even hurt (61.3% against 71.4%)."],
       ["Weight decay is turned off", "Barlow Twins uses weight decay (1.5·10⁻⁶)."]
     ], correct: [1],
-    explain: "<p>Standardizing over the batch removes scale from the objective, and a dimension that does not vary between images cannot correlate between views.</p>" },
+    explain: "<p>Standardizing over the batch removes scale from the objective, so the shrink that lowers plain MSE gives no gradient here. The term rises only when embeddings vary less across images than the two views differ (the calculator's weak-signal preset: 3.49 of 4); that is a weak signal, not a uniform shrink.</p>" },
   { id: "erank", type: "numeric", diff: 3,
     stem: "<p>An embedding matrix has singular values (2, 1, 1). What is its effective rank, exp(−Σ p log p) with p = σ / Σσ? (two decimals)</p>",
     answer: 2.83, tol: 0.01, unit: "",
