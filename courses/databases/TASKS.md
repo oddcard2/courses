@@ -56,6 +56,11 @@ Status: todo · Lesson: III.1 → m03-l01 · Owner: you · From: —
 What: the lesson is new. Read it, try the four widgets (rollback cost by size, one failure in two engines, who enforces a rule, where the commit was when it failed) and, if you like, the Docker lab. Approve it or add entries to `FEEDBACK.md`.
 Done when: III.1 is `done` in `PLAN.md` or has feedback entries.
 
+## T-022 · Review lesson III.3 (MVCC in PostgreSQL and InnoDB)
+Status: todo · Lesson: III.3 → m03-l03 · Owner: you · From: —
+What: the lesson is new. Read it, try the four widgets (who sees which version, does VACUUM give the space back, autovacuum and wraparound calculator, one hot row and a forgotten transaction) and, if you like, the Docker lab. Approve it or add entries to `FEEDBACK.md`.
+Done when: III.3 is `done` in `PLAN.md` or has feedback entries.
+
 ## Done
 
 ## T-017 · Correct the "update that changes an indexed column" row in II.1
