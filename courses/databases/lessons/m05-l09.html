@@ -1,0 +1,635 @@
+<!-- Lesson V.9: Cassandra architecture. Widgets, cards, quiz and interview answers live in m05-l09.js.
+     Recorded numbers come from Apache Cassandra 5.0.9 (docker cassandra:5.0.9), MAX_HEAP_SIZE=512M, GossipingPropertyFileSnitch,
+     default settings unless named, runs on 2026-12-21 on one 4 vCPU VM with 16 GB of memory; clients (Python 3.13, cassandra-driver
+     3.30.1) ran on the same VM. Token positions are computed with Murmur3 in the page and match Cassandra's token() function.
+     The lab at the end repeats the key behaviour with three, then four nodes. -->
+<section class="sec ca-lesson" id="intro" data-title="Introduction"><div class="slide hero">
+      <div class="eyebrow">Lesson V.9 &middot; NoSQL engines</div>
+      <h1>Cassandra architecture</h1>
+      <p class="lede">MongoDB shards with a router, config servers and a balancer. Cassandra has none of them: every node is the same, the data's place is computed from a hash of its partition key, and the nodes keep each other informed by gossip. This lesson shows how a key becomes a token and a token becomes a list of replicas, what virtual nodes change, how nodes notice that a peer has died, what the coordinator does, how SimpleStrategy and NetworkTopologyStrategy place replicas across racks and datacenters, and what happens when you add, remove or lose a node. Every layout, timing and stream was recorded on Cassandra 5.0.</p>
+      <div class="meta">
+        <span class="pill">About 80 min</span>
+        <span class="pill">Cassandra 5.0</span>
+        <span class="pill">Token ring and vnodes</span>
+        <span class="pill">Gossip and membership</span>
+        <span class="pill pri-important">Interview weight: high</span>
+      </div>
+    </div></section>
+<section class="sec ca-lesson" id="hook" data-title="Interview hook">
+<div class="slide">
+<h2 id="h-hook">Interview hook</h2>
+<div class="prose"><p>Cassandra architecture questions test whether you can say where a row lives without a lookup table, and what keeps working when machines fail. Weak answers say "it's a distributed hash table, so it scales" or "there's no master, so nothing can go down". Strong answers walk from the partition key to a Murmur3 token to the replicas on the ring, explain why virtual nodes exist and why the default dropped from 256 to 16, say how gossip and the failure detector decide a node is down and how long that takes, place replicas on racks with NetworkTopologyStrategy, and name what still hurts: a hot partition, unequal racks, two replicas of a range down at once.</p></div>
+<ul class="hook">
+        <li>How does Cassandra decide which node owns a partition?</li>
+        <li>Why does Cassandra have no single point of failure? Is that completely true?</li>
+        <li>What are virtual nodes, and how many tokens per node would you use?</li>
+        <li>What is gossip for, and how does a node find out that another node is down?</li>
+        <li>SimpleStrategy or NetworkTopologyStrategy: what do they do, and what happens when you add a node?</li>
+      </ul>
+<div class="prose"><p><b>Depth tiers in this lesson.</b> <i>Middle:</i> every node is equal, the partition key is hashed to a token, nodes own ranges of tokens, replicas are the next nodes clockwise, the coordinator is whichever node the client talks to, replication factor and the two strategies, seeds. <i>Senior:</i> why virtual nodes exist and the 256-to-16 change with the token allocator, what a token-aware driver saves, how racks map to availability zones and why racks must have equal node counts, how bootstrap, cleanup, decommission, removenode and replace differ, how long failure detection takes and what clients see meanwhile. <i>Senior+:</i> the phi accrual detector's arithmetic, why more tokens per node means more ranges that lose a quorum when any two nodes fail, pending replicas during bootstrap, why Cassandra never forgets a node on its own, and what Cassandra 6.0 changes about membership.</p></div>
+</div>
+</section>
+<section class="sec ca-lesson" id="ring" data-title="A ring with no master">
+<div class="slide">
+<h2 id="h-ring">A ring of equal nodes</h2>
+<div class="prose">
+        <p>Cassandra was built at Facebook in 2008 and combines two designs (<a href="https://cassandra.apache.org/doc/stable/cassandra/architecture/overview.html" target="_blank" rel="noopener">architecture overview</a>). Its storage engine and data model come from Google's Bigtable: rows grouped into partitions, written to an LSM tree (lessons <a href="#m01-l02">I.2</a> and <a href="#m05-l10">V.10</a>). Its distribution comes from Amazon's Dynamo (<a href="https://cassandra.apache.org/doc/stable/cassandra/architecture/dynamo.html" target="_blank" rel="noopener">Dynamo page</a>): consistent hashing on a ring, replication to several equal nodes, gossip for membership, and a failure detector on every node. This lesson is about the Dynamo half.</p>
+        <p>Every node runs the same process and plays the same roles. There is no primary for a piece of data, no router process and no metadata service. A node knows the whole ring (every node's address, datacenter, rack and tokens) because the nodes tell each other by gossip. So any node can take any request: it hashes the partition key, works out which nodes hold that data, and forwards the request to them. The node that took the request is the <b>coordinator</b> for it.</p>
+      </div>
+<figure class="diagram">
+  <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram of a request on a token ring, scrolls sideways on narrow screens">
+  <svg viewBox="0 0 760 380" role="img" aria-label="Six nodes n1 to n6 sit on a circle, the token ring, each at its token. The token of the partition key user-34 lies just before n1. The client sends a request to n5, which becomes the coordinator, hashes the key, walks the ring clockwise from the key's token and forwards the request to the three replicas n1, n2 and n3. The replicas answer n5, which answers the client. There is no router, no config server and no primary.">
+    <defs>
+      <marker id="caArr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker>
+    </defs>
+<circle cx="360" cy="195" r="120" class="sv-axis" fill="none"/>
+<path d="M370.2,75.4 A120,120 0 0 1 420.0,298.9" class="arrow-acc" stroke-width="7" opacity=".3"/>
+<line x1="262.5" y1="182.0" x2="395.8" y2="105.1" class="arrow-warn" marker-end="url(#caArr)"/>
+<line x1="266.0" y1="195.0" x2="452.0" y2="195.0" class="arrow-warn" marker-end="url(#caArr)"/>
+<line x1="262.5" y1="208.0" x2="395.8" y2="284.9" class="arrow-warn" marker-end="url(#caArr)"/>
+<circle cx="420.0" cy="91.1" r="24" class="ok-box"/>
+<text x="420.0" y="96.1" text-anchor="middle" class="sv-head">n1</text>
+<text x="434.0" y="61.1" text-anchor="start" class="sv-tiny">token -7.69e18</text>
+<circle cx="480.0" cy="195.0" r="24" class="ok-box"/>
+<text x="480.0" y="200.0" text-anchor="middle" class="sv-head">n2</text>
+<text x="480.0" y="239.0" text-anchor="middle" class="sv-tiny">token -4.61e18</text>
+<circle cx="420.0" cy="298.9" r="24" class="ok-box"/>
+<text x="420.0" y="303.9" text-anchor="middle" class="sv-head">n3</text>
+<text x="434.0" y="338.9" text-anchor="start" class="sv-tiny">token -1.54e18</text>
+<circle cx="300.0" cy="298.9" r="24" class="soft-box"/>
+<text x="300.0" y="303.9" text-anchor="middle" class="sv-head">n4</text>
+<text x="286.0" y="338.9" text-anchor="end" class="sv-tiny">token 1.54e18</text>
+<circle cx="240.0" cy="195.0" r="24" class="acc-box"/>
+<text x="240.0" y="200.0" text-anchor="middle" class="sv-head">n5</text>
+<text x="240.0" y="239.0" text-anchor="middle" class="sv-tiny">token 4.61e18</text>
+<circle cx="300.0" cy="91.1" r="24" class="soft-box"/>
+<text x="300.0" y="96.1" text-anchor="middle" class="sv-head">n6</text>
+<text x="286.0" y="61.1" text-anchor="end" class="sv-tiny">token 7.69e18</text>
+<circle cx="370.2" cy="75.4" r="6" fill="var(--hot)"/>
+<line x1="370.2" y1="67.4" x2="370.2" y2="34" class="sv-muted-line"/>
+<text x="370.2" y="26" text-anchor="middle" class="sv-small">token('user-34') = -8.97e18</text>
+<rect x="16" y="167" width="150" height="56" rx="10" class="soft-box"/><text x="91" y="189" text-anchor="middle" class="sv-head">Client (driver)</text><text x="91" y="207" text-anchor="middle" class="sv-small">knows every node</text>
+<line x1="168" y1="195" x2="213.0" y2="195.0" class="arrow" marker-end="url(#caArr)"/>
+<text x="16" y="251" class="sv-small">1. any node can take the request:</text><text x="16" y="267" class="sv-small">n5 becomes the coordinator</text>
+<text x="540" y="120" class="sv-small">2. n5 hashes the partition key,</text>
+<text x="540" y="138" class="sv-small">walks the ring clockwise from</text>
+<text x="540" y="156" class="sv-small">the key's token and forwards to</text>
+<text x="540" y="174" class="sv-small">the RF = 3 replicas n1, n2, n3</text>
+<text x="540" y="210" class="sv-small">3. the replicas answer n5,</text>
+<text x="540" y="228" class="sv-small">n5 answers the client</text>
+
+  </svg>
+  </div>
+  <figcaption>A six-node ring with replication factor 3. The tokens are evenly spaced for the drawing; the token of <code>'user-34'</code> is its real Murmur3 token. Real rings give each node many tokens (virtual nodes, below).</figcaption>
+</figure>
+</div>
+<div class="slide">
+<h3>The same job as MongoDB's sharded cluster, without the extra processes</h3>
+<div class="tbl-wrap"><table class="cmp">
+  <thead><tr><th></th><th>MongoDB sharded cluster (<a href="#m05-l08">V.8</a>)</th><th>Redis Cluster (<a href="#m05-l03">V.3</a>)</th><th>Cassandra</th></tr></thead>
+  <tbody>
+    <tr><th>Who routes a request</th><td>mongos routers, from a cached routing table</td><td>the client library, from a slot map; nodes answer <code>MOVED</code></td><td>any node (the coordinator); token-aware drivers pick a replica themselves</td></tr>
+    <tr><th>Where the map of data lives</th><td>config server replica set (<code>config.chunks</code>)</td><td>every node, spread on the cluster bus</td><td>every node, spread by gossip</td></tr>
+    <tr><th>Unit of placement</th><td>chunk: a range of shard key values, split and moved by the balancer</td><td>one of 16,384 hash slots</td><td>token range: the part of the ring between two tokens</td></tr>
+    <tr><th>How the key is placed</th><td>ranged or hashed shard key</td><td>CRC16 of the key mod 16,384</td><td>always hashed: Murmur3 of the partition key</td></tr>
+    <tr><th>Replicas of one piece of data</th><td>a replica set: one primary takes the writes</td><td>a primary and its replicas</td><td>RF equal replicas; any can take a write</td></tr>
+    <tr><th>Moving data</th><td>the balancer migrates chunks between shards</td><td>slot migration, by an operator or a tool</td><td>only when nodes join or leave: their token ranges stream to or from the neighbours</td></tr>
+  </tbody>
+</table></div>
+<div class="prose">
+        <p>Two consequences follow from hashing every key. A rising key such as a timestamp can't make one node take every insert, which was the main failure in V.8: the hash scatters neighbouring values around the ring. And a range query on the partition key can't be served from one node, because neighbouring keys are on different nodes; Cassandra can't run <code>WHERE id &gt; 100 AND id &lt; 200</code> on a partition key: it can scan the ring in token order (<code>WHERE token(id) &gt; …</code>, which is how full-table jobs such as Spark split the work), but that order is hash order. Ranges work only inside one partition, on clustering columns (lesson <a href="#m05-l12">V.12</a>). The price of no router is that the partition key must be in every query.</p>
+      </div>
+</div>
+</section>
+<section class="sec ca-lesson" id="tokens" data-title="From partition key to token">
+<div class="slide">
+<h2 id="h-tokens">From a partition key to a token to the replicas</h2>
+<div class="prose">
+        <p>Every table has a <b>partition key</b>: the first part of its primary key (<code>PRIMARY KEY ((room_id), sent_at)</code> has <code>room_id</code> as the partition key and <code>sent_at</code> as a clustering column). All rows with the same partition key form one <b>partition</b>, and a partition always lives whole on the same nodes.</p>
+        <p>The cluster's <b>partitioner</b> turns the partition key into a <b>token</b>. The default since Cassandra 1.2 is <code>Murmur3Partitioner</code>: the token is the first 64 bits of the MurmurHash3 (x64, 128-bit) of the key's serialized bytes, a signed number from &minus;2<sup>63</sup> to 2<sup>63</sup>&minus;1. Text is hashed as its UTF-8 bytes, an <code>int</code> as 4 big-endian bytes; a composite partition key <code>((a, b))</code> is hashed as one value built from all its parts, so a query must give every part of the partition key to be routed. Clustering columns don't change the token. The older <code>RandomPartitioner</code> (MD5) and <code>ByteOrderedPartitioner</code> (tokens in key order, so hot spots) still exist; the partitioner is fixed for the life of a cluster.</p>
+        <p>Each node holds a set of tokens. A token marks the <i>end</i> of a range: the node with token <i>t</i> owns the range from the previous token on the ring (exclusive) to <i>t</i> (inclusive), and the range before the lowest token wraps around from the top. To find where a partition lives, Cassandra takes the first node token at or after the partition's token: that node holds the first replica. The other replicas come from walking further clockwise, and the keyspace's <b>replication strategy</b> decides which of the nodes met on the walk count:</p>
+        <ul>
+          <li><code>SimpleStrategy</code> takes the next <code>replication_factor</code> distinct nodes, ignoring datacenters and racks.</li>
+          <li><code>NetworkTopologyStrategy</code> (NTS) has a replication factor per datacenter and, within a datacenter, takes a node only if its rack hasn't been used yet, until every rack has a replica; only when RF is larger than the number of racks does it go back for nodes in racks already used.</li>
+        </ul>
+        <p>Nothing is stored about where a key went: the token, the tokens of the nodes and the strategy are enough, which is why any node or a driver can compute it. <code>SELECT token(id) FROM t</code> shows a row's token, and <code>nodetool getendpoints keyspace table key</code> lists its replicas.</p>
+      </div>
+</div>
+<div class="slide">
+<div class="bench" id="wk">
+  <header><h3>Where does this key live?</h3><span class="eyebrow">Exact: Murmur3 in the page, recorded ring</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <label class="ctl"><span>Partition key</span><input type="text" id="wkKey" value="user-34" maxlength="64" spellcheck="false" autocomplete="off"></label>
+      <div class="ctl"><span>Key type</span><div class="seg" id="wkT"><button type="button" data-v="text">text</button><button type="button" data-v="int">int</button></div></div>
+      <div class="ctl"><span>Keyspace</span><div class="seg" id="wkS"><button type="button" data-v="simple3">SimpleStrategy, RF 3</button><button type="button" data-v="dc1_3">NTS dc1: 3</button><button type="button" data-v="both_3_3">NTS dc1: 3, dc2: 3</button><button type="button" data-v="dc1_3_dc2_1">NTS dc1: 3, dc2: 1</button></div></div>
+    </div>
+    <div class="ca-two">
+      <div class="ca-col"><div><svg class="diag ca-ring" id="wkSvg" viewBox="0 0 440 440" role="img" aria-label="The recorded token ring of nine nodes with the key's token and its replicas marked"></svg></div></div>
+      <div class="ca-col"><div class="readout" id="wkTok"></div><div id="wkWalk"></div></div>
+    </div>
+    <p class="figcap">The ring is a real one: nine Cassandra 5.0.9 nodes with 16 tokens each, six in datacenter dc1 (racks r1, r2, r3, two nodes each) and three in dc2 (one per rack), recorded with <code>nodetool ring</code>. The token is computed in your browser with the same Murmur3 variant Cassandra uses; for 28 keys and all four keyspaces, the replicas shown here matched <code>nodetool getendpoints</code> on that cluster.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Type any key: the token jumps around the ring for keys that differ by one character (try <code>user-2</code>, <code>user-3</code> and <code>user-4</code>), so neighbouring keys rarely share nodes. Under SimpleStrategy the walk takes the next three distinct nodes, so two replicas often share a rack (look at the rack labels) and dc2 nodes get replicas meant to stay in dc1. Switch to <code>NTS dc1: 3</code>: the walk skips nodes whose rack is already used and never takes a dc2 node. With <code>dc1: 3, dc2: 1</code> the same walk also collects the first dc2 node it meets.</p></div>
+</div>
+</div>
+</section>
+<section class="sec ca-lesson" id="vnodes" data-title="Virtual nodes">
+<div class="slide">
+<h2 id="h-vnodes">Virtual nodes: many tokens per node</h2>
+<div class="prose">
+        <p>Until Cassandra 1.2 each node had one token, set by hand with <code>initial_token</code>. That has three problems. The ring stays balanced only if you compute the tokens; to grow without imbalance you double the cluster or move tokens around. A new node takes data from its neighbours only, so two or three nodes do all the streaming. And when a node dies, its whole load lands on the next nodes clockwise.</p>
+        <p><b>Virtual nodes</b> (vnodes) give each node many tokens (<code>num_tokens</code>), so a node owns many small ranges scattered round the ring. A joining node takes a little from many nodes, a dead node's load spreads over many, and a bigger machine can simply have more tokens. Cassandra 2.0 to 3.11 shipped with 256 random tokens per node. Cassandra 4.0 lowered the default to <b>16</b> and switched on the <b>token allocator</b> (<code>allocate_tokens_for_local_replication_factor: 3</code>; an earlier form existed since 3.0), which picks each new node's tokens to even out the replicated load instead of drawing them at random (<a href="https://issues.apache.org/jira/browse/CASSANDRA-13701" target="_blank" rel="noopener">CASSANDRA-13701</a>). The reasons: with random tokens you need hundreds of them to get a balanced ring; every token is a range that repair and streaming handle separately; and, the subtle one, more tokens mean each node shares ranges with more other nodes.</p>
+        <p>That last point is about availability. With RF 3, a range loses its quorum (two of three replicas) when any two of its replicas are down. With one token per node, a node shares ranges only with its neighbours, so most pairs of nodes can fail together without any range losing two replicas. With hundreds of tokens, every node shares some range with every other node, so <i>any</i> two failures take a little of the data below quorum. The production recommendations put it as "more tokens leads to sharing data with more peers, and results in decreased availability" (<a href="https://cassandra.apache.org/doc/4.0/getting_started/production.html" target="_blank" rel="noopener">production recommendations</a>), and suggest 16 for elastic clusters up to about 50 nodes, 8 or 4 for larger ones, and 1 only if you can always double the cluster.</p>
+      </div>
+</div>
+<div class="slide">
+<div class="bench" id="vn">
+  <header><h3>Six nodes, six ways to choose tokens</h3><span class="eyebrow">Recorded rings, exact arithmetic</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Tokens</span><div class="seg" id="vnC"></div></div>
+      <div class="ctl"><span>Run</span><div class="seg" id="vnR"></div></div>
+    </div>
+    <div class="ca-two">
+      <div class="ca-col"><div><svg class="diag ca-ring" id="vnSvg" viewBox="0 0 400 400" role="img" aria-label="The ring of six nodes, each token range coloured by the node that owns it"></svg></div><div class="ca-legend small" id="vnLeg"></div></div>
+      <div class="ca-col"><div class="kpis" id="vnKpi"></div><div class="ap-rows" id="vnRows"></div></div>
+    </div>
+    <p class="figcap">Each configuration is a fresh cluster of six Cassandra 5.0.9 nodes, two in each of three racks, started one after another; tokens read with <code>nodetool ring</code>. Ownership is the effective share for a keyspace with NTS dc1: 3, computed from the tokens and identical to <code>nodetool status</code>. "Random" means the allocator was switched off (as in Cassandra 3.x by default); "allocated" is the 5.0 default allocator for RF 3. The two-failure numbers count, for each of the 15 pairs of nodes, the share of all partitions that would have two of their three replicas on that pair.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Start with <i>1, random</i>: one node got 8.7% of the data and another 91.3%. With RF 3 and three racks of two, the two nodes of a rack split one full copy between them, so whichever drew the bigger gaps holds most of it. More random tokens even it out slowly: 4 random gave 24.4% to 75.6%, 16 random 43.5% to 56.5% and 36.6% to 63.4%, 256 random 46.1% to 53.9% and 48.6% to 51.4%. The allocator gets there with far fewer: 4 allocated gave 44.4% to 55.6% and 16 allocated 48.5% to 51.5% in both runs. The two-failure numbers barely move on six nodes: two nodes in the same rack never share a range (each range has one replica per rack), and nearly every pair across racks shares one whatever the token count. The 30-node table below shows the difference the token count makes there.</div>
+</div>
+</div>
+<div class="slide">
+<h3>The same trade-off on 30 nodes</h3>
+<div class="prose"><p>Six nodes in three racks are too few to show the availability side: with RF 3 and three racks, two nodes in the same rack never share a range, and almost every pair across racks shares one whatever the token count. So we computed the same numbers for 30 nodes in one rack, with tokens from Cassandra 5.0.9's own <code>generatetokens</code> tool (the allocator, run as <code>generatetokens -n 30 -t 16 --rf 3</code>) or drawn at random as Cassandra does without it:</p></div>
+<div class="tbl-wrap"><table class="cmp">
+  <thead><tr><th>Tokens per node</th><th class="num">Least / most data on a node</th><th class="num">Nodes each node shares a range with (average)</th><th class="num">Pairs of nodes that share a range (of 435)</th><th class="num">Data below quorum if the worst pair fails</th></tr></thead>
+  <tbody>
+    <tr><th>1, allocated</th><td class="num">7.9% / 12.3%</td><td class="num">4.0</td><td class="num">60</td><td class="num">9.8%</td></tr>
+    <tr><th>4, allocated</th><td class="num">9.0% / 10.8%</td><td class="num">13.6</td><td class="num">204</td><td class="num">4.7%</td></tr>
+    <tr><th>8, allocated</th><td class="num">9.5% / 10.6%</td><td class="num">20.2</td><td class="num">303</td><td class="num">3.7%</td></tr>
+    <tr><th>16, allocated (5.0 default)</th><td class="num">9.8% / 10.3%</td><td class="num">25.3</td><td class="num">380</td><td class="num">2.3%</td></tr>
+    <tr><th>1, random</th><td class="num">1.1% / 27.9%</td><td class="num">4.0</td><td class="num">60</td><td class="num">22.8%</td></tr>
+    <tr><th>16, random</th><td class="num">8.1% / 13.5%</td><td class="num">25.7</td><td class="num">386</td><td class="num">2.9%</td></tr>
+    <tr><th>256, random (3.x default)</th><td class="num">9.1% / 10.7%</td><td class="num">29.0</td><td class="num">435</td><td class="num">1.3%</td></tr>
+  </tbody>
+</table></div>
+<div class="prose"><p>Read it in pairs of columns. With one token, a node shares ranges with exactly four others (2 &times; (RF &minus; 1)), so only 60 pairs of failures can cost a quorum anywhere, but the worst one costs up to a tenth of the data (and random single tokens are badly unbalanced). With 16 allocated tokens, 380 of the 435 pairs share some range, but each costs at most 2.3%. With 256 random tokens every pair does. The allocator with 16 tokens also balances better than 256 random ones. Racks help on top: with RF 3 and three racks, two failures in the same rack never cost a quorum, which is why maintenance goes rack by rack.</p></div>
+</div>
+</section>
+<section class="sec ca-lesson" id="gossip" data-title="Gossip and failure detection">
+<div class="slide">
+<h2 id="h-gossip">Gossip: how every node knows the ring</h2>
+<div class="prose">
+        <p>Membership, tokens, datacenters, racks and schema versions travel by <b>gossip</b> (<a href="https://cassandra.apache.org/doc/stable/cassandra/architecture/dynamo.html" target="_blank" rel="noopener">Dynamo page</a>). Once a second, every node picks one random live node and exchanges state with it in three messages: a digest of what it knows (each endpoint with the newest version it has seen), the other side's reply with newer state plus the digests it wants, and the missing state back. In the same round it may also gossip to an unreachable node, to notice when it returns, and to a seed node if the random pick wasn't one. Information therefore spreads like an epidemic: the number of rounds a change needs to reach every node grows with the logarithm of the cluster size, so a few seconds are enough even for hundreds of nodes, and no node ever talks to all the others.</p>
+        <p>Each node's state is a set of <b>application states</b> (status, tokens, datacenter, rack, host id, schema version, release version, load on disk, native address) plus a <b>heartbeat</b>: a <i>generation</i>, the time the node last started, and a <i>version</i> that increases about every second while it runs. Every value carries the version at which it changed, so two nodes comparing notes keep the newer value, and a restarted node's higher generation replaces everything it said before. <code>nodetool gossipinfo</code> prints this table. Below are three entries from c1 at the end of our five-node recording: c2, an ordinary member; c5, which had been decommissioned; and c4, which had been killed and then removed with <code>nodetool removenode</code>. Each line is <code>NAME:version:value</code>; the addresses are replaced by node names.</p>
+      </div>
+<pre class="ca-out" id="gsInfo"></pre>
+<div class="prose">
+        <p>The <code>STATUS_WITH_PORT</code> value drives membership: <code>BOOT</code> while a node joins, <code>NORMAL</code> once it owns its tokens, <code>LEAVING</code> and <code>LEFT</code> during a decommission, <code>removing</code> and <code>removed</code> when an operator removes a dead node, <code>shutdown</code> when a node stops cleanly. The last number in c5's <code>LEFT</code> and c4's <code>removed</code> is an expiry time in milliseconds, three days after the change: until then every node keeps gossiping that the node is gone, so a peer that was offline during the change still hears about it. <code>REMOVAL_COORDINATOR</code> names the node that ran the removal (c1, by host id). Gossip doesn't move data and isn't how requests travel: reads and writes go directly from the coordinator to the replicas.</p>
+        <p><b>Seeds</b> are the addresses listed in <code>seed_provider</code> in <code>cassandra.yaml</code>. A starting node contacts them to learn the ring, and nodes gossip to seeds more often than to other nodes, which helps a cluster that was split find itself again. Seeds are not masters: a running cluster works with every seed down, and only new nodes need one to join. Use two or three per datacenter, the same list on every node, and never all nodes (a seed doesn't bootstrap data when it joins, see below).</p>
+      </div>
+</div>
+<div class="slide">
+<h3>Failure detection: each node decides for itself</h3>
+<div class="prose">
+        <p>Every node runs a <b>phi accrual failure detector</b> for each peer (Hayashibara et al., 2004). It records how often new heartbeat versions of that peer arrive and computes &phi; from the time since the last one. In Cassandra's version (<code>FailureDetector.java</code>, as of 3.11; our 5.0 timings below fit it) &phi; = 0.434 &times; <i>t</i> / <i>mean</i>, where <i>t</i> is the time since the last heartbeat arrived, <i>mean</i> is the average gap between arrivals over the last 1,000 (gaps above 2 s are ignored), and 0.434 is 1/ln 10. When &phi; passes <code>phi_convict_threshold</code> (default 8), the node marks the peer <b>DOWN</b>: that's after a silence of about 18.4 average gaps. The verdict is local and isn't gossiped; each node reaches it separately, which is why they disagree for a few seconds.</p>
+        <p>DOWN changes what coordinators do: they stop sending reads to that replica and store hints for the writes it misses (hinted handoff, lesson <a href="#m05-l11">V.11</a>). The cluster also tells connected drivers, but a driver trusts its own connections first: a closed connection makes it drop the node at once, while a node that hangs with its connections open can keep receiving requests from the driver until they time out. It doesn't change ownership: a DOWN node still owns its tokens, and its replicas still count toward every write's replica set. Cassandra never removes a node from the ring on its own; an operator must decommission, remove or replace it.</p>
+        <p>A node that stops cleanly announces <code>shutdown</code> by gossip first, so peers mark it down at once. A crashed process or a lost network gives no warning and waits for &phi;. We recorded both on five nodes with RF 3 while a client did 1,000 requests a second (half reads, half writes) through a token-aware driver:</p>
+      </div>
+<div class="bench" id="fd">
+  <header><h3>Losing a node: when the others notice and what the client sees</h3><span class="eyebrow">Recorded, Cassandra 5.0.9</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>What happened to c3</span><div class="seg" id="fdK"></div></div>
+    </div>
+    <div class="kpis" id="fdKpi"></div>
+    <div class="scroll-x"><svg class="diag" id="fdSvg" viewBox="0 0 680 250" role="img" aria-label="Requests per half second and errors around the event, with the moments each node marked c3 down"></svg></div>
+    <div class="readout" id="fdOut"></div>
+    <p class="figcap">Five nodes c1 to c5 (16 tokens each, one rack), keyspace with NTS dc1: 3, 500,000 rows. The client ran at a steady 1,000 requests a second with a 2 s request timeout. "Kill" is <code>docker kill</code> (the process dies, the kernel closes its sockets), "pause" is <code>docker pause</code> (the process freezes, nothing is closed: what a hung machine or a lost network looks like), "stop" is <code>docker stop</code> (a clean shutdown). The times of DOWN and UP come from each node's log.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Switch between the events. After a kill or a freeze the other four nodes marked c3 down 18.6 to 22.2 s later, each at its own moment: &phi; reaching 8 after about 18 gaps of about a second. The kill cost the client nothing: the kernel closed c3's connections, so the driver saw at once that c3 was gone and stopped choosing it; the coordinators still sent c3 its share of every write until they marked it down, but QUORUM only needed the other two replicas, and p99 rose only to 72 to 95 ms. The freeze closed nothing. For the whole 41 s it lasted, about one request in five failed (8,491 and 8,782 in the two runs): the token-aware driver kept picking c3 as coordinator for its share of the keys and each of those requests waited out the 2 s timeout. The nodes marked c3 down after about 20 s, but the driver still had open connections to it and doesn't act on the cluster's DOWN notice while it does. The clean stop was noticed in 0.2 s because c3 said goodbye first.</div>
+</div>
+</div>
+</section>
+<section class="sec ca-lesson" id="coordinator" data-title="The coordinator">
+<div class="slide">
+<h2 id="h-coord">The coordinator: any node, for one request</h2>
+<div class="prose">
+        <p>The <b>coordinator</b> is the node that receives a request from the client. It needn't own the data. For each request it computes the token of the partition key, finds the replicas from its copy of the ring and the keyspace's strategy, sends the work to them, waits for as many answers as the consistency level asks for, and replies. For a write it sends the mutation to <i>every</i> replica (and stores a hint for a replica that is down); for a read it asks as few replicas as the consistency level needs, preferring the ones the dynamic snitch rates fastest. Consistency levels and what replicas do with the request are lessons <a href="#m05-l11">V.11</a> and <a href="#m05-l10">V.10</a>; here the point is the shape: one extra node in the path unless the coordinator is itself a replica.</p>
+        <p>Drivers remove that hop. A <b>token-aware</b> load-balancing policy keeps the ring and the keyspaces' strategies (it reads them from <code>system.peers_v2</code> and <code>system_schema</code>), hashes the partition key of a prepared statement itself, and sends the request straight to one of the replicas, which coordinates and answers from its own data. Without it, the driver picks nodes in turn, and with RF 3 on <i>n</i> nodes the coordinator holds the data only 3/<i>n</i> of the time. Token awareness only works when the driver knows the partition key: prepared statements with the key bound, or a routing key set by hand.</p>
+      </div>
+<div class="bench" id="co">
+  <header><h3>Token-aware or not: who coordinates, and what it costs</h3><span class="eyebrow">Recorded, Cassandra 5.0.9</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Driver policy</span><div class="seg" id="coP"><button type="button" data-v="ta">Token aware</button><button type="button" data-v="rr">Round robin</button></div></div>
+    </div>
+    <div class="kpis" id="coKpi"></div>
+    <pre class="ca-out" id="coTrace"></pre>
+    <p class="figcap">Five nodes, RF 3, QUORUM reads by partition key through the Python driver with prepared statements: 200 traced reads per policy to see which node coordinated, then 5,000 untraced reads for latency. The client and all nodes share one VM, so a network hop costs microseconds here. Transcripts (addresses replaced by node names, times in microseconds since each node received the request): with token awareness, a QUORUM read coordinated by the replica c3; with round robin, a read from the lab at ONE, where cqlsh always coordinates on c1 and c1 had no copy of the key.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> With token awareness, all 200 of 200 reads were coordinated by a replica, which read its own copy and asked one other replica for a digest. Round robin hit a replica 126 times of 200 (63%, close to the expected 3/5); the rest went through a node with no copy, which forwarded the read to two replicas. Latency barely moved (median 1.44 against 1.37 ms) because all nodes run on one machine; on a real network every saved hop is a round trip, a few tenths of a millisecond in one zone and more across zones, and fewer requests go through nodes that don't hold the data.</div>
+</div>
+</div>
+<div class="slide">
+<div class="deriv" data-steps>
+  <h3><span class="eyebrow">Step through</span> One write for <code>'user-34'</code> arriving at a node that isn't a replica</h3>
+  <ol class="steps">
+    <li><div><p><b>The driver sends the request to c4</b> (round robin chose it). c4 is now the coordinator for this request and nothing else; the next request may go to another node.</p></div></li>
+    <li><div><p><b>c4 computes the token.</b> Murmur3 of the bytes <code>user-34</code> is &minus;8,973,346,722,084,342,672, near the start of the ring, just after &minus;2<sup>63</sup>.</p></div></li>
+    <li><div><p><b>c4 finds the replicas.</b> It takes the first node token at or after &minus;8.97&times;10<sup>18</sup> and walks clockwise, applying the keyspace's strategy (NTS dc1: 3 needs three nodes on three different racks of dc1). Pending replicas count too: a node that is joining and will own this range also gets the write.</p></div></li>
+    <li><div><p><b>c4 sends the mutation to all three replicas at once</b> and starts its timer (<code>write_request_timeout</code>, 2 s by default). If its failure detector says a replica is DOWN, it writes a hint for it instead (V.11).</p></div></li>
+    <li><div><p><b>The replicas write it</b> to their commit log and memtable (V.10) and answer c4.</p></div></li>
+    <li><div><p><b>c4 answers the client</b> as soon as the consistency level is met (two answers for QUORUM with RF 3); the third replica's answer, when it comes, changes nothing. A token-aware driver would have sent the request to one of the three replicas, saving the step from c4 to the replica and back.</p></div></li>
+  </ol>
+  <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+</div>
+</div>
+</section>
+<section class="sec ca-lesson" id="strategies" data-title="Racks, datacenters, strategies">
+<div class="slide">
+<h2 id="h-strat">Snitches, racks and datacenters</h2>
+<div class="prose">
+        <p>A strategy can only spread replicas across racks and datacenters if Cassandra knows where each node is. That's the <b>snitch</b>'s job (<code>endpoint_snitch</code>). <code>GossipingPropertyFileSnitch</code>, the usual choice, reads the node's own datacenter and rack from <code>cassandra-rackdc.properties</code> and gossips them to everyone; cloud snitches read them from the provider (region as datacenter, availability zone as rack). The default in <code>cassandra.yaml</code>, <code>SimpleSnitch</code>, puts every node in <code>datacenter1</code>, <code>rack1</code>. A <i>datacenter</i> in Cassandra is a group of nodes with its own replication factor; it can be a real datacenter, a cloud region, or a separate group for analytics. A <i>rack</i> is a failure domain inside it: in the cloud, an availability zone.</p>
+        <p><code>NetworkTopologyStrategy</code> is the one to use for anything real (the documentation says all production deployments should): <code>WITH replication = {'class': 'NetworkTopologyStrategy', 'eu': 3, 'us': 3}</code> keeps three copies in each datacenter, each on a different rack when there are at least three racks. <code>SimpleStrategy</code> takes one number and walks the ring without looking at racks or datacenters, so two copies can land in the same zone, and in a multi-datacenter cluster copies go wherever the ring takes them. It is for a single test node or a cluster whose layout you don't know yet. Switching later is possible (<code>ALTER KEYSPACE</code>, then a full repair so the new replicas get their data), but it's easier to start with NTS even on one datacenter.</p>
+      </div>
+<figure class="diagram">
+  <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram of replica placement in two datacenters, scrolls sideways on narrow screens">
+  <svg viewBox="0 0 760 300" role="img" aria-label="Two datacenters, eu and us, each with three racks or availability zones. With NetworkTopologyStrategy eu: 3, us: 3, one partition has one replica in each of the six racks, so losing a whole rack leaves two replicas in that datacenter and losing a whole datacenter leaves three in the other. With SimpleStrategy and replication factor 3, the three replicas are the next three nodes on the ring, which can be two in the same rack and one in the other datacenter.">
+    <rect x="16" y="20" width="356" height="190" rx="12" class="soft-box"/>
+    <text x="194" y="44" text-anchor="middle" class="sv-head">Datacenter eu (replication factor 3)</text>
+    <rect x="388" y="20" width="356" height="190" rx="12" class="soft-box"/>
+    <text x="566" y="44" text-anchor="middle" class="sv-head">Datacenter us (replication factor 3)</text>
+<rect x="28" y="58" width="100" height="140" rx="10" class="acc-box" fill-opacity=".35"/>
+<text x="78" y="78" text-anchor="middle" class="sv-small">rack eu-a</text>
+<rect x="40" y="92" width="76" height="38" rx="8" class="ok-box"/>
+<text x="78" y="116" text-anchor="middle" class="sv-mono">replica</text>
+<rect x="40" y="142" width="76" height="38" rx="8" class="soft-box"/>
+<text x="78" y="166" text-anchor="middle" class="sv-mono">node</text>
+<rect x="140" y="58" width="100" height="140" rx="10" class="acc-box" fill-opacity=".35"/>
+<text x="190" y="78" text-anchor="middle" class="sv-small">rack eu-b</text>
+<rect x="152" y="92" width="76" height="38" rx="8" class="soft-box"/>
+<text x="190" y="116" text-anchor="middle" class="sv-mono">node</text>
+<rect x="152" y="142" width="76" height="38" rx="8" class="ok-box"/>
+<text x="190" y="166" text-anchor="middle" class="sv-mono">replica</text>
+<rect x="252" y="58" width="100" height="140" rx="10" class="acc-box" fill-opacity=".35"/>
+<text x="302" y="78" text-anchor="middle" class="sv-small">rack eu-c</text>
+<rect x="264" y="92" width="76" height="38" rx="8" class="ok-box"/>
+<text x="302" y="116" text-anchor="middle" class="sv-mono">replica</text>
+<rect x="264" y="142" width="76" height="38" rx="8" class="soft-box"/>
+<text x="302" y="166" text-anchor="middle" class="sv-mono">node</text>
+<rect x="400" y="58" width="100" height="140" rx="10" class="acc-box" fill-opacity=".35"/>
+<text x="450" y="78" text-anchor="middle" class="sv-small">rack us-a</text>
+<rect x="412" y="92" width="76" height="38" rx="8" class="ok-box"/>
+<text x="450" y="116" text-anchor="middle" class="sv-mono">replica</text>
+<rect x="412" y="142" width="76" height="38" rx="8" class="soft-box"/>
+<text x="450" y="166" text-anchor="middle" class="sv-mono">node</text>
+<rect x="512" y="58" width="100" height="140" rx="10" class="acc-box" fill-opacity=".35"/>
+<text x="562" y="78" text-anchor="middle" class="sv-small">rack us-b</text>
+<rect x="524" y="92" width="76" height="38" rx="8" class="soft-box"/>
+<text x="562" y="116" text-anchor="middle" class="sv-mono">node</text>
+<rect x="524" y="142" width="76" height="38" rx="8" class="ok-box"/>
+<text x="562" y="166" text-anchor="middle" class="sv-mono">replica</text>
+<rect x="624" y="58" width="100" height="140" rx="10" class="acc-box" fill-opacity=".35"/>
+<text x="674" y="78" text-anchor="middle" class="sv-small">rack us-c</text>
+<rect x="636" y="92" width="76" height="38" rx="8" class="ok-box"/>
+<text x="674" y="116" text-anchor="middle" class="sv-mono">replica</text>
+<rect x="636" y="142" width="76" height="38" rx="8" class="soft-box"/>
+<text x="674" y="166" text-anchor="middle" class="sv-mono">node</text>
+    <text x="16" y="236" class="sv-small">NTS {'eu': 3, 'us': 3}: one replica per rack in each datacenter. Lose a rack: two copies left there. Lose a datacenter: three copies in the other.</text>
+    <text x="16" y="258" class="sv-small">SimpleStrategy, RF 3: the next three nodes clockwise, wherever they are. Two can share a rack, and they can straddle both datacenters,</text>
+    <text x="16" y="276" class="sv-small">so a query that wants answers from one datacenter only (LOCAL_QUORUM, V.11) may find too few copies there.</text>
+  </svg>
+  </div>
+  <figcaption>Racks are failure domains. NTS puts a datacenter's replicas on as many different racks as it can, which is why a rack should be something that fails as a unit (an availability zone, a power feed), not an arbitrary label.</figcaption>
+</figure>
+</div>
+<div class="slide">
+<div class="bench" id="sp">
+  <header><h3>Where the replicas of 100,000 keys landed under each strategy</h3><span class="eyebrow">Recorded ring, placement checked against nodetool</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Keyspace</span><div class="seg" id="spS"><button type="button" data-v="simple3">SimpleStrategy, RF 3</button><button type="button" data-v="dc1_3">NTS dc1: 3</button><button type="button" data-v="both_3_3">NTS dc1: 3, dc2: 3</button><button type="button" data-v="dc1_3_dc2_1">NTS dc1: 3, dc2: 1</button></div></div>
+    </div>
+    <div class="kpis" id="spKpi"></div>
+    <div class="ap-rows" id="spRows"></div>
+    <p class="figcap">The nine-node ring from the key widget above. The bars are each node's effective ownership, the share of all partitions it holds a replica of, as printed by <code>nodetool status &lt;keyspace&gt;</code> on that cluster. The counts above them come from placing the replicas of <code>key-1</code> to <code>key-100000</code> with the same walk the page uses (Murmur3 token, then the strategy), which matched <code>nodetool getendpoints</code> on every key we checked.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Under SimpleStrategy, 90% of the keys had at least one replica in dc2 although nothing asked for one there, 7,913 keys had two dc1 replicas in the same rack, and ownership ran from 27.6% to 39.1%. With <code>NTS dc1: 3</code> every key had three replicas on three different racks of dc1, the dc2 nodes held nothing, and the dc1 nodes each held 48.5% to 51.5% (three copies over six nodes is 50%). Adding <code>dc2: 3</code> gives each dc2 node a full copy of everything, since dc2 has exactly three nodes; <code>dc2: 1</code> spreads one copy over the three.</div>
+</div>
+</div>
+<div class="slide">
+<h3>Racks must be the same size</h3>
+<div class="prose">
+        <p>NTS guarantees one replica per rack before it repeats a rack. That has a side effect people miss: if one rack has fewer nodes, each of those nodes holds a bigger share. With RF 3 and three racks of 2, 2 and 1 nodes, the lone node in the third rack holds a replica of <i>every</i> partition: 100% of the data, against about 50% for each of the other four. In the lab you'll add a fourth node to a three-rack cluster and watch the two nodes in the other racks go to 100% ownership. Grow racks evenly (add nodes in multiples of the number of racks) and use as many racks as the replication factor, or a multiple of it.</p>
+        <p>Racks are also hard to change. The production recommendations call changing racks after a cluster is provisioned unsupported, and moving from one rack to several can lose data, because the strategy would suddenly want replicas on nodes that never received them. Decide the rack layout before the first row.</p>
+      </div>
+</div>
+</section>
+<section class="sec ca-lesson" id="nodes" data-title="Adding and removing nodes">
+<div class="slide">
+<h2 id="h-nodes">Adding a node: bootstrap, streaming and cleanup</h2>
+<div class="prose">
+        <p>Capacity grows by adding nodes, and adding a node is the only time data moves (apart from repairs). A new node with <code>auto_bootstrap</code> left on (the default) goes through <b>bootstrap</b>:</p>
+        <ol>
+          <li>It contacts a seed, learns the ring by gossip, and chooses its tokens: with the allocator, tokens that split the most loaded ranges for the configured replication factor; otherwise random ones.</li>
+          <li>It gossips <code>BOOT</code> with those tokens and waits for the news to spread (the ring delay, 30 s by default). From this moment every coordinator treats it as a <b>pending replica</b> for the ranges it will take: writes for those ranges go to the old replicas <i>and</i> to the new node, so it misses nothing while it copies.</li>
+          <li>It <b>streams</b> the data of those ranges from the current replicas: whole SSTable files where possible (zero-copy streaming, Cassandra 4.0), otherwise the matching parts. With <code>cassandra.consistent.rangemovement</code> on (the default) it streams each range from the replica that will give it up, so the copy it gets is the one that was counted.</li>
+          <li>It gossips <code>NORMAL</code>. Now it owns its tokens, and the nodes that gave up ranges stop being replicas for them.</li>
+        </ol>
+        <p>The old owners don't delete anything. Their files still hold the ranges they no longer own, which wastes disk and, if the node later gets the range back, can bring back data that was deleted meanwhile. <code>nodetool cleanup</code>, run on each old node after the new ones have joined, rewrites their SSTables without the foreign ranges. Only one node may join at a time (a second one is refused while a range movement is in progress), and a node listed in its own seeds doesn't bootstrap at all: it takes its tokens and starts empty, which is why new nodes shouldn't be seeds.</p>
+      </div>
+<div class="bench" id="ad">
+  <header><h3>Adding a fifth node under load</h3><span class="eyebrow">Recorded, Cassandra 5.0.9</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Tokens per node</span><div class="seg" id="adT"><button type="button" data-v="16">num_tokens 16</button><button type="button" data-v="1">num_tokens 1</button></div></div>
+      <div class="ctl"><span>Show</span><div class="seg" id="adV"><button type="button" data-v="stream">Streams into c5</button><button type="button" data-v="load">Data on each node</button><button type="button" data-v="client">Client during the join</button></div></div>
+    </div>
+    <div class="kpis" id="adKpi"></div>
+    <div id="adBody"></div>
+    <p class="figcap">Four nodes c1 to c4 in one rack, NTS dc1: 3, 400,000 rows of about 200 bytes of random data (about 68 MiB per node after compaction); c5 started while a client did 1,000 requests a second at QUORUM. Streams from c5's log ("Prepare completed. Receiving ... files"), data per node from <code>nodetool info</code> on each node after a flush, ownership from <code>nodetool status</code>. Both clusters used the default allocator. Second runs on fresh containers had the same senders and the same total within 1%.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> With 16 tokens, c5 became a replica for many small ranges (50 in the second run, where we counted them) and all four nodes sent it data (53.4 MiB in 7.5 s); with one token it split a single range, so it was a replica for three ranges and only the three nodes that held them sent anything (50.1 MiB), while c1 neither gave nor received. Most of the 97 s join is fixed: about 20 s of JVM start, 30 s of ring delay; streaming was the short part at this size. Switch to <i>Data on each node</i>: after the join the old nodes still hold everything they had, and only cleanup brings them down. The one-token ring was unbalanced before (63.1% to 80.4%) and still is after. The client saw no errors in either run.</div>
+</div>
+</div>
+<div class="slide">
+<h3>Removing a node: four commands for four situations</h3>
+<div class="tbl-wrap"><table class="cmp">
+  <thead><tr><th>Situation</th><th>Command</th><th>Who streams</th><th>Notes</th></tr></thead>
+  <tbody>
+    <tr><th>Shrinking the cluster; the node is healthy</th><td><code>nodetool decommission</code> on that node</td><td>The leaving node sends each of its ranges to the node that becomes a replica</td><td>Status goes <code>LEAVING</code>, then <code>LEFT</code>. The remaining nodes need room for its data.</td></tr>
+    <tr><th>The machine is dead and you won't replace it</th><td><code>nodetool removenode &lt;host id&gt;</code> on any live node</td><td>The surviving replicas of each of the dead node's ranges send copies to the new replica</td><td>Data that only the dead node had (writes it alone acknowledged at ONE) is gone. Run a repair afterwards.</td></tr>
+    <tr><th>The machine is dead and you have a new one</th><td>Start the new node with <code>-Dcassandra.replace_address_first_boot=&lt;dead ip&gt;</code></td><td>The replicas of the dead node's ranges stream to the new node</td><td>The new node takes the dead node's tokens, so no other range moves: the cheapest way to recover hardware.</td></tr>
+    <tr><th>A node stuck in gossip after everything else failed</th><td><code>nodetool assassinate &lt;ip&gt;</code></td><td>Nobody</td><td>Erases the node from gossip without moving data. Last resort; repair afterwards.</td></tr>
+  </tbody>
+</table></div>
+<div class="prose">
+        <p>On our five-node cluster, with only about 13 MiB per node, decommissioning c5 while the client did 1,000 requests a second took 72 s and failed no request. Its log shows where the time went: 30 s waiting for the ring to learn it was <code>LEAVING</code>, about 6 s streaming 8.9 MiB to the four other nodes (every one of them received some, thanks to vnodes), then 30 s announcing that it had left before stopping. Removing the killed c4 with <code>removenode</code> took 35 s and left the three remaining nodes owning 100% each. Most of that is fixed waiting; with real data the streaming dominates, limited by <code>stream_throughput_outbound</code> (24 MiB/s per node by default).</p>
+        <p>None of these happen automatically. A node that has been DOWN for a week is still in the ring and still a replica of its ranges. Coordinators store hints for the writes it misses only during its first 3 hours down (<code>max_hint_window</code>); after that, only a repair brings it up to date when it returns. The Dynamo page states the reason: Cassandra never drops a node from gossip without an operator's instruction, because a node that is only unreachable would otherwise trigger needless data movement, and two such movements at once can't be done safely.</p>
+      </div>
+</div>
+</section>
+<section class="sec ca-lesson" id="spof" data-title="No single point of failure?">
+<div class="slide">
+<h2 id="h-spof">"No single point of failure": what's true and what isn't</h2>
+<div class="prose">
+        <p>The claim holds for the cluster's machinery. No process is special: any node can coordinate any request, the ring map is on every node, membership spreads by gossip, and each piece of data has RF equal replicas, placed on different racks by NTS. So losing any one node (or one rack, with three racks and RF 3) leaves every partition with a majority of its replicas, and the driver stops sending requests to a node as soon as its connections close (a node that hangs is the exception, below). Compare V.8, where a lost config server majority stops chunk migrations and a lost mongos is a lost entry point, or a replica set where writes wait for an election (<a href="#m05-l07">V.7</a>).</p>
+        <p>It doesn't mean that nothing can hurt. These are the single points that remain, and naming them is what turns a Middle answer into a Senior one:</p>
+        <ul>
+          <li><b>One hot partition.</b> A partition lives on exactly RF nodes, whatever the cluster size. If one key takes a large share of the traffic or grows to gigabytes, those few nodes are the bottleneck and adding nodes doesn't help (lesson <a href="#m05-l12">V.12</a>).</li>
+          <li><b>Two replicas of a range down at once.</b> With RF 3, any two failures that share a range make it lose QUORUM. With vnodes nearly every pair shares something, so two nodes down in different racks is an outage for part of the data at QUORUM (the vnode widget measures how much).</li>
+          <li><b>Wrong racks.</b> If the snitch puts every node in <code>rack1</code> while they really sit in three zones, NTS can put all three replicas in one zone, and that zone is a single point of failure for those partitions.</li>
+          <li><b>The client's view.</b> A driver configured with one contact point can't start while that node is down (once connected, it learns every node). Give it several, from different racks.</li>
+          <li><b>Schema changes.</b> Table and keyspace changes spread by gossip and need every live node to agree; concurrent schema changes from several clients have caused disagreements in older versions. Make them from one place, one at a time.</li>
+          <li><b>A node that hangs instead of crashing.</b> A crashed process closes its connections and the driver moves on at once. A frozen machine or a silent network keeps them open: the nodes need about 20 s to mark it down, and the driver may keep sending it requests that time out (the failure widget shows both). Speculative execution for idempotent queries and sensible client timeouts are the defence.</li>
+        </ul>
+        <p>Cassandra 6.0, in alpha in December 2026, changes the membership part: Transactional Cluster Metadata (<a href="https://cwiki.apache.org/confluence/spaces/CASSANDRA/pages/217391203/CEP-21+Transactional+Cluster+Metadata" target="_blank" rel="noopener">CEP-21</a>) keeps membership, token ownership and schema in an ordered log run by a small Cluster Metadata Service using consensus, instead of letting gossip converge on them. Gossip stays for things like liveness. The ring, tokens and strategies in this lesson are unchanged; what changes is how safely they are updated (several range movements at once, no schema disagreement).</p>
+      </div>
+</div>
+</section>
+<section class="sec ca-lesson" id="production" data-title="Production signals">
+<div class="slide">
+<h2 id="h-production">Trade-offs and production signals</h2>
+<div class="tbl-wrap"><table class="cmp">
+  <thead><tr><th>What you see</th><th>Likely cause</th><th>How to confirm</th><th>Fix</th></tr></thead>
+  <tbody>
+    <tr><th>Some nodes hold much more data than others</th><td>Random tokens with few vnodes, unequal racks under NTS, or one huge partition</td><td><code>nodetool status &lt;keyspace&gt;</code> (Owns, effective); racks column; <code>nodetool tablehistograms</code> for partition sizes</td><td>Equal racks; allocator on (<code>allocate_tokens_for_local_replication_factor</code>) for new nodes; remodel the big partition (V.12)</td></tr>
+    <tr><th>Disk on old nodes doesn't drop after adding nodes</th><td><code>nodetool cleanup</code> not run</td><td>Load in <code>nodetool status</code> vs Owns</td><td>Run cleanup on each old node, one at a time, after all new nodes have joined</td></tr>
+    <tr><th>p99 latency jumps for several seconds when a node crashes</th><td>Requests sent to the dead node wait for the timeout until the failure detector marks it DOWN</td><td>Client timeouts around the event; "is now DOWN" in the other nodes' logs</td><td>Speculative retry on tables, client-side timeouts and retries for idempotent requests; nothing makes detection instant</td></tr>
+    <tr><th>Nodes disagree on who is up</th><td>Network problems between some nodes; a node under long GC pauses</td><td><code>nodetool status</code> on several nodes; <code>nodetool gossipinfo</code>; GC logs</td><td>Fix the network or the heap; don't raise <code>phi_convict_threshold</code> to hide it (except on noisy cloud networks, where 10 to 12 is common)</td></tr>
+    <tr><th>A new node refuses to join</th><td>Another node is joining or leaving; or it can't reach a seed</td><td>Its log: "Other bootstrapping/leaving/moving nodes detected"</td><td>Add nodes one at a time; check seeds and the storage port (7000)</td></tr>
+    <tr><th>Queries fail at QUORUM after two nodes in different racks went down</th><td>With vnodes, the two nodes share some ranges</td><td><code>nodetool getendpoints</code> for a failing key</td><td>Bring one back; plan maintenance one node (or one rack) at a time; fewer tokens per node</td></tr>
+    <tr><th>Cluster still lists a machine that died last month</th><td>Nobody removed it; Cassandra never does</td><td><code>nodetool status</code> shows it DN</td><td>Replace it (<code>replace_address_first_boot</code>) or <code>removenode</code>, then repair</td></tr>
+    <tr><th>Driver sends most requests to non-replicas</th><td>No token awareness: unprepared statements, or no routing key</td><td>Traces show the coordinator isn't a replica; extra hop in latency</td><td>Prepared statements with the partition key bound; token-aware policy (the default in current drivers)</td></tr>
+  </tbody>
+</table></div>
+<div class="prose">
+        <p><b>Trade-offs to say out loud.</b> Hashing every partition key buys an even spread and a cluster with no special nodes, at the price of no range scans on the key, a schema built around the queries, and data that moves only when nodes join or leave. Vnodes trade availability for elasticity: more tokens mean smoother scaling and repairs spread over more nodes, but more pairs of failures that cost a quorum somewhere. And the ring is only as good as its rack layout: racks that match real failure domains and have equal sizes.</p>
+      </div>
+</div>
+</section>
+<section class="sec ca-lesson" id="lab" data-title="Lab: a ring on your laptop">
+<div class="slide">
+<h2 id="h-lab">Lab: a four-node ring on your laptop</h2>
+<div class="prose"><p>You need Docker and two terminals: <b>Terminal A</b> for docker and nodetool commands, <b>Terminal B</b> for <code>cqlsh</code> on node c1. Up to four Cassandra nodes on one Docker network, each limited to a 512 MB heap, in one datacenter <code>dc1</code> and three racks. Everything uses <code>cassandra:5.0.9</code>, the newest 5.0 image on Docker Hub when this lesson was written. Token values from <code>token()</code> are the same on every machine; node tokens are chosen when each node starts, so which nodes hold a given key will differ from ours. About 30 minutes, 4 GB of memory.</p></div>
+<h3>Part 1. Three nodes in three racks</h3>
+<ol class="lab-steps" id="ca-lab-1" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Create a network and start the first node</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>docker network create calab
+docker run -d --network calab -e MAX_HEAP_SIZE=512M -e HEAP_NEWSIZE=128M -e CASSANDRA_SEEDS=c1 -e CASSANDRA_ENDPOINT_SNITCH=GossipingPropertyFileSnitch -e CASSANDRA_DC=dc1 -e CASSANDRA_RACK=r1 --name c1 --hostname c1 cassandra:5.0.9</code></pre>
+    <p class="lab-look">the network's id and a container id. <code>c1</code> is its own seed, so it starts a new cluster called <code>Test Cluster</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Define a helper that waits until a number of nodes are up</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>wait_up() { until [ "$(docker exec c1 nodetool status 2&gt;/dev/null | grep -c '^UN')" -ge "$1" ]; do sleep 5; done; echo "$1 nodes up"; }; wait_up 1</code></pre>
+    <p class="lab-look"><code>1 nodes up</code> after about a minute. <code>UN</code> in <code>nodetool status</code> means Up and Normal.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Start the second node, then the third, each in its own rack</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>docker run -d --network calab -e MAX_HEAP_SIZE=512M -e HEAP_NEWSIZE=128M -e CASSANDRA_SEEDS=c1 -e CASSANDRA_ENDPOINT_SNITCH=GossipingPropertyFileSnitch -e CASSANDRA_DC=dc1 -e CASSANDRA_RACK=r2 --name c2 --hostname c2 cassandra:5.0.9; wait_up 2
+docker run -d --network calab -e MAX_HEAP_SIZE=512M -e HEAP_NEWSIZE=128M -e CASSANDRA_SEEDS=c1 -e CASSANDRA_ENDPOINT_SNITCH=GossipingPropertyFileSnitch -e CASSANDRA_DC=dc1 -e CASSANDRA_RACK=r3 --name c3 --hostname c3 cassandra:5.0.9; wait_up 3</code></pre>
+    <p class="lab-look">a container id and <code>2 nodes up</code>, then another id and <code>3 nodes up</code>, after about a minute each. Nodes join one at a time: a second node joining while another is still joining would be refused.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Look at the ring</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>docker exec c1 nodetool status</code></pre>
+    <p class="lab-look">three lines starting with <code>UN</code>, one per node, in racks <code>r1</code>, <code>r2</code> and <code>r3</code>, each with <code>16</code> in the Tokens column. The Owns column covers the system keyspaces for now (in our runs 64.7%, 59.3% and 76.0%); it becomes meaningful once you name a keyspace.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Look at what gossip says about c2</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>docker exec c1 nodetool gossipinfo | awk -v ip="/$(docker exec c2 hostname -i)" '/^\//{p=($1==ip)} p' | grep -E '^/|generation|heartbeat|STATUS_WITH_PORT|DC:|RACK|HOST_ID'</code></pre>
+    <p class="lab-look">c2's entry as c1 sees it: its address, a <code>generation</code> (when c2 started, in seconds), a <code>heartbeat</code> that grows by about one a second (run it again to see), <code>DC:…:dc1</code>, <code>RACK:…:r2</code>, its <code>HOST_ID</code> and <code>STATUS_WITH_PORT:…:NORMAL,</code> followed by one of its tokens. The middle number on each line is the version at which that value last changed.</p>
+  </li>
+</ol>
+<h3>Part 2. Tokens and replicas</h3>
+<ol class="lab-steps" id="ca-lab-2" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Open cqlsh on c1</h3>
+    <p class="lab-where">Terminal B (cqlsh)</p>
+    <pre class="lab-cmd"><code>docker exec -it c1 cqlsh</code></pre>
+    <p class="lab-look">a <code>cqlsh&gt;</code> prompt. Keep this terminal open; it is terminal B from now on.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Create a keyspace with two replicas and a table</h3>
+    <p class="lab-where">Terminal B (cqlsh)</p>
+    <pre class="lab-cmd"><code>CREATE KEYSPACE shop WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': 2};
+CREATE TABLE shop.users (id text PRIMARY KEY, name text);</code></pre>
+    <p class="lab-look">no output: both statements succeeded. Two replicas of every partition, on two different racks.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Insert 1,000 users</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>for i in $(seq 1 1000); do echo "INSERT INTO shop.users (id, name) VALUES ('user-$i', 'name $i');"; done | docker exec -i c1 cqlsh; docker exec c1 cqlsh -e "SELECT count(*) FROM shop.users"</code></pre>
+    <p class="lab-look"><code>1000</code> in the count column, after a few seconds, and a warning that the aggregation ran without a partition key: a count with no key has to visit every node.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Read three tokens</h3>
+    <p class="lab-where">Terminal B (cqlsh)</p>
+    <pre class="lab-cmd"><code>SELECT id, token(id) FROM shop.users WHERE id IN ('user-1', 'user-2', 'user-34');</code></pre>
+    <p class="lab-look"><code>user-1 | 7038226039998199158</code>, <code>user-2 | 7117674071722160687</code> and <code>user-34 | -8973346722084342672</code>, rows in token order. These are the same on every machine: the token depends only on the key. <code>user-1</code> and <code>user-2</code> happen to land close together; most neighbouring keys don't.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Ask which nodes hold user-34</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>docker exec c1 nodetool getendpoints shop users user-34</code></pre>
+    <p class="lab-look">two IP addresses: the replicas of <code>user-34</code>, on two different racks. Which two depends on your nodes' tokens (in our two runs it was c3 and c2, then c1 and c3). <code>docker exec c2 hostname -i</code> tells you which address is c2.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Count the tokens on the ring</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>docker exec c1 nodetool ring | grep -cE '^[0-9]+\.'</code></pre>
+    <p class="lab-look"><code>48</code>: three nodes with 16 tokens each, the default <code>num_tokens</code>.</p>
+  </li>
+</ol>
+<h3>Part 3. The coordinator</h3>
+<ol class="lab-steps" id="ca-lab-3" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Trace a read</h3>
+    <p class="lab-where">Terminal B (cqlsh)</p>
+    <pre class="lab-cmd"><code>TRACING ON;
+SELECT * FROM shop.users WHERE id = 'user-34';</code></pre>
+    <p class="lab-look">the row, then a trace whose <code>source</code> column says which node logged each line. cqlsh always talks to c1, so c1 is the coordinator. If c1 holds <code>user-34</code> (our second run), every line comes from c1: it reads its own copy. If it doesn't (our first run), you'll see <code>reading data from /&lt;ip&gt;</code> and <code>Sending READ_REQ message</code> on c1, the read executed on that other node, and <code>READ_RSP message received</code> back on c1: the extra hop a token-aware driver avoids.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Switch tracing off</h3>
+    <p class="lab-where">Terminal B (cqlsh)</p>
+    <pre class="lab-cmd"><code>TRACING OFF;</code></pre>
+    <p class="lab-look"><code>Disabled Tracing.</code></p>
+  </li>
+</ol>
+<h3>Part 4. Load some data</h3>
+<ol class="lab-steps" id="ca-lab-4" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Write 200,000 rows with three replicas</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>docker exec c1 /opt/cassandra/tools/bin/cassandra-stress write n=200000 no-warmup cl=ONE -schema "replication(strategy=NetworkTopologyStrategy,dc1=3)" -rate threads=16 -node c1 | grep -E '^(Op rate|Total operation time)'</code></pre>
+    <p class="lab-look">a JMX warning and a server warning about <code>USE</code>, which you can ignore, then an <code>Op rate</code> line (3,433 writes a second in our run, on a busy laptop-sized VM) and a total time of about a minute.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Flush and look at the data on each node</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>loads() { for n in "$@"; do echo "$n $(docker exec $n nodetool info | grep '^Load')"; done; }
+for n in c1 c2 c3; do docker exec $n nodetool flush keyspace1; done; loads c1 c2 c3; docker exec c1 nodetool status keyspace1 | grep -E '^U'</code></pre>
+    <p class="lab-look">each node with about 47 MiB (47.26, 47.24 and 47.24 MiB in our run), then three <code>UN</code> lines with <code>100.0%</code> Owns: three replicas on three nodes means every node has everything. The Load column in <code>nodetool status</code> can lag by up to a minute, which is why the sizes come from <code>nodetool info</code> on each node.</p>
+  </li>
+</ol>
+<h3>Part 5. Add a fourth node to rack r1</h3>
+<ol class="lab-steps" id="ca-lab-5" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Start c4 in rack r1</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>docker run -d --network calab -e MAX_HEAP_SIZE=512M -e HEAP_NEWSIZE=128M -e CASSANDRA_SEEDS=c1 -e CASSANDRA_ENDPOINT_SNITCH=GossipingPropertyFileSnitch -e CASSANDRA_DC=dc1 -e CASSANDRA_RACK=r1 --name c4 --hostname c4 cassandra:5.0.9</code></pre>
+    <p class="lab-look">a container id.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Watch it join and stream</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>for i in $(seq 1 30); do s=$(docker exec c1 nodetool status keyspace1 2&gt;/dev/null | grep -E '^U[JN] +[0-9.]+ ' | awk '{print $1}' | sort | uniq -c | tr '\n' ' '); echo "$(date +%T) $s"; case "$s" in *"4 UN"*) break;; esac; sleep 5; done</code></pre>
+    <p class="lab-look">lines like <code>04:23:44       3 UN</code> for about half a minute while c4 starts, then <code>1 UJ       3 UN</code> (Up, Joining) for about 30 s more, then <code>4 UN</code>. Most of the joining time is the ring delay; the streaming itself takes seconds at this size.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">See how much c4 received and from whom</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>docker logs c4 2&gt;&amp;1 | grep -E 'Prepare completed. Receiving' | sed -E 's/.*Stream-Deserializer-\/?([0-9.]+).*Receiving ([0-9]+ files\([^)]*\)).*/from \1: \2/'</code></pre>
+    <p class="lab-look">one line per node that sent data. In our run c4 received <code>5 files(21.221MiB)</code> from c1's address and only about 10 KiB (system tables) from c2 and c3. c4 is in rack r1 with c1, and with one replica per rack, every range c4 takes over is a range c1 gives up, so only c1 had data to send.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Look at ownership and load now</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>loads c1 c2 c3 c4; docker exec c1 nodetool status keyspace1 | grep -E '^U'</code></pre>
+    <p class="lab-look">c1, c2 and c3 still at about 47 MiB and c4 at about 23 MiB; then Owns <code>100.0%</code> for c2 and c3 and about 50% each for c1 and c4 (51.5% and 48.5% in our run). Racks r2 and r3 still hold a full copy each on a single node; rack r1's copy is now split over two.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Run cleanup on the three old nodes</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>for n in c1 c2 c3; do docker exec $n nodetool cleanup keyspace1; done; loads c1 c2 c3 c4</code></pre>
+    <p class="lab-look">c1 down to about 24 MiB (24.5 MiB in our run), while c2 and c3 stay at about 47 MiB: they gave nothing away, so cleanup had nothing to drop.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Compare SimpleStrategy and NTS on the same keys</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>docker exec c1 cqlsh -e "CREATE KEYSPACE simple WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 3};"
+docker exec c1 nodetool status simple | grep -E '^UN'; docker exec c1 nodetool status keyspace1 | grep -E '^UN'</code></pre>
+    <p class="lab-look">two sets of four <code>UN</code> lines. For <code>simple</code> (SimpleStrategy, RF 3) the four nodes own between about 63% and 90% (63.4%, 68.3%, 78.6% and 89.7% in our run): three replicas over four nodes, ignoring racks. For <code>keyspace1</code> (NTS) c2 and c3 still own 100% and c1 and c4 about half each: equal racks would avoid that.</p>
+  </li>
+</ol>
+<h3>Part 6. Lose a node, then remove one</h3>
+<ol class="lab-steps" id="ca-lab-6" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Kill c3 and time how long c1 takes to notice</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>docker kill c3; t0=$(date +%s); until docker exec c1 nodetool status | grep -qE '^DN'; do sleep 1; done; echo "c1 marked a node down after $(( $(date +%s) - t0 )) s"</code></pre>
+    <p class="lab-look"><code>c3</code>, then after about 20 s <code>c1 marked a node down after 19 s</code> (24 s in our first run). The process died, but c1's failure detector still waited for about 18 missed heartbeat gaps.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Read at ONE and at QUORUM with c3 down</h3>
+    <p class="lab-where">Terminal B (cqlsh)</p>
+    <pre class="lab-cmd"><code>CONSISTENCY ONE;
+SELECT count(*) FROM shop.users;
+CONSISTENCY QUORUM;
+SELECT count(*) FROM shop.users;
+SELECT key FROM keyspace1.standard1 LIMIT 1;</code></pre>
+    <p class="lab-look"><code>1000</code> at ONE. At QUORUM, <code>Cannot achieve consistency level QUORUM</code> with <code>'required_replicas': 2, 'alive_replicas': 1</code>: <code>shop</code> has two replicas per key, so a quorum is both, and some keys have c3 as one of them. The last query, on <code>keyspace1</code> with three replicas, returns one key at QUORUM: two of three are still up.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Start c3 again</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>docker start c3; until [ "$(docker exec c1 nodetool status | grep -c '^UN')" -ge 4 ]; do sleep 3; done; docker exec c1 nodetool status | grep -E '^[UD][NLJ]'</code></pre>
+    <p class="lab-look"><code>c3</code>, and after it rejoins (12 s in our second run, over a minute on a busy machine), four <code>UN</code> lines. The Owns column shows <code>?</code> because the keyspaces have different replication settings; c3 kept its tokens, so nothing moved.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Decommission c4</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>time docker exec c4 nodetool decommission; docker exec c1 nodetool status keyspace1 | grep -E '^[UD][NLJ]'</code></pre>
+    <p class="lab-look">a <code>real</code> time of about a minute (1m4s in our run): 30 s for the ring to learn c4 is leaving, a few seconds of streaming, 30 s announcing it has left. Then three <code>UN</code> lines with <code>100.0%</code> each, c1 back to about 47 MiB because it received c4's half of rack r1's copy.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Leave cqlsh</h3>
+    <p class="lab-where">Terminal B (cqlsh)</p>
+    <pre class="lab-cmd"><code>exit</code></pre>
+    <p class="lab-look">your terminal's normal prompt.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Remove everything</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>docker rm -f c1 c2 c3 c4; docker network rm calab</code></pre>
+    <p class="lab-look">the four container names, then <code>calab</code>.</p>
+  </li>
+</ol>
+<div class="optional"><span class="eyebrow">Things to try next</span><p>Add a fifth node in rack r2 and a sixth in r3, so the racks are equal again, and watch <code>nodetool status keyspace1</code> settle near 75% each after cleanup. Freeze a node with <code>docker pause c2</code> instead of killing it and run <code>nodetool status</code> on c1 and c3 every few seconds: each decides on its own when to show <code>DN</code>. Start a node with <code>-e CASSANDRA_NUM_TOKENS=1</code> in a fresh cluster and compare <code>docker logs</code> lines "Prepare completed" when it joins. Run <code>docker exec c1 /opt/cassandra/tools/bin/generatetokens -n 12 -t 16 --rf 3</code> to see the tokens the allocator would give twelve new nodes.</p></div>
+</div>
+</section>
+<section class="sec ca-lesson" id="cheats" data-title="Flip cards">
+<div class="slide"><h2 id="h-cards">Flip cards</h2><div class="prose"><p>Say the answer out loud before you flip. Click or press Enter on a card.</p></div><div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div><div class="cards" id="cards"></div></div>
+</section>
+<section class="sec ca-lesson" id="quiz" data-title="Quiz">
+<div class="slide"><h2 id="h-quiz">Quiz</h2><div class="prose"><p>Ten questions, most built on the rings, timings and streams recorded in this lesson. Results are saved in this browser.</p></div><div class="quiz-summary"><div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div><div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div><p class="muted small" style="flex:1 1 240px">Every option has an explanation, shown after you check.</p><button class="btn sm" type="button" id="qsReset">Reset answers</button></div></div><div class="qlist" id="qlist"></div>
+</section>
+<section class="sec ca-lesson" id="interview" data-title="Interview answers">
+<div class="slide"><h2 id="h-iv">Interview answers</h2><div class="prose"><p>Answer each question aloud first, then open the model answer. The Middle answer is what passes; the Senior points add the mechanism, the numbers and the failure cases.</p></div></div><div class="qlist" id="oelist"></div>
+</section>
+<section class="sec ca-lesson" id="mistakes" data-title="Common wrong answers">
+<div class="slide">
+<h2 id="h-wrong">Common wrong answers</h2>
+<div class="prose"><p>What weak candidates say about Cassandra's architecture, and the fact from this lesson that answers each.</p></div>
+<div class="wrong-list" id="wrong"></div>
+</div>
+<div class="slide">
+<h3>Where to go next</h3>
+<div class="bridge">
+        <a href="#m05-l10"><span class="eyebrow">V.10 &middot; NoSQL engines</span><b>Write and read paths</b><span class="muted small">What a replica does with the request: commit log, memtable, SSTables, compaction, tombstones</span></a>
+        <a href="#m05-l11"><span class="eyebrow">V.11 &middot; NoSQL engines</span><b>Tunable consistency</b><span class="muted small">ONE, QUORUM, LOCAL_QUORUM, hints, read repair and where Cassandra sits on CAP</span></a>
+        <a href="#m05-l12"><span class="eyebrow">V.12 &middot; NoSQL engines</span><b>Query-first modeling and DynamoDB comparison</b><span class="muted small">Partition keys that spread load, and the same ideas in DynamoDB</span></a>
+        <a href="#m06-l03"><span class="eyebrow">VI.3 &middot; Distributed data</span><b>Consensus and leader election</b><span class="muted small">Paxos and Raft, and why Cassandra 6.0 uses consensus for its metadata</span></a>
+      </div>
+</div>
+</section>

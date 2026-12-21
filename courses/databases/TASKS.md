@@ -151,6 +151,11 @@ Status: todo · Lesson: V.8 → m05-l08 · Owner: you · From: —
 What: the lesson is new. Read it, try the eight widgets (where inserts land for four shard keys, a range moving under writes, reads with orphans present, one query under two shard keys, two sessions and one account, a transaction by shards touched, transfers under contention, summing balances across shards) and, if you like, the Docker lab (MongoDB 9.0, two shards, 30 steps). Approve it or add entries to `FEEDBACK.md`.
 Done when: V.8 is `done` in `PLAN.md` or has feedback entries.
 
+## T-042 · Review lesson V.9 (Cassandra architecture)
+Status: todo · Lesson: V.9 → m05-l09 · Owner: you · From: —
+What: the lesson is new. Read it, try the six widgets (where a key lives, six ways to choose tokens, losing a node, token-aware vs round-robin coordinators, replica placement by strategy, adding a fifth node) and the write step-through, and, if you like, the Docker lab (Cassandra 5.0.9, three then four nodes, 27 steps). Approve it or add entries to `FEEDBACK.md`.
+Done when: V.9 is `done` in `PLAN.md` or has feedback entries.
+
 ## Done
 
 ## T-021 · Review lesson III.1 (ACID, letter by letter)
