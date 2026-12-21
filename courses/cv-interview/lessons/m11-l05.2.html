@@ -1,0 +1,462 @@
+    <!-- ===================== DINOV3 ===================== -->
+    <section class="sec" id="dinov3" data-title="DINOv3 and Gram anchoring">
+      <div class="slide">
+        <h2>DINOv3: scaling to 7 billion parameters</h2>
+        <div class="prose">
+          <p><b>Data.</b> DINOv3 started from about 17 billion public Instagram images. Hierarchical k-means on DINOv2 embeddings (five levels: 200 M, 8 M, 800 k, 100 k and 25 k clusters) with balanced sampling produced <b>LVD-1689M</b>, 1,689 million images. A smaller retrieval-curated part (images similar to seed datasets) and raw public datasets (ImageNet-1k, ImageNet-22k, Mapillary) were added. Training mixed two kinds of batches: 10% of iterations used homogeneous batches of ImageNet-1k only, the rest mixed batches from everything else.</p>
+          <p><b>Model.</b> A custom ViT-7B: 40 blocks, width 4,096, 32 heads of 128, SwiGLU feed-forward layers with 8,192 hidden units, patch size 16, 4 register tokens, and axial RoPE position encoding (lesson <a href="#m10-l01">10.1</a>) with random rescaling of the coordinate box during training. That is 6.7 billion parameters. Training at 256 px with patch 16 gives 256 patches, the same sequence length as DINOv2 at 224 px with patch 14.</p>
+          <p><b>Objective and schedule.</b> The DINOv2 loss (DINO + iBOT + 0.1 × KoLeo), batch 4,096 images on 256 GPUs, 2 global crops at 256 px and 8 local crops at 112 px. One change is about the schedule: DINOv2's cosine schedules require knowing the training length in advance, so DINOv3 uses constant learning rate, weight decay and teacher momentum after a warm-up, for 1 million iterations. The 7B run used 61,440 H100 GPU-hours; the whole project, with all experiments, an estimated 9 million.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why constant schedules?</summary><div class="why-body">
+          <ol>
+            <li><b>A cosine schedule ties the run to its length.</b> The learning rate decays to near zero at the planned last step. If you later want to train longer on more data, the decayed state is a poor starting point, and restarting the schedule wastes the run.</li>
+            <li><b>With constant values, any checkpoint is a valid starting point</b> for continuing, and for the later phases (Gram anchoring, high resolution, distillation), each of which adds its own short schedule. This matters for a run that costs tens of thousands of GPU-hours.</li>
+            <li><b>The price</b> is that a constant learning rate never anneals, so a final model taken directly from the constant phase is slightly worse than an annealed one. DINOv3 handles this with the later phases, and its distilled students do get a cosine cool-down (250,000 iterations after 1 million).</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "For a very long foundation-model run, a constant schedule keeps every checkpoint usable and lets you extend training; you anneal in short dedicated phases at the end, as DINOv3 did."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>The problem: dense features degrade in long training.</b> Watching linear probes during training, the authors saw ImageNet linear accuracy rise steadily for both a ViT-g and the ViT-7B. Pascal VOC segmentation from a linear head on the patch features rose too, then <i>declined</i> after about 200,000 iterations; for the 7B model it fell below its early level. At the same time, the cosine similarity between the [CLS] token and the patch tokens kept rising: patch features were becoming more global and less local, and their similarity maps noisier. The effect appeared in long runs of models larger than ViT-L, so it limited how far DINOv2 could be scaled.</p>
+          <p><b>Gram anchoring.</b> Let \(X_S\) be the \(P\times d\) matrix of the student's ℓ2-normalized patch features for one image (P patches), and \(X_G\) the same for a <i>Gram teacher</i>: an early checkpoint of the EMA teacher, from a time when the dense features were still good. The Gram matrix \(XX^\top\) holds all patch-to-patch cosine similarities. The new loss is</p>
+          \[ \mathcal{L}_{\text{Gram}} = \big\| X_S X_S^\top - X_G X_G^\top \big\|_F^2 . \]
+          <p>It asks the student to keep the early <i>similarity structure</i> between patches, not the early feature values. The features themselves stay free to move, for example to rotate together, as long as which patches are similar to which stays the same (math deep-dive M3). The other losses keep improving the global features.</p>
+          <p><b>How it was applied.</b> On global crops only, starting after the 1 million main iterations (the paper notes it could start earlier). The Gram teacher was refreshed every 10,000 iterations, becoming equal to the current EMA teacher. A further refinement fed the Gram teacher images at twice the resolution and downsampled its feature maps by 2 with bicubic interpolation, giving it cleaner, smoother similarity maps; that added about 2 mIoU on ADE20k.</p>
+        </div>
+        <div class="scroll-x">
+          <table class="gp5-tab">
+            <thead><tr><th>Figure 9b of the DINOv3 paper</th><th class="num">Gram teacher from</th><th class="num">Teacher resolution</th><th class="num">ImageNet linear</th><th class="num">ADE20k mIoU</th><th class="num">NYU RMSE ↓</th></tr></thead>
+            <tbody>
+              <tr><td>Baseline, no Gram</td><td class="num">–</td><td class="num">–</td><td class="num">88.2</td><td class="num">50.3</td><td class="num">0.307</td></tr>
+              <tr><td>Gram</td><td class="num">200 k</td><td class="num">× 1</td><td class="num">88.0</td><td class="num">53.6</td><td class="num">0.285</td></tr>
+              <tr><td>Gram</td><td class="num">200 k</td><td class="num">× 2</td><td class="num">88.0</td><td class="num">55.7</td><td class="num">0.281</td></tr>
+              <tr><td>Gram</td><td class="num">100 k</td><td class="num">× 2</td><td class="num">87.9</td><td class="num">55.7</td><td class="num">0.284</td></tr>
+              <tr><td>Gram</td><td class="num">1 M</td><td class="num">× 2</td><td class="num">88.1</td><td class="num">54.9</td><td class="num">0.290</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="figcap">ADE20k rises by 5.4 mIoU and NYU error falls by 8%, while ImageNet changes by at most 0.3 points. A teacher from iteration 100 k or 200 k works equally well; a late teacher (1 M) is worse because its own patch features have already degraded.</p>
+        <details class="why"><summary data-k="Why">Why would long training make patch features worse, when the iBOT loss is still there?</summary><div class="why-body">
+          <p>The paper reports the symptoms and a fix; the cause is partly an open question, so treat the following as the authors' reading plus a plausible mechanism.</p>
+          <ol>
+            <li><b>Two objectives compete for the same tokens.</b> The DINO term rewards a [CLS] token that captures the whole image. Through attention, patch tokens contribute to it, and the cheapest way to help is for patches to carry global information too. The rising cosine between [CLS] and patches is that drift.</li>
+            <li><b>The iBOT target drifts with them.</b> iBOT asks the student's patches to match the teacher's patches. If the teacher's patches become more global, the target does too: nothing in iBOT pins patches to <i>local</i> content in absolute terms.</li>
+            <li><b>Large models have spare capacity</b> to make patches global without hurting the losses, as the high-norm artifact tokens of lesson <a href="#m10-l03">10.3</a> show in another form. Small models and short runs do not drift as far.</li>
+            <li><b>An early checkpoint is an anchor that does not drift.</b> Its patch similarities still reflect local content. The Gram loss transfers exactly that structure, and the paper reports that adding it mainly makes the iBOT loss fall faster, as if it stabilized the patch target.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "In long DINO-style training of large models, global accuracy keeps rising while patch features become more global and dense performance falls. DINOv3 anchors the patch-to-patch similarity matrix to an early teacher, which repairs dense tasks without hurting ImageNet."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="gp5Gram">
+          <header><h3>Gram anchoring, illustrated</h3><span class="eyebrow">Illustrative · computed on toy patch features</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <label class="ctl"><span>Training progress (drift of the patch features)</span><input type="range" id="gp5GrT" min="0" max="100" step="5" value="100"><output id="gp5GrTo">100%</output></label>
+              <div class="ctl"><span>Query patch</span><div class="seg" id="gp5GrQ"><button type="button" data-v="0">Sky</button><button type="button" data-v="1">Bird 1</button><button type="button" data-v="2">Bird 2</button><button type="button" data-v="3">Ground</button></div></div>
+            </div>
+            <div class="gp5-maps">
+              <figure><canvas id="gp5GrS" width="120" height="120" role="img" aria-label="The toy scene: sky, ground and two birds on a 12 by 12 patch grid, with the query patch marked"></canvas><figcaption>Scene and query</figcaption></figure>
+              <figure><canvas id="gp5GrA" width="120" height="120" role="img" aria-label="Cosine similarity of every patch to the query patch, for the early Gram teacher"></canvas><figcaption>Early teacher (Gram teacher)</figcaption></figure>
+              <figure><canvas id="gp5GrB" width="120" height="120" role="img" aria-label="Cosine similarity of every patch to the query patch, after long training without anchoring"></canvas><figcaption>Long training, no anchoring</figcaption></figure>
+              <figure><canvas id="gp5GrC" width="120" height="120" role="img" aria-label="Cosine similarity of every patch to the query patch, after Gram anchoring"></canvas><figcaption>With Gram anchoring</figcaption></figure>
+            </div>
+            <div class="results" id="gp5GrRes"></div>
+            <p class="figcap">A toy, not DINOv3. 144 patch features of dimension 16: each is its region's vector (sky, ground, bird) plus noise, ℓ2-normalized. "Training progress" mixes in a shared global vector and new per-patch noise, imitating the drift the paper describes. Anchoring runs 150 gradient steps on \(\|XX^\top - X_GX_G^\top\|_F^2/P^2\) plus a small pull towards the drifted features (standing for the other losses), renormalizing rows after each step. Bright = high cosine similarity to the query patch. The probe is a nearest-region-mean classifier on the patch features.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> At 100% progress without anchoring, every patch looks alike: the mean cosine of the patches to their mean rises from 0.44 to 0.94, the Gram loss is 0.83, and the probe labels only 67% of patches correctly. With anchoring, the Gram loss drops to 0.001 and the probe is back to 100%; query "Bird 1" and "Bird 2" lights up in the anchored map just as in the teacher's. Yet the anchored features are not the teacher's features: their average cosine to the teacher's is only about 0.5. The loss restored <i>which patches are similar</i>, not the vectors themselves. Move the slider to 0: all three maps agree and the loss is 0.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <h3>The DINOv3 family</h3>
+        <div class="prose">
+          <ul>
+            <li><b>High-resolution adaptation.</b> 10,000 more iterations with global crops of 512 or 768 px and local crops from 112 to 336 px, again with Gram anchoring, now with the 7B model itself as Gram teacher. Without it, dense performance degraded significantly. The paper shows feature maps that stay clean on inputs above 4,000 px.</li>
+            <li><b>Distillation, several students at once.</b> The 7B model is the frozen teacher for ViT-S (21 M), ViT-S+ (29 M), ViT-B (86 M), ViT-L (300 M) and ViT-H+ (840 M), and for ConvNeXt Tiny, Small, Base and Large (29 to 198 M). The objective is the same, without Gram anchoring (the students showed no patch-consistency problem). Teacher inference runs once per batch on a shared group of GPUs and its outputs are gathered to every student group, so each extra student costs only its own training.</li>
+            <li><b>A satellite model.</b> The same recipe trained a ViT-7B on SAT-493M, about 493 million 512 × 512 Maxar RGB images at 0.6 m per pixel, plus a distilled ViT-L. It is a backbone for canopy height mapping and other remote-sensing tasks.</li>
+            <li><b>Text alignment</b> (dino.txt) is a separate, optional step that trains a text encoder against the frozen visual features. Image–text training is module 12; here it is enough to know that DINOv3 features can be given a text interface after the fact.</li>
+          </ul>
+          <p><b>Results.</b> With linear heads on frozen features, the 7B model reached 55.9 mIoU on ADE20k and 0.309 RMSE on NYU depth (DINOv2 ViT-g in the same protocol: 49.5 and 0.372), and 88.4% ImageNet linear accuracy, close to the best image–text models. With heavier decoders on the frozen backbone, the paper reports 66.1 mAP on COCO detection and 63.0 mIoU on ADE20k. The distilled ViT-L reached 54.9 on ADE20k, close to the teacher and 6.1 above DINOv2 ViT-L in the same table.</p>
+        </div>
+        <details class="why"><summary data-k="Example">What does multi-student distillation save? A rough count</summary><div class="why-body">
+          <p>An estimate, using lesson <a href="#m10-l03">10.3</a>'s counting (\(12Nd^2 + 2N^2d\) multiply-adds per block, SwiGLU feed-forward layers counted as \(3dh\) per token) and assuming the teacher sees the 2 global crops, each student sees 2 global and 8 local crops, and a training step costs 3 forward passes:</p>
+          <ul>
+            <li>Teacher: one 256 px crop through the 7B model costs about 1,775 GMACs, so 3,549 GMACs per image for 2 crops.</li>
+            <li>Students S, S+, B, L and H+ together: about 3,738 GMACs per image for their training steps.</li>
+            <li>Five separate distillation runs: 5 × 3,549 + 3,738 ≈ 21,500 GMACs per image. Shared teacher: 3,549 + 3,738 ≈ 7,300. About <b>3 times</b> less compute for the whole family.</li>
+          </ul>
+          <p>The teacher dominates the cost of distilling small students. Sharing it is the same idea as caching teacher outputs (TinyViT, lesson <a href="#m10-l04">10.4</a>), done online.</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== WEB-SSL ===================== -->
+    <section class="sec" id="webssl" data-title="Web-SSL: SSL against CLIP">
+      <div class="slide">
+        <h2>Web-SSL: SSL against CLIP on the same data</h2>
+        <div class="prose">
+          <p><b>The confound it removes.</b> Comparisons such as DINOv2 against OpenCLIP mix two differences: the objective (self-supervised or image–text) and the data (LVD-142M or LAION-2B). Fan et al. (2025) trained both kinds of model on the <i>same</i> 2 billion images, the image side of MetaCLIP's dataset (MC-2B): DINOv2-style models ("Web-DINO") and MAE models ("Web-MAE") without the captions, CLIP with them. ViTs from 1 to 7 billion parameters, mostly 2 billion training samples, up to 8 billion for the 7B model.</p>
+          <p><b>The test.</b> Each vision encoder was plugged into a multimodal language model and evaluated on 16 visual question-answering benchmarks in four groups (general, knowledge, OCR and charts, vision-centric), following Cambrian-1. This is the test that favours CLIP most, because CLIP's features are already aligned with language.</p>
+          <p><b>What they found.</b></p>
+          <ul>
+            <li>At 1 B parameters, CLIP was ahead (average 52.3 against 49.0). CLIP's performance largely stopped improving after 3 B parameters; Web-DINO kept improving roughly log-linearly with size, and at 7 B it was ahead (53.9 against 53.0).</li>
+            <li>The remaining gap was concentrated in OCR and charts. Training Web-DINO only on images that contain text closed it: with the 1.3% of images that are richest in text, OCR-and-chart accuracy beat CLIP's (40.4 against 36.1). The data, not the captions, decided this capability.</li>
+            <li>Classic vision did not suffer: the 7B Web-DINO reached 86.5% ImageNet linear accuracy (MetaCLIP ViT-G: 86.4%) and 42.1 against 38.0 mIoU on ADE20k with a linear head.</li>
+          </ul>
+        </div>
+        <details class="why"><summary data-k="Why">Why could CLIP saturate while SSL keeps scaling?</summary><div class="why-body">
+          <p>The paper reports the curves, not a proof. A reasoned reading:</p>
+          <ol>
+            <li><b>Captions are a bottleneck.</b> A CLIP image embedding only needs to carry what distinguishes an image from the others in the batch <i>as described by its caption</i>. Web captions are short and mention a few salient objects. Once a model captures that, more capacity has little to learn from the signal.</li>
+            <li><b>SSL's target grows with the model.</b> In self-distillation, the target is the teacher's own representation of the full image and its patches. A larger model produces a richer target, which in turn asks more of the student. The signal is not capped by what someone wrote.</li>
+            <li><b>Text in images is visual content.</b> Reading a chart requires features that encode glyphs and layout. If the training images contain text, SSL learns them; captions only help by pointing at them. The filtering experiment supports this.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Web-SSL trained DINOv2 and CLIP on the same 2 B images. SSL lagged at 1 B parameters, matched and passed CLIP at 7 B on VQA, and closed the OCR gap with text-rich data. Language supervision is not required for multimodal-grade features; data composition and scale matter more."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== RADIO ===================== -->
+    <section class="sec" id="radio" data-title="Agglomerative models: RADIO">
+      <div class="slide">
+        <h2>Agglomerative models: RADIO</h2>
+        <div class="prose">
+          <p><b>The idea.</b> CLIP, DINOv2 and SAM (lesson <a href="#m07-l07">7.7</a>) each have a strength: CLIP's features align with language, DINOv2's describe regions and correspondences, SAM's encode object boundaries. AM-RADIO (Ranzinger et al., CVPR 2024) distils all of them into one student at once, using only images.</p>
+          <ul>
+            <li><b>Student</b>: a ViT (the main model a ViT-H/16), trained on DataComp-1B images; 600,000 steps at batch 1,024, 614 million examples seen.</li>
+            <li><b>Teachers</b>: DFN CLIP ViT-H/14 (378 px), OpenAI CLIP ViT-L/14 (336 px), DINOv2 ViT-g/14 (224 px) and SAM's ViT-H encoder (1,024 px), all frozen.</li>
+            <li><b>Adaptor heads.</b> For each teacher, the student has two small MLP heads (2 layers with LayerNorm and GELU): one maps the student's summary token to the teacher's summary vector (the CLIP embedding or DINOv2's [CLS]), one maps the student's patch tokens to the teacher's patch features. At inference you pick the head you need, or use the backbone's features directly.</li>
+            <li><b>Losses.</b> Cosine distance for summaries (none for SAM, which has no summary token). For patch features, 0.9 × cosine distance + 0.1 × smooth-L1, after bilinear interpolation to the larger of the two feature grids, since teachers use different resolutions and patch sizes.</li>
+          </ul>
+          <p><b>Results.</b> The ViT-H student scored 82.9% ImageNet zero-shot through its CLIP head (DFN CLIP teacher: 83.9%), 86.1% k-NN (DINOv2-g with registers: 83.4%) and 51.3 mIoU on ADE20k (DINOv2: 48.7). One forward pass gives language-aligned summaries, DINO-like patches and SAM-like boundaries.</p>
+        </div>
+        <details class="why"><summary data-k="Why">What goes wrong when you distil several teachers, and how RADIOv2.5 fixed it</summary><div class="why-body">
+          <ol>
+            <li><b>Teachers disagree in scale.</b> Feature magnitudes differ by orders of magnitude between teachers: the PHI-S paper measured SAM's feature standard deviation at about 191 times DFN CLIP's. With MSE or smooth-L1, the student spends most of its effort on the teacher with the largest numbers. PHI-S standardization (2024) centres each teacher's features and applies an orthogonal rotation (from a Hadamard matrix and the PCA basis) so every dimension has the same variance, then scales by one number. Every teacher then weighs the same.</li>
+            <li><b>Resolution "mode switching".</b> The first RADIO models behaved like DINOv2 at low input resolution and like SAM at high resolution, because the teachers were seen at different resolutions. RADIOv2.5 (CVPR 2025) trains every teacher at several resolutions, ending with two at once, so the features stay consistent across sizes.</li>
+            <li><b>Interpolated targets.</b> Upsampling SAM's features to match the student damaged them. RADIOv2.5 instead feeds SAM mosaics of several small images at its native resolution, which avoids interpolation and its position artifacts.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Multi-teacher distillation needs balanced targets (PHI-S standardization), consistent behaviour across resolutions (multi-resolution training) and targets that are not distorted by resizing. RADIOv2.5 addressed all three."</p>
+        </div></details>
+        <div class="prose">
+          <p><b>Later versions and licences.</b> The C-RADIO models are trained on commercially usable data and released under the NVIDIA Open Model License, which allows commercial use; C-RADIOv3 (June 2025) uses SigLIP 2, DFN CLIP, DINOv2 and SAM as teachers, and C-RADIOv4 (January 2026) SigLIP 2, DINOv3-7B and SAM 3. The models named RADIO or E-RADIO, including AM-RADIO and RADIOv2.5, are under a non-commercial licence (state of the RADIO repository on 21 December 2026). An agglomerative student is also limited by its teachers' licences and biases, which it inherits.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== IN-DOMAIN ===================== -->
+    <section class="sec" id="indomain" data-title="Domain foundation models">
+      <div class="slide">
+        <h2>Domain foundation models</h2>
+        <div class="prose">
+          <p>Where web images look nothing like the target data, groups have trained their own foundation models with the same recipes. Most of the pathology models below are DINOv2 trained on slide tiles; most remote-sensing models are MAE variants (lesson <a href="#m11-l04">11.4</a>) because they handle extra spectral bands and time easily.</p>
+        </div>
+        <div class="scroll-x">
+          <table class="wrap gp5-tab">
+            <thead><tr><th>Model</th><th>Domain and data</th><th>Method</th><th>What it showed</th></tr></thead>
+            <tbody>
+              <tr><td>RAD-DINO (Pérez-García et al., Nat. Mach. Intell. 2025)</td><td>Chest X-rays, images only</td><td>DINOv2-style</td><td>Matched or beat language-supervised biomedical encoders on classification, segmentation and report generation; its features tracked age and sex better, which reports rarely mention.</td></tr>
+              <tr><td>UNI (Chen et al., Nat. Med. 2024)</td><td>Pathology: over 100 M tiles from over 100,000 H&amp;E slides, 20 tissue types</td><td>DINOv2, ViT-L/16</td><td>Evaluated on 34 pathology tasks. UNI 2 (2025): ViT-H on over 200 M tiles from 350,000+ slides.</td></tr>
+              <tr><td>Virchow (Vorontsov et al., Nat. Med. 2024)</td><td>Pathology: about 1.5 M H&amp;E slides</td><td>DINOv2, ViT-H (632 M)</td><td>Pan-cancer detection at specimen level: AUC 0.949 over 17 cancer types, 0.937 on 7 rare ones.</td></tr>
+              <tr><td>Prov-GigaPath (Xu et al., Nature 2024)</td><td>Pathology: 1.3 B tiles from 171,189 slides of over 30,000 patients</td><td>DINOv2 tile encoder + LongNet slide encoder</td><td>Best on 25 of 26 tasks; models whole slides, not only tiles.</td></tr>
+              <tr><td>SatMAE (Cong et al., NeurIPS 2022)</td><td>Multispectral, multi-temporal satellite images</td><td>MAE with temporal and spectral-group encodings, independent masking over time</td><td>Up to 7% better on supervised benchmarks and up to 14% on land-cover transfer than earlier pretraining.</td></tr>
+              <tr><td>Prithvi-EO-2.0 (2024)</td><td>4.2 M time series from NASA's Harmonized Landsat–Sentinel-2 archive, 30 m</td><td>MAE with temporal and location embeddings</td><td>8% better than Prithvi-EO-1.0 on GEO-Bench.</td></tr>
+              <tr><td>DINOv3 satellite (2025)</td><td>SAT-493M, Maxar RGB at 0.6 m</td><td>DINOv3, 7B + distilled ViT-L</td><td>The general recipe, applied unchanged to aerial images.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>In-domain pretraining on small data.</b> LeJEPA (Balestriero and LeCun, November 2025) is a joint-embedding objective with one regularizer, SIGReg, that pushes the embedding distribution towards an isotropic Gaussian; it needs no teacher, no stop-gradient and one trade-off hyperparameter (lesson <a href="#m11-l03">11.3</a>). The paper argues that such a simple, stable recipe makes pretraining on a small target dataset practical. On Galaxy10 (galaxy morphology images), small models pretrained on Galaxy10 itself beat DINOv2 and DINOv3 ViT-S/16, pretrained on natural images, at every label budget:</p>
+        </div>
+        <div class="scroll-x">
+          <table class="gp5-tab">
+            <thead><tr><th>Galaxy10 (LeJEPA paper, figure 1)</th><th class="num">Fine-tune, 1-shot</th><th class="num">Fine-tune, all labels</th><th class="num">Frozen, 1-shot</th><th class="num">Frozen, all labels</th></tr></thead>
+            <tbody>
+              <tr><td>LeJEPA in-domain, ConvNeXt-V2 Nano</td><td class="num">29.42</td><td class="num">82.72</td><td class="num">28.74</td><td class="num">76.52</td></tr>
+              <tr><td>LeJEPA in-domain, ResNet-34</td><td class="num">24.27</td><td class="num">83.28</td><td class="num">31.08</td><td class="num">78.17</td></tr>
+              <tr><td>DINOv2 ViT-S/16 (transfer)</td><td class="num">21.05</td><td class="num">78.34</td><td class="num">27.68</td><td class="num">67.62</td></tr>
+              <tr><td>DINOv3 ViT-S/16 (transfer)</td><td class="num">24.71</td><td class="num">81.60</td><td class="num">30.17</td><td class="num">71.38</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="prose">
+          <p>The frozen gap is the largest: 78.2 against 71.4 with all labels. Note what is and is not compared: the transfer models are the small distilled versions, not the 7B teacher, and Galaxy10 is very far from natural images. The result says "check in-domain pretraining when the domain is far", not "frontier models are obsolete".</p>
+        </div>
+        <details class="why"><summary data-k="Why">When does in-domain self-supervised pretraining pay off?</summary><div class="why-body">
+          <ol>
+            <li><b>The domain is far from web photos.</b> Grey-scale X-rays, H&amp;E stains, multispectral bands, galaxies, microscopy. A first test: run a linear probe of a general backbone on your labelled data. If it is far below what fine-tuning reaches, the frozen features are missing something your domain needs.</li>
+            <li><b>The invariances differ.</b> General SSL uses colour jitter and assumes upright photos (lesson <a href="#m11-l01">11.1</a>). In pathology, colour carries the stain and must be handled with care; in satellite and microscopy images, rotation invariance is right while for street scenes it is wrong. Pretraining in-domain lets you choose the augmentations.</li>
+            <li><b>You have unlabelled data at scale</b>, which hospitals, satellite operators and factories usually do, while labels are scarce and expensive. Pathology models used tens of millions to billions of tiles.</li>
+            <li><b>The input is not RGB.</b> A general model needs adapters for extra bands, time series or 16-bit intensity ranges; a domain model can take them natively.</li>
+            <li><b>When it does not pay off:</b> little unlabelled data, a domain close to web photos (retail, driving), or no budget to run and maintain a pretraining pipeline. Then a frozen or lightly fine-tuned general backbone wins on cost.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "I start with a frozen general backbone and a linear probe as the baseline. If the domain is far, unlabelled data is plentiful and the probe gap to fine-tuning is large, I continue SSL on in-domain data from a general checkpoint, or pretrain from scratch with domain-appropriate augmentations, and compare on the same probe."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== USING ===================== -->
+    <section class="sec" id="using" data-title="Using the features in practice">
+      <div class="slide">
+        <h2>Using the features in practice</h2>
+        <div class="prose">
+          <p><b>Frozen backbone, light heads.</b> The point of a general-purpose backbone is that one forward pass serves many tasks. Typical heads, from cheapest to most expensive: a linear layer on [CLS] for classification or retrieval; a linear layer on each patch token for segmentation, upsampled to pixels; concatenated features from the last 4 layers (DINOv2's stronger protocol); a DPT-style head for depth; a full decoder such as Mask2Former or a detection head, still on frozen features. Only the head is trained, so experiments are cheap, and several tasks can share one cached feature map.</p>
+          <p><b>Resolution and patch size.</b> The token count is \((H/P)(W/P)\). A ViT/14 at 518 px gives 37 × 37 = 1,369 patch tokens; a ViT/16 at 512 px gives 32 × 32 = 1,024. Dense tasks gain from more tokens, because a patch of 14 or 16 pixels is the smallest unit the head can label, but the cost grows faster than linearly once attention dominates (above about 6d tokens; lesson <a href="#m10-l03">10.3</a>, M5).</p>
+          <p><b>Feature upsampling.</b> Patch features have 1/14 or 1/16 of the input resolution. Options: bilinear upsampling of the head's output (what linear probes do; blurry edges); running the backbone at a higher input resolution (DINOv3's features stay clean far above the training resolution); sliding windows over large images; or a learned feature upsampler such as FeatUp (Fu et al., 2024), which uses the image and multi-view consistency to sharpen features without retraining the backbone.</p>
+        </div>
+        <div class="bench" id="gp5Cost">
+          <header><h3>Frozen-feature cost planner</h3><span class="eyebrow">Computed with lesson 10.3's counting</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <label class="ctl"><span>Backbone</span><select id="gp5CoM"></select></label>
+              <label class="ctl"><span>Input side (pixels)</span><input type="range" id="gp5CoR" min="0" max="12" step="1" value="4"><output id="gp5CoRo"></output></label>
+              <label class="ctl"><span>Images to embed</span><input type="range" id="gp5CoN" min="0" max="4" step="1" value="2"><output id="gp5CoNo"></output></label>
+              <label class="ctl"><span>Effective GPU throughput (TFLOP/s)</span><input type="range" id="gp5CoF" min="25" max="400" step="25" value="100"><output id="gp5CoFo"></output></label>
+              <label class="check"><input type="checkbox" id="gp5CoP" checked> Store patch tokens (not only [CLS])</label>
+            </div>
+            <div class="results" id="gp5CoRes"></div>
+            <p class="figcap">Multiply-adds per block: \(4Nd^2\) for the attention projections, \(2Ndh\) for an MLP or \(3Ndh\) for SwiGLU (hidden size h), and \(2N^2d\) for the attention scores and mixing; plus the patch embedding. N counts patch tokens, [CLS] and registers (4 for DINOv3). FLOPs = 2 × MACs. "Effective throughput" is an assumption: an H100's dense BF16 peak is about 990 TFLOP/s, and real inference reaches a fraction of it. Storage assumes 2 bytes per number (float16). Side lengths snap to a multiple of the patch size.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> Start with DINOv2 ViT-L/14 at 518 px and 1 million images: 1,370 tokens, 507 GMACs per image, attention 18% of the compute, about 2.8 GPU-hours at 100 TFLOP/s, but 2.80 TB of patch features. Untick "store patch tokens": 2 GB. Storage, not compute, usually decides whether you cache dense features. Switch to DINOv3 ViT-7B/16 at 512 px: 7,256 GMACs per image, 14 times the ViT-L, for +1 mIoU on ADE20k over the distilled ViT-L (55.9 against 54.9 in the paper's tables). Then take DINOv3 ViT-B/16 to 1,024 px: 4,101 tokens, and attention's share rises to 47%.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Choosing a backbone from published numbers.</b> Lesson <a href="#m04-l05">4.5</a> gave the procedure: shortlist from published results, then confirm with a linear probe on your own data. The widget below holds three internally consistent tables. Numbers from different tables are not comparable: protocols differ in resolution, head and metric (ImageNet validation against ImageNet-ReaL labels, for example).</p>
+        </div>
+        <div class="bench" id="gp5Bb">
+          <header><h3>Backbone chooser</h3><span class="eyebrow">Published numbers only</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Source table</span><div class="seg gp5-wrap" id="gp5BbSrc"><button type="button" data-v="0">DINOv3 paper, largest models</button><button type="button" data-v="1">DINOv3 paper, by size</button><button type="button" data-v="2">DINOv2 paper</button></div></div>
+              <div class="ctl"><span>Rank by</span><div class="seg" id="gp5BbTask"><button type="button" data-v="0">ImageNet</button><button type="button" data-v="1">ADE20k</button><button type="button" data-v="2">NYU depth</button></div></div>
+              <label class="ctl"><span>Largest model you can run</span><input type="range" id="gp5BbMax" min="0" max="5" step="1" value="5"><output id="gp5BbMaxo"></output></label>
+              <label class="check"><input type="checkbox" id="gp5BbCom"> Commercial use required</label>
+            </div>
+            <div class="scroll-x"><table class="gp5-tab gp5-bbtab" id="gp5BbTab"></table></div>
+            <div class="readout wrap" id="gp5BbOut"></div>
+            <p class="figcap" id="gp5BbCap"></p>
+          </div>
+          <div class="note"><b>What to notice.</b> In the "largest models" table, rank by ADE20k: DINOv3 7B (55.9), then AM-RADIOv2.5 g (53.0), DINOv2 g (49.5); SigLIP 2 g is at 42.7. Rank by ImageNet and SigLIP 2 g leads (89.1), with DINOv3 7B at 88.4: image–text models remain excellent at global recognition. Tick "commercial use required": AM-RADIOv2.5 and Web-DINO drop out (non-commercial licences). In the "by size" table, limit the size to 100 M: DINOv3 ViT-B leads ADE20k with 51.8, and SigLIP 2 B ties it on ImageNet-ReaL (89.3) but reaches only 41.6 on ADE20k. In the DINOv2 table, MAE ViT-H is last on every frozen metric, the reason lesson <a href="#m11-l04">11.4</a> calls MAE a fine-tuning initializer.</div>
+        </div>
+        <details class="why"><summary data-k="Why">Licences: what to check before you ship (as of 21 December 2026)</summary><div class="why-body">
+          <ul>
+            <li><b>DINOv2</b>: code and weights under Apache 2.0 since 31 August 2023; first released as a non-commercial (CC-BY-NC) research preview. A checkpoint copied before the change, or a third-party derivative, may carry the old terms.</li>
+            <li><b>DINOv3</b>: its own DINOv3 License. It allows commercial use, royalty-free, but requires acknowledging DINOv3 in publications, compliance with trade controls, and excludes military, weapons, nuclear and espionage uses; the weights are downloaded after a request form. It is not an OSI open-source licence, so check it with your legal team.</li>
+            <li><b>SigLIP 2</b>: code under Apache 2.0, other materials including the checkpoints under CC-BY 4.0 (attribution required).</li>
+            <li><b>RADIO</b>: C-RADIO models under the NVIDIA Open Model License (commercial use allowed); RADIO and E-RADIO models non-commercial.</li>
+            <li><b>MAE</b> (Meta's release): CC-BY-NC 4.0. <b>Web-SSL</b>: mostly CC-BY-NC.</li>
+            <li><b>OpenCLIP LAION-2B ViT-bigG</b>: tagged MIT, but its model card calls it a research output and puts any deployed use out of scope. A licence tag is not the whole story: read the card, and check the training data's terms.</li>
+            <li><b>Domain models</b> vary: Prov-GigaPath is Apache 2.0; several pathology and radiology models are gated, research-only, or require an access agreement.</li>
+          </ul>
+          <p class="tip"><b>In an interview:</b> "I check the weights' licence, not only the code's; the model card for use restrictions; whether the licence changed between versions; and for distilled or agglomerative models, the teachers' licences as well."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== MATH ===================== -->
+    <section class="sec" id="math" data-title="Math deep-dive">
+      <div class="slide">
+        <h2>Math deep-dive</h2>
+        <div class="prose"><p>DINOv2's loss and KoLeo as an entropy estimator, Sinkhorn against EMA centering with numbers, why a Gram loss leaves the features free to rotate, what balanced sampling buys in coverage, and the cost of distilling a family.</p></div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M1</span> DINOv2's loss, and KoLeo as an entropy estimator</h3>
+          <ol class="steps">
+            <li><div><p><b>The full loss</b> for one image with global crops \(g_1, g_2\), local crops \(l_1,\dots,l_8\), teacher distributions \(p_t\) (after Sinkhorn-Knopp) and student distributions \(p_s\) (after softmax):</p>
+              \[ \mathcal{L}_{\text{DINO}} = \sum_{a \in \{g_1,g_2\}} \sum_{b \ne a} -\,p_t(a)^\top \log p_s(b), \]
+              \[ \mathcal{L}_{\text{iBOT}} = \sum_{i \in \text{masked}} -\,p_t^{(i)\top} \log p_s^{(i)}, \]
+              \[ \mathcal{L} = \mathcal{L}_{\text{DINO}} + \mathcal{L}_{\text{iBOT}} + 0.1\,\mathcal{L}_{\text{KoLeo}}. \]
+              <p>The teacher sees only global crops; the student sees all crops for the DINO term and masked global crops for the iBOT term. Lessons <a href="#m11-l03">11.3</a> and <a href="#m11-l04">11.4</a> derive the two terms; here we look at the third.</p></div></li>
+            <li><div><p><b>The Kozachenko–Leonenko estimator.</b> Take n samples \(x_i\) of an unknown density f in d dimensions, and let \(\rho_i\) be the distance from \(x_i\) to its nearest other sample. The ball of radius r around \(x_i\) holds probability mass about \(f(x_i)V_d r^d\) (\(V_d\) is the volume of the unit ball). The chance that none of the other \(n-1\) samples falls in it is</p>
+              \[ \Pr(\rho_i > r) \approx \big(1 - f(x_i)V_d r^d\big)^{n-1} \]
+              \[ \approx \exp\!\big(-(n-1) f(x_i)V_d r^d\big). \]
+              <p>So \(u_i = (n-1)f(x_i)V_d\rho_i^d\) is approximately exponentially distributed with mean 1, and \(\mathbb{E}[\log u_i] = -\gamma\) (Euler's constant, 0.577).</p></div></li>
+            <li><div><p><b>Solve for log f and average.</b> \(\log f(x_i) \approx \log u_i - \log((n-1)V_d) - d\log\rho_i\). The entropy is \(H = -\mathbb{E}[\log f]\), so</p>
+              \[ \hat H = \frac{d}{n}\sum_i \log \rho_i + \log\big((n-1)V_d\big) + \gamma . \]</div></li>
+            <li><div><p><b>KoLeo is minus the data-dependent part.</b> With \(d_{n,i} = \rho_i\),</p>
+              \[ \mathcal{L}_{\text{KoLeo}} = -\frac1n\sum_i \log d_{n,i} = -\frac{1}{d}\Big(\hat H - \log\big((n-1)V_d\big) - \gamma\Big). \]
+              <p>Minimizing KoLeo maximizes the estimated differential entropy of the batch's features: it spreads them out. On ℓ2-normalized features, "spread out" means uniform on the sphere.</p></div></li>
+            <li><div><p><b>Numbers and gradient.</b> Four unit vectors at 0°, 90°, 180°, 270°: every nearest distance is \(\sqrt2\), so KoLeo \(= -\log\sqrt2 = -0.347\). Move them into two near-duplicate pairs 5.7° apart: nearest distances 0.10, KoLeo \(= -\log 0.1 = +2.30\). The gradient of \(-\log\|x_i - x_j\|\) with respect to \(x_i\) is \(-(x_i - x_j)/\|x_i - x_j\|^2\): gradient descent moves \(x_i\) away from its neighbour with a strength \(1/\rho_i\), ten times stronger for the near-duplicates. The loss is driven by the closest pairs, which is what retrieval needs separated.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M2</span> Sinkhorn-Knopp against EMA centering</h3>
+          <ol class="steps">
+            <li><div><p><b>Both prevent the same collapse.</b> If the teacher puts most mass on one prototype for every image, the student learns a constant (lesson <a href="#m11-l03">11.3</a>). Let \(S\) be the teacher's \(B\times K\) score matrix for a batch.</p>
+              <p><b>DINO's centering</b> subtracts a running mean \(c\) of the scores before the softmax at temperature \(\tau\):</p>
+              \[ p_t(b) = \text{softmax}\big((S_b - c)/\tau\big), \]
+              \[ c \leftarrow m\,c + (1-m)\,\tfrac1B\textstyle\sum_b S_b . \]</div></li>
+            <li><div><p><b>Sinkhorn-Knopp</b> looks for \(Q = \text{diag}(u)\,\exp(S/\tau)\,\text{diag}(v)\) whose rows each sum to \(1/B\) (every image is fully assigned) and whose columns each sum to \(1/K\) (every prototype gets an equal share of this batch), by alternately normalizing rows and columns. DINOv2 runs 3 iterations; the teacher target for image b is row b of Q times B. Lesson <a href="#m11-l03">11.3</a> derives it as entropic optimal transport.</p></div></li>
+            <li><div><p><b>A batch where prototype 1 dominates.</b> B = 4, K = 3, \(\tau = 0.5\):</p>
+              \[ S = \begin{pmatrix} 2 & 0 & 0 \\ 2 & 0.5 & 0 \\ 1.5 & 0 & 1 \\ 2 & 0 & 0.2 \end{pmatrix}. \]
+              <p>Plain softmax: prototype 1 gets total mass 3.56 of 4 (column sums 3.56, 0.12, 0.32).</p></div></li>
+            <li><div><p><b>EMA centering with a lagging centre.</b> Say earlier batches were balanced, \(c = (0.5, 0.5, 0.5)\), and \(m = 0.9\). After this batch \(c = (0.64, 0.46, 0.48)\). The centred softmax still gives prototype 1 a mass of 3.44: the centre moves only 10% of the way per step, so it corrects a bias that persists over many batches, not one in this batch.</p></div></li>
+            <li><div><p><b>Sinkhorn, 3 iterations:</b> column sums 1.34, 1.34, 1.32 (target 4/3 each), with rows</p>
+              \[ Q \cdot B \approx \begin{pmatrix} 0.49 & 0.32 & 0.19 \\ 0.31 & 0.56 & 0.13 \\ 0.09 & 0.17 & 0.74 \\ 0.45 & 0.29 & 0.26 \end{pmatrix}. \]
+              <p>Each image keeps its own preference order (image 3 still prefers prototype 3), but the batch as a whole uses all prototypes equally. The price: the target of one image now depends on the other images in the batch, and on a batch from a single class the equal-use constraint is wrong. DINOv2's batches of 3,072 images from 142 M diverse images make that rare, and table 1 shows SK as neutral in accuracy, kept for stability.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M3</span> Gram anchoring constrains structure, not values</h3>
+          <ol class="steps">
+            <li><div><p><b>Invariance.</b> For any orthogonal \(d\times d\) matrix R (\(RR^\top = I\)):</p>
+              \[ (X R)(X R)^\top = X R R^\top X^\top = X X^\top . \]
+              <p>Rotating or reflecting all patch features together leaves the Gram loss unchanged. A feature-matching loss \(\|X_S - X_G\|_F^2\) would instead penalize the rotation.</p></div></li>
+            <li><div><p><b>The converse.</b> If \(XX^\top = YY^\top\) for two \(P\times d\) matrices, then \(Y = XR\) for some orthogonal R. (Both have the same singular values and left singular vectors; R maps one set of right singular vectors to the other.) So the Gram loss fixes the features exactly up to a global rotation, and no more.</p></div></li>
+            <li><div><p><b>What stays free.</b> With unit-norm rows, the Gram matrix's diagonal is fixed at 1, and it holds \(P(P-1)/2\) free entries. For a 256 px global crop with patch 16 (P = 256) and d = 4,096, that is 32,640 constraints on 1,048,576 feature values. The rotation alone has \(d(d-1)/2 \approx 8.4\) million degrees of freedom, more than enough room for the DINO and iBOT terms to keep changing the features.</p></div></li>
+            <li><div><p><b>The gradient.</b> With \(E = X_SX_S^\top - X_GX_G^\top\) (symmetric):</p>
+              \[ \nabla_{X_S}\,\|E\|_F^2 = 4\,E\,X_S . \]
+              <p>Patch i is pulled by \(\sum_j E_{ij}\, x_j\): towards patches it has become less similar to than in the teacher (\(E_{ij}\lt 0\)), away from those it has become too similar to (\(E_{ij}\gt 0\)). When all patches drift towards a common global vector, every \(E_{ij}\) between unrelated patches is positive, and the gradient pushes them apart again. The widget's anchoring step uses exactly this gradient.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M4</span> Coverage of balanced sampling</h3>
+          <ol class="steps">
+            <li><div><p><b>Random sampling.</b> Concept k has frequency \(p_k\) in the pool. A random sample of M images misses concept k with probability \((1-p_k)^M\), so the expected number of concepts covered is</p>
+              \[ \mathbb{E}[\text{covered}] = \sum_{k=1}^{K} \big(1 - (1-p_k)^M\big). \]</div></li>
+            <li><div><p><b>Numbers.</b> K = 1,000 concepts with Zipf frequencies \(p_k \propto k^{-1.1}\): the 10 most frequent hold 48% of the pool. A random sample of 1,000 images covers on average 280 concepts; of 10,000, 838; it takes about 100,000 to cover all. A perfectly balanced sample of 1,000 (one per concept) covers all 1,000. Balance is worth a factor of about 100 in sample size for coverage here.</p></div></li>
+            <li><div><p><b>Flat k-means does not deliver balance.</b> Zador's asymptotic result: k-means centroids follow a density \(\propto p^{a}\) with \(a = d/(d+2)\). Sampling equally per cluster then gives concept k a share \(\propto p_k^{a}\). In the Zipf example the top 10 concepts get:</p>
+              \[ a = 1:\ 48\%,\quad a = 0.97:\ 45\%, \]
+              \[ a = 0.8:\ 29\%,\quad a = 0.5:\ 10\%,\quad a = 0:\ 1\%. \]
+              <p>In d = 64 dimensions, a = 0.97: flat k-means plus equal sampling barely changes the head's share.</p></div></li>
+            <li><div><p><b>Why levels help (a heuristic).</b> If each level maps frequencies \(p \mapsto p^{a}\), L levels give \(p^{a^L}\). For a = 0.8 (intrinsic dimension 8), four levels give \(a^4 = 0.41\); for a = 0.97, \(0.88\). The gain depends on the data's intrinsic dimension, which for clusters of real images is far below the embedding width; Vo et al. add resampling steps and confirm the effect empirically. In the simulator (6 dimensions), one extra level cut the head share from 56% to 27%.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M5</span> Distilling the family: sizes and costs</h3>
+          <ol class="steps">
+            <li><div><p><b>Parameters</b> of a ViT with width d, depth L and an MLP of hidden size h: per block \(4d^2\) (attention) + \(2dh\) (MLP) or \(3dh\) (SwiGLU), plus small terms. Computed for DINOv2: ViT-S/14 (384, 12, 1,536): 21.5 M; ViT-B/14: 85.5 M; ViT-L/14: 302.9 M; ViT-g/14 (1,536, 40, SwiGLU 4,096): 1,134 M. These match the published 21 M, 86 M, 300 M and 1.1 B. DINOv3's ViT-7B (4,096, 40, SwiGLU 8,192) gives 6,716 M, exactly the repository's figure.</p></div></li>
+            <li><div><p><b>Inference cost</b> at 224 px (257 tokens): ViT-g 299 GMACs, ViT-L 81, ViT-B 23.2, ViT-S 6.1. The ViT-S is 49 times cheaper than its teacher and reached 81.1% ImageNet linear accuracy against the teacher's 86.5%.</p></div></li>
+            <li><div><p><b>The distillation objective</b> is the self-supervised loss with the teacher replaced:</p>
+              \[ \mathcal{L}_{\text{distil}} = \sum_{a,b} -\,p_{T}(a)^\top \log p_{s}(b) + \sum_{i} -\,p_{T}^{(i)\top}\log p_s^{(i)} + \dots \]
+              <p>where \(p_T\) comes from the frozen ViT-g through its own heads, the iBOT term covers the patches of both global crops (no masking), and the final model is an EMA of the student. Because \(p_T\) does not depend on the student, the student cannot collapse the target.</p></div></li>
+            <li><div><p><b>What it buys.</b> ViT-L/14: 84.5% from scratch, 86.3% distilled, 86.5% teacher. The distilled ViT-L recovers 1.8 of the 2.0 points between the scratch ViT-L and the teacher, at 3.7 times lower inference cost than the teacher (81 against 299 GMACs).</p></div></li>
+            <li><div><p><b>Sharing the teacher</b> (DINOv3, estimate from the slide's assumptions): 5 students trained separately cost about 21,500 GMACs per image; with one shared teacher pass, about 7,300. The saving factor is \((5T + S)/(T + S) = 2.95\) with teacher cost T ≈ 3,549 and total student cost S ≈ 3,738 GMACs.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== DOMAINS ===================== -->
+    <section class="sec" id="domains" data-title="Domain lens">
+      <div class="slide">
+        <h2>Domain lens</h2>
+        <div class="domains">
+          <article class="domain">
+            <span class="code">MED · Pathology</span>
+            <h4>Tile encoders plus slide aggregation</h4>
+            <p class="small">A whole-slide image has billions of pixels; labels are per slide or per patient. The standard pipeline embeds every 224 or 256 px tile with a frozen pathology foundation model (UNI, Virchow, Prov-GigaPath tile encoder), stores the embeddings, and trains a small attention-based multiple-instance model on the bag of tile embeddings. Frozen features make this feasible: a slide with 10,000 tiles is embedded once and reused for every task. Stain colour is signal, so colour augmentations are tuned for the domain rather than copied from ImageNet recipes.</p>
+          </article>
+          <article class="domain">
+            <span class="code">MED · Radiology</span>
+            <h4>Image-only beats report-supervised</h4>
+            <p class="small">Radiology has paired reports, which invites CLIP-style training. RAD-DINO showed that image-only DINOv2-style training on chest X-rays matched or beat report-supervised encoders and kept information reports omit, such as age and sex cues. That cuts both ways: features that encode patient attributes can carry shortcuts and biases into a classifier. Audit performance by patient subgroup before deployment (lesson <a href="#m16-l04">16.4</a>).</p>
+          </article>
+          <article class="domain">
+            <span class="code">GEO · Remote sensing</span>
+            <h4>Bands, time and ground resolution</h4>
+            <p class="small">Satellite data has more than three bands, revisits over time and a fixed ground sampling distance. MAE variants (SatMAE, Prithvi) take spectral groups and time steps natively. DINOv3's satellite model works on RGB at 0.6 m and serves dense regression such as canopy height. Check that the backbone's ground resolution matches yours: a model trained at 0.6 m sees a 30 m Landsat pixel as a blur.</p>
+          </article>
+          <article class="domain">
+            <span class="code">RET · Visual search</span>
+            <h4>The [CLS] token as a retrieval key</h4>
+            <p class="small">For product or landmark search, a frozen DINOv2 or DINOv3 [CLS] embedding with cosine similarity is a strong first system: KoLeo spread the features for exactly this use, and Oxford retrieval is one of DINOv2's headline results. Deduplicate the catalogue with the same embeddings, and fine-tune with a metric loss (module 8) only if recall@k on your queries demands it.</p>
+          </article>
+          <article class="domain">
+            <span class="code">EDGE · Robotics and mobile</span>
+            <h4>Distilled students, dense features</h4>
+            <p class="small">Robots need depth, correspondence and segmentation from one camera on a small computer. The distilled ViT-S/16 or ConvNeXt-T of DINOv3 (21 to 29 M parameters, about 6 GMACs at 256 px for the ViT-S) give dense features that a light depth or segmentation head can use. ConvNeXt students suit accelerators that run convolutions better than attention; measure on the device (lesson <a href="#m05-l05">5.5</a>).</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== SENIOR ===================== -->
+    <section class="sec" id="senior" data-title="Senior discussion">
+      <div class="slide">
+        <h2>Senior discussion points</h2>
+        <div class="senior">
+          <div><h4>Data before objective</h4><p>The move from SEER to DINOv2 was mostly a data change: the same family of objectives became a general backbone once the data was balanced. When a self-supervised model disappoints, inspect the concept distribution of the data (cluster it, look at the largest clusters) before tuning the loss.</p></div>
+          <div><h4>Frozen first, fine-tune second</h4><p>A frozen backbone plus a linear probe is the cheapest honest baseline and isolates the quality of the features. Fine-tune only when the probe-to-fine-tune gap justifies the cost, and with care for robustness (LP-FT, lesson <a href="#m04-l05">4.5</a>). Frozen features also let several tasks share one forward pass.</p></div>
+          <div><h4>Read the protocol, not the headline</h4><p>The same DINOv2 ViT-g scores 49.0, 49.5 or 53.0 on ADE20k depending on the head, the layers and the resolution. ImageNet "linear" may mean validation or ReaL labels. Compare models within one table, or better, with your own probe on your own data and a shifted split.</p></div>
+          <div><h4>Global and dense are different products</h4><p>Image–text models lead or tie on global recognition and zero-shot use; SSL models lead on segmentation, depth and correspondence; agglomerative models try to offer both. Decide which outputs the product needs before choosing, and remember that long training can trade one for the other (DINOv3's Gram anchoring exists because of that).</p></div>
+          <div><h4>Licence and provenance are engineering requirements</h4><p>Weights can be non-commercial, gated, or restricted by the model card even when the code is permissive; licences change between versions; distilled models inherit their teachers' terms. Record the exact checkpoint and its licence in the model registry, like any other dependency.</p></div>
+          <div><h4>Cost lives in tokens and storage</h4><p>Resolution decides the token count, and the token count decides compute, attention's share and the size of cached dense features: 2.8 TB for a million images at 518 px with a ViT-L. Plan the resolution and what to store before embedding a large corpus.</p></div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="optional">
+          <span class="eyebrow">Optional practice</span>
+          <p>Take a dataset you know (for example a few thousand images of your own, or the Oxford-IIIT Pets and DTD datasets) and compare three frozen backbones of similar size: DINOv2 ViT-B/14 with registers, DINOv3 ViT-B/16 and SigLIP 2 B/16. For each: (1) a logistic-regression probe on [CLS] (or the pooled output for SigLIP 2); (2) k-NN with k = 20; (3) a linear segmentation head on patch tokens if you have masks; (4) cosine-similarity maps for a few query patches, as in the Gram widget. Run each at two input resolutions. Then cluster your images' embeddings with k-means, look at the ten largest clusters, and ask whether your dataset has the long tail this lesson describes.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== CHEATS ===================== -->
+    <section class="sec" id="cheats" data-title="Cheat sheet">
+      <div class="slide">
+        <h2>Cheat sheet</h2>
+        <p class="muted">Click a card to flip it. Try to answer before flipping.</p>
+        <div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div>
+        <div class="cards" id="cards"></div>
+      </div>
+    </section>
+
+    <!-- ===================== QUIZ ===================== -->
+    <section class="sec" id="quiz" data-title="Check yourself">
+      <div class="slide">
+        <h2>Check yourself</h2>
+        <div class="quiz-summary">
+          <div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div>
+          <div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div>
+          <p class="muted small" style="flex:1 1 240px">Multiple-choice, numeric, code-reading and ordering questions. Every option has an explanation, shown after you check. Results are saved in this browser.</p>
+          <button class="btn sm" type="button" id="qsReset">Reset answers</button>
+        </div>
+      </div>
+      <div class="qlist" id="qlist"></div>
+    </section>
+
+    <!-- ===================== PRACTICE ===================== -->
+    <section class="sec" id="practice" data-title="Interview practice">
+      <div class="slide">
+        <h2>Interview practice</h2>
+        <div class="prose"><p>Answer out loud or in writing first, as you would in an interview. Then reveal the model answer, tick the checklist items your answer covered, and read the follow-up questions an interviewer would ask next.</p></div>
+      </div>
+      <div class="qlist" id="oelist"></div>
+    </section>
+
+    <!-- ===================== NEXT ===================== -->
+    <section class="sec" id="next" data-title="What comes next">
+      <div class="slide">
+        <h2>What comes next</h2>
+        <div class="prose"><p>This lesson ends module 11 with images alone. Module 12 adds language: CLIP and SigLIP train on image–caption pairs and give features a text interface, which DINOv3's text alignment and RADIO's CLIP heads only borrowed here. Lesson 12.4 then looks at how vision encoders, including the ones in this lesson, are plugged into large language models. Choosing among all these models for a product is lesson 16.3.</p></div>
+        <div class="bridge">
+          <a href="#m12-l01"><span class="eyebrow">12.1 · 2021</span><b>Contrastive image–text pretraining</b><span class="muted small">CLIP: features with a text interface</span></a>
+          <a href="#m12-l04"><span class="eyebrow">12.4 · 2023–2025</span><b>Vision encoders for LLMs</b><span class="muted small">How DINO, SigLIP and RADIO features feed a language model</span></a>
+          <a href="#m16-l03"><span class="eyebrow">16.3</span><b>Model selection</b><span class="muted small">Choosing and validating a pretrained model</span></a>
+        </div>
+      </div>
+    </section>
