@@ -273,14 +273,14 @@ const Lab = (function () {
   }
   function renderCurves() {
     const svg = $("#n113Curve"); if (!svg) return; svg.innerHTML = "";
-    const mu = css("--muted"), line = css("--line"), x0 = 50, x1 = 348, y0 = 24, y1 = 200, S = CL.CFG.steps;
+    const mu = css("--muted"), line = css("--line"), x0 = 50, x1 = 336, y0 = 24, y1 = 200, S = CL.CFG.steps;
     const X = (s) => x0 + (s / S) * (x1 - x0);
     let Y, ticks, title, val;
     if (view === 0) { const lo = Math.log10(0.003), hi = Math.log10(0.6); Y = (v) => y1 - (Math.log10(Math.max(0.003, Math.min(0.6, v))) - lo) / (hi - lo) * (y1 - y0);
-      ticks = [[0.003, "0.003"], [0.01, "0.01"], [0.03, "0.03"], [0.1, "0.1"], [0.3, "0.3"]]; title = "std of the normalized embedding (log scale)"; val = (sn) => sn.meanSd; }
-    else if (view === 1) { Y = (v) => y1 - v / 100 * (y1 - y0); ticks = [0, 25, 50, 75, 100].map(v => [v, v + "%"]); title = "linear-probe accuracy (16 classes)"; val = (sn) => 100 * sn.acc; }
+      ticks = [[0.003, "0.003"], [0.01, "0.01"], [0.03, "0.03"], [0.1, "0.1"], [0.3, "0.3"]]; title = "std of normalized embedding (log)"; val = (sn) => sn.meanSd; }
+    else if (view === 1) { Y = (v) => y1 - v / 100 * (y1 - y0); ticks = [0, 25, 50, 75, 100].map(v => [v, v + "%"]); title = "linear-probe accuracy, 16 classes"; val = (sn) => 100 * sn.acc; }
     else { const lo = -4, hi = 1; Y = (v) => y1 - (Math.log10(Math.max(1e-4, Math.min(10, v))) - lo) / (hi - lo) * (y1 - y0);
-      ticks = [[1e-4, "0.0001"], [1e-3, "0.001"], [1e-2, "0.01"], [0.1, "0.1"], [1, "1"], [10, "10"]]; title = "training loss (log scale)"; val = null; }
+      ticks = [[1e-4, "0.0001"], [1e-3, "0.001"], [1e-2, "0.01"], [0.1, "0.1"], [1, "1"], [10, "10"]]; title = "training loss (log)"; val = null; }
     axes(svg, x0, x1, y0, y1, title + " · seed " + seed);
     ticks.forEach(([v, s]) => { svgEl("line", { x1: x0, x2: x1, y1: Y(v), y2: Y(v), stroke: line, "stroke-width": 0.5 }, svg); txt(svg, { x: x0 - 5, y: Y(v) + 4, "text-anchor": "end", "font-size": 10.5, fill: mu }, s); });
     [0, 500, 1000, 1500].forEach(s => txt(svg, { x: X(s), y: y1 + 14, "text-anchor": "middle", "font-size": 10.5, fill: mu }, s.toLocaleString("en-US")));
@@ -415,11 +415,11 @@ const Sk = (function () {
   }
   function render() {
     const svg = $("#n113Sk"); if (!svg) return; svg.innerHTML = "";
-    const ink = css("--ink"), mu = css("--muted"), surf = rgbOf("--surface"), acc = rgbOf("--accent"), cw = 64, ch = 26, x0 = 70, y0 = 40, xs = x0 + K * cw + 86;
+    const ink = css("--ink"), mu = css("--muted"), surf = rgbOf("--surface"), acc = rgbOf("--accent"), cw = 66, ch = 26, x0 = 70, y0 = 40, xs = 236;
     const col = (v) => { const m = mix(surf, acc, Math.min(1, v)); return `rgb(${m[0]},${m[1]},${m[2]})`; };
     txt(svg, { x: 4, y: 14, "font-size": 12, fill: ink }, `scores (cosine)`);
-    txt(svg, { x: xs - 20, y: 14, "font-size": 12, fill: ink }, `codes × B (each row should sum to 1)`);
-    for (let k = 0; k < K; k++) { txt(svg, { x: x0 - 40 + k * 44 + 22, y: y0 - 8, "text-anchor": "middle", "font-size": 10.5, fill: mu }, "c" + (k + 1)); txt(svg, { x: xs + k * cw + cw / 2, y: y0 - 8, "text-anchor": "middle", "font-size": 10.5, fill: mu }, "prototype " + (k + 1)); }
+    txt(svg, { x: xs, y: 14, "font-size": 12, fill: ink }, `codes × B (rows should sum to 1)`);
+    for (let k = 0; k < K; k++) { txt(svg, { x: x0 - 40 + k * 44 + 22, y: y0 - 8, "text-anchor": "middle", "font-size": 10.5, fill: mu }, "p" + (k + 1)); txt(svg, { x: xs + k * cw + cw / 2, y: y0 - 8, "text-anchor": "middle", "font-size": 10.5, fill: mu }, "p" + (k + 1)); }
     const greedy = new Array(K).fill(0), soft = new Array(K).fill(0);
     S.forEach((r, b) => {
       const am = r.indexOf(Math.max(...r)); greedy[am]++;
@@ -434,8 +434,8 @@ const Sk = (function () {
     const yb = y0 + B * ch + 16;
     txt(svg, { x: xs - 8, y: yb + 4, "text-anchor": "end", "font-size": 10.5, fill: mu }, "Σ column");
     for (let k = 0; k < K; k++) { let s = 0; for (let b = 0; b < B; b++) s += Q[b][k] * B; txt(svg, { x: xs + k * cw + cw / 2, y: yb + 4, "text-anchor": "middle", "font-size": 10.5, fill: Math.abs(s - B / K) < 0.02 ? css("--good") : css("--bad") }, s.toFixed(2) + " / " + (B / K)); }
-    txt(svg, { x: 4, y: yb + 4, "font-size": 10.5, fill: mu }, `argmax of scores: ${greedy.join(" · ")}`);
-    txt(svg, { x: 4, y: yb + 22, "font-size": 10.5, fill: mu }, `argmax of codes: ${soft.join(" · ")}`);
+    txt(svg, { x: 4, y: yb + 30, "font-size": 10.5, fill: mu }, `argmax of scores: ${greedy.join(" · ")}`);
+    txt(svg, { x: 4, y: yb + 48, "font-size": 10.5, fill: mu }, `argmax of codes: ${soft.join(" · ")}`);
     let rowErr = 0, colErr = 0;
     for (let b = 0; b < B; b++) rowErr = Math.max(rowErr, Math.abs(Q[b].reduce((a, c) => a + c, 0) * B - 1));
     for (let k = 0; k < K; k++) { let s = 0; for (let b = 0; b < B; b++) s += Q[b][k]; colErr = Math.max(colErr, Math.abs(s * K - 1)); }
@@ -499,13 +499,13 @@ const Rr = (function () {
         svgEl("rect", { x: x0 + j * cw + 1, y: y0 + i * cw + 1, width: cw - 2, height: cw - 2, rx: 3, fill: `rgb(${m[0]},${m[1]},${m[2]})`, stroke: i === j ? css("--ink") : css("--line"), "stroke-width": i === j ? 1.2 : 0.5 }, svg);
         txt(svg, { x: x0 + j * cw + cw / 2, y: y0 + i * cw + cw / 2 + 4, "text-anchor": "middle", "font-size": 11, fill: Math.abs(v) > 0.6 ? css("--surface") : ink }, v.toFixed(2)); } }
     txt(svg, { x: x0, y: y0 + D * cw + 18, "font-size": 10.5, fill: mu }, "target: 1 on the diagonal, 0 elsewhere");
-    const tx = x0 + D * cw + 30, rows = [
+    const tx = 12, ty = y0 + D * cw + 48, rows = [
       ["Barlow Twins", null], ["invariance Σ(1 − Cᵢᵢ)²", R.on], ["redundancy Σ Cᵢⱼ² (i ≠ j)", R.off], ["total, λ = 0.005", R.bt],
       ["VICReg", null], ["invariance s (MSE)", R.inv], ["variance v + v′", R.v], ["covariance c + c′", R.c], ["total 25s + 25v + c", R.vic],
       ["SIGReg (view 1)", null], ["mean Epps–Pulley, 64 slices", R.sg]];
-    rows.forEach(([k, v], i) => { const y = y0 + 4 + i * 17.5;
+    rows.forEach(([k, v], i) => { const y = ty + i * 18;
       txt(svg, { x: tx, y, "font-size": v === null ? 11.5 : 11, fill: v === null ? ink : mu, "font-weight": v === null ? 700 : 400 }, k);
-      if (v !== null) txt(svg, { x: tx + 250, y, "text-anchor": "end", "font-size": 11, fill: ink }, v >= 100 ? v.toFixed(0) : v.toFixed(3)); });
+      if (v !== null) txt(svg, { x: 330, y, "text-anchor": "end", "font-size": 11, fill: ink }, v >= 100 ? v.toFixed(0) : v.toFixed(3)); });
     $("#n113RrOut").textContent = `std per dimension (view 1): ${R.sd.map(v => v.toFixed(2)).join(", ")} · ${N} samples, ${D} dimensions.`;
   }
   function init() {
@@ -519,7 +519,224 @@ const Rr = (function () {
   }
   return { init, render, compute, set: (a, b, c) => { sc = a; rho = b; sig = c; } };
 })();
-const CARDS = [["a","b"]]; const QS = []; const OES = [];
+
+/* ================= flashcards ================= */
+const CARDS = [
+  ["Why does a Siamese network trained only with MSE between two views collapse?", "A constant encoder gives zero loss for every pair, a global minimum, and shrinking all outputs lowers the loss for every pair at once. Nothing in the loss rewards different images for having different embeddings."],
+  ["Complete against dimensional collapse", "Complete: all embeddings become one point (std of normalized outputs → 0, probe at chance). Dimensional: embeddings vary only in a low-dimensional subspace (some singular values ≈ 0); features survive but waste capacity."],
+  ["DeepCluster's two trivial solutions and fixes", "Empty clusters: reseed from a perturbed copy of a non-empty centroid and split its points. Trivial parametrization (few huge clusters): sample images uniformly over clusters (inverse-size weighting)."],
+  ["SwAV in one line", "Online clustering: Sinkhorn-Knopp (3 iterations, ε = 0.05) gives balanced soft codes over 3,000 prototypes per batch; each view predicts the other view's code (swapped prediction, τ = 0.1). 75.3% R50 with multi-crop 2 × 224 + 6 × 96."],
+  ["BYOL's parts and the two ablations that collapse", "Online encoder + projector + predictor; target = EMA of online (τ 0.996 → 1); loss 2 − 2cos with stop-gradient on the target. Remove the predictor or set τ = 0: collapse (0.3% for τ = 0). 74.3% R50."],
+  ["SimSiam's key result", "Shared encoder, predictor, stop-gradient; no EMA, no negatives, batch 256. Without stop-gradient or without the predictor: 0.1%. With both: 68.1% at 100 epochs, 71.3% at 800."],
+  ["Why stop-gradient without a predictor does nothing", "For a symmetric loss D(z₁, sg z₂) + D(z₂, sg z₁), the summed gradient equals half the full gradient of D(z₁, z₂): same direction, half the step. The predictor breaks the symmetry."],
+  ["Did BYOL need batch norm as hidden negatives?", "No. Without any normalization it collapsed (0.1%), but group norm + weight standardization, which use no batch statistics, reached 73.9% against 74.3%. BN mainly helps initialization and dynamics."],
+  ["DINO: centering and sharpening", "Centering (subtract an EMA of the batch-mean teacher logits, m = 0.9) stops one dimension dominating but pushes toward uniform. Sharpening (τ_t 0.04 → 0.07, student 0.1) stops uniform but allows one dimension. Together: stable."],
+  ["DINO's loss decomposition", "H(P_t, P_s) = h(P_t) + KL(P_t ‖ P_s). In both collapses KL → 0; teacher entropy → 0 (one dimension) or → ln K (uniform)."],
+  ["Barlow Twins and VICReg losses", "BT: Σ(1 − Cᵢᵢ)² + λΣ Cᵢⱼ², C = batch cross-correlation, λ = 0.005. VICReg: 25·MSE + 25·Σ hinge(1 − std) + 1·Σ off-diagonal cov² per branch. Both 73.2% R50; both push toward whitened embeddings."],
+  ["SIGReg and RankMe", "SIGReg (LeJEPA, 2025): random 1-D projections of the embeddings tested against N(0, 1) with Epps–Pulley; Cramér–Wold justifies slices. RankMe: exp(entropy of normalized singular values); tracks probe accuracy without labels."]
+];
+
+/* ================= quiz ================= */
+const QS = [
+  { id: "const", type: "single", diff: 1,
+    stem: "<p>A Siamese encoder is trained to minimize ‖f(x₁) − f(x₂)‖² between two augmented views of each image, nothing else. Why does it collapse?</p>",
+    options: [
+      ["The augmentations are too strong to match", "Strength changes how hard matching is, not whether a trivial solution exists; a constant output matches any two views."],
+      ["A constant output gives zero loss for every pair, and shrinking the output lowers the loss of every pair at once", "Correct. The constant map is a global minimum (M1), and nothing rewards different images for differing."],
+      ["MSE has no gradient at the optimum", "Every smooth loss has zero gradient at its optimum; the problem is which optimum is reached."],
+      ["The two views share weights", "Sharing weights is standard and fine with an anti-collapse term (VICReg even works without it)."]
+    ], correct: [1],
+    explain: "<p>Normalizing the outputs does not help either: 2 − 2cos is zero when every embedding points the same way.</p>" },
+  { id: "ema", type: "numeric", diff: 1,
+    stem: "<p>BYOL's target is an EMA of the online weights with τ = 0.996. Over roughly how many recent steps does it average (the window 1/(1 − τ))?</p>",
+    answer: 250, tol: 1, unit: "steps",
+    mistakes: { 0.004: "That is 1 − τ, the weight of the newest step, not the window.", 996: "That would be τ × 1,000; the window is 1/(1 − τ).", 1000: "That is the window for τ = 0.999." },
+    explain: "<p>1/(1 − 0.996) = 250 steps. BYOL raises τ toward 1 along a cosine, so the window grows late in training (lesson 4.2 on weight EMAs).</p>" },
+  { id: "dimc", type: "single", diff: 1,
+    stem: "<p>Which observation indicates <i>dimensional</i> collapse rather than complete collapse?</p>",
+    options: [
+      ["The std of the normalized embeddings is near 0", "That is complete collapse: all embeddings point the same way."],
+      ["The linear probe is at chance level", "Chance-level probes come with complete collapse; dimensional collapse usually leaves useful features."],
+      ["Each dimension has a healthy std, but many singular values of the embedding matrix are near zero", "Correct. The embeddings vary, but only in a low-dimensional subspace; per-dimension statistics miss it."],
+      ["The training loss is close to zero", "A near-zero loss is a warning sign for complete collapse, and says nothing about the spectrum."]
+    ], correct: [2],
+    explain: "<p>Embeddings on a line t·(1, 1, 1)/√3 have non-zero std in every coordinate and a covariance of rank 1. Look at the sorted spectrum or the effective rank.</p>" },
+  { id: "center", type: "single", diff: 1,
+    stem: "<p>In DINO, what does centering the teacher's outputs do on its own, without sharpening?</p>",
+    options: [
+      ["It prevents both kinds of collapse", "The paper's figure 7: without sharpening the teacher entropy goes to ln K, a uniform collapse."],
+      ["It stops one output dimension from dominating, but pushes the outputs toward uniform", "Correct. Subtracting the batch mean removes any dimension that wins for every image, which leaves flat outputs as the easy solution."],
+      ["It makes each teacher output one-hot", "That is sharpening (a low temperature)."],
+      ["It replaces the EMA teacher", "Without the momentum teacher DINO collapses (0.1%) even with centering."]
+    ], correct: [1],
+    explain: "<p>Sharpening has the opposite effect; the two together keep outputs sharp per image and spread over the batch. Try it in the DINO widget.</p>" },
+  { id: "simsiamabl", type: "multi", diff: 2,
+    stem: "<p>Which SimSiam variants fail (accuracy near chance) on ImageNet? Select all that apply.</p>",
+    options: [
+      ["Removing the stop-gradient", "Correct. 0.1%, and the std of the normalized output goes to 0."],
+      ["Removing the predictor", "Correct. 0.1%: with a symmetric loss, stop-gradient alone just halves the gradient."],
+      ["A fixed random predictor", "Correct. 1.5%: the predictor must be learned."],
+      ["Batch size 64", "Wrong. 66.1%, against 68.1% at 256: SimSiam needs no large batch."],
+      ["MLP heads without BN", "Wrong. 34.6%: much worse, but not collapsed."]
+    ], correct: [0, 1, 2],
+    explain: "<p>SimSiam's ablations isolate stop-gradient and a learned predictor as the essential parts; BN and batch size affect accuracy, not collapse.</p>" },
+  { id: "detach", type: "code", diff: 2,
+    stem: "<p>A SimSiam reimplementation collapses within the first epoch. What is the bug?</p><pre><code>z1, z2 = f(x1), f(x2)  # enc + proj\np1, p2 = h(z1), h(z2)  # predictor\ndef D(p, z):\n    c = F.cosine_similarity(p, z, dim=-1)\n    return -c.mean()\nloss = 0.5 * D(p1, z2) \\\n     + 0.5 * D(p2, z1)\nloss.backward()</code></pre>",
+    options: [
+      ["The loss should be positive", "A constant offset does not change the gradient."],
+      ["z1 and z2 are not detached, so gradients flow through the targets: there is no stop-gradient", "Correct. Use D(p1, z2.detach()) and D(p2, z1.detach()); without it SimSiam collapses (0.1%)."],
+      ["The predictor should be applied to both p and z", "The target branch has no predictor; the asymmetry is the point."],
+      ["Cosine similarity needs normalized inputs first", "F.cosine_similarity normalizes internally."]
+    ], correct: [1],
+    explain: "<p>The code runs without error, so the bug shows only as a falling loss and a vanishing output std. Log the std of normalized outputs from the first steps.</p>" },
+  { id: "pixels", type: "numeric", diff: 2,
+    stem: "<p>Multi-crop goes from 2 × 224² views to 2 × 224² + 6 × 96². By what percentage does the number of pixels per image grow? (one decimal)</p>",
+    answer: 55.1, tol: 0.2, unit: "%",
+    mistakes: { 300: "That counts views (8 instead of 2), not pixels.", 18.4: "That is one 96² crop relative to one 224² crop.", 155.1: "That is the new total as a percentage of the old one; the question asks for the growth." },
+    explain: "<p>2 × 50,176 = 100,352 pixels; 6 × 9,216 = 55,296 more; 55,296 / 100,352 = 55.1%. Four times as many views for about 1.55 times the pixels.</p>" },
+  { id: "symsg", type: "single", diff: 2,
+    stem: "<p>Why does SimSiam without a predictor collapse even though it keeps the stop-gradient?</p>",
+    options: [
+      ["Without a predictor the network has too few parameters", "The predictor is small; capacity is not the issue."],
+      ["With a symmetric loss, the two stopped terms add up to half the full gradient of D(z₁, z₂), so training is the same as without stop-gradient", "Correct. Same direction, half the step; the predictor makes D(p₁, z₂) asymmetric and breaks the equivalence."],
+      ["Without a predictor the EMA cannot be computed", "SimSiam has no EMA."],
+      ["The cosine similarity becomes undefined", "It stays defined; the embeddings simply align."]
+    ], correct: [1],
+    explain: "<p>The lab shows it: the stop-gradient run follows the plain run toward collapse, a little slower.</p>" },
+  { id: "byolorder", type: "order", diff: 2,
+    stem: "<p>Put one BYOL training step in order.</p>",
+    items: [
+      "Make two augmented views of each image in the batch",
+      "Online network: encoder, projector and predictor on both views",
+      "Target network: encoder and projector on both views, with no gradient",
+      "Symmetrized loss 2 − 2cos between each prediction and the other view's target",
+      "Update the online weights with the optimizer (LARS)",
+      "Update the target weights: ξ ← τξ + (1 − τ)θ"
+    ],
+    start: [3, 5, 1, 0, 4, 2],
+    explain: "<p>The target is updated only after the online step, from the new online weights; it never receives gradients.</p>" },
+  { id: "btscale", type: "single", diff: 3,
+    stem: "<p>Why can a Barlow Twins model not lower its loss by shrinking all embeddings, the escape that makes plain MSE collapse?</p>",
+    options: [
+      ["Its λ is too small to matter", "λ weights the off-diagonal terms; the argument is about the diagonal."],
+      ["C is a correlation over the batch, which is scale-free; a near-constant dimension has correlation near 0 between views, which maximizes (1 − Cᵢᵢ)²", "Correct. In the calculator, shrinking to scale 0.02 raises the invariance term to 3.49 of a maximum of 4."],
+      ["It uses a predictor and stop-gradient", "It needs neither; adding both even hurt (61.3% against 71.4%)."],
+      ["Weight decay is turned off", "Barlow Twins uses weight decay (1.5·10⁻⁶)."]
+    ], correct: [1],
+    explain: "<p>Standardizing over the batch removes scale from the objective, and a dimension that does not vary between images cannot correlate between views.</p>" },
+  { id: "erank", type: "numeric", diff: 3,
+    stem: "<p>An embedding matrix has singular values (2, 1, 1). What is its effective rank, exp(−Σ p log p) with p = σ / Σσ? (two decimals)</p>",
+    answer: 2.83, tol: 0.01, unit: "",
+    mistakes: { 3: "That is the number of non-zero singular values; effective rank also weighs how evenly they are spread.", 2: "Close, but the entropy of (0.5, 0.25, 0.25) is 1.04 nats, so the result is e^1.04.", 1.04: "That is the entropy; effective rank is its exponential." },
+    explain: "<p>p = (0.5, 0.25, 0.25); H = 0.347 + 2 × 0.347 = 1.040 nats; e^1.040 = 2.83 = 2√2. RankMe uses this quantity to rank models without labels.</p>" },
+  { id: "bnhyp", type: "single", diff: 3,
+    stem: "<p>A blog post argued that BYOL works because batch norm leaks batch statistics and acts as implicit negatives. Which experiment answers this best, and what did it show?</p>",
+    options: [
+      ["Removing all normalization: BYOL collapsed, so the blog was right", "It did collapse (0.1%), but that cannot separate 'BN supplies negatives' from 'BN makes optimization work'."],
+      ["Replacing BN with group norm plus weight standardization, which use no batch statistics: 73.9% against 74.3%", "Correct. Without any batch information BYOL nearly matches, so implicit negatives are not needed; BN mainly helps the dynamics."],
+      ["Larger batches: BYOL improves with batch size, so it is contrastive", "BYOL is notably robust to batch size (72.5% at 4,096, 71.8% at 256)."],
+      ["Shuffling BN across GPUs, as in MoCo", "That addresses a different leak, in contrastive learning (lesson 3.4)."]
+    ], correct: [1],
+    explain: "<p>Richemond et al. also reached 65.7% with a modified initialization and no normalization at all. Our lab has no normalization layers, and SimSiam and BYOL do not collapse there either.</p>" },
+  { id: "dimterms", type: "multi", diff: 3,
+    stem: "<p>Embeddings whose four dimensions are near-copies of one another (ρ = 0.99), each with unit variance and views that agree well. Which terms flag the problem? Select all that apply.</p>",
+    options: [
+      ["VICReg's variance term", "Wrong. Each dimension's std is about 0.93, so the hinge is almost zero (0.09)."],
+      ["VICReg's covariance term", "Correct. The off-diagonal covariances are near 1; the term rises from 0.04 to 4.39."],
+      ["Barlow Twins' off-diagonal (redundancy) sum", "Correct. Unweighted it goes from 0.09 to 10.5."],
+      ["SIGReg", "Correct. Projections along most directions are far from N(0, 1) when the cloud is a line; it rises from 1.1 to 31.9."],
+      ["Barlow Twins' diagonal (invariance) term", "Wrong. The views still agree, so Cᵢᵢ ≈ 0.95 and the term stays at 0.009."]
+    ], correct: [1, 2, 3],
+    explain: "<p>Per-dimension constraints miss dimensional collapse; terms that look at pairs of dimensions or at the joint distribution catch it.</p>" },
+  { id: "dinotemp", type: "single", diff: 3,
+    stem: "<p>You train DINO with a fixed teacher temperature of 0.08. The loss settles near ln K, the teacher entropy is ln K and the student–teacher KL is near zero. What happened, and what is the fix?</p>",
+    options: [
+      ["One dimension dominates; increase the center momentum", "One-dimension collapse gives teacher entropy 0, not ln K; and m = 0.999 itself collapsed in the paper."],
+      ["Uniform collapse: the teacher's targets are too flat to carry information; start with a lower τ_t (0.04) and warm it up to 0.07", "Correct. The paper's fixed 0.08 collapsed (0.1% k-NN); the warm-up 0.04 → 0.07 gave 69.7%."],
+      ["The student temperature is too low; raise it to 0.5", "The student is at 0.1; making it flatter does not sharpen the targets."],
+      ["The EMA is too slow; use the student as the teacher", "A copy of the student as teacher collapses (0.1%)."]
+    ], correct: [1],
+    explain: "<p>H(P_t, P_s) = h(P_t) + KL: with h(P_t) = ln K and KL = 0, the targets are uniform for every image. Sharpening must win against centering.</p>" }
+];
+
+/* ================= open-ended ================= */
+const OES = [
+  { id: "byolwhy", code: "W", label: "Why / mechanism", diff: 2,
+    prompt: "BYOL uses no negatives, yet it does not collapse. Explain the architecture, the ablations that show which parts matter, and the best current explanation of why collapse is avoided.",
+    model: `<ul>
+<li><b>Architecture:</b> online encoder + projector + predictor; target encoder + projector as an EMA of the online weights (τ 0.996 → 1); loss 2 − 2cos between the prediction and the other view's target, symmetrized, stop-gradient on the target.</li>
+<li><b>Collapse is still a minimum:</b> a constant encoder gives zero loss; the question is why training does not go there.</li>
+<li><b>Ablations:</b> no predictor or τ = 0 → collapse (0.3% for τ = 0); τ = 1 (frozen random target) 18.8%; 0.99 gives 72.5%. Robust to batch size (72.5 → 71.8 from 4,096 to 256).</li>
+<li><b>BYOL's argument:</b> with an optimal predictor, the loss is the conditional variance of the target given the online features; a constant online output explains nothing, so moving toward collapse raises the loss. The EMA keeps the predictor near-optimal. A hypothesis, not a proof: the target follows the online network.</li>
+<li><b>Dynamics (Tian et al.):</b> in a linear model the predictor aligns with the online output correlation matrix; useful directions grow, collapse is a fixed point avoided with the right weight decay, predictor learning rate and EMA. DirectPred sets the predictor by eigendecomposition and matches BYOL (72.4 against 72.5).</li>
+<li><b>BN:</b> not implicit negatives; GN + WS reaches 73.9%.</li>
+</ul>`,
+    must: ["Predictor, EMA target and stop-gradient described correctly", "States collapse is still a minimum and the dynamics avoid it", "At least one ablation with numbers"],
+    nice: ["Conditional-variance argument", "BN debate and the GN + WS result"],
+    senior: ["Tian et al.'s eigenspace alignment and DirectPred", "Says clearly what is hypothesis and what is shown"],
+    flags: ["Claims BYOL provably cannot collapse", "Says BYOL secretly uses negatives through BN as settled fact"],
+    follow: ["Why does SimSiam work without the EMA?", "What would you log to catch a collapse early?", "Why does the predictor's learning rate matter?"] },
+  { id: "dinomath", code: "M", label: "Derivation", diff: 3,
+    prompt: "Write DINO's loss, decompose it into teacher entropy and KL, and use the decomposition to explain both collapse modes and why centering and sharpening are both needed.",
+    model: `<ul>
+<li><b>Loss:</b> P_t = softmax((g_t − c)/τ_t), P_s = softmax(g_s/τ_s); minimize H(P_t, P_s) = −Σ P_t log P_s over pairs of different views (teacher: global views only).</li>
+<li><b>Decomposition:</b> H(P_t, P_s) = h(P_t) + KL(P_t ‖ P_s). The student controls only the KL.</li>
+<li><b>Collapse:</b> KL → 0 when the targets do not depend on the image: one-hot on the same output (h(P_t) → 0) or uniform (h(P_t) → ln K).</li>
+<li><b>Centering:</b> subtracts the EMA of batch-mean logits (m = 0.9): a dimension winning everywhere is cancelled, so the entropy of the batch-mean output stays high; alone it drifts to uniform.</li>
+<li><b>Sharpening:</b> τ_t = 0.04 → 0.07 makes each target peaked, so the mean per-image entropy stays low; alone it lets one dimension win.</li>
+<li><b>Healthy:</b> high h(mean P_t), low mean h(P_t); their difference is the mutual information between image and output. Evidence: τ_t = 0.08 fixed collapsed; m = 0.999 collapsed; figure 7.</li>
+</ul>`,
+    must: ["Correct decomposition with the KL term", "Both collapse modes with their teacher entropies", "What centering and sharpening each prevent"],
+    nice: ["Mutual-information view (entropy of mean minus mean entropy)", "Temperature and momentum ablation numbers"],
+    senior: ["Relates centering to Sinkhorn (DINO with SK: 76.0 against 76.1) and to batch statistics", "Explains the temperature warm-up"],
+    flags: ["Confuses student and teacher temperatures", "Says centering alone prevents collapse"],
+    follow: ["Why must the teacher be an EMA rather than the student?", "How would you monitor these quantities during training?", "Why does an MSE loss work worse here?"] },
+  { id: "compare", code: "X", label: "Compare & contrast", diff: 2,
+    prompt: "Compare SwAV, BYOL, DINO and VICReg: how each prevents collapse, what it depends on (batch size, schedules, architecture), and which you would choose for a new domain.",
+    model: `<ul>
+<li><b>SwAV:</b> balanced soft codes by Sinkhorn-Knopp (ε = 0.05, 3 iterations, 3,000 prototypes), swapped prediction; needs a queue for small batches; multi-crop. 75.3% R50.</li>
+<li><b>BYOL:</b> predictor + EMA target + stop-gradient; robust to batch size; sensitive to τ, predictor and weight decay; collapse avoided by dynamics. 74.3%.</li>
+<li><b>DINO:</b> EMA teacher, centering + sharpening, local-to-global multi-crop; temperature schedule matters; best with ViTs (77.0% ViT-S/16 linear, 74.5% k-NN) and emergent attention maps.</li>
+<li><b>VICReg:</b> invariance + variance hinge + covariance penalty; anti-collapse in the loss; no shared weights needed; batch statistics per branch. 73.2%.</li>
+<li><b>Common core:</b> all learn augmentation invariance; all except BYOL/SimSiam use batch-level statistics.</li>
+<li><b>Choice:</b> for a new domain with modest compute, VICReg/Barlow Twins/SIGReg are easiest to debug; for best ViT features, the DINO line; check public backbones first.</li>
+</ul>`,
+    must: ["Correct mechanism for each", "Loss-based against dynamics-based distinction", "A justified choice"],
+    nice: ["Batch-size and schedule sensitivities", "Multi-crop's role"],
+    senior: ["Debuggability as a criterion", "Distributed batch statistics and all-reduce"],
+    flags: ["Says all four use negatives", "No reasoning behind the choice"],
+    follow: ["What does DINO do with Sinkhorn instead of centering?", "How would multi-crop change VICReg?", "When would you go back to contrastive learning?"] },
+  { id: "debug", code: "D", label: "Debug scenario", diff: 2,
+    prompt: "Your team's SimSiam run on 500 k unlabeled retail shelf images shows the loss dropping to −0.99 within the first epoch, and k-NN accuracy on a small labelled set at chance. What is happening, how do you confirm it, and what do you check?",
+    model: `<ul>
+<li><b>Diagnosis:</b> complete collapse: the negative cosine near −1 means predictions match targets almost perfectly, for every image alike.</li>
+<li><b>Confirm:</b> std of the L2-normalized outputs across a batch (healthy ≈ 1/√d; collapsed → 0); spectrum and effective rank of a held-out batch.</li>
+<li><b>Check the code:</b> stop-gradient on the targets (detach); predictor present, trained, on one branch only; loss symmetrized correctly.</li>
+<li><b>Check the dynamics:</b> predictor learning rate (SimSiam keeps it constant), weight decay not too strong, learning rate not too high, BN in the projector.</li>
+<li><b>Check the data:</b> shelf images are similar; if augmentations barely change content, matching views is trivial; strengthen crops and colour, consider multi-crop.</li>
+<li><b>Fallback:</b> switch to an objective with anti-collapse in the loss (VICReg) or start from DINOv2 features.</li>
+</ul>`,
+    must: ["Recognizes complete collapse from the loss value", "Names the std / spectrum check", "Checks the stop-gradient and the predictor"],
+    nice: ["Predictor learning rate and weight decay", "Data similarity as a factor"],
+    senior: ["Sets up monitoring to catch it in minutes", "Pragmatic fallback to a pretrained backbone or VICReg"],
+    flags: ["Reads the low loss as success", "Tunes the learning rate only"],
+    follow: ["What if the std is fine but k-NN is still poor?", "How would dimensional collapse look in the same logs?", "Would a larger batch help?"] },
+  { id: "design", code: "S", label: "System design", diff: 3,
+    prompt: "You have 3 million unlabeled pathology tiles, 8 GPUs for two weeks, and a few thousand labelled tiles for evaluation. Design the self-supervised pretraining: method, augmentations, batch statistics across GPUs, monitoring and evaluation.",
+    model: `<ul>
+<li><b>Baseline first:</b> probe public backbones (DINOv2, a pathology foundation model) on the labelled tiles; pretrain only if there is a gap.</li>
+<li><b>Method:</b> DINO-style self-distillation with multi-crop for ViT features, or VICReg/SIGReg for easier debugging; avoid contrastive negatives on look-alike tiles.</li>
+<li><b>Augmentations:</b> crops, flips and rotations (orientation is arbitrary in tissue), stain/colour jitter if stain varies between sites; keep colour if the downstream task depends on it.</li>
+<li><b>Distributed:</b> all-reduce DINO's center, SwAV's Sinkhorn inputs or VICReg's covariances across GPUs; per-GPU statistics at batch 32 are noisy.</li>
+<li><b>Monitoring:</b> normalized std, effective rank, DINO teacher entropy and KL, k-NN on the labelled set every few hours.</li>
+<li><b>Evaluation:</b> linear and k-NN probes, a dense task if needed, per-site splits to catch site shortcuts.</li>
+</ul>`,
+    must: ["A method choice with reasons", "Augmentations matched to the domain", "Monitoring for collapse"],
+    nice: ["Batch statistics across GPUs", "Per-site evaluation splits"],
+    senior: ["Starts from public backbones and justifies pretraining", "Budget arithmetic for the two weeks"],
+    flags: ["No collapse monitoring", "Uses augmentations that remove diagnostic colour without thought"],
+    follow: ["How would you pick hyperparameters without labels?", "How do you know the features are not learning the scanner?", "When would MAE (lesson 11.4) be the better choice?"] }
+];
 
 /* ================= boot ================= */
 Course.lesson({
