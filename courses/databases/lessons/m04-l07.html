@@ -1,0 +1,737 @@
+<!-- Lesson IV.7: PostgreSQL vs MySQL: the comparison round. Widgets, cards, quiz and interview answers live in m04-l07.js.
+     Recorded numbers come from PostgreSQL 18.7 (docker postgres:18.7) and MySQL 8.4.13 (docker mysql:8.4.13), default settings
+     unless named, runs on 2026-12-20 on one 4 vCPU VM with 16 GB of memory. Main data set: the same orders table in both engines,
+     1,000,000 rows (bigint id primary key, customer_id, status, amount, created_at, note) with three secondary indexes; an items
+     table of 2,000,000 rows with primary key (customer_id, id); 200,000 JSON documents. The lab at the end repeats the key behaviour
+     on 200,000 orders. -->
+<section class="sec vs-lesson" id="intro" data-title="Introduction"><div class="slide hero">
+      <div class="eyebrow">Lesson IV.7 &middot; Running and scaling relational databases</div>
+      <h1>PostgreSQL vs MySQL: the comparison round</h1>
+      <p class="lede">"Postgres or MySQL for this service, and why?" has no correct engine, only correct reasoning. This lesson closes Part IV by putting the two engines side by side where they really differ: how a row is stored (heap vs clustered index), where old versions go (the table vs the undo log), what the default isolation level does, how replication ships changes, what each can be extended with, and what each costs to run. Every difference is shown on the same data in both engines, with the numbers recorded on PostgreSQL 18 and MySQL 8.4, and the lesson ends with a way to turn them into a decision for a given workload.</p>
+      <div class="meta">
+        <span class="pill">About 75 min</span>
+        <span class="pill">PostgreSQL 18</span>
+        <span class="pill">MySQL 8.4</span>
+        <span class="pill pri-important">Interview weight: high</span>
+      </div>
+    </div></section>
+<section class="sec vs-lesson" id="hook" data-title="Interview hook">
+<div class="slide">
+<h2 id="h-hook">Interview hook</h2>
+<div class="prose"><p>The comparison round tests whether you know the engines or only their reputations. Weak answers trade slogans: "Postgres is more advanced", "MySQL is faster", "Uber switched, so MySQL scales". Strong answers start from the workload, name the two or three engine differences that actually touch it, back each with a mechanism, and say what would change the choice. Interviewers also listen for the honest part: for most OLTP services either engine works, and the team's experience is a legitimate input.</p></div>
+<ul class="hook">
+        <li>Postgres or MySQL for this service, and why?</li>
+        <li>How do PostgreSQL and InnoDB store a table differently, and what does that change for your queries?</li>
+        <li>Uber left Postgres for MySQL over write amplification. Is that still a reason today?</li>
+        <li>Same code, same SQL: what behaves differently at each engine's default isolation level?</li>
+      </ul>
+<div class="prose"><p><b>Depth tiers in this lesson.</b> <i>Middle:</i> PostgreSQL stores rows in a heap and every index points into it; InnoDB stores rows inside the primary key index and secondary indexes hold the primary key. PostgreSQL keeps old row versions in the table and needs VACUUM; InnoDB keeps them in undo. Default isolation is Read Committed in PostgreSQL and Repeatable Read in MySQL. PostgreSQL replicates the physical WAL, MySQL a logical binary log. PostgreSQL has extensions and richer types (JSONB, arrays, ranges). <i>Senior:</i> what the storage difference costs per query (double lookups, covering indexes, clustering a tenant's rows, random primary keys); write amplification and HOT updates; MySQL's snapshot reads vs current-row writes and gap locks; replica conflicts vs replica lag; upgrades across major versions; collations; turning all of it into a decision with stated assumptions. <i>Senior+:</i> measuring the claims yourself (WAL vs redo plus binlog bytes, buffers per query), full-page images vs the doublewrite buffer, SSI vs lock-based Serializable, and the migration traps when a service moves from one engine to the other.</p></div>
+</div>
+</section>
+<section class="sec vs-lesson" id="shape" data-title="How to answer the round">
+<div class="slide">
+<h2 id="h-shape">How to answer the comparison round</h2>
+<div class="prose">
+        <p>The question sounds like a preference test. It is a design question with a hidden first step: find out what the service does. A good answer has four parts, in this order:</p>
+        <ol>
+          <li><b>The workload in one sentence, with numbers.</b> Read/write mix, the hot access paths (by primary key, by tenant, by search filter), row and table sizes, how many connections, consistency needs, growth. "A multi-tenant SaaS: 2,000 writes a second, 90% of reads are a tenant's recent rows, 2 TB in three years, flexible per-tenant settings."</li>
+          <li><b>The differences that touch that workload,</b> two or three of them, each with its mechanism. Not a list of every feature: "tenant rows clustered by primary key in InnoDB" matters to the SaaS above; "PostgreSQL has exclusion constraints" doesn't, unless it books rooms.</li>
+          <li><b>The pick, with the cost you accept.</b> "PostgreSQL, because the settings are JSON queried by arbitrary keys and we want PostGIS later; we accept running PgBouncer and watching autovacuum on the hot tables."</li>
+          <li><b>What would change it.</b> "If the team runs MySQL at scale already, or we know we'll shard with Vitess, MySQL wins and the JSON part moves to generated columns."</li>
+        </ol>
+        <p>The rest of the lesson supplies the second part. Each section ends with the question it lets you answer: <i>does this difference touch my workload?</i></p>
+      </div>
+<div class="callout"><b>Both engines are fine for most services.</b> Both are durable, ACID, MVCC databases with B-tree indexes, streaming replication, online backups, JSON, window functions and CTEs, and both run the largest websites on earth. Interviewers distrust answers that make one of them sound broken. The differences below are real, but they decide the choice only when the workload leans on them.</div>
+</div>
+</section>
+<section class="sec vs-lesson" id="storage" data-title="Heap vs clustered storage">
+<div class="slide">
+<h2 id="h-storage">Storage: a heap with indexes vs a table that is an index</h2>
+<div class="prose">
+        <p>This is the difference most others follow from (lesson <a href="#m02-l01">II.1</a> covers the structures themselves).</p>
+        <ul>
+          <li><b>PostgreSQL</b> stores rows in a <b>heap</b>: pages of rows in no particular order, new rows wherever there is room. Every index, the primary key included, is a separate B-tree whose entries point to a row's physical address, the <code>ctid</code> (page number, slot). The primary key is just a unique index.</li>
+          <li><b>InnoDB</b> stores the table <b>inside the primary key B-tree</b>, the <b>clustered index</b>: its leaf pages hold the whole rows, sorted by primary key. A secondary index's leaf entry holds the indexed columns plus the row's <b>primary key value</b>, not an address. Finding a row through a secondary index means searching that index, then searching the clustered index with the primary key it found.</li>
+        </ul>
+        <p>What follows from it, on the same million orders in both engines:</p>
+        <ul>
+          <li><b>Primary key lookups</b> end in the row in InnoDB (3 page reads in our run) and need one more heap page in PostgreSQL (4 buffers).</li>
+          <li><b>Every InnoDB secondary index carries the primary key</b>, so it is covering for queries that need only the indexed columns and the key: <code>SELECT id FROM orders WHERE customer_id = 4242</code> was a "Covering index lookup" in MySQL (11 page reads) and a heap visit for each of the 20 rows in PostgreSQL (23 buffers). The flip side: a wide primary key makes every secondary index wide.</li>
+          <li><b>Fetching whole rows through a secondary index</b> costs InnoDB a second B-tree search per row: the same query with <code>SELECT *</code> went from 11 to 110 page reads in MySQL, while PostgreSQL stayed at 23 because it visits the heap either way.</li>
+          <li><b>Rows that share a primary key prefix are stored together in InnoDB.</b> With primary key <code>(customer_id, id)</code> on 2 million items, one customer's 200 rows took 18 to 24 page reads in MySQL and 203 buffers in PostgreSQL, where the rows sit in insertion order across 200 heap pages.</li>
+          <li><b>The price of clustering is paid on insert.</b> Inserting the same 2 million rows in time order took MySQL 6.1 s with primary key <code>id</code> and 19.2 s with <code>(customer_id, id)</code>, and the table came out 110 MB vs 178 MB because random inserts split pages. That is also why random UUID primary keys hurt InnoDB more than PostgreSQL (lesson <a href="#m01-l03">I.3</a>). PostgreSQL's heap was 146 MB either way; only its primary key index paid (2.5 s vs 6.1 s, 43 MB vs 90 MB).</li>
+        </ul>
+      </div>
+<figure class="diagram">
+<div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram of PostgreSQL heap storage and InnoDB clustered storage, scrolls sideways on small screens">
+<svg viewBox="0 0 760 340" role="img" aria-label="Left, PostgreSQL: a primary key index and a customer_id index, both with leaf entries holding a ctid such as page 812 slot 4, pointing into heap pages that hold the rows in insertion order. Right, InnoDB: a clustered primary key B-tree whose leaf pages hold whole rows sorted by id, and a customer_id secondary index whose leaf entries hold the primary key value, which is searched again in the clustered index.">
+  <text x="20" y="24" class="sv-head" fill="currentColor">PostgreSQL: heap + indexes</text>
+  <rect x="20" y="40" width="150" height="70" rx="6" class="soft-box"/>
+  <text x="95" y="60" text-anchor="middle" class="sv-text">orders_pkey</text>
+  <text x="95" y="80" text-anchor="middle" class="sv-small">id 500001 → (812,4)</text>
+  <text x="95" y="96" text-anchor="middle" class="sv-small">id 500002 → (812,5)</text>
+  <rect x="190" y="40" width="160" height="70" rx="6" class="soft-box"/>
+  <text x="270" y="60" text-anchor="middle" class="sv-text">orders_customer</text>
+  <text x="270" y="80" text-anchor="middle" class="sv-small">4242 → (73,9), (418,2)…</text>
+  <text x="270" y="96" text-anchor="middle" class="sv-small">20 addresses</text>
+  <rect x="20" y="160" width="330" height="132" rx="6" class="p1"/>
+  <text x="185" y="284" text-anchor="middle" class="sv-text">heap: rows in insertion order</text>
+  <rect x="34" y="192" width="92" height="74" rx="4" class="soft-box"/><text x="80" y="214" text-anchor="middle" class="sv-small">page 73</text><text x="80" y="232" text-anchor="middle" class="sv-tiny">slot 9: 4242…</text>
+  <rect x="140" y="192" width="92" height="74" rx="4" class="soft-box"/><text x="186" y="214" text-anchor="middle" class="sv-small">page 418</text><text x="186" y="232" text-anchor="middle" class="sv-tiny">slot 2: 4242…</text>
+  <rect x="246" y="192" width="92" height="74" rx="4" class="soft-box"/><text x="292" y="214" text-anchor="middle" class="sv-small">page 812</text><text x="292" y="232" text-anchor="middle" class="sv-tiny">slot 4: 500001</text>
+  <path d="M95 110 L292 192" class="arrow"/>
+  <path d="M250 110 L80 192" class="arrow"/>
+  <path d="M290 110 L186 192" class="arrow"/>
+  <text x="20" y="314" class="sv-small">Every index points at an address:</text>
+  <text x="20" y="330" class="sv-small">a whole row is one heap visit away.</text>
+  <text x="400" y="24" class="sv-head" fill="currentColor">InnoDB: the table is the primary key index</text>
+  <rect x="410" y="40" width="170" height="70" rx="6" class="soft-box"/>
+  <text x="495" y="60" text-anchor="middle" class="sv-text">orders_customer</text>
+  <text x="495" y="80" text-anchor="middle" class="sv-small">4242 → id 26639</text>
+  <text x="495" y="96" text-anchor="middle" class="sv-small">4242 → id 76639 …</text>
+  <rect x="400" y="160" width="340" height="120" rx="6" class="acc-box"/>
+  <text x="570" y="180" text-anchor="middle" class="sv-text">clustered index (PRIMARY): rows sorted by id</text>
+  <rect x="414" y="192" width="100" height="74" rx="4" class="soft-box"/><text x="464" y="214" text-anchor="middle" class="sv-small">leaf</text><text x="464" y="232" text-anchor="middle" class="sv-tiny">id 26639: all columns</text>
+  <rect x="524" y="192" width="100" height="74" rx="4" class="soft-box"/><text x="574" y="214" text-anchor="middle" class="sv-small">leaf</text><text x="574" y="232" text-anchor="middle" class="sv-tiny">id 76639: all columns</text>
+  <rect x="634" y="192" width="92" height="74" rx="4" class="soft-box"/><text x="680" y="214" text-anchor="middle" class="sv-small">leaf</text><text x="680" y="232" text-anchor="middle" class="sv-tiny">id 500001…</text>
+  <path d="M580 75 L640 75 L640 160" class="arrow-acc"/>
+  <text x="648" y="118" class="sv-tiny">search the</text>
+  <text x="648" y="131" class="sv-tiny">clustered index</text>
+  <text x="648" y="144" class="sv-tiny">by id</text>
+  <text x="400" y="314" class="sv-small">Secondary entries hold the primary key: covering for (column, id),</text>
+  <text x="400" y="330" class="sv-small">a second B-tree search for anything else.</text>
+</svg>
+</div>
+<figcaption>The same table in both engines. PostgreSQL indexes hold physical addresses into a heap; InnoDB secondary indexes hold primary key values into the clustered index. Page and slot numbers are illustrative; the ids are the recorded rows of customer 4242.</figcaption>
+</figure>
+</div>
+<div class="slide">
+<div class="bench" id="lk">
+  <header><h3>What one query reads</h3><span class="eyebrow">Recorded on PostgreSQL 18.7 and MySQL 8.4.13</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <label class="ctl"><span>Query</span><select id="lkQ"></select></label>
+    </div>
+    <pre class="vs-out vs-in" id="lkSql"></pre>
+    <div class="vs-two">
+      <div class="vs-col"><div class="vs-eng">PostgreSQL</div><div class="kpi" id="lkPgK"></div><pre class="vs-out" id="lkPg"></pre></div>
+      <div class="vs-col"><div class="vs-eng">MySQL / InnoDB</div><div class="kpi" id="lkMyK"></div><pre class="vs-out" id="lkMy"></pre></div>
+    </div>
+    <div class="nf-why" id="lkWhy"></div>
+    <p class="figcap">Same data in both engines: 1,000,000 orders (primary key <code>id</code>, secondary indexes on <code>customer_id</code>, <code>created_at</code> and <code>status</code>) and 2,000,000 items with primary key <code>(customer_id, id)</code>, inserted in <code>id</code> order. PostgreSQL counts shared buffers from <code>EXPLAIN (ANALYZE, BUFFERS)</code>; MySQL counts the change in <code>Innodb_buffer_pool_read_requests</code> around the query, which also counts some reads of the same page twice. The two counters are not the same unit: compare queries within one engine, and read the plans for the reason.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Go from "ids for one customer" to "whole rows for one customer": MySQL jumps from 11 to 110 page reads because each of the 20 rows costs a second search of the clustered index, while PostgreSQL stays at 23 because it visits the heap either way. Then pick "a customer's 200 items": the clustered primary key keeps them on a few leaf pages in MySQL, and PostgreSQL reads 200 heap pages.</div>
+</div>
+</div>
+<div class="slide">
+<h3>What this means for a design</h3>
+<div class="prose">
+        <ul>
+          <li><b>Choose the InnoDB primary key on purpose.</b> It decides the physical order of the table and the width of every secondary index. A short, increasing key (auto-increment, UUIDv7) keeps inserts at the right edge. A composite key that starts with the tenant or customer clusters their rows and makes "this tenant's latest rows" cheap, at the cost of random inserts.</li>
+          <li><b>In PostgreSQL, physical order is not maintained.</b> <code>CLUSTER</code> sorts a table once, under an ACCESS EXCLUSIVE lock, and new rows go wherever there is room again. To make a lookup avoid the heap, make it an index-only scan: put the needed columns in the index or in <code>INCLUDE</code> (lesson <a href="#m02-l02">II.2</a>), and keep the visibility map current with vacuum.</li>
+          <li><b>Interview phrasing:</b> "In InnoDB the primary key is the table, so I'd pick it for locality and keep it narrow; in PostgreSQL every index points at the heap, so I'd lean on covering indexes and partitioning for locality."</li>
+        </ul>
+      </div>
+<details class="deeper"><summary>Index sizes on the same million rows</summary>
+<p>PostgreSQL: heap 73.1 MB, primary key 21.4 MB, <code>created_at</code> 21.4 MB, <code>customer_id</code> 7.4 MB, <code>status</code> 6.6 MB, 130 MB in all. InnoDB: clustered index (the table) 56.6 MB, <code>created_at</code> 20.5 MB, <code>customer_id</code> 19.5 MB, <code>status</code> 17.5 MB, 114 MB in all. Two things explain the secondary indexes. Each InnoDB entry carries the 8-byte primary key, and PostgreSQL B-trees store a repeated key once with a list of row addresses (deduplication, PostgreSQL 13+), which shrinks <code>customer_id</code> (20 rows per value) and <code>status</code> (5 values) to about a third. The <code>created_at</code> index has unique values and comes out about the same size in both. PostgreSQL's heap is bigger than InnoDB's clustered leaves partly because every heap row carries a 23-byte header for MVCC (InnoDB's rows carry 13 bytes of hidden columns).</p>
+</details>
+</div>
+</section>
+<section class="sec vs-lesson" id="mvcc" data-title="Where old versions go">
+<div class="slide">
+<h2 id="h-mvcc">MVCC: old versions in the table vs in the undo log</h2>
+<div class="prose">
+        <p>Both engines keep old row versions so readers never wait for writers (lesson <a href="#m03-l03">III.3</a> has the mechanisms in depth). Where they keep them is the second big difference.</p>
+        <ul>
+          <li><b>PostgreSQL</b> writes an <b>UPDATE as a new row version</b> in the heap and marks the old one dead. Both stay in the table until VACUUM removes the dead one, and only once no snapshot can still see it. The new version has a new address, so every index needs a new entry pointing at it, unless the update is <b>HOT</b> (heap-only tuple): no indexed column changed and the new version fits on the same page, so the indexes keep pointing at the old slot and follow a chain inside the page.</li>
+          <li><b>InnoDB</b> updates the row <b>in place</b> in the clustered index and writes the old values to the <b>undo log</b>. Readers that need the old version rebuild it from undo; the purge threads discard undo once no read view needs it. Secondary indexes change only when their own columns change (delete-mark the old entry, insert a new one).</li>
+        </ul>
+        <p>On 100,000 rows updated five times over (no long transactions), PostgreSQL's table grew from 13.5 MB to 80.8 MB and stayed that size after VACUUM: the space is reusable for new rows but not returned. With one <code>REPEATABLE READ</code> transaction holding a snapshot, the same VACUUM removed nothing and reported 500,000 dead row versions still needed. InnoDB's table stayed at 13.5 MB; the old values went to undo, whose tablespaces grew from 96 MB to 112 MB, and purge cleaned them up in the background.</p>
+      </div>
+<figure class="diagram">
+<div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram of an UPDATE in PostgreSQL and in InnoDB, scrolls sideways on small screens">
+<svg viewBox="0 0 760 250" role="img" aria-label="Left, PostgreSQL: the UPDATE writes a new row version v2 next to the old v1 in the heap; v1 is dead until VACUUM; a non-HOT update adds an entry for v2 in all four indexes, a HOT update adds none. Right, InnoDB: the row is changed in place in the clustered index, the old values are written to the undo log, the status index changes only if status changed, purge removes the undo later.">
+  <text x="20" y="24" class="sv-head" fill="currentColor">PostgreSQL UPDATE</text>
+  <rect x="20" y="40" width="330" height="80" rx="6" class="p1"/>
+  <text x="185" y="60" text-anchor="middle" class="sv-text">heap page</text>
+  <rect x="36" y="72" width="130" height="36" rx="4" class="soft-box"/><text x="101" y="94" text-anchor="middle" class="sv-small">v1 (dead, keeps space)</text>
+  <rect x="204" y="72" width="130" height="36" rx="4" class="ok-box"/><text x="269" y="94" text-anchor="middle" class="sv-small">v2 (new version)</text>
+  <path d="M166 90 L204 90" class="arrow"/>
+  <rect x="20" y="140" width="330" height="46" rx="6" class="warn-box"/>
+  <text x="185" y="160" text-anchor="middle" class="sv-text">non-HOT: a new entry in every index</text>
+  <text x="185" y="176" text-anchor="middle" class="sv-small">4 indexes → 4 inserts, even if only amount changed</text>
+  <text x="20" y="210" class="sv-small">HOT (no indexed column changed, room on the page): no index entries.</text>
+  <text x="20" y="228" class="sv-small">VACUUM removes v1 later, once no snapshot can see it.</text>
+  <text x="400" y="24" class="sv-head" fill="currentColor">InnoDB UPDATE</text>
+  <rect x="400" y="40" width="340" height="80" rx="6" class="acc-box"/>
+  <text x="570" y="60" text-anchor="middle" class="sv-text">clustered index leaf</text>
+  <rect x="416" y="72" width="150" height="36" rx="4" class="ok-box"/><text x="491" y="94" text-anchor="middle" class="sv-small">row, changed in place</text>
+  <rect x="600" y="72" width="124" height="36" rx="4" class="soft-box"/><text x="662" y="94" text-anchor="middle" class="sv-small">undo: old values</text>
+  <path d="M566 90 L600 90" class="arrow"/>
+  <rect x="400" y="140" width="340" height="46" rx="6" class="soft-box"/>
+  <text x="570" y="160" text-anchor="middle" class="sv-text">secondary index changes only if its column did</text>
+  <text x="570" y="176" text-anchor="middle" class="sv-small">amount changed → 0 index changes; status → 1</text>
+  <text x="400" y="210" class="sv-small">Readers rebuild old versions from undo.</text>
+  <text x="400" y="228" class="sv-small">Purge discards undo once no read view needs it.</text>
+</svg>
+</div>
+<figcaption>Where the old version goes decides what an update writes and what cleanup has to do.</figcaption>
+</figure>
+</div>
+<div class="slide">
+<h3>Write amplification, measured</h3>
+<div class="prose">
+        <p>This is the argument in Uber's 2016 post <a href="https://www.uber.com/blog/postgres-to-mysql-migration/" target="_blank" rel="noopener">"Why Uber Engineering Switched from Postgres to MySQL"</a>: a change to one column made PostgreSQL write a new row version and a new entry in every index, and because PostgreSQL replicates the WAL, the extra bytes went over the network to every replica too. It is still true for non-HOT updates. What has changed is how often an update can be HOT, and how well indexes cope when it can't (B-tree deduplication in 13, bottom-up index deletion in 14). The widget measures it on the million orders with three secondary indexes: update one column on every tenth row (100,000 rows spread over every page), and count the bytes each engine writes to its logs.</p>
+      </div>
+<div class="bench" id="wc">
+  <header><h3>What an UPDATE writes</h3><span class="eyebrow">Recorded: 100,000 rows, four indexes</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Update</span><div class="seg" id="wcU"><button type="button" data-v="0">a column with no index (amount)</button><button type="button" data-v="1">an indexed column (status)</button></div></div>
+      <label class="check"><input type="checkbox" id="wcF"> Include PostgreSQL full-page images</label>
+    </div>
+    <div class="ap-rows" id="wcRows"></div>
+    <div class="nf-why" id="wcWhy"></div>
+    <p class="figcap"><code>UPDATE orders SET amount = amount + 1 WHERE id % 10 = 0</code> (or <code>status = (status + 1) % 5</code>) on a fresh copy of the 1,000,000-row table, right after a checkpoint. PostgreSQL: WAL records and full-page images from <code>pg_waldump --stats</code> over the statement's WAL range; fillfactor 100 is the default, 90 leaves 10% of each page free. MySQL: the change in <code>Innodb_redo_log_current_lsn</code> (redo) plus the size of the binary log file the statement went into (row format, full row images, the defaults). One run each; a repeat of two of them gave the same bytes within 0.1%.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> With "no index" selected, PostgreSQL at the default fillfactor writes 41.1 MB of WAL records, most of it 402,404 B-tree inserts, because full pages force every new version onto another page. Leaving 10% free turns every one of those updates into a HOT update: 6.8 MB and no index writes, close to InnoDB's 9.5 MB of redo plus 7.1 MB of binlog. Now switch to "an indexed column": HOT is impossible, and PostgreSQL inserts into all four indexes again, while InnoDB touches only the status index. Tick the full-page images box to see what the first change of each page after a checkpoint adds to PostgreSQL's WAL.</div>
+</div>
+</div>
+<div class="slide">
+<h3>What it costs to run each model</h3>
+<div class="tbl-wrap"><table class="cmp">
+<thead><tr><th></th><th>PostgreSQL: versions in the heap</th><th>InnoDB: versions in undo</th></tr></thead>
+<tbody>
+<tr><th>Update of a non-indexed column</th><td>New version; HOT if it fits on the page, otherwise an entry in every index</td><td>In place, old values to undo, no index change</td></tr>
+<tr><th>Cleanup</th><td>VACUUM / autovacuum scans tables and indexes; tune it per hot table</td><td>Purge threads in the background; rarely tuned</td></tr>
+<tr><th>Space after a burst of updates</th><td>Table and indexes stay grown (bloat) until rewritten (<code>VACUUM FULL</code>, pg_repack)</td><td>Table stays the same size; undo grows and is truncated later</td></tr>
+<tr><th>Long transaction</th><td>Holds the xmin horizon: dead versions pile up in every table</td><td>Holds purge: history list and undo grow, old-version reads get slower</td></tr>
+<tr><th>Rollback of a big transaction</th><td>Instant: the transaction is marked aborted (lesson <a href="#m03-l01">III.1</a>)</td><td>Applies undo row by row, about as long as the work itself</td></tr>
+<tr><th>Unique to it</th><td>Transaction-id wraparound: freezing must keep up (III.3)</td><td>Reads of old versions walk undo chains</td></tr>
+</tbody></table></div>
+<div class="prose"><p><b>Does it touch my workload?</b> Yes if you update the same rows often (counters, statuses, balances, sessions), especially on tables with many indexes or on indexed columns, or if you expect long-running transactions or reports next to OLTP writes. Then budget for fillfactor, autovacuum tuning and bloat monitoring in PostgreSQL, or prefer InnoDB.</p></div>
+</div>
+</section>
+<section class="sec vs-lesson" id="isolation" data-title="Default isolation">
+<div class="slide">
+<h2 id="h-isolation">Default isolation: Read Committed vs Repeatable Read</h2>
+<div class="prose">
+        <p>The same application code behaves differently on the two engines because their defaults differ (lesson <a href="#m03-l02">III.2</a> has the anomalies, <a href="#m03-l04">III.4</a> the locks):</p>
+        <ul>
+          <li><b>PostgreSQL defaults to Read Committed.</b> Each statement takes a fresh snapshot. An <code>UPDATE</code> that finds a row changed by a concurrent committed transaction re-reads the new version and re-checks its <code>WHERE</code>. No gap locks: a <code>SELECT ... FOR UPDATE</code> locks the rows it returns, nothing between them. Repeatable Read is snapshot isolation that <i>fails</i> the second writer (<code>40001</code>), and Serializable is SSI, which also fails one transaction of a dangerous pattern instead of blocking.</li>
+          <li><b>MySQL defaults to Repeatable Read</b> with two kinds of read. A plain <code>SELECT</code> reads the transaction's snapshot, taken at its first read. A locking read (<code>FOR UPDATE</code>, <code>FOR SHARE</code>) and every <code>UPDATE</code> or <code>DELETE</code> read the <i>latest committed</i> row and lock it, plus <b>next-key and gap locks</b> on the index ranges they scanned, so other sessions can't insert into those gaps. Serializable turns plain <code>SELECT</code>s into shared-lock reads, so conflicts show up as waits and deadlocks.</li>
+        </ul>
+      </div>
+<div class="bench" id="tx">
+  <header><h3>Same transcript, two engines</h3><span class="eyebrow">Recorded at each engine's default level</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <label class="ctl"><span>Scenario</span><select id="txS"></select></label>
+    </div>
+    <div class="vs-two">
+      <div class="vs-col"><div class="vs-eng" id="txPgL">PostgreSQL</div><pre class="vs-out" id="txPg"></pre></div>
+      <div class="vs-col"><div class="vs-eng" id="txMyL">MySQL</div><pre class="vs-out" id="txMy"></pre></div>
+    </div>
+    <div class="nf-why" id="txWhy"></div>
+    <p class="figcap">Two sessions, A and B, driven by a Python client against PostgreSQL 18.7 and MySQL 8.4.13 with default settings; B runs each statement on its own (autocommit). "waiting" means the statement had not returned 1.5 s later. Scenarios that name a level set it with <code>BEGIN ISOLATION LEVEL ...</code> (PostgreSQL) or <code>SET TRANSACTION ISOLATION LEVEL ...</code> (MySQL).</p>
+  </div>
+  <div class="note"><b>What to notice.</b> In "Read, then update", MySQL's transaction reads 10 twice, subtracts 1 and then reads 6, not 9: the snapshot read and the update saw different rows. In "Lock a range", MySQL blocks inserts of room 22 and 28 although 28 is outside the range the query asked for, because the next-key lock covers the gap up to the next row (30). In "Two doctors go off call", both engines let the rule break at their defaults; at Serializable PostgreSQL fails one commit and MySQL deadlocks one update.</div>
+</div>
+</div>
+<div class="slide">
+<h3>What to say and what to do</h3>
+<div class="prose">
+        <ul>
+          <li><b>Don't rely on the default to protect a read-then-write.</b> At both defaults, two transactions that read a balance and write a new one can lose an update. Use a conditional or atomic <code>UPDATE</code>, <code>SELECT ... FOR UPDATE</code>, or a higher level with retries (lesson <a href="#m03-l05">III.5</a>).</li>
+          <li><b>Gap locks are MySQL's way to stop phantoms under locking reads,</b> and the main source of surprising deadlocks in MySQL apps: two sessions that each check "is there a booking for this room?" with <code>FOR UPDATE</code> and then insert can deadlock on the gap. Many MySQL shops run <code>READ COMMITTED</code> (no gap locks except for foreign-key and duplicate checks) for exactly this reason; with row-based binary logging that is safe for replication.</li>
+          <li><b>Serializable means different things.</b> PostgreSQL's SSI lets transactions run without extra blocking and aborts one when it sees a dangerous read/write cycle; MySQL's Serializable is lock-based. Both need retry loops; PostgreSQL's usually has fewer waits, MySQL's surfaces conflicts as lock waits and deadlocks.</li>
+          <li><b>Moving between engines changes behaviour without a single error.</b> Code written on MySQL that expects "my plain reads don't change during the transaction" sees new values on PostgreSQL's Read Committed; code written on PostgreSQL that inserts into ranges other sessions lock may start waiting on MySQL.</li>
+        </ul>
+      </div>
+</div>
+</section>
+<section class="sec vs-lesson" id="replication" data-title="Replication models">
+<div class="slide">
+<h2 id="h-replication">Replication: physical WAL vs logical binary log</h2>
+<div class="prose">
+        <p>Lesson <a href="#m04-l01">IV.1</a> covers replication in depth; here is what differs and why it matters in the comparison.</p>
+        <ul>
+          <li><b>PostgreSQL streaming replication ships the WAL itself:</b> page-level changes, the same bytes the primary writes for crash recovery. The standby replays them and is a physical copy of the whole cluster: same major version, same architecture, no extra indexes or tables, read-only. Every byte of write amplification above is also replication traffic. Queries on a standby can conflict with replay (a vacuum on the primary removes rows a standby query still reads): PostgreSQL cancels the query after <code>max_standby_streaming_delay</code> (30 s by default), or with <code>hot_standby_feedback = on</code> the standby reports its snapshot and the primary's vacuum waits for it, which brings back bloat.</li>
+          <li><b>PostgreSQL logical replication</b> (publications and subscriptions, since version 10) decodes the WAL into row changes per table. It crosses major versions, so it is the usual tool for low-downtime upgrades and for feeding other systems, but it doesn't replicate DDL, and the subscriber is a separate database you manage.</li>
+          <li><b>MySQL replicates the binary log,</b> a logical log of row changes (row-based by default) written in addition to InnoDB's redo log and kept consistent with it by an internal two-phase commit. The replica's applier threads replay the rows into its own InnoDB, which writes its own redo. So the replica can have different indexes, filter tables, take writes unless <code>super_read_only</code> is on, receive from several sources, and run a newer version than its source, which is how most MySQL upgrades are rolled out. Lag comes from the applier: a big transaction on the source is replayed as one big transaction on the replica.</li>
+          <li><b>High availability around them</b> is a separate layer in both: Patroni and similar tools for PostgreSQL; Group Replication / InnoDB Cluster (built in), Orchestrator or Vitess for MySQL. Semi-synchronous replication in MySQL and <code>synchronous_standby_names</code> in PostgreSQL make a commit wait for a replica (IV.1).</li>
+        </ul>
+      </div>
+<figure class="diagram">
+<div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram of PostgreSQL and MySQL replication streams, scrolls sideways on small screens">
+<svg viewBox="0 0 760 230" role="img" aria-label="PostgreSQL: the primary writes WAL, which is streamed to a standby that replays pages and is a physical copy, same major version, read-only; a second path decodes WAL into row changes for a logical subscriber. MySQL: the source writes redo for crash recovery and a binary log of row events; the replica receives the binary log into a relay log, appliers replay the rows into its own InnoDB with its own redo, so it may have different indexes or a newer version.">
+  <text x="20" y="24" class="sv-head" fill="currentColor">PostgreSQL</text>
+  <rect x="20" y="40" width="130" height="56" rx="6" class="p1"/><text x="85" y="64" text-anchor="middle" class="sv-text">primary</text><text x="85" y="82" text-anchor="middle" class="sv-small">writes WAL</text>
+  <path d="M150 60 L240 60" class="arrow-acc"/><text x="195" y="52" text-anchor="middle" class="sv-tiny">WAL (pages)</text>
+  <rect x="240" y="36" width="130" height="64" rx="6" class="soft-box"/><text x="305" y="58" text-anchor="middle" class="sv-text">standby</text><text x="305" y="74" text-anchor="middle" class="sv-tiny">replays pages, read-only</text><text x="305" y="88" text-anchor="middle" class="sv-tiny">same major version</text>
+  <path d="M150 84 L240 136" class="arrow"/><text x="166" y="128" class="sv-tiny">decoded rows</text>
+  <rect x="240" y="118" width="130" height="48" rx="6" class="soft-box"/><text x="305" y="138" text-anchor="middle" class="sv-text">subscriber</text><text x="305" y="154" text-anchor="middle" class="sv-tiny">any version, no DDL</text>
+  <text x="20" y="196" class="sv-small">One log for recovery and replication;</text>
+  <text x="20" y="212" class="sv-small">logical decoding on top for upgrades and CDC.</text>
+  <text x="400" y="24" class="sv-head" fill="currentColor">MySQL</text>
+  <rect x="400" y="40" width="140" height="70" rx="6" class="acc-box"/><text x="470" y="62" text-anchor="middle" class="sv-text">source</text><text x="470" y="80" text-anchor="middle" class="sv-tiny">redo (crash recovery)</text><text x="470" y="96" text-anchor="middle" class="sv-tiny">+ binary log (row events)</text>
+  <path d="M540 74 L610 74" class="arrow-acc"/><text x="575" y="66" text-anchor="middle" class="sv-tiny">binlog</text>
+  <rect x="610" y="36" width="130" height="120" rx="6" class="soft-box"/><text x="675" y="58" text-anchor="middle" class="sv-text">replica</text><text x="675" y="78" text-anchor="middle" class="sv-tiny">relay log</text><text x="675" y="94" text-anchor="middle" class="sv-tiny">appliers replay rows</text><text x="675" y="110" text-anchor="middle" class="sv-tiny">own InnoDB + own redo</text><text x="675" y="126" text-anchor="middle" class="sv-tiny">extra indexes, filters,</text><text x="675" y="142" text-anchor="middle" class="sv-tiny">newer version allowed</text>
+  <text x="400" y="196" class="sv-small">Two logs on the source; the replica</text>
+  <text x="400" y="212" class="sv-small">is a separate database fed with rows.</text>
+</svg>
+</div>
+<figcaption>What crosses the network: page changes in PostgreSQL, row events in MySQL.</figcaption>
+</figure>
+<div class="prose"><p><b>Does it touch my workload?</b> Yes if replicas are far away or bandwidth is expensive (heavy update traffic replicates as WAL in PostgreSQL), if reporting queries run long on replicas (PostgreSQL conflicts vs MySQL lag), if you need replicas that differ from the primary (extra indexes, a subset of tables), or if you plan upgrades with little downtime (MySQL replicas of a newer version; PostgreSQL logical replication or <code>pg_upgrade</code>).</p></div>
+</div>
+</section>
+<section class="sec vs-lesson" id="features" data-title="Extensibility and features">
+<div class="slide">
+<h2 id="h-features">Extensibility and SQL features</h2>
+<div class="prose">
+        <p>Since MySQL 8.0 the feature gap has narrowed a lot: both have CTEs, window functions, JSON, CHECK constraints (enforced in MySQL from 8.0.16), expression indexes (MySQL calls them functional key parts, from 8.0.13) and instant column adds. What remains is mostly on PostgreSQL's side, plus a few behaviours that differ by default:</p>
+        <ul>
+          <li><b>Extensions.</b> PostgreSQL loads new types, operators, index methods, functions and background workers as extensions. The <code>postgres:18.7</code> image ships 46 of them (among them <code>pg_trgm</code>, <code>pgcrypto</code>, <code>postgres_fdw</code>, <code>pg_stat_statements</code>, <code>btree_gist</code>); PostGIS, pgvector, TimescaleDB and Citus are installed separately and are often the reason a team picks PostgreSQL. MySQL's extension points are storage engines, plugins and components, with nothing like PostGIS's ecosystem; it has its own spatial types and indexes, and full-text indexes in InnoDB.</li>
+          <li><b>Types and constraints.</b> PostgreSQL has arrays, range types, <code>EXCLUDE</code> constraints ("no two bookings of a room overlap"), partial indexes, deferrable constraints and materialized views. MySQL has none of these; it uses JSON arrays, generated columns and application locks instead.</li>
+          <li><b>Transactional DDL.</b> In PostgreSQL <code>CREATE</code>, <code>ALTER</code> and <code>DROP</code> run inside a transaction and roll back with it, so a migration can be all-or-nothing. In MySQL each DDL statement causes an implicit commit (of whatever ran before it, too); since 8.0 a single DDL statement is atomic, but a sequence of them isn't.</li>
+          <li><b>Statements.</b> <code>INSERT ... RETURNING</code>, <code>MERGE</code> and <code>ON CONFLICT</code> in PostgreSQL; <code>INSERT ... ON DUPLICATE KEY UPDATE</code> in MySQL, which reports 2 affected rows when it updates, and no <code>RETURNING</code> (use <code>LAST_INSERT_ID()</code>).</li>
+          <li><b>Collation.</b> MySQL 8's default collation, <code>utf8mb4_0900_ai_ci</code>, compares without case and accents: a unique index on <code>email</code> rejects <code>Ann@Example.com</code> when <code>ann@example.com</code> exists. PostgreSQL compares case-sensitively by default; you choose <code>citext</code>, a nondeterministic ICU collation or a unique index on <code>lower(email)</code>. Also in MySQL: <code>utf8</code> means the 3-byte <code>utf8mb3</code>, which can't store emoji; use <code>utf8mb4</code> (the default since 8.0).</li>
+        </ul>
+      </div>
+<div class="bench" id="ft">
+  <header><h3>Feature check</h3><span class="eyebrow">Recorded on PostgreSQL 18.7 and MySQL 8.4.13</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <label class="ctl"><span>Feature</span><select id="ftS"></select></label>
+    </div>
+    <div class="vs-two">
+      <div class="vs-col"><div class="vs-eng">PostgreSQL <span class="vs-tag" id="ftPgT"></span></div><pre class="vs-out" id="ftPg"></pre></div>
+      <div class="vs-col"><div class="vs-eng">MySQL <span class="vs-tag" id="ftMyT"></span></div><pre class="vs-out" id="ftMy"></pre></div>
+    </div>
+    <div class="nf-why" id="ftWhy"></div>
+    <p class="figcap">Each statement run as shown, on default settings, through a Python client; errors are copied as each server returned them. Both servers had autocommit on.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Start with "Roll back a migration": PostgreSQL forgets the table, MySQL keeps it and its row, because <code>CREATE TABLE</code> committed. Then "Unique email": the same schema accepts two spellings of one address in PostgreSQL and rejects the second in MySQL. Most of the other rows are things one engine simply doesn't have.</div>
+</div>
+</div>
+<div class="slide">
+<h3>JSON: one index for any key vs one index per path</h3>
+<div class="prose">
+        <p>Both engines store JSON in a parsed binary form (PostgreSQL <code>jsonb</code>, MySQL <code>JSON</code>) and both can index it, in different shapes. A PostgreSQL GIN index on the whole document (<code>jsonb_path_ops</code>) answers containment queries (<code>@&gt;</code>) on any key or array element. MySQL indexes one path at a time: a generated column with a normal index for a scalar, or a multi-valued index (from 8.0.17) for an array, used by <code>MEMBER OF</code>, <code>JSON_CONTAINS</code> and <code>JSON_OVERLAPS</code> on that path.</p>
+      </div>
+<div class="bench" id="js">
+  <header><h3>JSON queries and their indexes</h3><span class="eyebrow">Recorded: 200,000 documents</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Query</span><div class="seg" id="jsQ"><button type="button" data-v="0">tag in an array</button><button type="button" data-v="1">brand and color</button><button type="button" data-v="2">brand with -&gt;&gt;</button></div></div>
+    </div>
+    <div class="vs-two">
+      <div class="vs-col"><div class="vs-eng">PostgreSQL</div><pre class="vs-out vs-in" id="jsPgQ"></pre><div class="ap-rows" id="jsPg"></div></div>
+      <div class="vs-col"><div class="vs-eng">MySQL</div><pre class="vs-out vs-in" id="jsMyQ"></pre><div class="ap-rows" id="jsMy"></div></div>
+    </div>
+    <div class="nf-why" id="jsWhy"></div>
+    <p class="figcap">200,000 documents like <code>{"brand": "b42", "color": "blue", "tags": ["t42", "t1005"]}</code>. PostgreSQL: one GIN index <code>USING gin (doc jsonb_path_ops)</code>, 2.9 MB. MySQL: a multi-valued index on <code>(CAST(doc-&gt;'$.tags' AS CHAR(20) ARRAY))</code>, then a virtual generated column <code>brand</code> with a normal index; PostgreSQL's last row adds an expression index on <code>(doc-&gt;&gt;'brand')</code>. Times are the execution times that <code>EXPLAIN ANALYZE</code> reported on a warm cache, one run.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> The PostgreSQL GIN index serves both "tag in an array" and "brand and color" without knowing the keys in advance; MySQL needs a separate index for each path and falls back to a full scan (75 ms) for brand and color until a generated column on brand is indexed (0.7 ms). Then pick "brand with -&gt;&gt;": PostgreSQL's GIN index can't help an equality on an extracted value, so it scans too; it needs the <code>@&gt;</code> form or its own expression index (0.5 ms).</div>
+</div>
+<div class="prose"><p><b>Does it touch my workload?</b> Yes if you need geospatial queries, vector search next to relational data, overlapping-range rules, documents queried by keys you don't know in advance, all-or-nothing migrations, or case-sensitive data that MySQL's default collation would merge. Otherwise both have what a typical OLTP service needs.</p></div>
+</div>
+</section>
+<section class="sec vs-lesson" id="ops" data-title="Running them">
+<div class="slide">
+<h2 id="h-ops">Operational trade-offs</h2>
+<div class="prose"><p>Most of these have their own lesson in Part IV; here is how they compare.</p></div>
+<div class="tbl-wrap"><table class="cmp">
+<thead><tr><th></th><th>PostgreSQL</th><th>MySQL</th></tr></thead>
+<tbody>
+<tr><th>Connections (<a href="#m04-l02">IV.2</a>)</th><td>A process per connection, a few MB of private memory each; above a few hundred, a pooler such as PgBouncer is standard</td><td>A thread per connection, cheaper; thousands of mostly idle connections are common, ProxySQL or the thread pool for more</td></tr>
+<tr><th>Cleanup (<a href="#m03-l03">III.3</a>)</th><td>Autovacuum must keep up per table; bloat and wraparound are the classic incidents</td><td>Purge in the background; long transactions grow the history list</td></tr>
+<tr><th>Schema changes (<a href="#m04-l05">IV.5</a>)</th><td>Transactional DDL; many ALTERs are catalog-only; <code>CREATE INDEX CONCURRENTLY</code>; the lock queue behind ACCESS EXCLUSIVE</td><td>INSTANT / INPLACE / COPY algorithms, metadata locks, gh-ost or pt-online-schema-change for rewrites</td></tr>
+<tr><th>Major upgrades</th><td>Physical replicas can't run a newer major version: <code>pg_upgrade --link</code> (downtime grows with the number of objects, not the data size) or logical replication to a new cluster</td><td>In-place upgrade, or a replica on the newer version promoted after it catches up</td></tr>
+<tr><th>Release cadence</th><td>A major version a year, each supported for 5 years (18: until November 2030)</td><td>LTS releases (8.4 since April 2024) and quarterly Innovation releases; 8.0 reached end of life in April 2026</td></tr>
+<tr><th>Backups (<a href="#m04-l06">IV.6</a>)</th><td><code>pg_basebackup</code> + WAL archive, pgBackRest / WAL-G</td><td>XtraBackup or clone + binary log; mysqldump plus binlog replay</td></tr>
+<tr><th>Queries</th><td>Cost-based planner without hints (pg_hint_plan is an extension), parallel query, richer join and index types</td><td>Optimizer hints and index hints; a query executes on one thread (InnoDB parallelizes only a few internal scans); hash joins since 8.0.18</td></tr>
+<tr><th>Scaling out (<a href="#m04-l04">IV.4</a>)</th><td>Citus, partitioning plus application sharding</td><td>Vitess (built at YouTube), a mature sharding layer used by large MySQL fleets</td></tr>
+<tr><th>Licence and owner</th><td>PostgreSQL Licence (permissive), a community project</td><td>GPLv2 community edition owned by Oracle, plus commercial editions; forks: Percona Server (compatible), MariaDB (diverged)</td></tr>
+<tr><th>Managed</th><td colspan="2">Both on every major cloud: Amazon RDS and Aurora, Google Cloud SQL, Azure Database. PostgreSQL also has AlloyDB and many smaller managed services; MySQL has HeatWave and Vitess-based services.</td></tr>
+</tbody></table></div>
+<div class="prose"><p><b>The team counts.</b> An engine your team has run through incidents, upgrades and failovers is cheaper than a better-fitting one they haven't. Interviewers accept "we already run MySQL at scale, and nothing here needs PostgreSQL-only features" as a strong reason, as long as you said what the workload needs first.</p></div>
+</div>
+</section>
+<section class="sec vs-lesson" id="choose" data-title="Pick for a workload">
+<div class="slide">
+<h2 id="h-choose">Turning the differences into a choice</h2>
+<div class="prose"><p>The widget below is a reasoning aid, not a calculator: it collects the facts from this lesson that bear on the traits you tick, and shows which way each leans and why. Use it to practise the second and third parts of the answer. The weights are judgement (2 for a difference that usually decides on its own, 1 for one that only tips a close call), and the last word goes to "what would change it".</p></div>
+<div class="bench" id="pk">
+  <header><h3>Pick for this workload</h3><span class="eyebrow">Reasoning aid built on this lesson's evidence</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <label class="ctl"><span>Start from</span><select id="pkP"></select></label>
+    </div>
+    <div class="vs-checks" id="pkC"></div>
+    <div class="kpis" id="pkK"></div>
+    <div class="ap-rows" id="pkR"></div>
+    <div class="nf-why" id="pkWhy"></div>
+    <p class="figcap">Each trait lists the recorded fact or mechanism it rests on. Weights are the lesson's judgement, not measurements. A tie or a narrow lean means either engine is defensible, and the team's experience should decide.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Pick "Multi-tenant SaaS" and then untick "JSON documents filtered by keys not known in advance": a narrow PostgreSQL lean becomes a tie, which is the honest answer for many services. Then pick "High-write status and counter tables": the two update-cost traits lean towards MySQL. Tick "Needs PostGIS…" and the lean flips, because a hard requirement decides before the weights do.</div>
+</div>
+</div>
+<div class="slide">
+<h3>Two worked answers</h3>
+<div class="eg"><p><b>Example: a marketplace with search by location.</b> "Listings, orders and payments, 300 writes a second, reads by location radius and by price ranges, listings have category-specific attributes, one region. I'd pick PostgreSQL: PostGIS gives indexed radius queries in the database, and a GIN index on a <code>jsonb</code> attributes column serves filters on keys we don't know yet; MySQL would need its own spatial index and a generated column per attribute. At 300 writes a second update amplification and connection count don't matter, but I'd still run PgBouncer and watch autovacuum on the orders table. If the team only knew MySQL I'd reconsider, using MySQL spatial indexes and moving attribute search to a search engine."</p></div>
+<div class="eg"><p><b>Example: an order-status and inventory service at high write rates.</b> "40,000 updates a second to status and quantity columns on tables with six indexes, reads by primary key, growth to tens of terabytes, a team that runs MySQL with Vitess. I'd pick MySQL: updates change indexed columns, so PostgreSQL couldn't use HOT and every update would write all six indexes and replicate those bytes; InnoDB changes the row in place and only the affected index. Vitess gives us the resharding path we already know. I'd run READ COMMITTED to avoid gap-lock deadlocks and keep transactions short so purge keeps up. If the service needed range constraints or complex reporting on the same database, I'd reconsider."</p></div>
+</div>
+</section>
+<section class="sec vs-lesson" id="compare" data-title="Side by side">
+<div class="slide">
+<h2 id="h-compare">PostgreSQL and MySQL side by side</h2>
+<div class="tbl-wrap"><table class="cmp">
+<thead><tr><th></th><th>PostgreSQL 18</th><th>MySQL 8.4 (InnoDB)</th></tr></thead>
+<tbody>
+<tr><th>Table storage</th><td>Heap; every index points to a <code>ctid</code></td><td>Clustered by primary key; secondary indexes hold the primary key</td></tr>
+<tr><th>Primary key choice</th><td>Doesn't change physical order</td><td>Decides physical order and the width of every secondary index</td></tr>
+<tr><th>Old versions</th><td>In the heap, removed by VACUUM</td><td>In undo, removed by purge</td></tr>
+<tr><th>Update of a non-indexed column</th><td>HOT if it fits on the page, else an entry in every index</td><td>In place, no index change</td></tr>
+<tr><th>Default isolation</th><td>Read Committed</td><td>Repeatable Read: snapshot reads, current-row writes, gap locks</td></tr>
+<tr><th>Serializable</th><td>SSI: aborts with 40001</td><td>Lock-based: plain reads take shared locks</td></tr>
+<tr><th>Replication</th><td>Physical WAL streaming (same major version, read-only); logical replication per table</td><td>Logical binary log of row events; replicas can differ and be newer</td></tr>
+<tr><th>DDL in transactions</th><td>Yes</td><td>No: each DDL commits; one statement is atomic</td></tr>
+<tr><th>JSON</th><td><code>jsonb</code>, GIN on the whole document, rich operators</td><td><code>JSON</code>, generated columns and multi-valued indexes per path</td></tr>
+<tr><th>Extensions and types</th><td>Extensions (PostGIS, pgvector, Citus…), arrays, ranges, EXCLUDE, partial indexes, materialized views</td><td>Plugins and components; none of those types or index forms</td></tr>
+<tr><th>Default string comparison</th><td>Case-sensitive</td><td>Case- and accent-insensitive (<code>utf8mb4_0900_ai_ci</code>)</td></tr>
+<tr><th>Connections</th><td>Process each; pooler above a few hundred</td><td>Thread each; thousands are normal</td></tr>
+<tr><th>Sharding ecosystem</th><td>Citus</td><td>Vitess</td></tr>
+<tr><th>Recorded in this lesson</th><td>100,000 non-HOT updates: 41.1 MB WAL records; with fillfactor 90: 6.8 MB</td><td>Same updates: 9.5 MB redo + 7.1 MB binlog; a customer's 200 rows in about 20 page reads</td></tr>
+</tbody></table></div>
+</div>
+</section>
+<section class="sec vs-lesson" id="production" data-title="Production signals">
+<div class="slide">
+<h2 id="h-production">Production signals</h2>
+<div class="prose">
+        <ul>
+          <li><b>PostgreSQL: dead tuples and bloat climb on hot tables.</b> <code>n_dead_tup</code> in <code>pg_stat_user_tables</code> grows faster than autovacuum clears it, <code>n_tup_hot_upd</code> is a small share of <code>n_tup_upd</code>, indexes grow while the row count doesn't. Fix: lower fillfactor on update-heavy tables, drop indexes nobody uses (each one blocks HOT for its columns and costs a write per non-HOT update), tune autovacuum per table, find the long transaction holding the horizon.</li>
+          <li><b>PostgreSQL: WAL volume and replica conflicts.</b> WAL per second (from <code>pg_stat_wal</code>) far above the logical change rate means non-HOT updates and full-page images; standby queries cancelled with "canceling statement due to conflict with recovery" means long reads on replicas.</li>
+          <li><b>PostgreSQL: connection count near <code>max_connections</code></b>, or memory pressure from many backends. A pooler fixes it (IV.2).</li>
+          <li><b>MySQL: history list length rising.</b> A long transaction or a stuck read view is holding purge; old-version reads slow down and undo grows (III.3).</li>
+          <li><b>MySQL: lock waits and deadlocks on inserts.</b> <code>SHOW ENGINE INNODB STATUS</code> shows <code>lock_mode X locks gap before rec insert intention waiting</code>: gap locks under Repeatable Read. Consider READ COMMITTED, narrower locking reads, or a unique constraint instead of check-then-insert.</li>
+          <li><b>MySQL: replica lag after big transactions.</b> A million-row <code>UPDATE</code> on the source arrives as one transaction for the applier; batch large changes (IV.5).</li>
+          <li><b>After a migration between engines:</b> duplicate-key errors that never happened before (MySQL's case-insensitive collation), half-applied migrations (MySQL's implicit commits), changed affected-row counts from upserts, new lock waits or new serialization errors.</li>
+        </ul>
+      </div>
+</div>
+</section>
+<section class="sec vs-lesson" id="lab" data-title="Lab: the same table in both engines">
+<div class="slide">
+<h2 id="h-lab">Lab: load the same table into both engines, compare what a lookup reads and what an update writes, run one transcript at both default levels, and try four features</h2>
+<div class="prose"><p>You need Docker, about 2 GB of free memory and three terminals: <i>Terminal A</i> for psql, <i>Terminal B</i> for mysql, <i>Terminal C</i> for shell commands. Steps marked <i>psql</i> run at the <code>postgres=#</code> prompt from step A3, steps marked <i>mysql</i> at the <code>mysql&gt;</code> prompt from step A4. Byte counts will differ slightly on your machine; the outcomes won't.</p></div>
+</div>
+<div class="slide">
+<h3>Part A: the same orders in both</h3>
+<ol class="lab-steps" id="vs-lab-a" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Start PostgreSQL 18 and MySQL 8.4</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker run --name vs-pg -e POSTGRES_PASSWORD=pg -d postgres:18.7
+docker run --name vs-my -e MYSQL_ROOT_PASSWORD=my -d mysql:8.4.13</code></pre>
+    <p class="lab-look">two container ids.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Wait for MySQL to finish initializing</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>until docker logs vs-my 2&gt;&amp;1 | grep -q "port: 3306"; do sleep 2; done; echo ready</code></pre>
+    <p class="lab-look"><code>ready</code> after 15 to 30 seconds. The first server MySQL starts only initializes the data directory and listens on port 0.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Open psql</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>docker exec -it vs-pg psql -U postgres</code></pre>
+    <p class="lab-look">a <code>postgres=#</code> prompt.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Open mysql</h3>
+    <p class="lab-where">Terminal B</p>
+    <pre class="lab-cmd"><code>docker exec -it vs-my mysql -uroot -pmy</code></pre>
+    <p class="lab-look">a warning about the password on the command line, then a <code>mysql&gt;</code> prompt.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Create 200,000 orders in PostgreSQL</h3>
+    <p class="lab-where">psql</p>
+    <pre class="lab-cmd"><code>CREATE TABLE orders (
+  id bigint PRIMARY KEY, customer_id int NOT NULL, status smallint NOT NULL,
+  amount numeric(10,2) NOT NULL, created_at timestamp NOT NULL, note varchar(40) NOT NULL);
+INSERT INTO orders
+SELECT g, (g::bigint * 7919) % 10000 + 1, g % 5, (g % 10000) / 100.0,
+       timestamp '2026-01-01' + g * interval '1 second', 'note ' || g
+FROM generate_series(1, 200000) g;
+CREATE INDEX orders_customer ON orders (customer_id);
+CREATE INDEX orders_created ON orders (created_at);
+CREATE INDEX orders_status ON orders (status);
+VACUUM ANALYZE orders;</code></pre>
+    <p class="lab-look"><code>INSERT 0 200000</code>, three <code>CREATE INDEX</code> and <code>VACUUM</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Create the same orders in MySQL</h3>
+    <p class="lab-where">mysql</p>
+    <pre class="lab-cmd"><code>CREATE DATABASE shop;
+USE shop;
+CREATE TABLE orders (
+  id bigint PRIMARY KEY, customer_id int NOT NULL, status smallint NOT NULL,
+  amount decimal(10,2) NOT NULL, created_at datetime NOT NULL, note varchar(40) NOT NULL);
+SET SESSION cte_max_recursion_depth = 200000;
+INSERT INTO orders
+WITH RECURSIVE g(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM g WHERE n &lt; 200000)
+SELECT n, (n * 7919) % 10000 + 1, n % 5, (n % 10000) / 100.0,
+       '2026-01-01' + INTERVAL n SECOND, CONCAT('note ', n) FROM g;
+CREATE INDEX orders_customer ON orders (customer_id);
+CREATE INDEX orders_created ON orders (created_at);
+CREATE INDEX orders_status ON orders (status);
+ANALYZE TABLE orders;</code></pre>
+    <p class="lab-look"><code>Query OK, 200000 rows affected</code>, three index builds and the <code>ANALYZE</code> status <code>OK</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Compare the sizes</h3>
+    <p class="lab-where">psql, then mysql</p>
+    <pre class="lab-cmd"><code>SELECT c.relname, pg_relation_size(c.oid) / 1024 AS kb
+FROM pg_class c WHERE c.relname LIKE 'orders%' ORDER BY c.relname;</code></pre>
+    <pre class="lab-cmd"><code>SELECT index_name, stat_value * @@innodb_page_size / 1024 AS kb
+FROM mysql.innodb_index_stats
+WHERE database_name = 'shop' AND table_name = 'orders' AND stat_name = 'size';</code></pre>
+    <p class="lab-look">PostgreSQL: <code>orders</code> (the heap) 14960 kB, <code>orders_pkey</code> and <code>orders_created</code> 4408 kB each, <code>orders_customer</code> 1528 kB, <code>orders_status</code> 1368 kB. MySQL: <code>PRIMARY</code> (the whole table) 11792 kB, <code>orders_created</code> and <code>orders_customer</code> 4624 kB each, <code>orders_status</code> 3600 kB. MySQL's <code>customer_id</code> and <code>status</code> indexes are about three times bigger: each entry carries the 8-byte primary key, while PostgreSQL stores a repeated key once (deduplication).</p>
+  </li>
+</ol>
+</div>
+<div class="slide">
+<h3>Part B: what a lookup through a secondary index reads</h3>
+<ol class="lab-steps" id="vs-lab-b" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">PostgreSQL visits the heap for every row</h3>
+    <p class="lab-where">psql</p>
+    <pre class="lab-cmd"><code>EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF, SUMMARY OFF)
+SELECT id FROM orders WHERE customer_id = 4242;</code></pre>
+    <p class="lab-look"><code>Bitmap Heap Scan</code> with <code>Heap Blocks: exact=20</code> and about 22 buffers: 2 for the index, one heap page for each of the 20 rows.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">InnoDB's secondary index already holds the id</h3>
+    <p class="lab-where">mysql</p>
+    <pre class="lab-cmd"><code>EXPLAIN FORMAT=TREE SELECT id FROM orders WHERE customer_id = 4242\G
+EXPLAIN FORMAT=TREE SELECT * FROM orders WHERE customer_id = 4242\G</code></pre>
+    <p class="lab-look"><code>Covering index lookup on orders using orders_customer</code> for the first query, <code>Index lookup on orders using orders_customer</code> for the second, which then searches the clustered index for each row.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Make the PostgreSQL lookup index-only</h3>
+    <p class="lab-where">psql</p>
+    <pre class="lab-cmd"><code>CREATE INDEX orders_customer_inc ON orders (customer_id) INCLUDE (id);
+VACUUM orders;
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF, SUMMARY OFF)
+SELECT id FROM orders WHERE customer_id = 4242;</code></pre>
+    <p class="lab-look"><code>Index Only Scan using orders_customer_inc</code>, <code>Heap Fetches: 0</code> and about 5 buffers. The <code>VACUUM</code> set the visibility map, which lets PostgreSQL skip the heap.</p>
+  </li>
+</ol>
+</div>
+<div class="slide">
+<h3>Part C: what an update writes</h3>
+<ol class="lab-steps" id="vs-lab-c" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Two copies in PostgreSQL: full pages and 10% free</h3>
+    <p class="lab-where">psql</p>
+    <pre class="lab-cmd"><code>DROP INDEX orders_customer_inc;
+CREATE TABLE o100 (LIKE orders INCLUDING ALL);
+CREATE TABLE o90 (LIKE orders INCLUDING ALL) WITH (fillfactor = 90);
+INSERT INTO o100 SELECT * FROM orders;
+INSERT INTO o90 SELECT * FROM orders;
+VACUUM ANALYZE o100, o90;</code></pre>
+    <p class="lab-look"><code>INSERT 0 200000</code> twice and <code>VACUUM</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Update a column with no index on every tenth row of each</h3>
+    <p class="lab-where">psql</p>
+    <pre class="lab-cmd"><code>CHECKPOINT;
+SELECT pg_current_wal_lsn() AS l0 \gset
+UPDATE o100 SET amount = amount + 1 WHERE id % 10 = 0;
+SELECT pg_current_wal_lsn() AS l1 \gset
+UPDATE o90 SET amount = amount + 1 WHERE id % 10 = 0;
+SELECT pg_size_pretty(pg_wal_lsn_diff(:'l1', :'l0')) AS wal_o100,
+       pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), :'l1')) AS wal_o90;</code></pre>
+    <p class="lab-look"><code>UPDATE 20000</code> twice, then about <code>33 MB</code> for <code>o100</code> and <code>16 MB</code> for <code>o90</code>. Because of the <code>CHECKPOINT</code>, both include a full-page image of every heap page they touched, which is most of <code>o90</code>'s 16 MB. <code>o100</code> also writes the new row versions on other pages, 80,000 index entries (four indexes) and images of the index pages they land on.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Count the HOT updates (statistics are flushed at most once a second)</h3>
+    <p class="lab-where">psql</p>
+    <pre class="lab-cmd"><code>SELECT pg_sleep(1);
+SELECT relname, n_tup_upd, n_tup_hot_upd FROM pg_stat_user_tables
+WHERE relname IN ('o100', 'o90') ORDER BY relname;</code></pre>
+    <p class="lab-look">after a second, <code>o100</code> with <code>n_tup_upd</code> 20000 and <code>n_tup_hot_upd</code> 0 or 1 (only rows on the last, partly filled page can be HOT), and <code>o90</code> with 20000 and 20000: every update on the table with free space was a HOT update.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">The same update in MySQL: redo and binary log</h3>
+    <p class="lab-where">mysql</p>
+    <pre class="lab-cmd"><code>FLUSH BINARY LOGS;
+SELECT variable_value INTO @l0 FROM performance_schema.global_status
+WHERE variable_name = 'Innodb_redo_log_current_lsn';
+UPDATE orders SET amount = amount + 1 WHERE id % 10 = 0;
+SELECT ROUND((variable_value - @l0) / 1048576, 1) AS redo_mb FROM performance_schema.global_status
+WHERE variable_name = 'Innodb_redo_log_current_lsn';
+SHOW BINARY LOG STATUS;</code></pre>
+    <p class="lab-look"><code>Rows matched: 20000  Changed: 20000</code>, <code>redo_mb</code> about <code>1.8</code> to <code>1.9</code>, and a binary log <code>Position</code> of about 1,465,000 bytes. The table's indexes weren't touched: the rows changed in place.</p>
+  </li>
+</ol>
+</div>
+<div class="slide">
+<h3>Part D: one transcript at both default levels</h3>
+<ol class="lab-steps" id="vs-lab-d" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">A product with 10 in stock, in both</h3>
+    <p class="lab-where">psql, then mysql</p>
+    <pre class="lab-cmd"><code>CREATE TABLE products (id int PRIMARY KEY, stock int NOT NULL);
+INSERT INTO products VALUES (1, 10);</code></pre>
+    <p class="lab-look">in each: the table created and one row inserted.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">PostgreSQL: open a transaction and read</h3>
+    <p class="lab-where">psql</p>
+    <pre class="lab-cmd"><code>BEGIN;
+SELECT stock FROM products WHERE id = 1;</code></pre>
+    <p class="lab-look"><code>10</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Another session sells 3</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker exec vs-pg psql -U postgres -c "UPDATE products SET stock = stock - 3 WHERE id = 1"</code></pre>
+    <p class="lab-look"><code>UPDATE 1</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">PostgreSQL: read, sell 1, read</h3>
+    <p class="lab-where">psql</p>
+    <pre class="lab-cmd"><code>SELECT stock FROM products WHERE id = 1;
+UPDATE products SET stock = stock - 1 WHERE id = 1;
+SELECT stock FROM products WHERE id = 1;
+COMMIT;</code></pre>
+    <p class="lab-look"><code>7</code>, <code>UPDATE 1</code>, <code>6</code>: at Read Committed each statement sees the latest committed row.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">MySQL: open a transaction and read</h3>
+    <p class="lab-where">mysql</p>
+    <pre class="lab-cmd"><code>BEGIN;
+SELECT stock FROM products WHERE id = 1;</code></pre>
+    <p class="lab-look"><code>10</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Another session sells 3</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker exec vs-my mysql -uroot -pmy shop -e "UPDATE products SET stock = stock - 3 WHERE id = 1"</code></pre>
+    <p class="lab-look">only the password warning.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">MySQL: read, sell 1, read</h3>
+    <p class="lab-where">mysql</p>
+    <pre class="lab-cmd"><code>SELECT stock FROM products WHERE id = 1;
+UPDATE products SET stock = stock - 1 WHERE id = 1;
+SELECT stock FROM products WHERE id = 1;
+COMMIT;</code></pre>
+    <p class="lab-look"><code>10</code>, <code>Rows matched: 1  Changed: 1</code>, <code>6</code>: the plain read uses the transaction's snapshot, the <code>UPDATE</code> uses the latest row (7), and afterwards the transaction sees its own change on top of 7.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">MySQL: lock a range of rooms</h3>
+    <p class="lab-where">mysql</p>
+    <pre class="lab-cmd"><code>CREATE TABLE bookings (id int PRIMARY KEY, room int NOT NULL, day int NOT NULL, KEY (room));
+INSERT INTO bookings VALUES (1, 10, 1), (2, 20, 1), (3, 30, 1);
+BEGIN;
+SELECT id FROM bookings WHERE room BETWEEN 15 AND 25 FOR UPDATE;</code></pre>
+    <p class="lab-look">one row, <code>id</code> 2.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Insert room 28, outside the range</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker exec vs-my mysql -uroot -pmy shop -e "INSERT INTO bookings VALUES (4, 28, 1)"</code></pre>
+    <p class="lab-look">the command hangs: the next-key lock on room 30 covers the gap from 20 to 30.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Commit and watch the insert finish</h3>
+    <p class="lab-where">mysql</p>
+    <pre class="lab-cmd"><code>COMMIT;</code></pre>
+    <p class="lab-look">the command in Terminal C returns at once with only the password warning. (If you waited more than 50 s, it failed with <code>ERROR 1205 (HY000): Lock wait timeout exceeded</code> instead; run it again.)</p>
+  </li>
+</ol>
+</div>
+<div class="slide">
+<h3>Part E: four features</h3>
+<ol class="lab-steps" id="vs-lab-e" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Roll back a CREATE TABLE in PostgreSQL</h3>
+    <p class="lab-where">psql</p>
+    <pre class="lab-cmd"><code>BEGIN;
+CREATE TABLE t1 (id int PRIMARY KEY);
+INSERT INTO t1 VALUES (1);
+ROLLBACK;
+SELECT count(*) FROM t1;</code></pre>
+    <p class="lab-look"><code>ERROR:  relation "t1" does not exist</code>: the table went with the transaction.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Try the same in MySQL</h3>
+    <p class="lab-where">mysql</p>
+    <pre class="lab-cmd"><code>BEGIN;
+CREATE TABLE t1 (id int PRIMARY KEY);
+INSERT INTO t1 VALUES (1);
+ROLLBACK;
+SELECT count(*) FROM t1;</code></pre>
+    <p class="lab-look"><code>1</code>: <code>CREATE TABLE</code> committed implicitly, and the <code>INSERT</code> ran in autocommit mode after it.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Two spellings of one email, in both</h3>
+    <p class="lab-where">psql, then mysql</p>
+    <pre class="lab-cmd"><code>CREATE TABLE users (id int PRIMARY KEY, email varchar(100) UNIQUE);
+INSERT INTO users VALUES (1, 'ann@example.com');
+INSERT INTO users VALUES (2, 'Ann@Example.com');</code></pre>
+    <p class="lab-look">PostgreSQL: <code>INSERT 0 1</code> twice. MySQL: <code>ERROR 1062 (23000): Duplicate entry 'Ann@Example.com' for key 'users.email'</code>, because the default collation ignores case.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">A partial index and RETURNING in MySQL</h3>
+    <p class="lab-where">mysql</p>
+    <pre class="lab-cmd"><code>CREATE INDEX orders_pending ON orders (id) WHERE status = 0;
+INSERT INTO products VALUES (2, 5) RETURNING id;</code></pre>
+    <p class="lab-look">two <code>ERROR 1064 (42000): You have an error in your SQL syntax</code> messages. Both statements work in PostgreSQL.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Clean up</h3>
+    <p class="lab-where">Terminal C (leave psql with <code>\q</code> and mysql with <code>exit</code> first)</p>
+    <pre class="lab-cmd"><code>docker rm -fv vs-pg vs-my</code></pre>
+    <p class="lab-look">the two container names.</p>
+  </li>
+</ol>
+<div class="callout"><b>Things to try next</b>
+<ul>
+  <li>Run Part D's range lock in PostgreSQL (create <code>bookings</code> there too): the insert of room 28 returns at once, because PostgreSQL locks only the rows a query returns.</li>
+  <li>In MySQL, run <code>SET TRANSACTION ISOLATION LEVEL READ COMMITTED;</code> before the <code>BEGIN</code> of the range lock, and the insert of room 28 no longer waits.</li>
+  <li>Update an indexed column in Part C instead (<code>status = (status + 1) % 5</code>) on a fresh copy of <code>o90</code>: <code>n_tup_hot_upd</code> stays at 0 and the WAL grows like <code>o100</code>'s.</li>
+  <li>Create a GIN index on a <code>jsonb</code> column in PostgreSQL and a multi-valued index in MySQL, and compare which queries each one serves (the JSON widget above has the shapes).</li>
+</ul></div>
+</div>
+</section>
+<section class="sec vs-lesson" id="cheats" data-title="Flip cards">
+<div class="slide"><h2 id="h-cards">Flip cards</h2><div class="prose"><p>Say the answer out loud before you flip. Click or press Enter on a card.</p></div><div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div><div class="cards" id="cards"></div></div>
+</section>
+<section class="sec vs-lesson" id="quiz" data-title="Quiz">
+<div class="slide"><h2 id="h-quiz">Quiz</h2><div class="prose"><p>Ten questions, most built on the behaviour recorded in this lesson. Results are saved in this browser.</p></div><div class="quiz-summary"><div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div><div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div><p class="muted small" style="flex:1 1 240px">Every option has an explanation, shown after you check.</p><button class="btn sm" type="button" id="qsReset">Reset answers</button></div></div><div class="qlist" id="qlist"></div>
+</section>
+<section class="sec vs-lesson" id="interview" data-title="Interview answers">
+<div class="slide"><h2 id="h-iv">Interview answers</h2><div class="prose"><p>Answer each question aloud first, then open the model answer. The Middle answer is what passes; the Senior points add the mechanism, the numbers and the failure cases.</p></div></div><div class="qlist" id="oelist"></div>
+</section>
+<section class="sec vs-lesson" id="mistakes" data-title="Common wrong answers">
+<div class="slide">
+<h2 id="h-wrong">Common wrong answers</h2>
+<div class="prose"><p>What weak candidates say in the comparison round, and the fact from this lesson that answers each.</p></div>
+<div class="wrong-list" id="wrong"></div>
+</div>
+<div class="slide">
+<h3>Where to go next</h3>
+<div class="bridge">
+        <a href="#m05-l01"><span class="eyebrow">V.1 &middot; NoSQL engines</span><b>Redis architecture and data structures</b><span class="muted small">Part V starts: the engines you put next to PostgreSQL or MySQL</span></a>
+        <a href="#m06-l05"><span class="eyebrow">VI.5 &middot; Distributed data</span><b>Choosing and combining databases</b><span class="muted small">The same reasoning across every engine in the course</span></a>
+        <a href="#m03-l03"><span class="eyebrow">III.3 &middot; Transactions</span><b>MVCC in PostgreSQL and InnoDB</b><span class="muted small">Vacuum, purge and long transactions in depth</span></a>
+        <a href="#m04-l01"><span class="eyebrow">IV.1 &middot; Running and scaling</span><b>Replication</b><span class="muted small">Physical and logical replication, failover and lag</span></a>
+      </div>
+</div>
+</section>
