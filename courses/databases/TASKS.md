@@ -76,6 +76,11 @@ Status: todo · Lesson: IV.1 → m04-l01 · Owner: you · From: —
 What: the lesson is new. Read it, try the six widgets (one UPDATE in three binlog formats, what a commit waits for, how stale a replica with "no lag" is, read your own write, a standby query holding up replay, fail over the primary) and, if you like, the Docker lab. Approve it or add entries to `FEEDBACK.md`.
 Done when: IV.1 is `done` in `PLAN.md` or has feedback entries.
 
+## T-027 · Review lesson IV.2 (connections and pooling)
+Status: todo · Lesson: IV.2 → m04-l02 · Owner: you · From: —
+What: the lesson is new. Read it, try the six widgets (what one connection costs, memory of N connections, throughput by busy connections, what survives transaction pooling, size the pool, where the slow call sits) and, if you like, the Docker lab. Approve it or add entries to `FEEDBACK.md`.
+Done when: IV.2 is `done` in `PLAN.md` or has feedback entries.
+
 ## Done
 
 ## T-021 · Review lesson III.1 (ACID, letter by letter)
