@@ -1,0 +1,638 @@
+<!-- Lesson V.5: Document modeling. Widgets, cards, quiz and interview answers live in m05-l05.js.
+     Recorded numbers come from MongoDB 9.0.9 (docker mongo:9.0.9) as a one-node replica set with default settings,
+     runs on 2026-12-20 on one 4 vCPU VM with 16 GB of memory; clients (Python 3.13, PyMongo 4.20) ran on the same VM.
+     A small asyncio proxy added network delay where a widget says so (2.5 ms per round trip, measured with PING).
+     The lab at the end repeats the key behaviour on one container. -->
+<section class="sec dc-lesson" id="intro" data-title="Introduction"><div class="slide hero">
+      <div class="eyebrow">Lesson V.5 &middot; NoSQL engines</div>
+      <h1>Document modeling</h1>
+      <p class="lede">In MongoDB the schema decision that matters is what goes inside one document. The document is what one lookup returns, what one write changes atomically, and what the storage engine rewrites when any part of it changes. This lesson measures each side of that choice: an order read embedded vs joined with <code>$lookup</code> vs joined in the application, what an update costs as a document grows from 1 KB to 15 MB and what happens at 16 MB, the subset, bucket, computed, extended reference and outlier patterns with their numbers, how long a renamed product stays half-renamed across 50,000 orders, and what each schema validation level lets through, including the new <code>constraint</code> level in 9.0. Every number was recorded on MongoDB 9.0.</p>
+      <div class="meta">
+        <span class="pill">About 80 min</span>
+        <span class="pill">MongoDB 9.0</span>
+        <span class="pill">Embed vs reference</span>
+        <span class="pill">Schema validation</span>
+        <span class="pill pri-important">Interview weight: high</span>
+      </div>
+    </div></section>
+<section class="sec dc-lesson" id="hook" data-title="Interview hook">
+<div class="slide">
+<h2 id="h-hook">Interview hook</h2>
+<div class="prose"><p>Document modeling questions test whether you design from the queries or from the entities. The weak answers are rules without reasons: "embed everything, it's NoSQL", "MongoDB has no schema", "reference it like a foreign key". The strong answers start from the access patterns, say how big each array can get and how often each piece changes, and name the cost of the choice: duplicated data that must be kept in step, a document that grows until updates slow down, or extra round trips on every read.</p></div>
+<ul class="hook">
+        <li>Embedded vs referenced documents: when do you use each?</li>
+        <li>Model orders with line items and products.</li>
+        <li>A document keeps growing. What breaks first, and what happens at 16 MB?</li>
+        <li>What are the subset, bucket, computed, extended reference and outlier patterns for?</li>
+        <li>MongoDB is "schemaless". How do you keep bad data out?</li>
+      </ul>
+<div class="prose"><p><b>Depth tiers in this lesson.</b> <i>Middle:</i> embed what is read together and bounded, reference what is shared, unbounded or changes on its own; one-to-few, one-to-many and one-to-squillions; the 16 MB document limit; what the five patterns do; <code>$jsonSchema</code> validators. <i>Senior:</i> single-document atomicity as a design tool, what a large document costs on every write and read, round trips vs <code>$lookup</code>, duplication with a plan to keep it in step (and when a copy is history, not duplication), validation levels and actions on a collection that already has data. <i>Senior+:</i> what the journal and the oplog record for a change inside a big document, write amplification in the cache, buckets vs time series collections, reading a half-applied <code>updateMany</code>, and the 9.0 <code>constraint</code> level that guarantees every stored document is valid.</p></div>
+</div>
+</section>
+<section class="sec dc-lesson" id="unit" data-title="The document is the unit">
+<div class="slide">
+<h2 id="h-unit">The document is the unit of reading, atomicity and writing</h2>
+<div class="prose">
+        <p>A MongoDB document is a BSON object: nested fields, arrays and sub-documents, stored as one record in WiredTiger under its <code>_id</code>. Three consequences follow, and every modeling decision is a trade between them.</p>
+        <ul>
+          <li><b>Unit of reading.</b> One lookup by <code>_id</code> or by an index returns the whole document, sub-documents included, in one round trip. Data stored together is read together for free; data stored apart needs a <code>$lookup</code> or another query.</li>
+          <li><b>Unit of atomicity.</b> A write to one document is atomic, however many fields and array elements it changes (<a href="https://www.mongodb.com/docs/manual/core/write-operations-atomicity/" target="_blank" rel="noopener">docs</a>). An order and its line items in one document can never be seen half-written. Changing several documents together needs a multi-document transaction, which costs more and has its own limits (lesson <a href="#m05-l08">V.8</a>).</li>
+          <li><b>Unit of writing and size.</b> WiredTiger stores the document as one value. Change one field and the server builds a new version of the whole document in memory, and a checkpoint later writes the whole document to disk. A document can't exceed 16 MiB (16,777,216 bytes) (<a href="https://www.mongodb.com/docs/manual/reference/limits/" target="_blank" rel="noopener">limits</a>).</li>
+        </ul>
+        <p>MongoDB's own short version of the rule is "data that is accessed together should be stored together". The rest of the lesson is about the word <i>together</i>: read together, changed together, and how much of it there can be.</p>
+      </div>
+<figure class="diagram">
+<div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram comparing a normalized order with an embedded order document, scrolls sideways on small screens">
+<svg viewBox="0 0 760 360" role="img" aria-label="Left: a relational order spread over four tables, orders, order_items, products and customers, joined by keys; reading one order touches four tables. Right: one order document with the customer's name and city copied in and an items array holding product id, name, price and quantity for each line; reading it is one lookup, and writing it is one atomic write. A product collection stays separate and is referenced by product_id.">
+  <text x="20" y="26" class="sv-head" fill="currentColor">The same order, normalized and as one document</text>
+  <text x="20" y="54" class="sv-small">Normalized (lesson I.3): four tables, joined on every read</text>
+  <rect x="20" y="66" width="150" height="70" rx="6" class="p1"/><text x="32" y="86" class="sv-mono">orders</text><text x="32" y="104" class="sv-tiny">_id, customer_id,</text><text x="32" y="118" class="sv-tiny">created, status, total</text>
+  <rect x="200" y="66" width="150" height="70" rx="6" class="p1"/><text x="212" y="86" class="sv-mono">order_items</text><text x="212" y="104" class="sv-tiny">order_id, line, product_id,</text><text x="212" y="118" class="sv-tiny">price, qty (one row per line)</text>
+  <rect x="20" y="170" width="150" height="56" rx="6" class="soft-box"/><text x="32" y="190" class="sv-mono">customers</text><text x="32" y="208" class="sv-tiny">_id, name, city</text>
+  <rect x="200" y="170" width="150" height="56" rx="6" class="soft-box"/><text x="212" y="190" class="sv-mono">products</text><text x="212" y="208" class="sv-tiny">_id, name, price</text>
+  <path d="M170 101 H200" class="arrow"/><path d="M95 136 V170" class="arrow"/><path d="M275 136 V170" class="arrow"/>
+  <text x="20" y="256" class="sv-small">Read one order: 3 to 4 lookups, or one query with joins.</text>
+  <text x="20" y="274" class="sv-small">Write one order: several rows, atomic only inside a transaction.</text>
+  <line x1="380" y1="44" x2="380" y2="330" class="sv-muted-line"/>
+  <text x="400" y="54" class="sv-small">Document: what is read together is stored together</text>
+  <rect x="400" y="66" width="340" height="196" rx="6" class="acc-box"/>
+  <text x="414" y="86" class="sv-mono">{ _id: 1001, customer_id: 42,</text>
+  <text x="414" y="102" class="sv-mono">  customer: { name: "Ana Ruiz", city: "Lisbon" },</text>
+  <text x="414" y="118" class="sv-mono">  created: 2026-12-01, status: "paid",</text>
+  <text x="414" y="134" class="sv-mono">  items: [</text>
+  <text x="414" y="150" class="sv-mono">    { product_id: 1, name: "Kettle", price: 39.9, qty: 1 },</text>
+  <text x="414" y="166" class="sv-mono">    { product_id: 2, name: "Mug", price: 7.5, qty: 4 } ],</text>
+  <text x="414" y="182" class="sv-mono">  total: 69.9 }</text>
+  <text x="414" y="210" class="sv-tiny">copied at purchase: customer name and city, product name and price</text>
+  <text x="414" y="226" class="sv-tiny">one read, one atomic write, one version rewritten on every change</text>
+  <text x="414" y="242" class="sv-tiny">bounded: an order has a few dozen lines at most</text>
+  <rect x="560" y="280" width="180" height="44" rx="6" class="soft-box"/><text x="572" y="300" class="sv-mono">products</text><text x="572" y="316" class="sv-tiny">still its own collection</text>
+  <path d="M650 262 V280" class="arrow-acc"/>
+  <text x="400" y="300" class="sv-small">product_id is a reference:</text>
+  <text x="400" y="316" class="sv-small">the catalog changes on its own</text>
+</svg>
+</div>
+<figcaption>Embedding moves the join from read time to write time. The line items live inside the order because they are read with it, written with it and bounded; the product stays separate because it is shared by many orders and changes on its own schedule.</figcaption>
+</figure>
+</div>
+</section>
+<section class="sec dc-lesson" id="embed" data-title="Embed or reference">
+<div class="slide">
+<h2 id="h-embed">Embed or reference: cardinality first, then four questions</h2>
+<div class="prose">
+        <p>William Zola's <a href="https://www.mongodb.com/company/blog/mongodb/6-rules-of-thumb-for-mongodb-schema-design" target="_blank" rel="noopener">rules of thumb</a> start from how many children one parent can have, because that decides whether an array is safe at all:</p>
+        <ul>
+          <li><b>One-to-few</b> (a user's addresses, an order's lines, a post's tags): embed the children as an array of sub-documents. They are read with the parent and the array stays small.</li>
+          <li><b>One-to-many</b> (a product made of hundreds of parts, a playlist of a few thousand songs): keep the children in their own collection and store an array of their ids in the parent, or store the parent's id in each child. The array of ids is small enough; the children themselves are not.</li>
+          <li><b>One-to-squillions</b> (a host's log lines, a sensor's readings, a celebrity's followers): store the parent's id in each child, never an array in the parent. No array can hold an unbounded number of entries; this one hits 16 MB, and long before that every write to it slows down.</li>
+          <li><b>Many-to-many</b> (students and courses, products and categories): an array of references on the side you read from, sometimes on both sides, accepting that the two arrays must be kept consistent.</li>
+        </ul>
+        <p>Cardinality says what's possible. Four more questions decide what's right:</p>
+        <ol>
+          <li><b>Are they read together?</b> If almost every read of the parent needs the child, embedding saves a lookup on every read.</li>
+          <li><b>Does the child change on its own, often?</b> An embedded child that changes often makes every change rewrite the parent.</li>
+          <li><b>Is the child shared by many parents?</b> Embedding a shared thing copies it into every parent, and every change has to reach every copy.</li>
+          <li><b>Is the child queried without the parent?</b> "All reviews by this user", "all open tickets" across parents is easier on a collection of its own.</li>
+        </ol>
+      </div>
+<figure class="diagram">
+<div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram of the cardinality ladder, scrolls sideways on small screens">
+<svg viewBox="0 0 760 250" role="img" aria-label="Four columns. One-to-few: the user document holds an addresses array with two entries. One-to-many: the product document holds an array of part ids; parts are separate documents. One-to-squillions: each log document holds host_id; the host document holds no array. Many-to-many: the student holds an array of course ids, the course may hold an array of student ids.">
+  <text x="20" y="24" class="sv-head" fill="currentColor">Where the reference lives, by how many children a parent can have</text>
+  <rect x="20" y="44" width="170" height="120" rx="6" class="acc-box"/><text x="32" y="64" class="sv-mono">user</text><text x="32" y="84" class="sv-tiny">addresses: [</text><rect x="40" y="92" width="130" height="20" rx="4" class="soft-box"/><text x="48" y="106" class="sv-tiny">{ city: "Lisbon", &hellip; }</text><rect x="40" y="116" width="130" height="20" rx="4" class="soft-box"/><text x="48" y="130" class="sv-tiny">{ city: "Porto", &hellip; } ]</text>
+  <text x="20" y="190" class="sv-head" fill="currentColor">One-to-few</text><text x="20" y="208" class="sv-small">embed the children</text>
+  <rect x="210" y="44" width="170" height="60" rx="6" class="acc-box"/><text x="222" y="64" class="sv-mono">product</text><text x="222" y="84" class="sv-tiny">parts: [ id1, id2, &hellip; id900 ]</text>
+  <rect x="222" y="122" width="60" height="26" rx="4" class="soft-box"/><text x="230" y="139" class="sv-tiny">part id1</text><rect x="300" y="122" width="66" height="26" rx="4" class="soft-box"/><text x="306" y="139" class="sv-tiny">part id2 &hellip;</text>
+  <path d="M252 104 V122" class="arrow"/><path d="M332 104 V122" class="arrow"/>
+  <text x="210" y="190" class="sv-head" fill="currentColor">One-to-many</text><text x="210" y="208" class="sv-small">array of ids in the parent</text>
+  <rect x="400" y="44" width="170" height="40" rx="6" class="acc-box"/><text x="412" y="68" class="sv-mono">host (no array)</text>
+  <rect x="400" y="100" width="170" height="22" rx="4" class="soft-box"/><text x="410" y="115" class="sv-tiny">log { host_id, ts, msg }</text>
+  <rect x="400" y="126" width="170" height="22" rx="4" class="soft-box"/><text x="410" y="141" class="sv-tiny">log { host_id, ts, msg } &hellip; &times;10&#8313;</text>
+  <path d="M485 100 V84" class="arrow-acc"/>
+  <text x="400" y="190" class="sv-head" fill="currentColor">One-to-squillions</text><text x="400" y="208" class="sv-small">parent id in each child</text>
+  <rect x="590" y="44" width="150" height="40" rx="6" class="acc-box"/><text x="600" y="62" class="sv-mono">student</text><text x="600" y="77" class="sv-tiny">course_ids: [c1, c7]</text>
+  <rect x="590" y="108" width="150" height="40" rx="6" class="soft-box"/><text x="600" y="126" class="sv-mono">course</text><text x="600" y="141" class="sv-tiny">student_ids? (optional)</text>
+  <path d="M665 84 V108" class="arrow"/>
+  <text x="590" y="190" class="sv-head" fill="currentColor">Many-to-many</text><text x="590" y="208" class="sv-small">ids on the side you read from</text>
+  <text x="20" y="238" class="sv-small">Left to right: the array moves out of the parent as the number of children stops being bounded.</text>
+</svg>
+</div>
+<figcaption>The question is never "is it a relationship?" but "how many, and how do I read it?". The same relationship can be modeled differently in two systems with different queries.</figcaption>
+</figure>
+</div>
+<div class="slide">
+<h3>Try it: embed or reference?</h3>
+<div class="bench" id="ed">
+  <header><h3>Embed or reference?</h3><span class="eyebrow">Rules from this section</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Example</span><div class="seg" id="edEx"><button type="button" data-v="0">Order lines</button><button type="button" data-v="1">User addresses</button><button type="button" data-v="2">Product in an order</button><button type="button" data-v="3">Product reviews</button><button type="button" data-v="4">Sensor readings</button><button type="button" data-v="5">Order status history</button></div></div>
+    </div>
+    <div class="dc-qs" id="edQs"></div>
+    <div class="dc-verdict" id="edOut" aria-live="polite"></div>
+    <div class="nf-why" id="edWhy"></div>
+    <p class="figcap">The answers for each example are preset; change any of them to see how the advice moves. The helper applies the rules above in order: an unbounded child is never embedded whole, a shared or independently changing child is referenced (with a copy of the few fields you display, if they rarely change), and a bounded child read with its parent is embedded.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Order lines and addresses come out embedded: bounded and read with the parent. A product inside an order comes out as a reference plus a copy of name and price, and the copy is not stale data: it records what the customer bought at that price. Reviews flip to the subset pattern as soon as there can be thousands. Sensor readings are unbounded, so they get their own documents or buckets. Switch "Bounded" off for any example and embedding is no longer offered.</div>
+</div>
+</div>
+</section>
+<section class="sec dc-lesson" id="read" data-title="Measured: reading an order">
+<div class="slide">
+<h2 id="h-read">Measured: one order embedded, joined with <code>$lookup</code>, and joined in the application</h2>
+<div class="prose">
+        <p>We loaded the same 500,000 orders twice. <b>Embedded:</b> one <code>orders_e</code> document per order with its 1 to 10 line items inside (2.75 million lines in total) and the customer's name copied in. <b>Referenced:</b> <code>orders_r</code> with one document per order, <code>order_items</code> with one document per line, and <code>products</code> (20,000) and <code>customers</code> (50,000) as their own collections, with indexes on <code>order_items.order_id</code> and on <code>customer_id, created</code>. Then one client read random orders three ways: <code>findOne</code> on the embedded collection, one aggregation with two <code>$lookup</code> stages (items, then product names), and three queries from the application (order, its items, the products by <code>$in</code>).</p>
+      </div>
+<div class="bench" id="rq">
+  <header><h3>Time to read orders with their items and product names</h3><span class="eyebrow">Recorded on MongoDB 9.0.9</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Read</span><div class="seg" id="rqQ"><button type="button" data-v="0">One order by id</button><button type="button" data-v="1">A customer's latest 20 orders</button></div></div>
+      <div class="ctl"><span>Network</span><div class="seg" id="rqN"><button type="button" data-v="0">Same machine</button><button type="button" data-v="1">2.5 ms round trip</button></div></div>
+    </div>
+    <div class="ap-rows" id="rqRows"></div>
+    <div class="nf-why" id="rqWhy"></div>
+    <p class="figcap">2,000 reads per method on the same machine and 1,000 through the delay proxy, after 200 warm-up reads; median and 99th percentile, two runs each. All data fitted in the cache. A customer has about 10 orders, so "latest 20" returns all of them.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> On one machine, the embedded read is about twice as fast as <code>$lookup</code> for one order and three to five times as fast for a customer's list. Add a real network and the picture changes: <code>$lookup</code> runs inside the server, so it pays one round trip like the embedded read and stays close to it (2.8 to 2.9 ms against 2.6 ms), while the application join pays three round trips and costs three times as much (7.8 to 8.4 ms). Joins in the application are what make referenced models slow, more than the joins themselves.</div>
+</div>
+</div>
+<div class="slide">
+<h3>What each layout stores</h3>
+<div class="tbl-wrap"><table class="cmp">
+<thead><tr><th>Collection</th><th class="num">Documents</th><th class="num">Data (uncompressed)</th><th class="num">On disk (compressed)</th><th class="num">Indexes</th></tr></thead>
+<tbody>
+<tr><th><code>orders_e</code> (embedded)</th><td class="num">500,000</td><td class="num">316 MB</td><td class="num">93 MB</td><td class="num">37 MB</td></tr>
+<tr><th><code>orders_r</code> + <code>order_items</code></th><td class="num">3,249,624</td><td class="num">276 MB</td><td class="num">95 MB</td><td class="num">118 MB</td></tr>
+</tbody></table></div>
+<div class="prose">
+        <p>The embedded layout holds more raw data because every line repeats the product's name, but after compression the two are the same size on disk. The difference is in the indexes: the referenced layout needs an index entry for every one of the 2.75 million line documents (<code>_id</code> and <code>order_id, line</code>), while the embedded one indexes 500,000 orders. The 37 MB for <code>orders_e</code> includes a multikey index on <code>items.product_id</code>, which answers "which orders contain this product" without a separate collection.</p>
+        <p>Two things to say in an interview. First, <code>$lookup</code> is a real join executed on the server, and it needs an index on the <code>foreignField</code>: without one, each input document scans the whole foreign collection. Second, <code>$lookup</code> doesn't make referencing free: it runs one indexed lookup per input document per stage, so 20 orders with two lookup stages cost about 40 index lookups inside the server, and MongoDB lists "reduce <code>$lookup</code> operations" among its <a href="https://www.mongodb.com/docs/manual/data-modeling/design-antipatterns/" target="_blank" rel="noopener">schema anti-patterns</a>. Use it for the occasional join, not as the design for the main read path.</p>
+      </div>
+</div>
+</section>
+<section class="sec dc-lesson" id="growth" data-title="Growing documents and 16 MB">
+<div class="slide">
+<h2 id="h-growth">Growing documents and the 16 MB limit</h2>
+<div class="prose">
+        <p>An embedded array that keeps growing (comments on a post, events on an order, readings on a sensor) fails in two stages. Long before the hard limit, every change to the document gets slower, because the server materialises a new version of the whole document for each update, and readers transfer more. Then, at 16,777,216 bytes, every write that would make it larger fails.</p>
+        <p>We measured the first stage with one document and an array of 1,000-character strings (random base64, so compression can't hide it). At each size we ran 100 <code>$push</code> updates of one more string and recorded the latency, what the replication log (oplog) and the WiredTiger journal recorded for each push, and how long a read of the whole document took compared with a read that returned only the last 10 elements (<code>{items: {$slice: -10}}</code>).</p>
+      </div>
+<div class="bench" id="gr">
+  <header><h3>Cost of one $push as the document grows</h3><span class="eyebrow">Recorded on MongoDB 9.0.9</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Document size</span><div class="seg" id="grS"><button type="button" data-v="0">1 KB</button><button type="button" data-v="1">107 KB</button><button type="button" data-v="2">1 MB</button><button type="button" data-v="3">4 MB</button><button type="button" data-v="4">8 MB</button><button type="button" data-v="5">15 MB</button></div></div>
+    </div>
+    <div class="kpis" id="grK"></div>
+    <div class="ap-rows" id="grRows"></div>
+    <div class="nf-why" id="grWhy"></div>
+    <p class="figcap">One document, 100 pushes of one 1,000-character string at each size, client on the same machine; medians of two runs (both runs on the right of each bar). The oplog entry size is the BSON size of the replication log entry; journal bytes are WiredTiger's <code>log bytes written</code> per push. A separate collection taking one 1 KB document per insert is the baseline.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> The oplog entry stays at 1.3 KB and the journal at 1.5 KB per push at every size: the oplog records a diff (<code>{$v: 2, diff: &hellip;}</code>), and WiredTiger journals the change. But the push itself went from 0.4 to 1 ms at 1 KB to 10 to 13 ms at 15 MB, and a full read from 0.2 ms to 24 to 25 ms. Projecting 10 elements helps the transfer, not the work: the server still loads all 15 MB (4.9 to 5.9 ms). Inserting a separate 1 KB document cost 0.4 to 0.6 ms at any collection size.</div>
+</div>
+</div>
+<div class="slide">
+<h3>What the disk sees</h3>
+<div class="prose">
+        <p>The small diff in the oplog doesn't mean the disk writes a small change. WiredTiger has no in-place update: a modified document is a new value in its page, and eviction and checkpoints write pages whole. After 100 pushes (100 KB of new data) into the 15 MB document plus one checkpoint, WiredTiger reported 185 to 213 MB written from the cache to disk; the same 100 pushes into a small document wrote 3 to 17 MB, most of it the oplog and other background writes. That is write amplification of about 2,000 times for the big document.</p>
+        <p>The lab shows the same effect with a field that has nothing to do with the array: 100 updates that only set <code>n</code> on a 16 MB document took 1.9 to 2.5 s, against 0.09 to 0.13 s on a small one. A big document makes <i>every</i> write to it expensive, not just writes to the big field.</p>
+      </div>
+<h3>At the limit</h3>
+<div class="prose"><p>Pushing 1,000-character strings into one array stopped after element 16,589, at 16,776,984 bytes. The next push, and every one after it, failed with error code 10334:</p></div>
+<pre class="dc-out">Uncaught MongoServerError: Plan executor error during update :: caused by ::
+Resulting document after update is larger than 16777216</pre>
+<div class="prose">
+        <p>An insert over the limit fails the same way (<code>object to insert too large. size in bytes: 16777241, max size: 16777216</code>). Nothing is truncated and nothing is moved for you: the entity behind that document can no longer be written by any update that adds bytes, which in production means a feature stops working for your largest customer, usually your most important one. Raising the limit isn't an option; the fix is a model change under pressure. That is why "unbounded arrays" is the first item on MongoDB's list of <a href="https://www.mongodb.com/docs/manual/data-modeling/design-antipatterns/" target="_blank" rel="noopener">schema anti-patterns</a>, together with bloated documents.</p>
+        <p>An array also multiplies index entries: a multikey index has one entry per array element, so an indexed array of 10,000 tags adds 10,000 index keys to that document, and every push maintains them.</p>
+      </div>
+<div class="bench" id="lim">
+  <header><h3>How many elements fit in 16 MB?</h3><span class="eyebrow">Exact BSON arithmetic</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Element</span><div class="seg" id="limE"><button type="button" data-v="0">1,000-char string</button><button type="button" data-v="1">Order line</button><button type="button" data-v="2">Reading {t, v}</button><button type="button" data-v="3">Comment</button><button type="button" data-v="4">ObjectId</button></div></div>
+      <label class="ctl"><span>Comment text length</span><input type="range" id="limL" min="20" max="2000" step="10" value="280"><output id="limLo"></output></label>
+    </div>
+    <pre class="dc-doc" id="limDoc"></pre>
+    <div class="kpis" id="limK"></div>
+    <div class="nf-why" id="limWhy"></div>
+    <p class="figcap">The document is <code>{_id: 1, items: [ &hellip; ]}</code>. BSON stores an array as a document whose keys are "0", "1", "2", &hellip;, so each element costs its value, a type byte and its index as a string: 1 byte of key for elements 0 to 9, 5 bytes for elements 10,000 to 99,999. For the 1,000-character string this gives 16,589 elements and 16,776,984 bytes, exactly what the server stored before refusing the next push. Strings are counted as ASCII.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> The limit is about bytes, and small elements fit more than you'd guess: about 482,000 readings of <code>{t, v}</code>, or about 844,000 ObjectIds. That is no reason to go near it: a push above already took 3 to 5 ms at 4 MB, against under 1 ms for a small document. Treat any array whose size you can't state as "at most N, because &hellip;" as a reference, not an embed.</div>
+</div>
+</div>
+</section>
+<section class="sec dc-lesson" id="patterns" data-title="Schema design patterns">
+<div class="slide">
+<h2 id="h-patterns">Five patterns, each a fix for one problem</h2>
+<div class="prose">
+        <p>MongoDB's <a href="https://www.mongodb.com/company/blog/building-with-patterns-a-summary" target="_blank" rel="noopener">"Building with Patterns"</a> series (now part of the <a href="https://www.mongodb.com/docs/manual/data-modeling/design-patterns/" target="_blank" rel="noopener">design patterns docs</a>) names a dozen. Five come up in interviews, and each answers one problem from the last two sections: a document that holds too much (subset, outlier), too many tiny documents (bucket), work repeated on every read (computed) and joins on every read (extended reference). Schema versioning is the sixth to know, because every long-lived collection ends up with more than one shape.</p>
+      </div>
+<div class="bench" id="pt">
+  <header><h3>Pattern explorer</h3><span class="eyebrow">Before and after</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Pattern</span><div class="seg" id="ptP"><button type="button" data-v="0">Subset</button><button type="button" data-v="1">Bucket</button><button type="button" data-v="2">Computed</button><button type="button" data-v="3">Extended reference</button><button type="button" data-v="4">Outlier</button><button type="button" data-v="5">Schema versioning</button></div></div>
+    </div>
+    <div class="dc-two">
+      <div class="dc-col"><div class="dc-eng" id="ptBt">Before</div><pre class="dc-doc" id="ptB"></pre></div>
+      <div class="dc-col"><div class="dc-eng" id="ptAt">After</div><pre class="dc-doc" id="ptA"></pre></div>
+    </div>
+    <div class="dc-pros" id="ptPros"></div>
+    <p class="figcap">Highlighted fields are what the pattern adds or moves. The documents are shortened; the measured versions follow below.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Every pattern trades something. Subset and computed make reads cheap and writes do two things. Bucket cuts documents and index entries by a factor of hundreds but turns each insert into an update of a growing document. Extended reference removes a join and adds copies to keep in step. Outlier keeps the common case simple and adds a branch in the code for the rare one. Schema versioning lets old and new shapes live together until a migration catches up.</div>
+</div>
+</div>
+<div class="slide">
+<h3>Measured: a product page with 10,000 reviews (subset and computed)</h3>
+<div class="prose"><p>Twenty products with 10,000 reviews each (about 330 bytes per review). Five ways to serve the product page, which shows the product, its 10 newest reviews and the average rating, and three ways to add a review. <b>All embedded:</b> every review inside the product (3.07 MB per document). <b>Subset + computed:</b> the 10 newest reviews and <code>rating_sum</code>, <code>rating_count</code> inside the product (3.9 KB), all reviews in their own collection. <b>Referenced:</b> reviews only in their own collection, indexed on <code>product_id, ts</code>.</p></div>
+<div class="bench" id="sb">
+  <header><h3>Product page and new review</h3><span class="eyebrow">Recorded on MongoDB 9.0.9</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Operation</span><div class="seg" id="sbO"><button type="button" data-v="0">Show the product page</button><button type="button" data-v="1">Add a review</button></div></div>
+    </div>
+    <div class="ap-rows" id="sbRows"></div>
+    <div class="nf-why" id="sbWhy"></div>
+    <p class="figcap">300 operations per method after 20 warm-up operations, client on the same machine, median and 99th percentile, two runs. All data in the cache.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> The subset document serves the page in one small read (0.19 to 0.24 ms), 30 times faster than reading the 3 MB document whole (7.1 to 7.3 ms) and 25 times faster than computing the average from 10,000 reviews on each view (5.2 to 5.9 ms). The aggregation that slices the big document on the server saves the transfer but still loads 3 MB (2.3 to 2.8 ms). The price of the subset is on the write side: two writes per review (1.2 to 1.8 ms) instead of one insert (0.4 to 0.6 ms), and a short window when the review exists but the product's summary doesn't count it yet.</div>
+</div>
+</div>
+<div class="slide">
+<h3>Measured: one million sensor readings (bucket)</h3>
+<div class="prose"><p>100 sensors, one reading every 10 seconds, 10,000 readings each: one million readings. <b>One document per reading</b> with an index on <code>sensor_id, ts</code>. <b>Hourly buckets</b>: one document per sensor per hour holding an array of <code>{t, v}</code> plus <code>n</code>, <code>sum</code>, <code>min</code> and <code>max</code>, written with one upsert per reading (<code>$push</code> and <code>$inc</code>), indexed on <code>sensor_id, start</code>. <b>Time series collection</b>: MongoDB's built-in bucketing (<code>timeField: "ts", metaField: "sensor_id"</code>), which stores columns compressed inside buckets it manages itself (<a href="https://www.mongodb.com/docs/manual/core/timeseries-collections/" target="_blank" rel="noopener">docs</a>). The query is one sensor's average over 24 hours (8,640 readings).</p></div>
+<div class="bench" id="bk">
+  <header><h3>Storage, ingest and a 24-hour query</h3><span class="eyebrow">Recorded on MongoDB 9.0.9</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Measure</span><div class="seg" id="bkM"><button type="button" data-v="0">Documents</button><button type="button" data-v="1">Size on disk</button><button type="button" data-v="2">Index size</button><button type="button" data-v="3">Time to ingest 1M</button><button type="button" data-v="4">24-hour average query</button></div></div>
+    </div>
+    <div class="ap-rows" id="bkRows"></div>
+    <div class="nf-why" id="bkWhy"></div>
+    <p class="figcap">Ingest in batches of 1,000 operations (<code>insert_many</code>, or <code>bulk_write</code> of upserts for buckets), one client, two runs. Query: 200 runs per layout over different sensors, median and 99th percentile. Sizes from <code>collStats</code> after a checkpoint.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Buckets cut a million documents to 2,800 and the index from 56 to 59 MB to 0.3 MB, and the 24-hour query reads 24 documents instead of 8,640: 0.46 to 0.5 ms against 5.5 to 7.7 ms. The cost is ingest: each reading became an update of a growing bucket, and loading took 60 s instead of 6 to 6.5 s. The time series collection does the bucketing inside the server: ingest close to plain inserts (7.6 to 8.0 s), 2.9 to 3.1 MB on disk (column compression), and 1.0 to 1.3 ms for the query. For measurements, use a time series collection; hand-made buckets are for when you need something it doesn't do, such as per-bucket summaries you update yourself.</div>
+</div>
+</div>
+<div class="slide">
+<h3>The outlier pattern, and schema versioning</h3>
+<div class="prose">
+        <p><b>Outlier.</b> Design for the typical case and handle the rare one separately. A book's document embeds the ids of its buyers because almost every book has a few hundred; the bestseller with three million buyers gets <code>has_extras: true</code>, keeps the first 1,000 in the document and puts the rest in overflow documents (<code>{book_id, page, buyers: [&hellip;]}</code>). The application checks the flag. The pattern is honest about the distribution: one model for 99.9% of documents that stays fast, and a known branch for the rest, instead of referencing everything because of a few.</p>
+        <p><b>Schema versioning.</b> A collection doesn't change shape all at once. Add <code>schema_version: 2</code> to documents written in the new shape, teach the application to read both, and migrate the old ones lazily (on the next write) or with a background job. A validator can accept both shapes with <code>oneOf</code> until the old ones are gone, and then be tightened (see <a href="#h-validation">schema validation</a> below). This is what replaces the <code>ALTER TABLE</code> of lesson <a href="#m04-l05">IV.5</a>: no lock and no rewrite, but the application carries the migration until it finishes.</p>
+      </div>
+</div>
+</section>
+<section class="sec dc-lesson" id="dup" data-title="Duplication and keeping copies in step">
+<div class="slide">
+<h2 id="h-dup">Duplication: copies, history and keeping them in step</h2>
+<div class="prose">
+        <p>Every embedded copy of shared data (the customer's name in an order, the product's name in a line item) is denormalization (lesson <a href="#m01-l03">I.3</a>), and the question is the same as in SQL: what happens when the source changes? Separate two kinds of copy first.</p>
+        <ul>
+          <li><b>A copy that records history.</b> The price and name at the moment of purchase, the shipping address the parcel went to. These must <i>not</i> follow the source: the order is a record of what happened. Copying them is correct modeling, not denormalization.</li>
+          <li><b>A copy for display.</b> The customer's current name on an order list, the author's avatar on a comment. These should follow the source, so copy only fields that change rarely, and decide how they will be updated: in the same request, by a background job, or from a change stream, and how stale they may be until then.</li>
+        </ul>
+        <p>The update of a display copy is an <code>updateMany</code> over every document that holds it. That is not one atomic change: each document is updated atomically, but readers see the documents change one by one. We copied a product's name into 50,000 of the 500,000 orders, renamed it with one <code>updateMany</code> using an array filter, and had another process read the first and the last of those orders over and over while it ran.</p>
+      </div>
+<div class="bench" id="xr">
+  <header><h3>Renaming a product copied into 50,000 orders</h3><span class="eyebrow">Recorded on MongoDB 9.0.9</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Run</span><div class="seg" id="xrR"><button type="button" data-v="0">Run 1</button><button type="button" data-v="1">Run 2</button><button type="button" data-v="2">Run 3</button></div></div>
+    </div>
+    <pre class="dc-out dc-in">db.orders_e.updateMany(
+  { "items.product_id": 999999 },
+  { $set: { "items.$[i].name": "Bestseller v2" } },
+  { arrayFilters: [ { "i.product_id": 999999 } ] })</pre>
+    <div class="kpis" id="xrK"></div>
+    <div class="nf-why" id="xrWhy"></div>
+    <p class="figcap">The update used the multikey index on <code>items.product_id</code>. The reader ran in its own process for 0.5 s before, during and 0.3 s after the update, reading the lowest and the highest matching order id each time.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> The rename took about half a second, and during it the reader saw the first order renamed and the last not in roughly every read: 1,059 to 1,266 mixed pairs. Readers of copied data see a mix of old and new values while the update runs, and if the update fails halfway, the mix stays until you run it again (it is safe to repeat). If two copies must change together for every reader, they belong in one document, or the change needs a transaction (lesson <a href="#m05-l08">V.8</a>).</div>
+</div>
+</div>
+</section>
+<section class="sec dc-lesson" id="design" data-title="Worked design: orders">
+<div class="slide">
+<h2 id="h-design">Worked design: orders with line items and products</h2>
+<div class="prose"><p>This is the "Asked as" question of the plan. A good answer goes in this order: list the reads and writes with rough numbers, then choose the documents, then say what is copied and why, then the indexes, then what you would watch.</p></div>
+<div class="deriv" data-steps>
+  <h3><span class="eyebrow">Design</span> Orders, line items, products, customers</h3>
+  <ol class="steps">
+    <li><div><p><b>Access patterns first.</b> Show one order with its lines (most frequent read). List a customer's recent orders. Place an order (one write that must be all-or-nothing). Update an order's status a few times. Browse and edit the catalog. Reports across orders (revenue by product per day) run elsewhere or on a secondary. Rough sizes: millions of orders, 1 to 50 lines each, tens of thousands of products, each product in many orders.</p></div></li>
+    <li><div><p><b>Orders embed their lines.</b> Lines are read with the order, written with it and bounded (a few dozen; cap it in validation with <code>maxItems</code>). Embedding makes placing an order one atomic insert, with no transaction.</p></div></li>
+    <li><div><p><b>Each line copies what the customer bought:</b> <code>product_id</code> (a reference), plus <code>name</code>, <code>sku</code> and <code>unit_price</code> at the time of purchase. These are history, so they never follow later changes to the product. The order also stores its computed <code>total</code>, because an order's total must not change if prices do.</p></div></li>
+    <li><div><p><b>Customer: an extended reference.</b> <code>customer_id</code> plus a small copy of what the order list shows (name). The shipping address is copied as history. The customer's own document stays the source of truth.</p></div></li>
+    <li><div><p><b>Products stay a collection of their own:</b> shared by many orders and changed on their own schedule. Reviews are not embedded in products (thousands per product); use the subset pattern for the newest few and a computed rating.</p></div></li>
+    <li><div><p><b>Status history embeds, bounded:</b> <code>history: [{status, at, by}]</code> grows by a handful of entries per order. Anything unbounded per order, such as tracking events from a carrier, goes to its own collection with <code>order_id</code>.</p></div></li>
+    <li><div><p><b>Indexes:</b> <code>{customer_id: 1, created: -1}</code> for the customer's list; <code>{"items.product_id": 1}</code> (multikey) only if you need "orders containing product X" online; <code>{status: 1, created: 1}</code> partial on open statuses for the fulfilment queue (lesson <a href="#m05-l06">V.6</a>).</p></div></li>
+    <li><div><p><b>What crosses documents, and how.</b> Decrementing stock for each line touches inventory documents, not the order: either a transaction around the order insert and the stock updates (lesson <a href="#m05-l08">V.8</a>), or a reservation step with conditional updates (<code>{_id: p, stock: {$gte: q}}</code>, <code>$inc: {stock: -q}</code>) and compensation if a later step fails. Say which, and why.</p></div></li>
+    <li><div><p><b>What you watch:</b> document size distribution (<code>$bsonSize</code> in an aggregation, alert well below 16 MB), the largest arrays, how stale the copied customer name may be, and validation failures in the log.</p></div></li>
+  </ol>
+  <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+</div>
+<figure class="diagram">
+<div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram of the final order model, scrolls sideways on small screens">
+<svg viewBox="0 0 760 300" role="img" aria-label="The orders document embeds line items with product id, name, sku and unit price copied at purchase, a customer sub-document with id and name, the shipping address, the total, and a bounded status history. Arrows: product_id references the products collection; customer.id references the customers collection; carrier tracking events live in their own collection with order_id. Products hold a subset of the newest reviews and a computed rating; reviews live in their own collection.">
+  <text x="20" y="24" class="sv-head" fill="currentColor">The model</text>
+  <rect x="20" y="40" width="330" height="230" rx="6" class="acc-box"/>
+  <text x="34" y="60" class="sv-mono">orders</text>
+  <text x="34" y="80" class="sv-tiny">_id, created, status, total (computed, history)</text>
+  <text x="34" y="98" class="sv-tiny">customer: { id, name }  (extended reference)</text>
+  <text x="34" y="116" class="sv-tiny">ship_to: { street, city, zip }  (history)</text>
+  <rect x="34" y="126" width="300" height="58" rx="4" class="soft-box"/>
+  <text x="44" y="144" class="sv-tiny">items: [ { product_id, name, sku, unit_price, qty } ]</text>
+  <text x="44" y="160" class="sv-tiny">embedded, bounded by maxItems; name and price are history</text>
+  <text x="44" y="176" class="sv-tiny">placing the order = one atomic insert</text>
+  <rect x="34" y="194" width="300" height="40" rx="4" class="soft-box"/>
+  <text x="44" y="212" class="sv-tiny">history: [ { status, at, by } ]</text>
+  <text x="44" y="226" class="sv-tiny">embedded, a handful per order</text>
+  <text x="34" y="256" class="sv-tiny">index { customer_id: 1, created: -1 }</text>
+  <rect x="420" y="40" width="320" height="70" rx="6" class="soft-box"/>
+  <text x="434" y="60" class="sv-mono">products</text>
+  <text x="434" y="80" class="sv-tiny">name, sku, price, stock</text>
+  <text x="434" y="96" class="sv-tiny">recent_reviews (subset), rating_sum, rating_count (computed)</text>
+  <rect x="420" y="130" width="150" height="48" rx="6" class="soft-box"/><text x="432" y="150" class="sv-mono">reviews</text><text x="432" y="166" class="sv-tiny">product_id, ts, &hellip;</text>
+  <rect x="590" y="130" width="150" height="48" rx="6" class="soft-box"/><text x="602" y="150" class="sv-mono">customers</text><text x="602" y="166" class="sv-tiny">source of the name</text>
+  <rect x="420" y="200" width="320" height="48" rx="6" class="soft-box"/><text x="432" y="220" class="sv-mono">tracking_events</text><text x="432" y="236" class="sv-tiny">order_id, ts, event (unbounded: own collection)</text>
+  <path d="M334 150 H380 V75 H420" class="arrow-acc"/><text x="356" y="68" class="sv-tiny">product_id</text>
+  <path d="M334 98 H390 V188 H665 V178" class="arrow"/>
+  <path d="M495 110 V130" class="arrow"/>
+  <path d="M350 224 H420" class="arrow"/><text x="356" y="216" class="sv-tiny">order_id</text>
+</svg>
+</div>
+<figcaption>Embed what belongs to the order and is bounded, copy what records history, reference what is shared or unbounded. The only multi-document write is stock, and it is a deliberate decision.</figcaption>
+</figure>
+</div>
+</section>
+<section class="sec dc-lesson" id="validation" data-title="Schema validation">
+<div class="slide">
+<h2 id="h-validation">Schema validation: a schema the server enforces</h2>
+<div class="prose">
+        <p>MongoDB doesn't require a schema, but it can enforce one. A collection's <b>validator</b> is a query expression, usually <code>$jsonSchema</code>, that every insert and update is checked against (<a href="https://www.mongodb.com/docs/manual/core/schema-validation/" target="_blank" rel="noopener">docs</a>). It can require fields, fix BSON types (<code>int</code> vs <code>string</code> vs <code>decimal</code>), limit values (<code>enum</code>, <code>minimum</code>), bound arrays (<code>minItems</code>, <code>maxItems</code>, the guard against unbounded growth) and describe sub-documents and array elements. Two settings decide what happens on a violation:</p>
+      </div>
+<div class="tbl-wrap"><table class="cmp">
+<thead><tr><th><code>validationLevel</code></th><th>Checks inserts</th><th>Checks updates to valid documents</th><th>Checks updates to documents that were already invalid</th><th>Guarantees every document is valid</th></tr></thead>
+<tbody>
+<tr><th><code>off</code></th><td>No</td><td>No</td><td>No</td><td>No</td></tr>
+<tr><th><code>moderate</code></th><td>Yes</td><td>Yes</td><td>No: they can still be updated</td><td>No</td></tr>
+<tr><th><code>strict</code> (default)</th><td>Yes</td><td>Yes</td><td>Yes: any update to them fails until they are fixed</td><td>No: documents written before the validator, or with <code>bypassDocumentValidation</code>, stay</td></tr>
+<tr><th><code>constraint</code> (new in 9.0)</th><td>Yes</td><td>Yes</td><td>None can exist</td><td>Yes: setting it scans the collection and fails if any document violates; no bypass; the validator can't change while it's set</td></tr>
+</tbody></table></div>
+<div class="prose">
+        <p><code>validationAction</code> is <code>error</code> (default: reject), <code>warn</code> (accept and write a warning to the log) or <code>errorAndLog</code> (reject and log, new in 8.1) (<a href="https://www.mongodb.com/docs/manual/core/schema-validation/handle-invalid-documents/" target="_blank" rel="noopener">docs</a>). <code>constraint</code> allows only <code>error</code> or <code>errorAndLog</code> (<a href="https://www.mongodb.com/docs/manual/core/schema-validation/specify-validation-level/" target="_blank" rel="noopener">docs</a>). The usual rollout on a collection with history: start with <code>warn</code> to see what fails in the log, fix the writers, switch to <code>error</code> with <code>moderate</code> or <code>strict</code>, clean the old documents with a query of the form <code>{$nor: [validator]}</code>, and on 9.0 finish with <code>constraint</code> so the guarantee covers what's stored, not only what's written.</p>
+      </div>
+<div class="bench" id="va">
+  <header><h3>What each level and action does</h3><span class="eyebrow">Recorded on MongoDB 9.0.9</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Case</span><div class="seg" id="vaC"><button type="button" data-v="0">strict + error: bad insert</button><button type="button" data-v="1">strict: update an old invalid document</button><button type="button" data-v="2">moderate: the same update</button><button type="button" data-v="3">warn: bad insert</button><button type="button" data-v="4">errorAndLog: bad insert</button><button type="button" data-v="5">constraint with invalid documents</button><button type="button" data-v="6">constraint: bypass</button><button type="button" data-v="7">constraint: change the validator</button></div></div>
+    </div>
+    <div class="dc-two">
+      <div class="dc-col"><div class="dc-eng">mongosh</div><pre class="dc-out" id="vaIn"></pre></div>
+      <div class="dc-col"><div class="dc-eng">Result</div><div class="kpis" id="vaK"></div><div class="nf-why" id="vaWhy"></div></div>
+    </div>
+    <p class="figcap">One <code>orders</code> collection. Document 1 was valid and document 2 invalid (<code>customer_id: "7"</code>, <code>status: "PAID"</code>, no items) before the validator was added. The validator requires <code>customer_id</code> as <code>int</code>, <code>status</code> from an enum, and 1 to 200 items with <code>qty &gt;= 1</code>. Output shortened where marked.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> The error says exactly which rule failed (<code>qty</code>, <code>minimum</code>, <code>consideredValue: 0</code>). Under <code>strict</code>, the old invalid document can't be updated at all, not even an unrelated field; <code>moderate</code> lets it through. <code>warn</code> accepted the bad order and only logged it. The 9.0 <code>constraint</code> level refused to switch on while invalid documents existed and named the first one; once set, it refused <code>bypassDocumentValidation</code>, refused <code>warn</code> and refused a new validator.</div>
+</div>
+<div class="prose">
+        <p>Validation costs a little on every write: inserting 200,000 orders in batches of 1,000 ran at 122,000 to 124,000 documents a second without the validator above and 95,000 to 108,000 with it. It doesn't replace application checks (a validator can't compare with another document, so "product exists" or "stock is enough" stays in the code) and it doesn't make a schema change free: changing the validator is a <code>collMod</code>, and the documents written under the old rules are still there until you migrate them.</p>
+      </div>
+</div>
+</section>
+<section class="sec dc-lesson" id="production" data-title="Production signals">
+<div class="slide">
+<h2 id="h-production">Production signals</h2>
+<div class="tbl-wrap"><table class="cmp">
+<thead><tr><th>Symptom</th><th>Likely cause</th><th>How to check</th><th>Fix</th></tr></thead>
+<tbody>
+<tr><th>Writes to some entities get slower over months; one customer's page is slow</th><td>A growing embedded array</td><td><code>$bsonSize</code> and <code>$size</code> in an aggregation, sorted, on a sample; slow query log lines with a large <code>responseLength</code></td><td>Move the array out (reference, subset, bucket); cap with <code>maxItems</code></td></tr>
+<tr><th>Error 10334 "Resulting document after update is larger than 16777216"</th><td>A document hit the limit</td><td>The failing <code>_id</code> from the error; its size</td><td>Model change: overflow documents (outlier) or a child collection, then backfill</td></tr>
+<tr><th>Write amplification: high disk write rate, cache full of dirty data, small updates</th><td>Small updates to large documents</td><td><code>serverStatus().wiredTiger.cache</code> bytes written vs oplog volume</td><td>Split hot, frequently changing fields into their own documents</td></tr>
+<tr><th>Many round trips per page, latency scales with network distance</th><td>Referenced model joined in the application</td><td>Count queries per request in the driver's command monitoring</td><td>Embed what is read together, or one <code>$lookup</code></td></tr>
+<tr><th><code>$lookup</code> slow, CPU high</th><td>No index on the <code>foreignField</code></td><td><code>explain("executionStats")</code> on the pipeline: collection scan in the lookup stage</td><td>Index the foreign field; reduce lookups on the main path</td></tr>
+<tr><th>Old names or prices appear next to new ones</th><td>Display copies updated late or partly</td><td>Compare copies with the source for a sample</td><td>Rerun the propagation; decide the staleness you accept; copy fewer fields</td></tr>
+<tr><th>"Document would fail validation" warnings in the log</th><td><code>warn</code> action with writers that don't comply</td><td>Log id 20294; <code>find({$nor: [validator]})</code></td><td>Fix the writers, then <code>error</code>, then clean old documents, then <code>constraint</code></td></tr>
+<tr><th>Updates to some old documents fail with code 121</th><td><code>strict</code> level, documents that were invalid before the validator</td><td>The error's <code>failingDocumentId</code>; <code>$nor</code> query</td><td>Migrate them, or <code>moderate</code> during the migration</td></tr>
+</tbody></table></div>
+</div>
+</section>
+<section class="sec dc-lesson" id="lab" data-title="Lab: embedding, growth, patterns, validation">
+<div class="slide">
+<h2 id="h-lab">Lab: embed vs reference, a document hitting 16 MB, three patterns, and four validation levels</h2>
+<div class="prose"><p>You need Docker and one terminal. Everything runs in one container, <code>dc-mongo</code> (MongoDB 9.0.9), started as a one-node replica set so it has an oplog to look at. Commands are typed at the <code>mongosh</code> prompt unless the step says shell; each line is one complete command, so paste one line at a time. mongosh shows long results across several lines. The lab takes about 25 minutes.</p></div>
+<h3>Part A: one order, embedded and referenced</h3>
+<ol class="lab-steps" id="dc-lab-a" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Start MongoDB as a one-node replica set</h3>
+    <p class="lab-where">Terminal (shell)</p>
+    <pre class="lab-cmd"><code>docker run --name dc-mongo -d mongo:9.0.9 --replSet rs0
+sleep 8
+docker exec dc-mongo mongosh --quiet --eval 'rs.initiate().ok'</code></pre>
+    <p class="lab-look">a container id, then <code>1</code>. If you get <code>ECONNREFUSED</code>, the server wasn't up yet: run the last line again.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Open mongosh on the shop database</h3>
+    <p class="lab-where">Terminal (shell)</p>
+    <pre class="lab-cmd"><code>docker exec -it dc-mongo mongosh --quiet shop</code></pre>
+    <p class="lab-look">the prompt <code>rs0 [direct: primary] shop&gt;</code>. If it says <code>secondary</code> or <code>other</code>, the election hasn't finished: type <code>exit</code>, wait five seconds and open it again.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Two products and one order with its lines inside</h3>
+    <p class="lab-where">mongosh</p>
+    <pre class="lab-cmd"><code>db.products.insertMany([{_id: 1, name: 'Kettle', price: 39.9}, {_id: 2, name: 'Mug', price: 7.5}])
+db.orders_e.insertOne({_id: 1001, customer_id: 42, customer: {name: 'Ana Ruiz', city: 'Lisbon'}, created: new Date('2026-12-01'), status: 'paid', items: [{product_id: 1, name: 'Kettle', price: 39.9, qty: 1}, {product_id: 2, name: 'Mug', price: 7.5, qty: 4}], total: 69.9})</code></pre>
+    <p class="lab-look"><code>{ acknowledged: true, insertedIds: { '0': 1, '1': 2 } }</code>, then <code>{ acknowledged: true, insertedId: 1001 }</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">The same order, referenced: one document per line</h3>
+    <p class="lab-where">mongosh</p>
+    <pre class="lab-cmd"><code>db.orders_r.insertOne({_id: 1001, customer_id: 42, created: new Date('2026-12-01'), status: 'paid', total: 69.9})
+db.order_items.insertMany([{order_id: 1001, line: 0, product_id: 1, price: 39.9, qty: 1}, {order_id: 1001, line: 1, product_id: 2, price: 7.5, qty: 4}])</code></pre>
+    <p class="lab-look"><code>insertedId: 1001</code>, then two generated <code>ObjectId(&hellip;)</code> values: the line documents have ids of their own.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Read the embedded order: one lookup</h3>
+    <p class="lab-where">mongosh</p>
+    <pre class="lab-cmd"><code>db.orders_e.findOne({_id: 1001})</code></pre>
+    <p class="lab-look">the whole order with <code>customer: { name: 'Ana Ruiz', city: 'Lisbon' }</code> and both lines under <code>items</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Read the referenced order: a join with $lookup</h3>
+    <p class="lab-where">mongosh</p>
+    <pre class="lab-cmd"><code>db.orders_r.aggregate([{$match: {_id: 1001}}, {$lookup: {from: 'order_items', localField: '_id', foreignField: 'order_id', as: 'items'}}, {$lookup: {from: 'products', localField: 'items.product_id', foreignField: '_id', as: 'products'}}])</code></pre>
+    <p class="lab-look">one result with an <code>items</code> array (two line documents, each with its own <code>_id</code> and <code>order_id: 1001</code>) and a separate <code>products</code> array with Kettle and Mug. The application still has to match product names to lines.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Change the product: the order keeps what was bought</h3>
+    <p class="lab-where">mongosh</p>
+    <pre class="lab-cmd"><code>db.products.updateOne({_id: 1}, {$set: {name: 'Kettle Pro', price: 44.9}})
+db.orders_e.findOne({_id: 1001}, {'items.name': 1, 'items.price': 1, _id: 0})</code></pre>
+    <p class="lab-look"><code>modifiedCount: 1</code>, then <code>items: [ { name: 'Kettle', price: 39.9 }, { name: 'Mug', price: 7.5 } ]</code>: the order is a record of the sale, so its copy must not follow the catalog.</p>
+  </li>
+</ol>
+<h3>Part B: a growing document and the 16 MB limit</h3>
+<ol class="lab-steps" id="dc-lab-b" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Grow one document to about 16 MB</h3>
+    <p class="lab-where">mongosh</p>
+    <pre class="lab-cmd"><code>db.big.insertOne({_id: 1, items: []})
+const kb = 'x'.repeat(1000)
+for (let i = 0; i &lt; 16; i++) db.big.updateOne({_id: 1}, {$push: {items: {$each: Array(1000).fill(kb)}}})
+bsonsize(db.big.findOne())</code></pre>
+    <p class="lab-look"><code>insertedId: 1</code>, the result of the last update (<code>modifiedCount: 1</code>), then <code>16180916</code>: 16,000 strings of 1,000 characters.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Keep pushing until it refuses</h3>
+    <p class="lab-where">mongosh</p>
+    <pre class="lab-cmd"><code>for (let i = 0; i &lt; 1000; i++) db.big.updateOne({_id: 1}, {$push: {items: kb}})</code></pre>
+    <p class="lab-look"><code>Uncaught MongoServerError: Plan executor error during update :: caused by :: Resulting document after update is larger than 16777216</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Where it stopped</h3>
+    <p class="lab-where">mongosh</p>
+    <pre class="lab-cmd"><code>db.big.aggregate([{$project: {_id: 0, elements: {$size: '$items'}, bytes: {$bsonSize: '$$ROOT'}}}])</code></pre>
+    <p class="lab-look"><code>[ { elements: 16589, bytes: 16776984 } ]</code>: one more 1,000-character string would need 1,012 bytes and only 232 are left.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">The oplog records only the change</h3>
+    <p class="lab-where">mongosh</p>
+    <pre class="lab-cmd"><code>bsonsize(db.getSiblingDB('local').oplog.rs.find({ns: 'shop.big'}).sort({$natural: -1}).limit(1).next())
+db.small.insertOne({_id: 1, items: ['a']})
+db.small.updateOne({_id: 1}, {$push: {items: 'b'}})
+db.getSiblingDB('local').oplog.rs.find({ns: 'shop.small'}).sort({$natural: -1}).limit(1).next().o</code></pre>
+    <p class="lab-look">about <code>1329</code> bytes for the last successful push into the 16 MB document, then <code>{ '$v': 2, diff: { sitems: { a: true, u1: 'b' } } }</code>: "in the array <code>items</code>, set element 1 to 'b'". Replication ships the diff, not the document.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">But every write to a big document costs like a big write</h3>
+    <p class="lab-where">mongosh</p>
+    <pre class="lab-cmd"><code>let t = Date.now(); for (let i = 0; i &lt; 100; i++) db.small.updateOne({_id: 1}, {$set: {n: i}}); Date.now() - t
+t = Date.now(); for (let i = 0; i &lt; 100; i++) db.big.updateOne({_id: 1}, {$set: {n: i}}); Date.now() - t</code></pre>
+    <p class="lab-look">two times in milliseconds for 100 updates that only set <code>n</code>: about 100 for the small document and about 2,000 for the big one (we got 89 and 1,919 in one run, 133 and 2,526 in another). Each update builds a new 16 MB version.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Drop the big document</h3>
+    <p class="lab-where">mongosh</p>
+    <pre class="lab-cmd"><code>db.big.drop()</code></pre>
+    <p class="lab-look"><code>true</code>.</p>
+  </li>
+</ol>
+<h3>Part C: subset and computed, a capped bucket, a stale extended reference</h3>
+<ol class="lab-steps" id="dc-lab-c" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Subset and computed: keep the newest 3 reviews and a running sum</h3>
+    <p class="lab-where">mongosh</p>
+    <pre class="lab-cmd"><code>db.products.updateOne({_id: 1}, {$set: {recent: [], rating_sum: 0, rating_count: 0}})
+for (let i = 1; i &lt;= 12; i++) { db.reviews.insertOne({product_id: 1, n: i, rating: i % 5 + 1}); db.products.updateOne({_id: 1}, {$push: {recent: {$each: [{n: i, rating: i % 5 + 1}], $slice: -3}}, $inc: {rating_sum: i % 5 + 1, rating_count: 1}}) }
+db.products.findOne({_id: 1})
+db.reviews.countDocuments({product_id: 1})</code></pre>
+    <p class="lab-look">the product with <code>rating_count: 12</code>, <code>rating_sum: 35</code> and <code>recent: [ { n: 10, rating: 1 }, { n: 11, rating: 2 }, { n: 12, rating: 3 } ]</code>, then <code>12</code>: the product holds 3, the collection holds all.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Bucket: one document per sensor-hour, at most 3 readings each</h3>
+    <p class="lab-where">mongosh</p>
+    <pre class="lab-cmd"><code>for (let m = 0; m &lt; 5; m++) db.readings.updateOne({sensor: 7, start: ISODate('2026-12-20T10:00:00Z'), n: {$lt: 3}}, {$push: {r: {t: new Date(Date.UTC(2026, 11, 20, 10, m)), v: 20 + m}}, $inc: {n: 1, sum: 20 + m}}, {upsert: true})
+db.readings.find({}, {_id: 0})</code></pre>
+    <p class="lab-look">two documents for the same sensor and hour: the first with <code>n: 3</code>, three readings and <code>sum: 63</code>; the second with <code>n: 2</code> and <code>sum: 47</code>. The <code>n: {$lt: 3}</code> in the filter stops matching a full bucket, so the upsert starts a new one: the cap that keeps buckets bounded.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Extended reference: the copy goes stale until you update it</h3>
+    <p class="lab-where">mongosh</p>
+    <pre class="lab-cmd"><code>db.customers.insertOne({_id: 42, name: 'Ana Ruiz', city: 'Lisbon'})
+db.customers.updateOne({_id: 42}, {$set: {name: 'Ana Ruiz Costa'}})
+db.orders_e.findOne({_id: 1001}).customer
+db.orders_e.updateMany({customer_id: 42}, {$set: {'customer.name': 'Ana Ruiz Costa'}})</code></pre>
+    <p class="lab-look">the order still shows <code>{ name: 'Ana Ruiz', city: 'Lisbon' }</code>, then the propagation reports <code>matchedCount: 1, modifiedCount: 1</code>. With 50,000 orders this is the half-second, half-renamed window from the lesson.</p>
+  </li>
+</ol>
+<h3>Part D: schema validation, from warn to the 9.0 constraint level</h3>
+<ol class="lab-steps" id="dc-lab-d" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Two old documents, one invalid, then a validator</h3>
+    <p class="lab-where">mongosh</p>
+    <pre class="lab-cmd"><code>db.orders.insertMany([{_id: 1, customer_id: 7, status: 'paid', items: [{product_id: 5, qty: 1, price: 9.5}]}, {_id: 2, customer_id: '7', status: 'PAID', items: []}])
+const schema = {$jsonSchema: {bsonType: 'object', required: ['customer_id', 'status', 'items'], properties: {customer_id: {bsonType: 'int'}, status: {enum: ['new', 'paid', 'shipped', 'cancelled']}, items: {bsonType: 'array', minItems: 1, maxItems: 200, items: {bsonType: 'object', required: ['product_id', 'qty', 'price'], properties: {product_id: {bsonType: 'int'}, qty: {bsonType: 'int', minimum: 1}, price: {bsonType: ['double', 'decimal'], minimum: 0}}}}}}}
+db.runCommand({collMod: 'orders', validator: schema})</code></pre>
+    <p class="lab-look"><code>insertedIds: { '0': 1, '1': 2 }</code>, then <code>ok: 1</code>. Adding a validator doesn't check what's already stored: document 2 is still there.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">An invalid insert is rejected, with the reason</h3>
+    <p class="lab-where">mongosh</p>
+    <pre class="lab-cmd"><code>db.orders.insertOne({_id: 3, customer_id: 8, status: 'paid', items: [{product_id: 5, qty: 0, price: 9.5}]})</code></pre>
+    <p class="lab-look"><code>MongoServerError: Document failed validation</code> and, deep in <code>Additional information</code>, <code>propertyName: 'qty'</code>, <code>operatorName: 'minimum'</code>, <code>consideredValue: 0</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">strict blocks every update to the old invalid document; moderate doesn't</h3>
+    <p class="lab-where">mongosh</p>
+    <pre class="lab-cmd"><code>db.orders.updateOne({_id: 2}, {$set: {note: 'call customer'}})
+db.runCommand({collMod: 'orders', validationLevel: 'moderate'})
+db.orders.updateOne({_id: 2}, {$set: {note: 'call customer'}})</code></pre>
+    <p class="lab-look">first <code>MongoServerError: Plan executor error during update :: caused by :: Document failed validation</code> with three reasons (<code>customer_id</code> type, <code>status</code> enum, <code>items</code> <code>minItems</code>), then <code>ok: 1</code>, then <code>modifiedCount: 1</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">warn lets a bad document in and writes to the log</h3>
+    <p class="lab-where">mongosh</p>
+    <pre class="lab-cmd"><code>db.runCommand({collMod: 'orders', validationLevel: 'strict', validationAction: 'warn'})
+db.orders.insertOne({_id: 4, customer_id: 9, status: 'lost', items: [{product_id: 5, qty: 1, price: 9.5}]})
+db.adminCommand({getLog: 'global'}).log.filter(l =&gt; l.includes('would fail validation')).length</code></pre>
+    <p class="lab-look"><code>ok: 1</code>, then <code>insertedId: 4</code> (accepted, with an invalid status), then <code>1</code>: one "Document would fail validation" warning in the log.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">constraint refuses to switch on while invalid documents exist</h3>
+    <p class="lab-where">mongosh</p>
+    <pre class="lab-cmd"><code>db.runCommand({collMod: 'orders', validationAction: 'error'})
+db.runCommand({collMod: 'orders', prepareConstraintValidationLevel: true})
+db.runCommand({collMod: 'orders', validationLevel: 'constraint'})</code></pre>
+    <p class="lab-look"><code>ok: 1</code> twice, then <code>MongoServerError[Location12370902]: Cannot upgrade validationLevel to 'constraint': the collection contains documents that do not satisfy the validator. First offending document _id: 2</code>, followed by a <code>$nor</code> query to find the rest.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Find the offenders, fix them, switch on</h3>
+    <p class="lab-where">mongosh</p>
+    <pre class="lab-cmd"><code>db.orders.find({$nor: [schema]}, {_id: 1})
+db.orders.deleteMany({_id: {$in: [2, 4]}})
+db.runCommand({collMod: 'orders', validationLevel: 'constraint'}).ok</code></pre>
+    <p class="lab-look"><code>[ { _id: 2 }, { _id: 4 } ]</code>, then <code>deletedCount: 2</code>, then <code>1</code>. In a real collection you would migrate them instead of deleting.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Under constraint, nobody can bypass it</h3>
+    <p class="lab-where">mongosh</p>
+    <pre class="lab-cmd"><code>db.runCommand({insert: 'orders', documents: [{_id: 9}], bypassDocumentValidation: true}).writeErrors</code></pre>
+    <p class="lab-look"><code>errmsg: "bypassDocumentValidation is not permitted with 'constraint' validationLevel"</code>. Under <code>strict</code> the same command inserts the document.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Clean up</h3>
+    <p class="lab-where">mongosh: type <code>exit</code>, then the shell</p>
+    <pre class="lab-cmd"><code>docker rm -f dc-mongo</code></pre>
+    <p class="lab-look"><code>dc-mongo</code>.</p>
+  </li>
+</ol>
+<div class="optional"><span class="eyebrow">Things to try next</span><p>In Part B, create an index on <code>items</code> before filling the document and compare <code>db.big.stats().indexSizes</code>: a multikey index holds one entry per element. In Part C, add a time series collection with <code>db.createCollection('ts', {timeseries: {timeField: 't', metaField: 'sensor'}})</code>, insert the same five readings and compare <code>db.ts.stats().timeseries.bucketCount</code> with your hand-made buckets. In Part D, try a validator with <code>oneOf</code> that accepts <code>schema_version: 1</code> and <code>schema_version: 2</code> shapes, and switch the action to <code>errorAndLog</code> to see a rejected insert in <code>getLog</code>.</p></div>
+</div>
+</section>
+<section class="sec dc-lesson" id="cheats" data-title="Flip cards">
+<div class="slide"><h2 id="h-cards">Flip cards</h2><div class="prose"><p>Say the answer out loud before you flip. Click or press Enter on a card.</p></div><div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div><div class="cards" id="cards"></div></div>
+</section>
+<section class="sec dc-lesson" id="quiz" data-title="Quiz">
+<div class="slide"><h2 id="h-quiz">Quiz</h2><div class="prose"><p>Ten questions, most built on the behaviour recorded in this lesson. Results are saved in this browser.</p></div><div class="quiz-summary"><div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div><div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div><p class="muted small" style="flex:1 1 240px">Every option has an explanation, shown after you check.</p><button class="btn sm" type="button" id="qsReset">Reset answers</button></div></div><div class="qlist" id="qlist"></div>
+</section>
+<section class="sec dc-lesson" id="interview" data-title="Interview answers">
+<div class="slide"><h2 id="h-iv">Interview answers</h2><div class="prose"><p>Answer each question aloud first, then open the model answer. The Middle answer is what passes; the Senior points add the mechanism, the numbers and the failure cases.</p></div></div><div class="qlist" id="oelist"></div>
+</section>
+<section class="sec dc-lesson" id="mistakes" data-title="Common wrong answers">
+<div class="slide">
+<h2 id="h-wrong">Common wrong answers</h2>
+<div class="prose"><p>What weak candidates say about document modeling, and the fact from this lesson that answers each.</p></div>
+<div class="wrong-list" id="wrong"></div>
+</div>
+<div class="slide">
+<h3>Where to go next</h3>
+<div class="bridge">
+        <a href="#m05-l06"><span class="eyebrow">V.6 &middot; NoSQL engines</span><b>MongoDB indexes and query execution</b><span class="muted small">Multikey and compound indexes, explain, the ESR rule</span></a>
+        <a href="#m05-l08"><span class="eyebrow">V.8 &middot; NoSQL engines</span><b>MongoDB sharding and transactions</b><span class="muted small">When one document isn't enough: multi-document transactions and their cost</span></a>
+        <a href="#m01-l03"><span class="eyebrow">I.3 &middot; Foundations</span><b>Data modeling for backend systems</b><span class="muted small">The relational side: normal forms and deliberate denormalization</span></a>
+        <a href="#m01-l04"><span class="eyebrow">I.4 &middot; Foundations</span><b>SQL vs NoSQL: choosing on purpose</b><span class="muted small">Schema-on-write vs schema-on-read, four engines side by side</span></a>
+      </div>
+</div>
+</section>
