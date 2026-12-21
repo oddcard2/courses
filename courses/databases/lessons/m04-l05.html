@@ -1,0 +1,786 @@
+<!-- Lesson IV.5: Zero-downtime schema migrations. Widgets, cards, quiz and interview answers live in m04-l05.js.
+     Recorded numbers come from PostgreSQL 18.7 (docker postgres:18) and MySQL 8.4.13 (docker mysql:8.4), default settings,
+     runs on 2026-12-20 on one 4 vCPU VM. Main data set: an orders table with 10 million rows in each engine
+     (PostgreSQL 616 MB of table and 214 MB of primary key; InnoDB 479 MB), id int primary key.
+     pt-online-schema-change 3.7 from docker percona/percona-toolkit:3.7. The lab at the end repeats the key behaviour on 2 million rows. -->
+<section class="sec zd-lesson" id="intro" data-title="Introduction"><div class="slide hero">
+      <div class="eyebrow">Lesson IV.5 &middot; Running and scaling relational databases</div>
+      <h1>Zero-downtime schema migrations</h1>
+      <p class="lede">A schema change is a write to the table's definition, and every database protects that write with a lock. Some changes only touch the catalog and finish in a millisecond; others read or rewrite every row while the lock is held. This lesson shows which is which in PostgreSQL and MySQL, why even a one-millisecond change can stop a whole table, and the techniques that keep an application running while its schema changes underneath it: lock timeouts with retries, constraints added in two steps, indexes built concurrently, expand and contract across deploys, batched backfills, and online schema change tools for MySQL. Every number comes from a 10-million-row table under write load.</p>
+      <div class="meta">
+        <span class="pill">About 75 min</span>
+        <span class="pill">PostgreSQL 18</span>
+        <span class="pill">MySQL 8.4 + pt-online-schema-change</span>
+        <span class="pill pri-important">Interview weight: high</span>
+      </div>
+    </div></section>
+<section class="sec zd-lesson" id="hook" data-title="Interview hook">
+<div class="slide">
+<h2 id="h-hook">Interview hook</h2>
+<div class="prose"><p>Migration questions test whether you have run a database in production. The weak answer is "run the ALTER at night". The strong answer names the lock each statement takes and how long it holds it, sets a lock timeout so the migration gives up instead of queueing, splits every risky change into steps that each hold a heavy lock only for a moment, and orders those steps against the application's deploys so that old and new code both work at every point.</p></div>
+<ul class="hook">
+        <li>Rename a column on a 1 TB table under live traffic.</li>
+        <li>Why did a quick ALTER TABLE take the site down?</li>
+        <li>How do you add an index, a NOT NULL or a foreign key to a big table without blocking writes?</li>
+        <li>How do you change a primary key from int to bigint before it runs out?</li>
+      </ul>
+<div class="prose"><p><b>Depth tiers in this lesson.</b> <i>Middle:</i> DDL takes locks; some changes are instant and some rewrite the table; build indexes with <code>CONCURRENTLY</code>; rename by adding a new column, copying, switching and dropping the old one; backfill in batches. <i>Senior:</i> the lock queue and <code>lock_timeout</code> with retries; which <code>ALTER</code> forms rewrite, scan or only touch the catalog in each engine; <code>NOT VALID</code> then <code>VALIDATE</code> for checks, foreign keys and (in PostgreSQL 18) NOT NULL; unique constraints from concurrently built indexes; expand and contract across rolling deploys; batch size, vacuum and replica lag in backfills; MySQL's INSTANT, INPLACE and COPY and metadata locks; gh-ost and pt-online-schema-change. <i>Senior+:</i> a failed concurrent build leaves an invalid index; concurrent builds wait for old snapshots; MySQL's limit of 64 instant column changes per table and the silent rebuild after it; a long online ALTER on a MySQL source becomes replica lag; changing a primary key type without a rewrite under lock.</p></div>
+</div>
+</section>
+<section class="sec zd-lesson" id="locks" data-title="Why a schema change can stop a table">
+<div class="slide">
+<h2 id="h-locks">Why a schema change can stop a table</h2>
+<div class="prose">
+        <p>Queries plan and run against a table's definition, so the database can't let the definition change under a running query. Every <code>ALTER TABLE</code> therefore takes a table-level lock, and most forms take the strongest one: <b>ACCESS EXCLUSIVE</b> in PostgreSQL, an <b>exclusive metadata lock</b> in MySQL. That lock conflicts with everything, including a plain <code>SELECT</code>. Lesson <a href="#m03-l04">III.4</a> has the full conflict matrix; here only one question matters for each statement: which lock does it take, and for how long?</p>
+        <p>"How long" depends on how much work the change needs while it holds the lock. There are three kinds:</p>
+        <ul>
+          <li><b>Catalog only.</b> The change is recorded in the system catalog and no row is touched: adding a nullable column, adding a column with a constant default (PostgreSQL 11 and later store the default once and return it for old rows), dropping or renaming a column, widening a <code>varchar</code>. On our 10-million-row table each took under 1 ms.</li>
+          <li><b>Scan.</b> The database reads every row to check that it satisfies a new rule, but writes nothing: <code>SET NOT NULL</code> (0.78 s), a <code>CHECK</code> constraint (1.0 s), a foreign key (2.6 s). The lock is held for the scan.</li>
+          <li><b>Rewrite.</b> Every row is written into a new file and every index is rebuilt: changing <code>int</code> to <code>bigint</code> (9.4 s), adding a column with a volatile default such as <code>gen_random_uuid()</code> (17.6 s), narrowing a <code>varchar</code>. Reads and writes stop for the whole rewrite. On a 1 TB table that is hours.</li>
+        </ul>
+        <p>So a migration can take the site down in two ways. A <b>slow ALTER</b> holds the lock for a scan or a rewrite. A <b>quick ALTER</b> holds it for a millisecond but has to <i>wait</i> for it first, and while it waits, every new query on the table queues behind it.</p>
+      </div>
+<figure class="diagram">
+<div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram of three kinds of ALTER and the lock queue, scrolls sideways on small screens">
+<svg viewBox="0 0 760 300" role="img" aria-label="Four timelines. Catalog-only change: the ACCESS EXCLUSIVE lock is held for under a millisecond. Scan: the lock is held for the scan, about one second on 10 million rows. Rewrite: the lock is held for the whole rewrite, about ten seconds on 10 million rows, and reads and writes stop. Lock queue: a long transaction holds a shared lock; the quick ALTER waits for it; every new SELECT and UPDATE queues behind the ALTER until the long transaction ends.">
+  <text x="20" y="30" class="sv-head" fill="currentColor">Catalog only</text>
+  <text x="20" y="46" class="sv-small">add nullable column, rename, drop</text>
+  <line x1="230" y1="36" x2="740" y2="36" class="sv-axis"/>
+  <rect x="300" y="26" width="4" height="20" class="warn-box"/>
+  <text x="312" y="40" class="sv-small">lock held &lt; 1 ms</text>
+  <text x="20" y="96" class="sv-head" fill="currentColor">Scan</text>
+  <text x="20" y="112" class="sv-small">SET NOT NULL, CHECK, FOREIGN KEY</text>
+  <line x1="230" y1="102" x2="740" y2="102" class="sv-axis"/>
+  <rect x="300" y="92" width="52" height="20" class="warn-box"/>
+  <text x="360" y="106" class="sv-small">lock held for the scan: 0.8 to 2.6 s on 10M rows</text>
+  <text x="20" y="162" class="sv-head" fill="currentColor">Rewrite</text>
+  <text x="20" y="178" class="sv-small">int to bigint, volatile default</text>
+  <line x1="230" y1="168" x2="740" y2="168" class="sv-axis"/>
+  <rect x="300" y="158" width="300" height="20" class="bad-box"/>
+  <text x="308" y="172" class="sv-small">reads and writes stop: 9 to 18 s on 10M rows</text>
+  <text x="20" y="228" class="sv-head" fill="currentColor">Lock queue</text>
+  <text x="20" y="244" class="sv-small">a quick ALTER behind a long transaction</text>
+  <line x1="230" y1="234" x2="740" y2="234" class="sv-axis"/>
+  <rect x="240" y="212" width="300" height="12" class="soft-box"/>
+  <text x="246" y="221" class="sv-tiny">long transaction holds ACCESS SHARE</text>
+  <rect x="300" y="228" width="240" height="12" class="warn-box"/>
+  <text x="306" y="237" class="sv-tiny">ALTER waits for ACCESS EXCLUSIVE</text>
+  <rect x="330" y="244" width="210" height="12" class="bad-box"/>
+  <text x="336" y="253" class="sv-tiny">every new SELECT and UPDATE waits behind it</text>
+  <path d="M540 206 V262" class="sv-muted-line"/>
+  <text x="548" y="272" class="sv-small">holder commits: ALTER runs in 1 ms,</text>
+  <text x="548" y="286" class="sv-small">then the queue drains</text>
+</svg>
+</div>
+<figcaption>The three costs of an ALTER in PostgreSQL, with the times recorded on this lesson's 10-million-row table, and the lock queue that turns even the cheapest one into an outage. MySQL has the same queue on its metadata locks.</figcaption>
+</figure>
+</div>
+<div class="slide">
+<div class="bench" id="ddl">
+  <header><h3>What does this ALTER do?</h3><span class="eyebrow">Recorded on 10 million rows</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Engine</span><div class="seg" id="ddlE"><button type="button" data-v="0">PostgreSQL 18</button><button type="button" data-v="1">MySQL 8.4</button></div></div>
+      <label class="ctl"><span>Statement</span><select id="ddlS"></select></label>
+    </div>
+    <pre class="zd-out" id="ddlSql"></pre>
+    <div class="kpis" id="ddlKpi"></div>
+    <div class="nf-why" id="ddlWhy"></div>
+    <p class="figcap">PostgreSQL: each statement ran inside a transaction on the 10-million-row <code>orders</code> table, then rolled back; the lock is what <code>pg_locks</code> showed for the table, "rewrite" means the table's file (<code>relfilenode</code>) changed, "scan" that the statement read all 10 million rows. MySQL: each statement was tried with <code>ALGORITHM=INSTANT</code>, then <code>INPLACE, LOCK=NONE</code>, then <code>COPY</code>, and the first one accepted is shown. PostgreSQL times are the best of two runs, MySQL times one run; nothing else was running.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> In PostgreSQL almost every statement takes ACCESS EXCLUSIVE; what differs is how long it keeps it. Compare <i>add a column with a constant default</i> (0.5 ms) with <i>a volatile default</i> (17.6 s), and <i>numeric(10,2) to (12,2)</i> (catalog only) with <i>to (12,3)</i> (a rewrite: every stored value changes). Then switch to MySQL: the same <code>int</code> to <code>bigint</code> change is a 32-second COPY that blocks writes, while widening a <code>varchar</code> is instant only until the maximum length needs a second length byte.</div>
+</div>
+</div>
+</section>
+<section class="sec zd-lesson" id="timeout" data-title="Lock timeouts and retries">
+<div class="slide">
+<h2 id="h-timeout">Lock timeouts and retries</h2>
+<div class="prose">
+        <p>The fix for the lock queue is to make the migration give up quickly instead of waiting: a migration that fails and retries is harmless, a migration that waits is an outage. Lesson <a href="#m03-l04">III.4</a> recorded it: with no timeout, a 2 ms <code>ALTER</code> behind an idle transaction cut throughput from about 180,000 queries a second to zero for ten seconds; with <code>lock_timeout = '1s'</code> each attempt cost one second of queueing and traffic recovered between attempts.</p>
+        <p>A migration session should set:</p>
+        <ul>
+          <li><b><code>lock_timeout</code></b> (PostgreSQL) or <b><code>lock_wait_timeout</code></b> (MySQL): how long a statement may wait for a lock. A few hundred milliseconds to a couple of seconds on a busy table. PostgreSQL's default is 0 (wait forever); MySQL's metadata lock default is one year. In our MySQL run, an instant <code>ADD COLUMN</code> behind an open transaction showed <code>Waiting for table metadata lock</code> and so did a plain <code>SELECT</code> behind it; with <code>lock_wait_timeout = 2</code> the <code>ALTER</code> failed with error 1205 after 2.0 s instead.</li>
+          <li><b><code>statement_timeout</code></b> as a ceiling for statements that should be quick, so a step you believed was catalog-only can't turn into a ten-minute rewrite under lock.</li>
+          <li><b>A retry loop</b> with a pause between attempts (and some jitter), a limited number of tries, and an alert when it gives up. Most migration frameworks can do this or can be wrapped.</li>
+        </ul>
+        <p>Before a migration, look for what would block it: long-running queries and idle-in-transaction sessions in <code>pg_stat_activity</code> (lesson <a href="#m02-l04">II.4</a>), and long transactions in <code>information_schema.innodb_trx</code>. <code>idle_in_transaction_session_timeout</code> stops forgotten transactions from holding locks for hours.</p>
+      </div>
+<pre class="zd-out zd-in">-- every migration session (PostgreSQL)
+SET lock_timeout = '2s';
+SET statement_timeout = '15s';      -- for steps that must be quick
+ALTER TABLE orders ADD COLUMN gift_message varchar(50);
+-- on ERROR 55P03 "canceling statement due to lock timeout": wait, retry, give up after N tries
+
+-- MySQL
+SET SESSION lock_wait_timeout = 2;
+ALTER TABLE orders ADD COLUMN gift_message varchar(50), ALGORITHM=INSTANT;</pre>
+<details class="deeper"><summary>Why not wrap the whole migration in one transaction?</summary>
+<p>PostgreSQL runs DDL inside transactions, which is a great safety net: a migration that fails halfway rolls back completely. But every lock a transaction takes is held until it commits. A migration file that does a quick <code>ALTER TABLE orders</code>, then a slow backfill, then another <code>ALTER</code>, all in one transaction, holds ACCESS EXCLUSIVE on <code>orders</code> for the whole backfill. Keep each step that takes a heavy lock in its own short transaction, and don't mix DDL on a hot table with slow work. Some steps can't run in a transaction at all: <code>CREATE INDEX CONCURRENTLY</code> and backfills that commit every batch are the usual reasons migration tools have a "non-transactional migration" flag. MySQL commits implicitly before and after every DDL statement, so there is no such safety net there.</p>
+</details>
+</div>
+</section>
+<section class="sec zd-lesson" id="constraints" data-title="Constraints in two steps">
+<div class="slide">
+<h2 id="h-constraints">Constraints in two steps: NOT VALID, then VALIDATE</h2>
+<div class="prose">
+        <p>A new constraint needs a scan of the existing rows, and by default that scan happens under a lock that blocks writes. PostgreSQL lets you split the two jobs. <code>ADD CONSTRAINT ... NOT VALID</code> records the constraint and enforces it for every new or updated row from that moment, without checking old rows: it takes its strong lock for under a millisecond. Then <code>VALIDATE CONSTRAINT</code> scans the old rows under <b>SHARE UPDATE EXCLUSIVE</b>, a lock that allows reads and writes and only conflicts with other DDL and <code>VACUUM</code>.</p>
+      </div>
+<div class="tbl-wrap"><table class="cmp">
+  <thead><tr><th>Goal</th><th>One step (blocks writes for the scan)</th><th>Two steps</th></tr></thead>
+  <tbody>
+    <tr><td><code>CHECK (total &gt;= 0)</code></td><td>ACCESS EXCLUSIVE, 1.02 s</td><td><code>NOT VALID</code> 0.9 ms, then <code>VALIDATE</code> 0.97 s under SHARE UPDATE EXCLUSIVE</td></tr>
+    <tr><td>Foreign key to <code>customers</code></td><td>SHARE ROW EXCLUSIVE on <i>both</i> tables, 2.6 s</td><td><code>NOT VALID</code> 0.5 ms, then <code>VALIDATE</code> 2.2 s: SHARE UPDATE EXCLUSIVE on orders, ROW SHARE on customers</td></tr>
+    <tr><td><code>customer_id NOT NULL</code>, PostgreSQL 18</td><td><code>SET NOT NULL</code>: ACCESS EXCLUSIVE, 0.78 s</td><td><code>ADD CONSTRAINT ... NOT NULL customer_id NOT VALID</code> 0.9 ms, then <code>VALIDATE</code> 0.73 s</td></tr>
+    <tr><td><code>NOT NULL</code>, PostgreSQL 12 to 17</td><td>same</td><td><code>CHECK (customer_id IS NOT NULL) NOT VALID</code>, <code>VALIDATE</code>, then <code>SET NOT NULL</code> sees the valid check and skips its scan (0.8 ms); drop the check afterwards</td></tr>
+    <tr><td>Unique key</td><td><code>ADD UNIQUE</code> builds the index under SHARE (blocks writes)</td><td><code>CREATE UNIQUE INDEX CONCURRENTLY</code>, then <code>ADD CONSTRAINT ... UNIQUE USING INDEX</code> (catalog only)</td></tr>
+    <tr><td>Primary key on a new column</td><td><code>ADD PRIMARY KEY</code> builds the index and checks NOT NULL under ACCESS EXCLUSIVE</td><td>make the column NOT NULL as above, build a unique index concurrently, then <code>ADD CONSTRAINT ... PRIMARY KEY USING INDEX</code></td></tr>
+  </tbody>
+</table></div>
+<div class="prose">
+        <p>All times are on the 10-million-row table. The scans are the same length either way; what changes is whether the application can write during them. On a 1 TB table a validation can take an hour, which is fine under SHARE UPDATE EXCLUSIVE and an outage under ACCESS EXCLUSIVE. A <code>NOT VALID</code> constraint is already useful before validation: it stops new bad rows while you fix the old ones.</p>
+        <p>MySQL has no <code>NOT VALID</code>. Adding a foreign key with <code>foreign_key_checks = 1</code> needs the COPY algorithm; with checks off it is INPLACE and skips the check of existing rows, which is fast and unsafe. <code>MODIFY ... NOT NULL</code> is INPLACE with concurrent writes allowed, but it rebuilds the table (9.7 s on our 10 million rows).</p>
+      </div>
+</div>
+</section>
+<section class="sec zd-lesson" id="indexes" data-title="Indexes without blocking writes">
+<div class="slide">
+<h2 id="h-indexes">Indexes without blocking writes</h2>
+<div class="prose">
+        <p>A plain <code>CREATE INDEX</code> takes a <b>SHARE</b> lock: reads go on, but every <code>INSERT</code>, <code>UPDATE</code> and <code>DELETE</code> on the table waits until the build finishes. <code>CREATE INDEX CONCURRENTLY</code> takes SHARE UPDATE EXCLUSIVE instead, so writes continue, and pays for it with more work:</p>
+        <ol>
+          <li>It registers the index in the catalog as not yet valid, so every transaction from then on knows about it, and waits until every transaction that could write to the table and started before that point has finished.</li>
+          <li>It scans the table and builds the index from a snapshot.</li>
+          <li>It waits again, then scans the table a second time to add the rows written during the first build.</li>
+          <li>It waits for every transaction whose snapshot is older than the second scan, then marks the index valid.</li>
+        </ol>
+        <p>So a concurrent build takes about twice as long and every wait is for <i>other</i> transactions. A long report or an idle transaction holding an old snapshot makes it hang: in our run, a Repeatable Read transaction that had read one table kept the build in the phase <code>waiting for old snapshots</code> (wait event <code>virtualxid</code>) until it committed, and the build finished the moment it did. <code>pg_stat_progress_create_index</code> shows the phase.</p>
+      </div>
+</div>
+<div class="slide">
+<div class="bench" id="ix">
+  <header><h3>An index build under write traffic</h3><span class="eyebrow">Recorded: pgbench, 8 clients updating random orders</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Build</span><div class="seg" id="ixM"><button type="button" data-v="0">CREATE INDEX</button><button type="button" data-v="1">CREATE INDEX CONCURRENTLY</button></div></div>
+    </div>
+    <div class="zd-chart" id="ixChart"></div>
+    <div class="kpis" id="ixKpi"></div>
+    <p class="figcap">Updates per second on the 10-million-row table while an index on <code>created_at</code> is built from second 10 (shaded). Bars: committed updates per second; the line marks the slowest update in each second. Throughput between 2,000 and 18,000 a second comes from sharing four cores with the build and from checkpoints. A second run of each gave the same picture (4.5 s and 7.7 s).</p>
+  </div>
+  <div class="note"><b>What to notice.</b> The plain build is faster (4.1 s), but for those seconds not a single update commits: the bars drop to zero and the first update after the gap took 4,126 ms. The concurrent build takes twice as long (8.1 s) and updates never stop; the two dips, where the slowest update took 121 and 139 ms, are the build waiting for running transactions between its phases.</div>
+</div>
+</div>
+<div class="slide">
+<h3>When a concurrent build fails</h3>
+<div class="prose">
+        <p><code>CREATE INDEX CONCURRENTLY</code> can't run inside a transaction block, and it can't roll back cleanly: the index was already in the catalog before the build started. If it fails (a duplicate in a unique index, a cancel, a deadlock, a lock timeout), the index stays behind, marked <code>INVALID</code>. In our run, a unique concurrent build on <code>customer_id</code>, which has duplicates, failed with <code>could not create unique index "orders_cust_uq"</code>, <code>Key (customer_id)=(56178) is duplicated</code>, and <code>\d orders</code> then listed <code>"orders_cust_uq" UNIQUE, btree (customer_id) INVALID</code>.</p>
+        <p>Queries never use an invalid index, but one that failed late in the build (after it was marked ready) is still updated by every write, so it costs write time and disk for nothing. A lock timeout set for the migration session counts too, because the build's waits for other transactions are lock waits: with <code>lock_timeout = '3s'</code> and an open Repeatable Read transaction, our build was cancelled in its last wait after 12.2 s and left an invalid index of 67 MB that was marked ready, so every write kept updating it. A migration tool should check for invalid indexes after a failed run: <code>SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid</code>. Drop it with <code>DROP INDEX CONCURRENTLY</code> and build it again; <code>CREATE INDEX CONCURRENTLY IF NOT EXISTS</code> would happily skip the broken one. <code>REINDEX CONCURRENTLY</code> (PostgreSQL 12 and later) rebuilds a bloated or invalid index the same way.</p>
+        <p>In MySQL, <code>ADD INDEX</code> is an INPLACE operation that allows concurrent writes (<code>LOCK=NONE</code>): 10.2 s on our table. Writes made during the build go to a temporary log (<code>innodb_online_alter_log_max_size</code>, 128 MB by default) and are applied at the end; if the log fills, the <code>ALTER</code> fails. It still takes an exclusive metadata lock briefly at the start and at the end, so the lock queue applies to it too.</p>
+      </div>
+</div>
+</section>
+<section class="sec zd-lesson" id="expand" data-title="Expand and contract">
+<div class="slide">
+<h2 id="h-expand">Expand and contract</h2>
+<div class="prose">
+        <p>Some changes can't be made safe by any lock trick, because the problem isn't the database but the application. <code>ALTER TABLE orders RENAME COLUMN note TO gift_message</code> takes half a millisecond, and the moment it commits every running copy of the old code fails with <code>ERROR: column "note" does not exist</code>. Deploying the new code first fails the other way round. During a rolling deploy, old and new versions of the application run at the same time for minutes, so <b>every schema state has to work with two versions of the code</b>: the one being replaced and the one replacing it.</p>
+        <p><b>Expand and contract</b> (also called parallel change) turns one breaking change into a sequence of compatible ones:</p>
+        <ol>
+          <li><b>Expand.</b> Add the new structure next to the old one: a new nullable column, a new table, a new index. Nothing reads it yet, so nothing breaks.</li>
+          <li><b>Write to both.</b> Every write that changes the old column also changes the new one, through a trigger or through application code that writes both.</li>
+          <li><b>Backfill.</b> Copy the old rows in small batches (next section), then check that nothing differs.</li>
+          <li><b>Switch reads.</b> Deploy code that reads the new column (and still writes both, so a rollback to the previous version is safe).</li>
+          <li><b>Stop writing the old column.</b> Deploy code that no longer mentions it.</li>
+          <li><b>Contract.</b> Once no running code, job, report or replica consumer uses the old column, drop the trigger and the column.</li>
+        </ol>
+        <p>Each database step is cheap (catalog-only, or batched); each code step is an ordinary deploy that can be rolled back to the previous one. The price is time and care: the rename now takes several deploys, possibly days, and the steps must happen in order. The same pattern covers splitting a table, changing a column's type or meaning, moving data to a new table, and switching an id format.</p>
+      </div>
+<figure class="diagram">
+<div class="diagram-scroll" tabindex="0" role="region" aria-label="Expand and contract timeline, scrolls sideways on small screens">
+<svg viewBox="0 0 760 270" role="img" aria-label="Timeline of renaming note to gift_message. Database row: add gift_message, add sync trigger, backfill in batches, later drop trigger and note. Application row: version 1 uses note; version 2 reads gift_message and writes both; version 3 uses only gift_message. The old column exists until version 1 and version 2 are gone. At every point both running versions work.">
+  <text x="20" y="34" class="sv-head" fill="currentColor">Database</text>
+  <text x="20" y="134" class="sv-head" fill="currentColor">Application</text>
+  <text x="20" y="214" class="sv-head" fill="currentColor">Columns</text>
+  <line x1="110" y1="60" x2="740" y2="60" class="sv-axis"/>
+  <rect x="115" y="20" width="95" height="30" rx="6" class="acc-box"/><text x="162" y="40" text-anchor="middle" class="sv-small">1 add column</text>
+  <rect x="215" y="20" width="95" height="30" rx="6" class="acc-box"/><text x="262" y="40" text-anchor="middle" class="sv-small">2 sync trigger</text>
+  <rect x="315" y="20" width="135" height="30" rx="6" class="acc-box"/><text x="382" y="40" text-anchor="middle" class="sv-small">3 backfill, verify</text>
+  <rect x="625" y="20" width="110" height="30" rx="6" class="warn-box"/><text x="680" y="40" text-anchor="middle" class="sv-small">6 drop old</text>
+  <rect x="115" y="80" width="400" height="26" rx="6" class="soft-box"/><text x="125" y="97" class="sv-small">v1: reads and writes note</text>
+  <rect x="455" y="112" width="200" height="26" rx="6" class="p1"/><text x="465" y="129" class="sv-small">v2: reads new, writes both</text>
+  <rect x="570" y="144" width="165" height="26" rx="6" class="ok-box"/><text x="580" y="161" class="sv-small">v3: only gift_message</text>
+  <text x="458" y="76" class="sv-tiny">4 deploy v2</text>
+  <text x="572" y="108" class="sv-tiny">5 deploy v3</text>
+  <rect x="115" y="196" width="510" height="16" rx="4" class="soft-box"/><text x="122" y="208" class="sv-mono">note</text>
+  <rect x="115" y="220" width="620" height="16" rx="4" class="p1"/><text x="122" y="232" class="sv-mono">gift_message (empty, then synced, then backfilled)</text>
+  <path d="M625 188 V250" class="sv-muted-line"/>
+  <text x="560" y="262" class="sv-small">drop only after v1 and v2 are gone</text>
+</svg>
+</div>
+<figcaption>Renaming a column with expand and contract. The overlaps are the rolling deploys: two code versions run at once, and the schema at that moment has to serve both.</figcaption>
+</figure>
+</div>
+<div class="slide">
+<div class="bench" id="ec">
+  <header><h3>Rename a column under traffic</h3><span class="eyebrow">A model of the steps; errors recorded on PostgreSQL 18</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Plan</span><div class="seg" id="ecP"><button type="button" data-v="0">Expand and contract</button><button type="button" data-v="1">RENAME in one step</button><button type="button" data-v="2">No sync trigger</button><button type="button" data-v="3">Drop the old column early</button></div></div>
+    </div>
+    <div class="sim-buttons"><button class="btn sm" type="button" id="ecPrev">Previous step</button><button class="btn sm primary" type="button" id="ecNext">Next step</button><span class="muted small" id="ecPos"></span></div>
+    <div class="zd-steps" id="ecSteps"></div>
+    <div class="zd-apps" id="ecApps"></div>
+    <div class="nf-why" id="ecWhy" aria-live="polite"></div>
+    <p class="figcap">Each step shows the schema and the code versions running at that moment, as during a rolling deploy. Error texts are from PostgreSQL 18 (lab Part E); "wrong data" means the query works but returns old or missing values, which no error reports.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> With expand and contract every row stays green: at each step, the versions that are running can all read and write. Choose <i>RENAME in one step</i>: the step is instant, yet one of the two running versions fails on every query until the deploy finishes. <i>No sync trigger</i> fails silently, which is worse: orders written by v1 during the backfill have an empty <code>gift_message</code>, and v2 shows them without a message. <i>Drop the old column early</i> breaks the v1 pods that are still draining.</div>
+</div>
+</div>
+</section>
+<section class="sec zd-lesson" id="backfill" data-title="Backfills in batches">
+<div class="slide">
+<h2 id="h-backfill">Backfills in batches</h2>
+<div class="prose">
+        <p>Filling a new column for existing rows looks like one statement: <code>UPDATE orders SET amount_cents = total * 100</code>. On a big table that statement is a problem for four reasons:</p>
+        <ul>
+          <li><b>Row locks for the whole statement.</b> Each updated row stays locked until the transaction commits. Any other transaction that updates one of those rows waits, and with 10 million rows locked one after another, every write to the table soon waits. In our run, writes stopped completely about one second after the <code>UPDATE</code> started and resumed only when it committed 43.9 s later.</li>
+          <li><b>Bloat.</b> In PostgreSQL every updated row is a new row version (lesson <a href="#m03-l03">III.3</a>), and none of the old versions can be reused until the transaction ends. The table grew from 616 MB to 1,312 MB.</li>
+          <li><b>WAL and replicas.</b> The statement wrote 3.3 GB of WAL. Replicas replay it as fast as they can, and a lagging replica serves stale reads (lesson <a href="#m04-l01">IV.1</a>). In MySQL the replica can't even start until the source has committed.</li>
+          <li><b>One long transaction.</b> It holds back vacuum for the whole database (the xmin horizon), and if it fails at 90% everything rolls back and the work is lost.</li>
+        </ul>
+        <p>A <b>batched backfill</b> walks the primary key in ranges (<code>WHERE id &gt; :last AND id &lt;= :last + 10000</code>), commits each batch, and records its position so it can stop and resume. Each row is locked only for its batch, vacuum can reclaim old versions between batches, and replicas see a steady stream instead of one huge transaction. Rules that matter in practice:</p>
+        <ul>
+          <li><b>Walk an index</b> (normally the primary key) with keyset ranges, not <code>OFFSET</code> and not <code>WHERE amount_cents IS NULL LIMIT 10000</code>, which rescans the already-filled part every time.</li>
+          <li><b>Make it idempotent:</b> running a batch twice must give the same result, so a crash or a restart is harmless.</li>
+          <li><b>Throttle:</b> pause between batches, and slow down when replica lag, CPU or p99 latency rises.</li>
+          <li><b>Vacuum as you go</b> on PostgreSQL, or let autovacuum keep up, so the table doesn't double in size.</li>
+          <li><b>Keep new writes correct</b> with the dual write or trigger from expand and contract, so rows written during the backfill don't need a second pass.</li>
+        </ul>
+      </div>
+</div>
+<div class="slide">
+<div class="bench" id="bf">
+  <header><h3>Backfill 10 million rows while the application writes</h3><span class="eyebrow">Recorded: PostgreSQL 18, 2,000 updates per second</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Backfill</span><div class="seg" id="bfM"><button type="button" data-v="0">One UPDATE</button><button type="button" data-v="1">Batches of 1,000</button><button type="button" data-v="2">Batches of 10,000</button><button type="button" data-v="3">Batches of 100,000</button><button type="button" data-v="4">10,000 + VACUUM every 1M rows</button></div></div>
+    </div>
+    <div class="zd-chart" id="bfChart"></div>
+    <div class="kpis" id="bfKpi"></div>
+    <div class="nf-why" id="bfWhy"></div>
+    <p class="figcap"><code>UPDATE orders SET amount_cents = (total * 100)::bigint</code> on the 10-million-row table, starting at second 5, while pgbench sends 2,000 single-row updates a second to random orders (4 clients). Bars: updates committed per second (the target is 2,000; after a stall, the queued ones arrive at once). Line: the slowest update in each second, counted from when it was due. Default settings, so autovacuum and checkpoints run as they would. One run each; the one-statement case was run twice (42.5 s and 43.9 s).</p>
+  </div>
+  <div class="note"><b>What to notice.</b> One <code>UPDATE</code> is not faster than batches of 10,000 (43.9 s against 43.7 s) and it stops every write for its whole length. Batches never stop the writes; the occasional 300 to 480 ms spikes show up at every batch size, so they come from background work while gigabytes of WAL are written, and batches of 100,000 add their own lock waits (each batch holds its rows for about 0.4 s). Batches of 1,000 cost more round trips (56.7 s). Only the run that vacuums every million rows keeps the table small: 757 MB instead of about 1.3 GB, at the price of more time and WAL.</div>
+</div>
+</div>
+<div class="slide">
+<div class="bench" id="est">
+  <header><h3>How long will the backfill take?</h3><span class="eyebrow">Extrapolated from the recorded batch times</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Rows</span><div class="seg" id="estR"><button type="button" data-v="0">10 million</button><button type="button" data-v="1">100 million</button><button type="button" data-v="2">1 billion</button><button type="button" data-v="3">5 billion (about 1 TB)</button></div></div>
+      <div class="ctl"><span>Batch</span><div class="seg" id="estB"><button type="button" data-v="0">1,000</button><button type="button" data-v="1">10,000</button><button type="button" data-v="2">100,000</button></div></div>
+      <div class="ctl"><span>Pause between batches</span><div class="seg" id="estP"><button type="button" data-v="0">none</button><button type="button" data-v="1">50 ms</button><button type="button" data-v="2">200 ms</button><button type="button" data-v="3">1 s</button></div></div>
+    </div>
+    <div class="kpis" id="estKpi"></div>
+    <div class="nf-why" id="estWhy"></div>
+    <p class="figcap">Batch time and WAL per row come from the recorded runs above (median batch 5.1 / 41.7 / 414 ms; about 465 bytes of WAL per row). Real tables have wider rows, more indexes and other load, so treat this as the order of magnitude. The 1 TB row assumes about 200 bytes per row.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> At full speed, 5 billion rows take about six hours and produce over 2 TB of WAL, faster than many replicas and backups can absorb. A 200 ms pause between batches of 10,000 cuts the WAL rate to a sixth and stretches the job to about a day and a half. That is normal: a backfill on a big table is a background job that runs for days, which is why it has to be restartable and why the code has to work while it is half done.</div>
+</div>
+</div>
+</section>
+<section class="sec zd-lesson" id="types" data-title="Changing a column's type">
+<div class="slide">
+<h2 id="h-types">Changing a column's type, and int to bigint</h2>
+<div class="prose">
+        <p>A type change rewrites the table unless the old values are already valid, byte for byte, in the new type. PostgreSQL skips the rewrite when the new type is <i>binary coercible</i> and needs no check: <code>varchar(50)</code> to <code>varchar(200)</code> or to <code>text</code>, <code>numeric(10,2)</code> to <code>numeric(12,2)</code>. It rewrites when every stored value changes (<code>int</code> to <code>bigint</code>, numeric scale 2 to 3) or when values must be checked (<code>text</code> to <code>varchar(20)</code>, a narrower <code>varchar</code>). One surprising case: <code>timestamptz</code> to <code>timestamp</code> skipped the rewrite in a session with <code>TimeZone = 'UTC'</code> and rewrote the table (10.2 s) in a session set to <code>Asia/Yerevan</code>, because the stored values only stay the same in UTC.</p>
+        <p>The classic emergency is a 32-bit primary key approaching 2,147,483,647. <code>ALTER COLUMN id TYPE bigint</code> rewrote our 10 million rows in 9.4 s under ACCESS EXCLUSIVE; at a billion rows that is a long outage, and foreign keys in other tables need the same change. The online version is expand and contract on the key itself:</p>
+        <ol>
+          <li>Add <code>id_new bigint</code> (catalog only) and a trigger that sets <code>id_new = id</code> on insert and update.</li>
+          <li>Backfill <code>id_new</code> in batches; make it NOT NULL with <code>NOT VALID</code> and <code>VALIDATE</code>.</li>
+          <li><code>CREATE UNIQUE INDEX CONCURRENTLY</code> on <code>id_new</code>.</li>
+          <li>In one short transaction with a lock timeout: drop the old primary key, <code>ADD CONSTRAINT orders_pkey PRIMARY KEY USING INDEX</code> on the new index, rename the columns, move the sequence or identity, drop the trigger.</li>
+          <li>Repeat for every foreign key column that points at it, and drop the old column later.</li>
+        </ol>
+        <p>Step 4 is the delicate one: foreign keys that reference the old key have to be dropped and recreated (<code>NOT VALID</code>, then <code>VALIDATE</code>), and every step needs testing on a copy of production. Tools automate the whole-table version: <b>pg_repack</b> (and <code>pg_squeeze</code>) copy the table into a new file while a trigger or logical decoding captures changes, then swap under a brief ACCESS EXCLUSIVE lock; logical replication into a new table, the same idea as Citus shard moves in lesson <a href="#m04-l04">IV.4</a>, does it across servers. The cheapest fix is the one made at design time: use <code>bigint</code> keys from the start (lesson <a href="#m01-l03">I.3</a>).</p>
+      </div>
+</div>
+</section>
+<section class="sec zd-lesson" id="mysql" data-title="MySQL: online DDL and its tools">
+<div class="slide">
+<h2 id="h-mysql">MySQL: online DDL, metadata locks and the tools</h2>
+<div class="prose">
+        <p>InnoDB runs every <code>ALTER TABLE</code> with one of three algorithms:</p>
+        <ul>
+          <li><b>INSTANT</b> changes only the data dictionary: adding a column anywhere in the table (8.0.29 and later; at the end since 8.0.12), dropping one, renaming, setting a default. 0.01 s on our 10 million rows.</li>
+          <li><b>INPLACE</b> works inside InnoDB without a full copy through the server layer. Many forms allow concurrent reads and writes (<code>LOCK=NONE</code>): adding a secondary index (10.2 s), <code>MODIFY ... NOT NULL</code> (9.7 s, a rebuild in place), extending a <code>varchar</code> while its length still fits in one length byte (<code>varchar(50)</code> to <code>varchar(60)</code> in utf8mb4: up to 255 bytes, instant in practice).</li>
+          <li><b>COPY</b> builds a new table row by row and blocks writes for the whole copy: <code>int</code> to <code>bigint</code> (32.5 s), <code>varchar(50)</code> to <code>varchar(200)</code> (31.4 s, because 200 characters of utf8mb4 need a two-byte length).</li>
+        </ul>
+        <p>Without an <code>ALGORITHM</code> clause MySQL picks the cheapest one it can, silently. With one, it refuses instead of falling back: <code>ALGORITHM=INSTANT</code> on <code>int</code> to <code>bigint</code> fails with <code>ALGORITHM=INSTANT is not supported. Reason: Need to rebuild the table to change column type</code>. So write <code>ALGORITHM=INSTANT</code> or <code>ALGORITHM=INPLACE, LOCK=NONE</code> in every migration as an assertion: if the change can't be done that way, it fails in a second instead of copying a terabyte. Two more traps:</p>
+        <ul>
+          <li><b>64 row versions.</b> Each instant <code>ADD</code> or <code>DROP COLUMN</code> creates a row version, and a table can have at most 64. In our test the 33rd add-and-drop pair failed with error 4092, <code>Maximum row versions reached for table shop/t64. No more columns can be added or dropped instantly</code>. The same <code>ALTER</code> without an algorithm clause then rebuilt the table and reset the count to 0: harmless on a tiny table, a long rebuild on a big one. <code>information_schema.innodb_tables.total_row_versions</code> shows how close a table is.</li>
+          <li><b>Replicas.</b> The binary log records the <code>ALTER</code> only after it finishes on the source. A replica then runs the same statement, and later transactions wait behind it, so a 30-minute online ALTER becomes about 30 minutes of replica lag. This, more than locking, is why big MySQL shops use external tools.</li>
+        </ul>
+        <p>Metadata locks give MySQL the same queue as PostgreSQL. Every statement takes a shared metadata lock on the tables it touches and keeps it until its <i>transaction</i> ends; DDL needs the exclusive lock, even INSTANT DDL, and online DDL takes it briefly at the start and at the end. Behind an open transaction, our instant <code>ADD COLUMN</code> waited 4.0 s in state <code>Waiting for table metadata lock</code>, and a <code>SELECT</code> issued after it waited in the same state. Set <code>lock_wait_timeout</code> in migration sessions.</p>
+      </div>
+</div>
+<div class="slide">
+<h3>Online schema change tools: pt-online-schema-change and gh-ost</h3>
+<div class="prose">
+        <p>Both tools do the same three things: create an empty copy of the table with the new schema (a "shadow" or "ghost" table), copy rows into it in small chunks while keeping it in sync with live writes, then swap the two tables with an atomic <code>RENAME TABLE</code>. The difference is how they stay in sync:</p>
+        <ul>
+          <li><b>pt-online-schema-change</b> (Percona Toolkit) adds <code>AFTER INSERT</code>, <code>UPDATE</code> and <code>DELETE</code> triggers on the original table that repeat each write on the copy. Simple and dependable, but every application write now does two writes inside the same transaction, and the triggers themselves need a metadata lock to create and drop. Chunks are sized to take about <code>--chunk-time</code> (0.5 s by default); it pauses on high load (<code>--max-load</code>) and replica lag.</li>
+          <li><b>gh-ost</b> (GitHub) uses no triggers. It reads the binary log (row format) as if it were a replica and applies the changes to the ghost table asynchronously, so the application's writes cost nothing extra. Because it controls the whole flow, it can throttle, pause, and postpone the final swap until an operator says so. Its cut-over takes a short lock and renames.</li>
+        </ul>
+        <p>Neither is free. The copy reads the whole table and writes it again (plus the binary log), so the server's buffer pool, disk and replicas all feel it, and foreign keys complicate the swap for both. For changes InnoDB can do INSTANT or INPLACE without a long rebuild, the native <code>ALTER</code> is simpler; for COPY-only changes on big tables, and for rebuilds you don't want replayed as one long statement on replicas, the tools are the standard answer. Vitess (and PlanetScale, built on it) runs the same idea as a managed "online DDL" flow: it first wrapped gh-ost and pt-online-schema-change, and now copies and syncs the table with its own replication (VReplication).</p>
+      </div>
+<figure class="diagram">
+<div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram of pt-online-schema-change and gh-ost, scrolls sideways on small screens">
+<svg viewBox="0 0 760 260" role="img" aria-label="Two flows. pt-online-schema-change: the application writes to orders; triggers on orders repeat every write on _orders_new in the same transaction; a chunked copy fills _orders_new; then RENAME TABLE swaps them. gh-ost: the application writes to orders; gh-ost reads the binary log and applies changes to _orders_gho asynchronously; a chunked copy fills it; then a short lock and rename swap them.">
+  <text x="20" y="26" class="sv-head" fill="currentColor">pt-online-schema-change</text>
+  <rect x="20" y="40" width="110" height="34" rx="6" class="soft-box"/><text x="75" y="61" text-anchor="middle" class="sv-small">application</text>
+  <rect x="190" y="40" width="130" height="34" rx="6" class="acc-box"/><text x="255" y="61" text-anchor="middle" class="sv-mono">orders</text>
+  <rect x="440" y="40" width="150" height="34" rx="6" class="p1"/><text x="515" y="61" text-anchor="middle" class="sv-mono">_orders_new</text>
+  <path d="M130 57 H190" class="arrow"/>
+  <path d="M320 50 H440" class="arrow-warn"/><text x="380" y="44" text-anchor="middle" class="sv-tiny">triggers, same transaction</text>
+  <path d="M320 66 H440" class="arrow-acc"/><text x="380" y="90" text-anchor="middle" class="sv-tiny">copy in chunks of ~0.5 s</text>
+  <rect x="620" y="40" width="120" height="34" rx="6" class="ok-box"/><text x="680" y="61" text-anchor="middle" class="sv-small">RENAME swap</text>
+  <path d="M590 57 H620" class="arrow"/>
+  <text x="20" y="146" class="sv-head" fill="currentColor">gh-ost</text>
+  <rect x="20" y="160" width="110" height="34" rx="6" class="soft-box"/><text x="75" y="181" text-anchor="middle" class="sv-small">application</text>
+  <rect x="190" y="160" width="130" height="34" rx="6" class="acc-box"/><text x="255" y="181" text-anchor="middle" class="sv-mono">orders</text>
+  <rect x="190" y="214" width="130" height="30" rx="6" class="soft-box"/><text x="255" y="233" text-anchor="middle" class="sv-small">binary log (row)</text>
+  <rect x="440" y="160" width="150" height="34" rx="6" class="p1"/><text x="515" y="181" text-anchor="middle" class="sv-mono">_orders_gho</text>
+  <path d="M130 177 H190" class="arrow"/>
+  <path d="M255 194 V214" class="arrow"/>
+  <path d="M320 229 Q400 229 450 196" class="arrow-warn"/><text x="400" y="250" text-anchor="middle" class="sv-tiny">gh-ost replays it, asynchronously</text>
+  <path d="M320 170 H440" class="arrow-acc"/><text x="380" y="164" text-anchor="middle" class="sv-tiny">copy in chunks</text>
+  <rect x="620" y="160" width="120" height="34" rx="6" class="ok-box"/><text x="680" y="181" text-anchor="middle" class="sv-small">lock + rename</text>
+  <path d="M590 177 H620" class="arrow"/>
+</svg>
+</div>
+<figcaption>Both tools copy into a new table and swap it in; pt-online-schema-change keeps the copy in sync with triggers, gh-ost with the binary log.</figcaption>
+</figure>
+</div>
+<div class="slide">
+<div class="bench" id="ost">
+  <header><h3>int to bigint on 10 million rows while the application writes</h3><span class="eyebrow">Recorded: MySQL 8.4, 1,000 updates per second</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Method</span><div class="seg" id="ostM"><button type="button" data-v="0">ALTER ... ALGORITHM=COPY</button><button type="button" data-v="1">pt-online-schema-change</button></div></div>
+    </div>
+    <div class="zd-chart" id="ostChart"></div>
+    <div class="kpis" id="ostKpi"></div>
+    <p class="figcap"><code>MODIFY id bigint NOT NULL</code> on the 10-million-row <code>orders</code> table, starting at second 10 (shaded until it finished), while four Python clients each send 250 single-row updates a second to random ids. Bars: updates per second (target 1,000); line: the slowest update in each second, measured from when it was due. Default settings, including the 128 MB buffer pool, so the table doesn't fit in memory.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> The native COPY finished in 39 s, and for 38 of those seconds no update committed; when it ended, the queued updates came through, the first of them 39 s late. pt-online-schema-change took twice as long (79 s) and the writes never stopped, but they got slower: the copy competes for the same small buffer pool and disk, and the slowest update in a second reached 1.8 s. An online tool trades a short outage for a longer period of degraded service; throttling (<code>--max-load</code>, <code>--chunk-time</code>) decides where on that line you sit.</div>
+</div>
+</div>
+</section>
+<section class="sec zd-lesson" id="compare" data-title="PostgreSQL and MySQL side by side">
+<div class="slide">
+<h2 id="h-compare">PostgreSQL and MySQL side by side</h2>
+<div class="tbl-wrap"><table class="cmp">
+  <thead><tr><th>Change</th><th>PostgreSQL 18</th><th>MySQL 8.4 (InnoDB)</th></tr></thead>
+  <tbody>
+    <tr><th scope="row">Add a nullable column, or one with a constant default</th><td>catalog only, under ACCESS EXCLUSIVE</td><td>INSTANT (any position), counts toward 64 row versions</td></tr>
+    <tr><th scope="row">Rename or drop a column</th><td>catalog only (a dropped column's space is reused only by later updates)</td><td>INSTANT</td></tr>
+    <tr><th scope="row">int to bigint</th><td>rewrite under ACCESS EXCLUSIVE (9.4 s per 10M rows)</td><td>COPY, writes blocked (32.5 s per 10M rows)</td></tr>
+    <tr><th scope="row">Widen a varchar</th><td>catalog only</td><td>INPLACE while the length fits in one byte; COPY when it needs two</td></tr>
+    <tr><th scope="row">NOT NULL on an existing column</th><td>scan under ACCESS EXCLUSIVE, or <code>NOT VALID</code> + <code>VALIDATE</code></td><td>INPLACE with writes allowed, but rebuilds the table</td></tr>
+    <tr><th scope="row">Foreign key</th><td><code>NOT VALID</code> + <code>VALIDATE</code></td><td>COPY with checks on; INPLACE only with <code>foreign_key_checks = 0</code> (no check of old rows)</td></tr>
+    <tr><th scope="row">Secondary index</th><td><code>CREATE INDEX CONCURRENTLY</code> (two scans, waits for old snapshots, can leave an invalid index)</td><td><code>ALGORITHM=INPLACE, LOCK=NONE</code> (writes logged and applied at the end)</td></tr>
+    <tr><th scope="row">Lock wait limit for DDL</th><td><code>lock_timeout</code>, default 0 (forever)</td><td><code>lock_wait_timeout</code>, default one year</td></tr>
+    <tr><th scope="row">DDL in a transaction</th><td>yes, can roll back (except concurrent index builds)</td><td>no, implicit commit before and after</td></tr>
+    <tr><th scope="row">On replicas</th><td>physical replicas replay the WAL as it is written</td><td>replica runs the ALTER after the source finishes it: lag about as long as the ALTER</td></tr>
+    <tr><th scope="row">Online rewrite tools</th><td>pg_repack, pg_squeeze, logical replication into a new table</td><td>gh-ost, pt-online-schema-change, Vitess online DDL</td></tr>
+  </tbody>
+</table></div>
+</div>
+</section>
+<section class="sec zd-lesson" id="production" data-title="Production signals">
+<div class="slide">
+<h2 id="h-production">Production signals</h2>
+<div class="tbl-wrap"><table class="cmp">
+  <thead><tr><th>What you see</th><th>Likely cause</th><th>What to do</th></tr></thead>
+  <tbody>
+    <tr><td>Every query on one table hangs during a deploy, then recovers at once</td><td>DDL waiting for its lock with no timeout, the table's traffic queued behind it</td><td>Cancel the DDL; add <code>lock_timeout</code> / <code>lock_wait_timeout</code> and retries to the migration runner; find the long transaction (<code>pg_blocking_pids</code>, <code>innodb_trx</code>)</td></tr>
+    <tr><td>Writes (or everything) stop for minutes during a migration</td><td>A rewrite or a validating scan under a strong lock: type change, volatile default, plain <code>CREATE INDEX</code>, MySQL COPY</td><td>Check each statement's lock and work before running it; use the two-step or concurrent form, expand and contract, or an online tool</td></tr>
+    <tr><td>Errors like <code>column "note" does not exist</code> right after a migration</td><td>A rename or drop shipped before (or after) the code that matches it</td><td>Expand and contract; drop columns only after no running code uses them</td></tr>
+    <tr><td>An index exists but no plan uses it, and writes got slower</td><td>A failed concurrent build left an <code>INVALID</code> index</td><td><code>SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid</code>; drop it concurrently and rebuild</td></tr>
+    <tr><td><code>CREATE INDEX CONCURRENTLY</code> runs for hours without progress</td><td>Waiting for old snapshots: a long transaction or an idle one</td><td><code>pg_stat_progress_create_index</code> shows the phase; end the old transaction</td></tr>
+    <tr><td>Replica lag and disk use climb during a backfill</td><td>Batches too big or no pause; WAL rate above what replicas and archiving absorb; no vacuum</td><td>Smaller batches, a pause, throttling on lag; vacuum between ranges</td></tr>
+    <tr><td>Replica lag jumps to the length of an ALTER, then drops</td><td>A long online ALTER on a MySQL source replayed on the replica</td><td>gh-ost or pt-online-schema-change for long changes; or run the change replica-first and fail over</td></tr>
+    <tr><td><code>Maximum row versions reached</code> (MySQL error 4092)</td><td>64 instant column adds and drops on one table</td><td>Plan a rebuild (an online tool or <code>OPTIMIZE TABLE</code> at a quiet time); keep <code>ALGORITHM=INSTANT</code> in migrations so the fallback can't happen silently</td></tr>
+  </tbody>
+</table></div>
+<div class="prose"><p><b>Habits that prevent most of these.</b> Run migrations through a tool that sets lock timeouts and retries; review every migration for the lock it takes and the work it does (linters like <i>squawk</i> for PostgreSQL or <i>strong_migrations</i> for Rails flag the dangerous forms); test on a copy of production data, because "instant" depends on the version, the data type and the table; deploy schema changes separately from code changes; and watch lock waits, replica lag and error rates while a migration runs.</p></div>
+</div>
+</section>
+<section class="sec zd-lesson" id="lab" data-title="Lab: change a busy table safely">
+<div class="slide">
+<h2 id="h-lab">Lab: rewrites and catalog-only changes, the lock queue with a timeout, concurrent indexes, a rename with expand and contract, and MySQL online DDL</h2>
+<div class="prose"><p>You need Docker, about 2 GB of free memory and three terminals. Parts A to E use PostgreSQL 18 with 5 million orders; Part F uses MySQL 8.4 and Percona Toolkit. Steps marked <i>psql A</i> run at the <code>postgres=#</code> prompt opened in step A1; <i>psql B</i> is a second session opened in Part C. Times depend on your machine; what blocks and what doesn't doesn't.</p></div>
+</div>
+<div class="slide">
+<h3>Part A: a table with 5 million orders</h3>
+<ol class="lab-steps" id="zd-lab-a" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Start PostgreSQL and open psql</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>docker run -d --name zd-pg -e POSTGRES_PASSWORD=pg postgres:18
+sleep 5
+docker exec -it zd-pg psql -U postgres</code></pre>
+    <p class="lab-look">a container id, then the <code>postgres=#</code> prompt.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Create and fill the tables</h3>
+    <p class="lab-where">psql A</p>
+    <pre class="lab-cmd"><code>CREATE TABLE orders (
+  id integer PRIMARY KEY,
+  customer_id integer,
+  status text NOT NULL,
+  total numeric(10,2) NOT NULL,
+  note varchar(50),
+  created_at timestamptz NOT NULL
+);
+INSERT INTO orders
+SELECT g, (1 + (g::bigint * 7919) % 200000)::int,
+       (ARRAY['new','paid','shipped','delivered','cancelled'])[1 + g % 5],
+       round((random() * 500)::numeric, 2),
+       CASE WHEN g % 3 = 0 THEN 'gift' END,
+       timestamptz '2026-01-01' + (g % 31536000) * interval '1 second'
+FROM generate_series(1, 5000000) g;
+CREATE TABLE customers (id integer PRIMARY KEY, name text);
+INSERT INTO customers SELECT g, 'customer ' || g FROM generate_series(1, 200000) g;
+VACUUM ANALYZE orders, customers;
+\timing on</code></pre>
+    <p class="lab-look"><code>CREATE TABLE</code>, <code>INSERT 0 5000000</code> (10 to 20 seconds), <code>CREATE TABLE</code>, <code>INSERT 0 200000</code>, <code>VACUUM</code> and <code>Timing is on.</code> From now on psql prints how long each statement took.</p>
+  </li>
+</ol>
+</div>
+<div class="slide">
+<h3>Part B: which ALTERs rewrite the table</h3>
+<ol class="lab-steps" id="zd-lab-b" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Three catalog-only changes</h3>
+    <p class="lab-where">psql A</p>
+    <pre class="lab-cmd"><code>BEGIN;
+SELECT pg_relation_filenode('orders') AS file_before;
+ALTER TABLE orders ADD COLUMN discount numeric;
+ALTER TABLE orders ADD COLUMN source text NOT NULL DEFAULT 'web';
+ALTER TABLE orders RENAME COLUMN note TO comment;
+SELECT pg_relation_filenode('orders') AS file_after;
+SELECT mode FROM pg_locks WHERE relation = 'orders'::regclass AND pid = pg_backend_pid();
+ROLLBACK;</code></pre>
+    <p class="lab-look">the same file number before and after (for example <code>16384</code>), each <code>ALTER</code> in under 1 ms, and one lock: <code>AccessExclusiveLock</code>. Three changes, no row touched, but each took the strongest lock there is. <code>ROLLBACK</code> undoes them.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Two rewrites</h3>
+    <p class="lab-where">psql A</p>
+    <pre class="lab-cmd"><code>BEGIN;
+ALTER TABLE orders ALTER COLUMN id TYPE bigint;
+SELECT pg_relation_filenode('orders') AS file_after_type_change;
+ALTER TABLE orders ADD COLUMN token uuid DEFAULT gen_random_uuid();
+ROLLBACK;</code></pre>
+    <p class="lab-look">the type change takes several seconds (4.7 to 5.8 s in three runs) and the file number changes (<code>16408</code>): the whole table and its primary key were rewritten. The volatile default takes even longer (9.1 to 11.2 s), because every row gets its own new value. Both held ACCESS EXCLUSIVE the whole time.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Constraints in two steps</h3>
+    <p class="lab-where">psql A</p>
+    <pre class="lab-cmd"><code>ALTER TABLE orders ADD CONSTRAINT total_nonneg CHECK (total &gt;= 0) NOT VALID;
+ALTER TABLE orders ADD CONSTRAINT orders_customer_nn NOT NULL customer_id NOT VALID;
+ALTER TABLE orders ADD CONSTRAINT orders_customer_fk FOREIGN KEY (customer_id) REFERENCES customers (id) NOT VALID;
+ALTER TABLE orders VALIDATE CONSTRAINT total_nonneg;
+ALTER TABLE orders VALIDATE CONSTRAINT orders_customer_nn;
+ALTER TABLE orders VALIDATE CONSTRAINT orders_customer_fk;
+SELECT conname, convalidated FROM pg_constraint WHERE conrelid = 'orders'::regclass ORDER BY 1;</code></pre>
+    <p class="lab-look">three <code>ALTER TABLE</code> lines of 1 to 2 ms (the constraints are recorded and enforced for new rows), then three validations that read the table: about 0.5 s, 0.4 s and 1.1 to 1.4 s for the foreign key. The last query lists <code>orders_customer_fk</code>, <code>orders_customer_nn</code> and <code>total_nonneg</code> with <code>convalidated</code> = <code>t</code>. Each validation ran under SHARE UPDATE EXCLUSIVE, so writes could continue.</p>
+  </li>
+</ol>
+</div>
+<div class="slide">
+<h3>Part C: the lock queue, with a timeout and retries</h3>
+<ol class="lab-steps" id="zd-lab-c" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Open a second session and leave a transaction open</h3>
+    <p class="lab-where">Terminal B</p>
+    <pre class="lab-cmd"><code>docker exec -it zd-pg psql -U postgres
+BEGIN;
+SELECT status FROM orders WHERE id = 1;</code></pre>
+    <p class="lab-look">a second <code>postgres=#</code> prompt, <code>BEGIN</code>, one row with <code>paid</code>, and the prompt <code>postgres=*#</code>: a transaction is open and holds ACCESS SHARE on <code>orders</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Try a one-millisecond ALTER with a lock timeout</h3>
+    <p class="lab-where">psql A</p>
+    <pre class="lab-cmd"><code>SET lock_timeout = '3s';
+ALTER TABLE orders ADD COLUMN flag boolean;</code></pre>
+    <p class="lab-look"><code>SET</code>, then after exactly 3 seconds <code>ERROR:  canceling statement due to lock timeout</code>. Without the timeout this <code>ALTER</code> would still be waiting, and every query on <code>orders</code> would be waiting behind it.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Retry in a loop from a third terminal</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>for i in 1 2 3 4 5 6; do
+  docker exec zd-pg psql -U postgres -v ON_ERROR_STOP=1 \
+    -c "SET lock_timeout = '1s'" -c "ALTER TABLE orders ADD COLUMN flag boolean" && break
+  echo "attempt $i failed, retrying in 3 s"; sleep 3
+done</code></pre>
+    <p class="lab-look"><code>SET</code>, <code>ERROR:  canceling statement due to lock timeout</code> and <code>attempt 1 failed, retrying in 3 s</code>, repeating every 4 seconds. Leave it running and go to psql B.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">End the open transaction while the loop runs</h3>
+    <p class="lab-where">psql B</p>
+    <pre class="lab-cmd"><code>COMMIT;</code></pre>
+    <p class="lab-look"><code>COMMIT</code> in psql B. In Terminal C the next attempt prints <code>SET</code> and <code>ALTER TABLE</code> and the loop ends: the change went through the first time nothing was in its way, and between attempts the table was never blocked for more than a second.</p>
+  </li>
+</ol>
+</div>
+<div class="slide">
+<h3>Part D: index builds under write traffic</h3>
+<ol class="lab-steps" id="zd-lab-d" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Start a write load that reports every second</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker exec -i zd-pg sh -c 'cat &gt; /tmp/w.sql' &lt;&lt;'SQL'
+\set id random(1, 5000000)
+UPDATE orders SET status = 'paid' WHERE id = :id;
+SQL
+docker exec zd-pg pgbench -U postgres -n -c 4 -j 2 -T 60 -P 1 -f /tmp/w.sql postgres</code></pre>
+    <p class="lab-look">one line a second such as <code>progress: 5.0 s, 4406.2 tps, lat 0.770 ms</code>, between 3,000 and 11,000 updates a second. It runs for 60 seconds; do the next steps while it runs and watch it.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">A plain CREATE INDEX</h3>
+    <p class="lab-where">psql A</p>
+    <pre class="lab-cmd"><code>RESET lock_timeout;
+CREATE INDEX orders_created_idx ON orders (created_at);</code></pre>
+    <p class="lab-look"><code>RESET</code>, then <code>CREATE INDEX</code> after about 2 seconds (1.6 to 2.1 s in three runs). In Terminal C one progress line shows <code>0.0 tps</code> and the next a jump in <code>stddev</code> (tens of milliseconds): no update could commit while the index was being built.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">The same index, concurrently</h3>
+    <p class="lab-where">psql A</p>
+    <pre class="lab-cmd"><code>DROP INDEX orders_created_idx;
+CREATE INDEX CONCURRENTLY orders_created_idx ON orders (created_at);</code></pre>
+    <p class="lab-look">the concurrent build takes longer (2.9 to 4.2 s, against 1.6 to 2.1 s), and every progress line in Terminal C keeps showing thousands of updates a second.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">A concurrent build that fails</h3>
+    <p class="lab-where">psql A</p>
+    <pre class="lab-cmd"><code>CREATE UNIQUE INDEX CONCURRENTLY orders_customer_uq ON orders (customer_id);
+SELECT indexrelid::regclass, indisvalid FROM pg_index WHERE indrelid = 'orders'::regclass;
+DROP INDEX CONCURRENTLY orders_customer_uq;</code></pre>
+    <p class="lab-look"><code>ERROR:  could not create unique index "orders_customer_uq"</code> with <code>DETAIL:  Key (customer_id)=(...) is duplicated.</code>, then <code>orders_customer_uq</code> listed with <code>indisvalid</code> = <code>f</code>: the failed build left an index behind. <code>DROP INDEX</code> removes it without blocking writes.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Hold an old snapshot</h3>
+    <p class="lab-where">psql B</p>
+    <pre class="lab-cmd"><code>BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT count(*) FROM customers;</code></pre>
+    <p class="lab-look"><code>BEGIN</code> and <code>200000</code>. This transaction now holds a snapshot until it ends.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Start another concurrent build</h3>
+    <p class="lab-where">psql A</p>
+    <pre class="lab-cmd"><code>CREATE INDEX CONCURRENTLY orders_status_idx ON orders (status);</code></pre>
+    <p class="lab-look">nothing: the statement doesn't return. Leave it waiting.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">See what it waits for</h3>
+    <p class="lab-where">Terminal C, once pgbench has finished</p>
+    <pre class="lab-cmd"><code>docker exec zd-pg psql -U postgres -c "SELECT p.phase, a.wait_event FROM pg_stat_progress_create_index p JOIN pg_stat_activity a USING (pid)"</code></pre>
+    <p class="lab-look">one row: <code>waiting for old snapshots</code> with wait event <code>virtualxid</code>. The index is built, but it can't be marked valid while a transaction that started before it might still read the table.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Release the snapshot</h3>
+    <p class="lab-where">psql B</p>
+    <pre class="lab-cmd"><code>COMMIT;</code></pre>
+    <p class="lab-look"><code>COMMIT</code> in psql B, and at once <code>CREATE INDEX</code> in psql A, with a time that is mostly waiting (39.5 to 41.3 s in three scripted runs; yours depends on how long you took).</p>
+  </li>
+</ol>
+</div>
+<div class="slide">
+<h3>Part E: rename a column with expand and contract</h3>
+<ol class="lab-steps" id="zd-lab-e" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Expand: the new column and a trigger that keeps both in sync</h3>
+    <p class="lab-where">psql A</p>
+    <pre class="lab-cmd"><code>SET lock_timeout = '2s';
+ALTER TABLE orders ADD COLUMN gift_message varchar(50);
+CREATE FUNCTION orders_sync_note() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    NEW.gift_message := COALESCE(NEW.gift_message, NEW.note);
+    NEW.note := COALESCE(NEW.note, NEW.gift_message);
+  ELSIF NEW.note IS DISTINCT FROM OLD.note THEN
+    NEW.gift_message := NEW.note;
+  ELSIF NEW.gift_message IS DISTINCT FROM OLD.gift_message THEN
+    NEW.note := NEW.gift_message;
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER orders_sync_note BEFORE INSERT OR UPDATE ON orders
+  FOR EACH ROW EXECUTE FUNCTION orders_sync_note();</code></pre>
+    <p class="lab-look"><code>SET</code>, <code>ALTER TABLE</code>, <code>CREATE FUNCTION</code> and <code>CREATE TRIGGER</code>, each in a millisecond or two. Nothing reads <code>gift_message</code> yet.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">The old code keeps writing the old column</h3>
+    <p class="lab-where">psql A</p>
+    <pre class="lab-cmd"><code>UPDATE orders SET note = 'from old code' WHERE id = 7;
+SELECT id, note, gift_message FROM orders WHERE id IN (7, 9) ORDER BY id;</code></pre>
+    <p class="lab-look">row 7 with <code>from old code</code> in both columns (the trigger copied the old code's write), and row 9 with <code>gift</code> in <code>note</code> and an empty <code>gift_message</code>: old rows still need the backfill.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Backfill in batches of 10,000, committing each</h3>
+    <p class="lab-where">psql A</p>
+    <pre class="lab-cmd"><code>DO $$
+DECLARE last_id int := 0; max_id int;
+BEGIN
+  SELECT max(id) INTO max_id FROM orders;
+  WHILE last_id &lt; max_id LOOP
+    UPDATE orders SET gift_message = note
+     WHERE id &gt; last_id AND id &lt;= last_id + 10000
+       AND gift_message IS DISTINCT FROM note;
+    last_id := last_id + 10000;
+    COMMIT;
+  END LOOP;
+END $$;
+SELECT count(*) AS differ FROM orders WHERE gift_message IS DISTINCT FROM note;</code></pre>
+    <p class="lab-look"><code>DO</code> after about 30 seconds (27.6 to 30.0 s), then <code>differ</code> = <code>0</code>. Only the 1.67 million rows with a note were updated (the condition skips rows where both are already equal), 10,000 ids at a time, each batch committed separately.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">The new code writes the new column</h3>
+    <p class="lab-where">psql A</p>
+    <pre class="lab-cmd"><code>UPDATE orders SET gift_message = 'from new code' WHERE id = 8;
+SELECT id, note, gift_message FROM orders WHERE id = 8;</code></pre>
+    <p class="lab-look"><code>from new code</code> in both columns: a write through the new column reaches the old one too, so old and new code can run side by side.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">What dropping the old column too early does</h3>
+    <p class="lab-where">psql A</p>
+    <pre class="lab-cmd"><code>BEGIN;
+ALTER TABLE orders DROP COLUMN note;
+SELECT note FROM orders WHERE id = 7;
+ROLLBACK;</code></pre>
+    <p class="lab-look"><code>ALTER TABLE</code>, then <code>ERROR:  column "note" does not exist</code>: what every running copy of the old code would get. <code>ROLLBACK</code> puts the column back.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Contract, once no code uses the old column</h3>
+    <p class="lab-where">psql A</p>
+    <pre class="lab-cmd"><code>DROP TRIGGER orders_sync_note ON orders;
+DROP FUNCTION orders_sync_note();
+ALTER TABLE orders DROP COLUMN note;
+\q</code></pre>
+    <p class="lab-look"><code>DROP TRIGGER</code>, <code>DROP FUNCTION</code> and <code>ALTER TABLE</code> in about a millisecond each, then the shell prompt. In a real deploy this step waits until no running code, job or report mentions <code>note</code>.</p>
+  </li>
+</ol>
+</div>
+<div class="slide">
+<h3>Part F: MySQL online DDL, metadata locks and pt-online-schema-change</h3>
+<ol class="lab-steps" id="zd-lab-f" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Start MySQL on a network and open the client</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>docker network create zd-net
+docker run -d --name zd-my --network zd-net -e MYSQL_ROOT_PASSWORD=my -e MYSQL_DATABASE=shop mysql:8.4
+sleep 30
+docker exec -it zd-my mysql -uroot -pmy shop</code></pre>
+    <p class="lab-look">a network id, a container id, and after 30 seconds the <code>mysql&gt;</code> prompt. If you get <code>Can't connect</code>, MySQL is still starting: wait a few seconds and run the last line again.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Create and fill 2 million orders</h3>
+    <p class="lab-where">mysql A</p>
+    <pre class="lab-cmd"><code>CREATE TABLE orders (id int NOT NULL PRIMARY KEY, customer_id int, status varchar(20) NOT NULL,
+  total decimal(10,2) NOT NULL, note varchar(50), created_at datetime NOT NULL);
+SET SESSION cte_max_recursion_depth = 2000000;
+INSERT INTO orders
+WITH RECURSIVE s (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n &lt; 2000000)
+SELECT n, 1 + (n * 7919) % 200000, ELT(1 + n % 5, 'new','paid','shipped','delivered','cancelled'),
+       ROUND(RAND(n) * 500, 2), IF(n % 3 = 0, 'gift', NULL),
+       TIMESTAMP '2026-01-01 00:00:00' + INTERVAL (n % 31536000) SECOND
+FROM s;</code></pre>
+    <p class="lab-look"><code>Query OK, 2000000 rows affected</code> after about 10 seconds.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Ask for each algorithm explicitly</h3>
+    <p class="lab-where">mysql A</p>
+    <pre class="lab-cmd"><code>ALTER TABLE orders ADD COLUMN discount decimal(10,2) AFTER total, ALGORITHM=INSTANT;
+ALTER TABLE orders RENAME COLUMN note TO comment, ALGORITHM=INSTANT;
+ALTER TABLE orders MODIFY id bigint NOT NULL, ALGORITHM=INSTANT;
+ALTER TABLE orders MODIFY id bigint NOT NULL, ALGORITHM=INPLACE, LOCK=NONE;
+ALTER TABLE orders ADD INDEX created_idx (created_at), ALGORITHM=INPLACE, LOCK=NONE;</code></pre>
+    <p class="lab-look">two instant changes (<code>Query OK, 0 rows affected (0.01 sec)</code>), then <code>ERROR 1846 (0A000): ALGORITHM=INSTANT is not supported. Reason: Need to rebuild the table to change column type.</code> and <code>ALGORITHM=INPLACE is not supported. Reason: Cannot change column type INPLACE. Try ALGORITHM=COPY.</code> The clause made MySQL refuse instead of copying the table. The index build is allowed online and takes 1 to 2 seconds.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Hold a metadata lock in a second session</h3>
+    <p class="lab-where">Terminal B</p>
+    <pre class="lab-cmd"><code>docker exec -it zd-my mysql -uroot -pmy shop
+BEGIN;
+SELECT status FROM orders WHERE id = 1;</code></pre>
+    <p class="lab-look"><code>paid</code> and the <code>mysql&gt;</code> prompt. The open transaction holds a shared metadata lock on <code>orders</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">An instant ALTER still has to wait</h3>
+    <p class="lab-where">mysql A</p>
+    <pre class="lab-cmd"><code>SET SESSION lock_wait_timeout = 3;
+ALTER TABLE orders ADD COLUMN flag tinyint, ALGORITHM=INSTANT;</code></pre>
+    <p class="lab-look">after 3 seconds, <code>ERROR 1205 (HY000): Lock wait timeout exceeded; try restarting transaction</code>. Even an INSTANT change needs the exclusive metadata lock, and it would have waited a year by default.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Release it</h3>
+    <p class="lab-where">mysql B</p>
+    <pre class="lab-cmd"><code>COMMIT;
+exit</code></pre>
+    <p class="lab-look"><code>Query OK</code> and <code>Bye</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">int to bigint with pt-online-schema-change</h3>
+    <p class="lab-where">Terminal B</p>
+    <pre class="lab-cmd"><code>docker run --rm --network zd-net percona/percona-toolkit:3.7 pt-online-schema-change \
+  --alter "MODIFY id bigint NOT NULL" D=shop,t=orders,h=zd-my,u=root,p=my,s=1 --execute</code></pre>
+    <p class="lab-look">the first run downloads the Percona Toolkit image. Then <code>Created new table shop._orders_new OK.</code>, <code>Created triggers OK.</code>, <code>Copying approximately 1994261 rows...</code> (an estimate from table statistics, so your number differs a little), <code>Swapped original and new tables OK.</code>, <code>Dropped triggers OK.</code> and <code>Successfully altered `shop`.`orders`.</code> after 15 to 20 seconds. <code>s=1</code> makes it connect over TLS, which MySQL 8.4's default password plugin requires for a first remote login.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Check the result</h3>
+    <p class="lab-where">mysql A</p>
+    <pre class="lab-cmd"><code>SELECT column_name, column_type FROM information_schema.columns
+ WHERE table_schema = 'shop' AND table_name = 'orders' AND column_name = 'id';
+SELECT COUNT(*) FROM orders;
+exit</code></pre>
+    <p class="lab-look"><code>id</code> with type <code>bigint</code>, and <code>2000000</code> rows: the copy replaced the table without losing a row.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Clean up</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>docker rm -f zd-pg zd-my
+docker network rm zd-net</code></pre>
+    <p class="lab-look">the names <code>zd-pg</code>, <code>zd-my</code> and <code>zd-net</code>.</p>
+  </li>
+</ol>
+<div class="callout"><b>Things to try next.</b> In Part C, run the <code>ALTER</code> without a lock timeout while psql B holds its transaction, then in Terminal C run <code>SELECT count(*) FROM orders</code> through <code>docker exec</code>: it hangs behind the <code>ALTER</code> until you commit in B. In Part B, try <code>ALTER COLUMN note TYPE varchar(200)</code> and <code>TYPE varchar(10)</code> and compare the file numbers. In Part F, run pt-online-schema-change with <code>--dry-run</code> instead of <code>--execute</code> to see its plan, or with <code>--chunk-time 0.1</code> while you run updates in another session.</div>
+</div>
+</section>
+<section class="sec zd-lesson" id="cheats" data-title="Flip cards">
+<div class="slide"><h2 id="h-cards">Flip cards</h2><div class="prose"><p>Say the answer out loud before you flip. Click or press Enter on a card.</p></div><div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div><div class="cards" id="cards"></div></div>
+</section>
+<section class="sec zd-lesson" id="quiz" data-title="Quiz">
+<div class="slide"><h2 id="h-quiz">Quiz</h2><div class="prose"><p>Ten questions, most built on the behaviour recorded in this lesson. Results are saved in this browser.</p></div><div class="quiz-summary"><div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div><div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div><p class="muted small" style="flex:1 1 240px">Every option has an explanation, shown after you check.</p><button class="btn sm" type="button" id="qsReset">Reset answers</button></div></div><div class="qlist" id="qlist"></div>
+</section>
+<section class="sec zd-lesson" id="interview" data-title="Interview answers">
+<div class="slide"><h2 id="h-iv">Interview answers</h2><div class="prose"><p>Answer each question aloud first, then open the model answer. The Middle answer is what passes; the Senior points add the mechanism, the numbers and the failure cases.</p></div></div><div class="qlist" id="oelist"></div>
+</section>
+<section class="sec zd-lesson" id="mistakes" data-title="Common wrong answers">
+<div class="slide">
+<h2 id="h-wrong">Common wrong answers</h2>
+<div class="prose"><p>What weak candidates say about schema migrations, and the fact from this lesson that answers each.</p></div>
+<div class="wrong-list" id="wrong"></div>
+</div>
+<div class="slide">
+<h3>Where to go next</h3>
+<div class="bridge">
+        <a href="#m04-l06"><span class="eyebrow">IV.6 &middot; Running and scaling</span><b>Backup, restore and disaster recovery</b><span class="muted small">What to do when a migration or a DELETE goes wrong anyway</span></a>
+        <a href="#m04-l07"><span class="eyebrow">IV.7 &middot; Running and scaling</span><b>PostgreSQL vs MySQL: the comparison round</b><span class="muted small">Online DDL is one of the operational differences to argue</span></a>
+        <a href="#m03-l04"><span class="eyebrow">III.4 &middot; Transactions</span><b>Locks and deadlocks</b><span class="muted small">The lock modes, the conflict matrix and the DDL lock queue measured</span></a>
+        <a href="#m04-l04"><span class="eyebrow">IV.4 &middot; Running and scaling</span><b>Sharding</b><span class="muted small">Copy, catch up and cut over: the same online move across servers</span></a>
+      </div>
+</div>
+</section>
