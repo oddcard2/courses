@@ -146,6 +146,11 @@ Status: todo · Lesson: V.7 → m05-l07 · Owner: you · From: —
 What: the lesson is new. Read it, try the nine widgets (majorities, write concern cost, a failover step by step, writes during a failover, a partition from the clients' side, read concern on a cut-off primary, read your own write from a secondary, causal guarantees, PSA vs PSS with a member down) and, if you like, the Docker lab (MongoDB 9.0, three members, 34 steps). Approve it or add entries to `FEEDBACK.md`.
 Done when: V.7 is `done` in `PLAN.md` or has feedback entries.
 
+## T-041 · Review lesson V.8 (MongoDB sharding and transactions)
+Status: todo · Lesson: V.8 → m05-l08 · Owner: you · From: —
+What: the lesson is new. Read it, try the eight widgets (where inserts land for four shard keys, a range moving under writes, reads with orphans present, one query under two shard keys, two sessions and one account, a transaction by shards touched, transfers under contention, summing balances across shards) and, if you like, the Docker lab (MongoDB 9.0, two shards, 30 steps). Approve it or add entries to `FEEDBACK.md`.
+Done when: V.8 is `done` in `PLAN.md` or has feedback entries.
+
 ## Done
 
 ## T-021 · Review lesson III.1 (ACID, letter by letter)
