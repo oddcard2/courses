@@ -2,7 +2,7 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
-## 2026-12-21 · Claude · branch cv-interview/module-11-outlines · PR #PRNUM
+## 2026-12-21 · Claude · branch cv-interview/module-11-outlines · PR #130
 Done: you approved the module 11 outlines and three decisions (T-019, now `doing`); recorded in `outlines/module-11.md` with a decision in `PLAN.md` (live labs in 11.2 and 11.3, computed widgets in 11.4; I-JEPA in 11.4, LeJEPA in 11.3; RADIO and Web-SSL in 11.5, image–text objectives left to module 12); added empty `cv.css` groups 11.1–11.5 so parallel lesson branches do not conflict; added T-046 (10.3 points to the wrong module 11 lessons for DINO).
 Next: you merge this PR; five lesson agents, three at a time (branches `cv-interview/rewrite-11-1` … `-11-5`, one pull request each); then the module 11 wrap-up pull request.
 Open questions: none.
