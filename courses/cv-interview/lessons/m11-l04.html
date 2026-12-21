@@ -1,0 +1,322 @@
+    <!-- ===================== OVERVIEW ===================== -->
+    <section class="sec" id="intro" data-title="Overview">
+      <div class="slide hero">
+        <div class="eyebrow">Module 11 · Self-Supervised Representation Learning</div>
+        <h1>Masked image modeling</h1>
+        <p class="lede">BERT taught language models by hiding 15% of the words in a sentence and asking the network to fill them in. Masked image modeling does the same with image patches: hide part of the image, predict what was hidden, and keep the encoder that learned to do it. Copying BERT literally fails for images. Pixels are so redundant that a hidden patch can be filled in by blending its neighbours, which teaches nothing. The methods that worked, BEiT and above all MAE (Masked Autoencoders, 2021), hid far more: MAE hides 75% of the patches, runs its encoder on the visible quarter only, and lets a small decoder paint the rest. That made pretraining about three times cheaper and gave the plain ViT the pretraining that ViTDet, SAM and Hiera were built on. This lesson covers why the masking ratio must be high, what MAE's design choices buy, what the network should predict (pixels, HOG, tokens, teacher features, CLIP features), I-JEPA's step from pixels to representations, autoregressive pretraining, and why these models fine-tune very well but give weak linear probes.</p>
+        <div class="meta">
+          <span class="pill core">Core · MAE, BEiT, SimMIM, I-JEPA</span>
+          <span class="pill">≈ 115 min</span>
+          <span class="pill">Builds on <a href="#m10-l03">10.3</a>, <a href="#m11-l01">11.1</a>, <a href="#m11-l03">11.3</a></span>
+          <span class="pill">Leads to <a href="#m11-l05">11.5</a>, <a href="#m12-l04">12.4</a>, <a href="#m14-l03">14.3</a></span>
+        </div>
+      </div>
+      <div class="slide">
+        <h3>After this lesson you can</h3>
+        <ul class="objectives">
+          <li><span>explain why images need a much higher masking ratio than text, with the interpolation argument and MAE's ratio curve;</span></li>
+          <li><span>describe BEiT, MAE and SimMIM end to end (masking, encoder input, target, head, loss) and say what each design choice buys, with the ablation numbers;</span></li>
+          <li><span>compute the pretraining cost of MAE against BEiT and SimMIM for any ViT size, masking ratio and decoder, and explain where the 3× saving comes from;</span></li>
+          <li><span>compare reconstruction targets (pixels, normalized pixels, HOG, discrete tokens, teacher features, CLIP features) and say what each one asks the encoder to keep, and what supervision it smuggles in;</span></li>
+          <li><span>explain I-JEPA (predicting representations instead of pixels), autoregressive pretraining (iGPT, AIM) and hybrids (iBOT, MSN), and place them on the module's two threads;</span></li>
+          <li><span>explain why masked models give weak linear probes but strong fine-tuning, with the PCA view of reconstruction.</span></li>
+        </ul>
+        <details class="why"><summary data-k="How to use">How the "Why?" blocks in this lesson work</summary><div class="why-body">
+          <p>The main text gives every claim with a short reason. Blocks like this one hold the full explanation: the step-by-step argument, a worked example with numbers, and what to say in an interview. They are optional. Skip them on a first read if the short reason is enough, and open them when you could not defend the claim to an interviewer who keeps asking "why?". The buttons in the overview open or close all of them at once.</p>
+          <p>This lesson assumes the Vision Transformer of lesson <a href="#m10-l03">10.3</a> (patch tokens, the [CLS] token, counting a ViT's multiply-adds), the evaluation protocols of lesson <a href="#m11-l01">11.1</a> (linear probe, k-NN, fine-tuning) and the collapse problem of lessons <a href="#m11-l02">11.2</a> and <a href="#m11-l03">11.3</a>. Linear probes and LP-FT are lesson <a href="#m04-l05">4.5</a>; EMA teachers are lesson <a href="#m04-l02">4.2</a>.</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Where this lesson sits in the module.</b> Two threads run through module 11.</p>
+          <ul>
+            <li><b>What stops collapse.</b> A self-supervised loss that compares two embeddings can be minimized by mapping every image to the same vector. Contrastive methods (11.2) prevent that with negatives; BYOL, SimSiam and DINO (11.3) with asymmetry and batch-level constraints. Reconstruction needs none of them: the target is the image itself, which the encoder cannot change, so a constant output simply has a large loss. Collapse returns as soon as the target is a learned representation (data2vec, iBOT, I-JEPA in part 2), and so do the EMA teacher and the stop-gradient.</li>
+            <li><b>What the objective keeps.</b> Contrastive and DINO-style methods learn <i>invariance to augmentations</i>: two crops of the same image should map to the same vector, so the features keep what the crops share and discard colour, position and scale. Masked modeling learns to <i>predict missing context</i>: every patch token must carry enough about its neighbourhood to fill in a gap. That keeps local, spatial detail (good for detection and segmentation, lesson <a href="#m10-l05">10.5</a>) but does not force a compact, global "what is this image" vector, which is why linear probes are weaker.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== HISTORY ===================== -->
+    <section class="sec" id="history" data-title="Where this comes from">
+      <div class="slide">
+        <h2>Where this comes from</h2>
+        <div class="prose">
+          <p><b>The problem in 2020–2021.</b> The Vision Transformer (lesson <a href="#m10-l03">10.3</a>) beat ResNets only after pretraining on 300 million labelled images (JFT-300M), a dataset outside Google. DeiT (lesson <a href="#m10-l04">10.4</a>) made ImageNet-1k enough with a heavy recipe and a CNN teacher, but larger ViTs still overfitted. Meanwhile language models had stopped needing labels at all: BERT (2018) hides 15% of the tokens of a sentence and trains a Transformer to predict them, on as much raw text as you can collect. ViT's tokens made the same recipe look within reach for images.</p>
+          <p><b>Reconstruction was an old idea.</b> Denoising autoencoders (Vincent, Larochelle, Bengio and Manzagol, 2008) corrupted the input, for example by setting a random fraction of its values to zero, and trained a network to restore the clean input; stacked, they were one of the ways deep networks were pretrained before 2012 (lessons <a href="#m00-l04">0.4</a>, <a href="#m03-l03">3.3</a>). Context encoders (Pathak et al., 2016) cut a region out of a photo and trained a CNN to paint it back. They learned something, but little: on PASCAL VOC classification their features reached 56.5% mAP against 53.3% from random initialization and 78.2% from supervised ImageNet pretraining.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why did context encoders learn so little, and what shortcut did they find?</summary><div class="why-body">
+          <p><b>The shortcut.</b> With one large square always cut from the centre, the network found a cheaper way to lower the loss than understanding the scene: its features latched onto the sharp boundary of the hole, a pattern that never occurs in real photos. The authors switched to random blocks and random object-shaped regions covering up to a quarter of the image, which removed the fixed boundary.</p>
+          <p><b>The deeper limits.</b> The encoder was an AlexNet-sized CNN, which has no natural way to represent "this region is missing": it convolves over the hole as if the zeros were image content. Pixel reconstruction with an L2 loss also rewards blurry averages, so the authors added an adversarial loss for sharp inpainting, but for feature learning they used reconstruction alone because adversarial training with AlexNet diverged.</p>
+          <p><b>What MIM changed.</b> A ViT can simply leave the hidden patches out of its input, so the encoder never sees an artificial hole; and the masking became random, high-ratio and spread over the whole image, so no fixed boundary exists to latch onto.</p>
+          <p class="tip"><b>In an interview:</b> "Any self-supervised task has shortcuts. Context encoders' was the fixed hole boundary; for masked modeling at low ratios it is interpolation from neighbours. The design of the masking is the design of what the shortcut can and cannot be."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Two early transformer attempts.</b> iGPT (Chen et al., 2020) treated an image as a sequence of pixels and trained GPT-2-style Transformers to predict the next pixel (or BERT-style, to predict 15% masked pixels). To keep the sequence short it used tiny inputs (32 × 32 or 48 × 48 pixels for the main models) with colours reduced to a 512-entry palette (k-means over RGB values), so each pixel became one of 512 tokens. iGPT-L, with about 1.4 billion parameters, reached 65.2% ImageNet linear-probe accuracy from its best layer at 48 × 48 input, and 96.3% on CIFAR-10. It proved the idea and showed its price: attention over every pixel limits the resolution, and the compute was enormous for the result. The ViT paper itself tried masked patch prediction: corrupt 50% of the patch embeddings (as in BERT: 80% replaced by a learned mask embedding, 10% by another patch, 10% unchanged) and predict each corrupted patch's mean colour in 3 bits per channel (512 classes). ViT-B/16 reached 79.9% on ImageNet after this pretraining on JFT, about 2 points above training from scratch and about 4 points below supervised pretraining.</p>
+          <p><b>Why copying BERT was not enough.</b> The MAE paper names three differences between language and vision. Architecture: CNNs had no clean way to take mask tokens or position embeddings, and ViT removed that obstacle. <b>Information density</b>: a word is a dense, meaningful unit, and predicting a missing one needs understanding; a pixel patch is highly redundant with its neighbours, so a missing one can often be filled by local interpolation. The decoder: in BERT it predicts words, which are already semantic, so a single linear layer suffices; in images it must output pixels, a lower-level target, so its design decides how semantic the encoder's features become. The next section measures the second point.</p>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>2021: the breakthrough.</b> In June 2021 BEiT (Bao, Dong, Piao and Wei, Microsoft) made masked prediction work on ImageNet-1k by predicting discrete visual tokens from an off-the-shelf tokenizer, with about 40% of patches masked in blocks. In November 2021 MAE (He, Chen, Xie, Li, Dollár and Girshick, Meta) showed that plain pixels work if you mask 75%, drop the masked patches from the encoder and add a small decoder. In the same weeks SimMIM (Microsoft) showed the same simplicity for Swin, iBOT added a DINO-style online tokenizer, and MaskFeat predicted HOG features. From then on, masked modeling was the standard way to pretrain large ViTs without labels for dense tasks, and it was folded into DINOv2's objective (lesson <a href="#m11-l05">11.5</a>).</p>
+        </div>
+        <ol class="timeline" aria-label="Milestones">
+          <li><span class="yr">2008</span><span class="ev">Denoising autoencoders</span></li>
+          <li><span class="yr">2016</span><span class="ev">Context encoders: inpainting a missing region with a CNN</span></li>
+          <li><span class="yr">2018</span><span class="ev">BERT: predict 15% masked words</span></li>
+          <li><span class="yr">2020</span><span class="ev">iGPT: GPT on pixel sequences; ViT's masked patch prediction</span></li>
+          <li><span class="yr">Jun. 2021</span><span class="ev">BEiT: predict dVAE tokens of 40% block-masked patches</span></li>
+          <li class="now"><span class="yr">Nov. 2021</span><span class="ev">MAE: 75% masking, encoder on visible patches only; SimMIM; iBOT</span></li>
+          <li><span class="yr">Dec. 2021</span><span class="ev">MaskFeat: HOG targets, also for video</span></li>
+          <li><span class="yr">2022</span><span class="ev">data2vec, MSN, VideoMAE, BEiT v2, EVA (CLIP features as targets)</span></li>
+          <li><span class="yr">2023</span><span class="ev">I-JEPA: predict representations, not pixels; ConvNeXt V2, SparK, Hiera</span></li>
+          <li><span class="yr">2024–2025</span><span class="ev">AIM: autoregressive pretraining scales to 7B; V-JEPA 2 on video</span></li>
+        </ol>
+      </div>
+      <div class="slide">
+        <h3>Papers for this lesson</h3>
+        <div class="papers">
+          <article class="paper">
+            <span class="tag">Milestone</span>
+            <h4><a href="https://arxiv.org/abs/2111.06377" target="_blank" rel="noopener">Masked Autoencoders Are Scalable Vision Learners</a></h4>
+            <span class="cite">He, Chen, Xie, Li, Dollár &amp; Girshick · CVPR · 2022 (arXiv 2021)</span>
+            <p class="read"><b>Read:</b> section 1 (the three differences between language and vision), section 3 (the method), table 1 (every ablation) and figure 5 (masking ratio).</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Core</span>
+            <h4><a href="https://arxiv.org/abs/2106.08254" target="_blank" rel="noopener">BEiT: BERT Pre-Training of Image Transformers</a></h4>
+            <span class="cite">Bao, Dong, Piao &amp; Wei · ICLR · 2022 (arXiv 2021)</span>
+            <p class="read"><b>Read:</b> section 2 (tokenizer, blockwise masking, the variational view in section 2.4) and the ablation in table 4.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Core</span>
+            <h4><a href="https://arxiv.org/abs/2111.09886" target="_blank" rel="noopener">SimMIM: A Simple Framework for Masked Image Modeling</a></h4>
+            <span class="cite">Xie et al. · CVPR · 2022</span>
+            <p class="read"><b>Read:</b> table 1 and figure 3 (masking strategy and the distance to visible pixels), tables 2–5 (head, target, loss).</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Core</span>
+            <h4><a href="https://arxiv.org/abs/2301.08243" target="_blank" rel="noopener">Self-Supervised Learning from Images with a Joint-Embedding Predictive Architecture</a></h4>
+            <span class="cite">Assran et al. (I-JEPA) · CVPR · 2023</span>
+            <p class="read"><b>Read:</b> section 3 (the method and the multi-block masking), tables 1, 6 and 7.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Ingredient</span>
+            <h4><a href="https://arxiv.org/abs/2112.09133" target="_blank" rel="noopener">Masked Feature Prediction for Self-Supervised Visual Pre-Training</a></h4>
+            <span class="cite">Wei, Fan, Xie, Wu, Yuille &amp; Feichtenhofer (MaskFeat) · CVPR · 2022</span>
+            <p class="read"><b>Read:</b> table 2: five targets compared in one setup; section on HOG.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Senior depth</span>
+            <h4><a href="https://arxiv.org/abs/2111.07832" target="_blank" rel="noopener">iBOT: Image BERT Pre-Training with Online Tokenizer</a></h4>
+            <span class="cite">Zhou et al. · ICLR · 2022</span>
+            <p class="read"><b>Read:</b> section 2: the patch-level DINO loss that DINOv2 later reused.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Senior depth</span>
+            <h4><a href="https://arxiv.org/abs/2202.03555" target="_blank" rel="noopener">data2vec: A General Framework for Self-supervised Learning in Speech, Vision and Language</a></h4>
+            <span class="cite">Baevski et al. · ICML · 2022</span>
+            <p class="read"><b>Read:</b> section 3: the teacher's averaged layer targets.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Senior depth</span>
+            <h4><a href="https://arxiv.org/abs/2402.11337" target="_blank" rel="noopener">Learning by Reconstruction Produces Uninformative Features For Perception</a></h4>
+            <span class="cite">Balestriero &amp; LeCun · ICML · 2024</span>
+            <p class="read"><b>Read:</b> the abstract and the eigenspace argument: why pixel-variance directions are not the label directions.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Context</span>
+            <h4><a href="https://arxiv.org/abs/2211.07636" target="_blank" rel="noopener">EVA: Exploring the Limits of Masked Visual Representation Learning at Scale</a></h4>
+            <span class="cite">Fang et al. · CVPR · 2023</span>
+            <p class="read"><b>Read:</b> the method section: masked prediction of CLIP features with a 1-billion-parameter ViT.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== REDUNDANCY ===================== -->
+    <section class="sec" id="redundancy" data-title="Why images need heavy masking">
+      <div class="slide">
+        <h2>Why images need heavy masking</h2>
+        <div class="prose">
+          <p><b>A missing word is hard to guess; a missing patch often is not.</b> In "the cat sat on the ___", the blank needs knowledge of the world. In a photo, a hidden 16 × 16 patch of sky, wall or road is almost exactly the average of the patches around it. Natural images are smooth almost everywhere: neighbouring pixels are strongly correlated, and most of an image's variance sits at low spatial frequencies. A network asked to fill such a patch can lower its loss by learning to interpolate, a skill that needs no idea of objects.</p>
+          <p><b>Raising the ratio removes the shortcut.</b> When 15% of patches are hidden at random, a hidden patch has each of its four neighbours visible with probability 0.85, so about half of all hidden patches (\(0.85^4 \approx 0.52\)) are surrounded on all four sides. When 75% are hidden, that falls to \(0.25^4 \approx 0.4\%\), and about a third have no visible neighbour at all. The network must then guess what is there from distant context: the shape of the object, what usually sits next to a roof, how a fence continues. MAE's term for the result: a task that cannot be solved by extrapolation from visible neighbouring patches.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why is a missing patch predictable from its neighbours, quantitatively?</summary><div class="why-body">
+          <p><b>The spectrum of natural images.</b> Averaged over many photos, the power of an image at spatial frequency \(f\) falls roughly as \(1/f^2\). Most of the variance is in slow changes (sky gradients, shading, large uniform surfaces), and slowly varying content is, by definition, well predicted by nearby values.</p>
+          <p><b>What interpolation can and cannot fill.</b> Harmonic interpolation (each hidden pixel set to the average of its neighbours, repeated until it settles) reproduces any linear gradient exactly. It fails on content that is not implied by the hole's boundary: an edge that turns inside the hole, a texture whose period is shorter than the hole, an object that is hidden entirely.</p>
+          <div class="eg"><p><b>Example (the widget below, masks with seeds 1 to 10).</b> At 15% random masking, 57% of the hidden patches have all four neighbours visible, and naive interpolation explains most of the hidden pixels' variance. At 75%, 34% of hidden patches have no visible neighbour, and the same interpolation falls apart on edges and the fence.</p></div>
+          <p class="tip"><b>In an interview:</b> "Language is information-dense, images are redundant. At BERT's 15% a hidden patch is mostly an interpolation problem, so the network learns local smoothing. MAE masks 75% so that most hidden patches have no visible neighbour and the network must model objects and context."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="s114Mask">
+          <header><h3>Masking ratio and redundancy</h3><span class="eyebrow">Computed on a drawn scene</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <label class="ctl"><span>Masking ratio</span><input type="range" id="s114R" min="0.05" max="0.95" step="0.05" value="0.15"><output id="s114Ro">15%</output></label>
+              <div class="ctl"><span>Pattern</span><div class="seg" id="s114Pat"><button type="button" data-v="0">Random</button><button type="button" data-v="1">Blocks (BEiT)</button><button type="button" data-v="2">One square</button></div></div>
+              <div class="ctl"><span>Presets</span><div class="seg" id="s114Pre"><button type="button" data-v="0.15">BERT 15%</button><button type="button" data-v="0.4">BEiT 40%</button><button type="button" data-v="0.75">MAE 75%</button><button type="button" data-v="0.9">VideoMAE 90%</button></div></div>
+              <button class="btn sm" type="button" id="s114Seed">New mask</button>
+            </div>
+            <div class="imgstage s114-stage">
+              <figure><figcaption class="figcap">Original (14 × 14 patches)</figcaption><canvas id="s114C0" width="112" height="112" aria-label="The drawn scene: sky, sun, hills, a fence and a house"></canvas></figure>
+              <figure><figcaption class="figcap">What the encoder sees</figcaption><canvas id="s114C1" width="112" height="112" aria-label="The scene with the masked patches hidden"></canvas></figure>
+              <figure><figcaption class="figcap">Naive interpolation</figcaption><canvas id="s114C2" width="112" height="112" aria-label="Hidden patches filled by interpolating from visible pixels"></canvas></figure>
+            </div>
+            <div class="scroll-x"><svg class="diag" id="s114Nb" viewBox="0 0 520 160" role="img" aria-label="Bar chart: share of hidden patches by number of visible neighbours, and how well interpolation fills each group"></svg></div>
+            <div class="results" id="s114MRes"></div>
+            <p class="figcap">The scene is 112 × 112 pixels cut into 8 × 8 patches, the same 14 × 14 grid as a ViT-B/16 at 224 pixels, so distances are also given at 224-pixel scale (× 2). "Naive interpolation" fills each hidden pixel from visible pixels only: a coarse-to-fine average, then 40 rounds of averaging with the four neighbouring pixels. "Variance explained" is \(1 - \text{SSE}/\text{SST}\) over hidden pixels. Neighbours are the four patches above, below, left and right. Numbers are computed on the scene's content, not its colours, so they do not change with the theme.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> At BERT's 15% (mask 1) 29 patches are hidden and 14 of them have all four neighbours visible; the interpolation fills the sky and hills almost perfectly and misses mainly the fence slats (variance explained 0.70), and a hidden pixel is on average 4.3 pixels (at 224-px scale) from a visible one. Click "MAE 75%": 147 patches are hidden, only 3 fully surrounded and 59 with no visible neighbour; the sun and the house edges dissolve, the variance explained falls to 0.45 and the mean distance rises to 14.4 pixels. Switch the pattern to "Blocks (BEiT)" and click "BEiT 40%": half of the 78 hidden patches have no visible neighbour (against 4 with random masking at 40%), the distance is 16.3 pixels and the variance explained 0.33. Blocks make a moderate ratio hard. "One square" is the context-encoder setup: at 75% its centre is 33 pixels from anything visible. "New mask" draws another mask: the numbers move (at 75%, mask 2 explains 0.72), but the neighbour counts and distances keep the same order.</div>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>What MAE measured.</b> MAE's figure 5 varied the ratio for ViT-L (800 epochs). Fine-tuning accuracy: 83.2% at 10% masking, 84.7% at 40%, 85.0% at 60%, 84.9% at 75%, 83.0% at 90%. Linear probing: 54.6% at 10%, 67.0% at 40%, 73.5% at 75%, 66.1% at 90%. Fine-tuning is flat from 40% to 80%; the linear probe keeps improving up to 75%. The probe is the better witness here: it measures what the frozen encoder learned, while fine-tuning can repair much of it later (lesson <a href="#m11-l01">11.1</a>).</p>
+          <p><b>Not only the ratio: the distance.</b> SimMIM made the same point from another angle. With 32 × 32-pixel masked patches on 192-pixel Swin inputs, even 10% masking gave 82.7%, and 4 × 4-pixel patches at 40% gave only 81.9%. Small holes, even many of them, are easy to interpolate; large holes are not. SimMIM summarized both knobs in one number, the average distance from a masked pixel to the nearest visible pixel (AvgDist), and found the best results for AvgDist roughly between 10 and 20 pixels. The widget's mean distance at 224-pixel scale is this quantity: about 4 pixels at 15% random masking of 16-pixel patches, 10 to 14 at 75% depending on the mask, close to SimMIM's best range.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does the linear probe peak at 75% while fine-tuning hardly cares?</summary><div class="why-body">
+          <ol>
+            <li><b>At low ratios</b> the reconstruction is mostly interpolation. The encoder's features carry local colour and texture, which a linear classifier on the pooled features cannot turn into a class. Probe: 54.6% at 10%.</li>
+            <li><b>At 75%</b> the encoder must infer hidden content from distant context: object shape, part layout, scene type. Those are more linearly related to the class, so the probe rises to 73.5%.</li>
+            <li><b>At 90%</b> too little is left: 20 visible patches of 196. The task is close to unconditional generation, the reconstruction is a blurry guess, and the features get weaker again (66.1%).</li>
+            <li><b>Fine-tuning</b> updates every weight with labels for 50 to 100 epochs. It can reorganize features that are "almost right", so pretraining matters less and the curve is flat (84.7% to 85.0% from 40% to 80%). It still drops at 10% (83.2%), close to MAE's own from-scratch ViT-L baseline of 82.6% in table 3.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "The ratio controls how much of the task is interpolation. I'd tune it with a frozen probe, not fine-tuning, because fine-tuning hides differences. For images about 75%, for video 90% or more, because consecutive frames add even more redundancy."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why does video need an even higher ratio, and why "tubes"?</summary><div class="why-body">
+          <p>Consecutive video frames are nearly identical, so a patch hidden in frame \(t\) is usually visible at the same place in frame \(t-1\) or \(t+1\). Random space-time masking then leaks the answer through time. VideoMAE (2022) therefore masks <i>tubes</i>: the same spatial patches are hidden in every frame of a clip, and it masks 90% to 95% of them. MaskFeat on video found ratios from 40% to 80% similar with HOG targets. VideoMAE reported 87.4% on Kinetics-400 and 75.4% on Something-Something V2 without extra data. Video models are lesson <a href="#m14-l03">14.3</a>.</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== BEIT ===================== -->
+    <section class="sec" id="beit" data-title="BEiT: predicting visual tokens">
+      <div class="slide">
+        <h2>BEiT: predicting visual tokens</h2>
+        <div class="prose">
+          <p><b>The idea: make images look like text first.</b> BERT predicts a word from a fixed vocabulary with a softmax. BEiT gives images a vocabulary by borrowing a trained <b>tokenizer</b>: the discrete variational autoencoder (dVAE) from OpenAI's DALL-E, which maps each 16 × 16 region of a 224-pixel image to one of 8,192 codes, giving a 14 × 14 grid of visual tokens. A dVAE is an autoencoder whose bottleneck is a grid of discrete codes; it was trained to reconstruct images from those codes, so each code stands for a typical local appearance (lesson <a href="#m13-l02">13.2</a> covers discrete latents).</p>
+          <ol>
+            <li><b>Tokenize</b> the image with the frozen dVAE: 196 token ids.</li>
+            <li><b>Mask</b> about 40% of the 196 patches (at most 75), in blocks: repeatedly pick a block of at least 16 patches with an aspect ratio between 0.3 and 1/0.3 and mask it, until 40% are masked.</li>
+            <li><b>Encode</b> the corrupted image with a ViT: masked patches are replaced by a learned [MASK] embedding, and all 196 positions plus [CLS] go through the encoder.</li>
+            <li><b>Predict</b> each masked position's token id with a softmax over 8,192 classes (one linear layer on the encoder output), with a cross-entropy loss on masked positions only.</li>
+          </ol>
+          <p><b>Results.</b> Pretrained on ImageNet-1k images without labels for 800 epochs, BEiT-B fine-tuned to 83.2% top-1 (84.6% at 384 pixels) and BEiT-L to 85.2%, the first time a ViT pretrained without labels on ImageNet-1k clearly beat supervised training of the same model. On ADE20K segmentation BEiT-B reached 45.6 mIoU. Its linear probe was weak: 56.7% for BEiT-B (from layer 9, the best one), against 78.2% for DINO.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why predict tokens and not pixels? What BEiT's ablation shows</summary><div class="why-body">
+          <p><b>BEiT's argument.</b> Regressing raw pixels makes the model spend its capacity on short-range dependencies and high-frequency detail: exactly the interpolation problem of the previous section. A token stands for a whole patch's appearance, so the model only has to predict which kind of patch is there, not its exact pixels. It also turns the problem into classification with a softmax, where the model can express uncertainty between several plausible patches instead of averaging them into a blur.</p>
+          <div class="eg"><p><b>The ablation (BEiT table 4, ViT-B, 300 epochs; ImageNet top-1 / ADE20K mIoU).</b> Full BEiT 82.86 / 44.65. Pixel regression instead of tokens 81.04 / 41.38. Random instead of block masking 82.77 / 42.93. Both changes 80.50 / 37.09. Predicting all tokens instead of only masked ones 82.59 / 40.93.</p></div>
+          <p><b>But MAE later reversed the conclusion.</b> With 75% masking, normalized pixels and an encoder that skips masked patches, MAE's pixel target (85.4% for ViT-L) matched dVAE tokens (85.3%) in the same setup. Tokens helped BEiT because its 40% masking left pixel regression an easy, local task; once the ratio was high, the tokenizer was not needed. The tokenizer also costs: a separate model trained on 250 million images (DALL-E's data), and a forward pass of it for every training image. SimMIM put BEiT's total training cost at 1.5 times its own, not counting the dVAE's pretraining.</p>
+          <p class="tip"><b>In an interview:</b> "BEiT needed tokens because at 40% masking pixel regression is mostly interpolation; tokens abstract away the high-frequency detail. MAE showed that a higher ratio plus normalized pixels removes the need for a tokenizer."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why block masking for BEiT, and why random masking for MAE?</summary><div class="why-body">
+          <p><b>At 40%, random masking is too easy.</b> Most hidden patches would have visible neighbours (over ten random masks at 40%, about 15% of hidden patches have all four neighbours visible, against about 57% at 15%). Masking connected blocks of 16 or more patches removes whole regions, so the inside of a block cannot be interpolated. BEiT measured this mainly on segmentation: ADE20K 44.65 with blocks against 42.93 with random masking.</p>
+          <p><b>At 75%, block masking is too hard.</b> MAE's table 1: random masking at 75% gave 84.9% fine-tuning and 73.5% linear; block masking at 75% gave 82.8% and 63.9%; block masking at 50% gave 83.9% and 72.3%. Large blocks at 75% leave whole objects with no visible part, and the reconstructions become blurry guesses. Random masking at a high ratio removes the shortcut while leaving a few clues everywhere.</p>
+          <p class="tip"><b>In an interview:</b> "Block masking and a high ratio are two ways to make interpolation fail. Use one, not both: BEiT used blocks at 40%, MAE random at 75%."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== MAE ===================== -->
+    <section class="sec" id="mae" data-title="MAE: the asymmetric autoencoder">
+      <div class="slide">
+        <h2>MAE: the asymmetric autoencoder</h2>
+        <div class="prose">
+          <p><b>The design, in five decisions.</b></p>
+          <ol>
+            <li><b>Mask 75% of the patches at random</b> (uniformly, without replacement): 147 of 196 at 224 pixels with 16-pixel patches.</li>
+            <li><b>The encoder sees only the 49 visible patches.</b> No mask tokens: the masked patches are simply removed from the sequence, so the encoder is an ordinary ViT that runs on a quarter of the tokens. Position embeddings are added before removal, so every visible token still knows where it sits.</li>
+            <li><b>A light decoder.</b> The encoder's outputs are projected to the decoder width, a shared learned mask token is inserted at each masked position, position embeddings are added again, and a small Transformer (default: 8 blocks of width 512) processes all 196 tokens. Its last layer predicts the 16 × 16 × 3 = 768 pixel values of each patch. The decoder is used only during pretraining and is thrown away afterwards.</li>
+            <li><b>A normalized-pixel target.</b> Each target patch is normalized by its own mean and standard deviation before the loss (math deep-dive M1).</li>
+            <li><b>The loss is the mean squared error on masked patches only.</b></li>
+          </ol>
+          <p><b>Why the asymmetry pays.</b> The encoder holds almost all the parameters and runs on 25% of the tokens; the decoder runs on all tokens but has under a tenth of the encoder's computation per token for ViT-L (about 9% in the paper's count). Training ViT-L for 800 epochs on 128 TPU-v3 cores took 15.4 hours with MAE against 42.4 hours with mask tokens in the encoder: 2.8 times faster in wall-clock time, 3.7 times with a one-block decoder. The ViT-L run of 1,600 epochs took 31 hours.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why must the encoder not see mask tokens?</summary><div class="why-body">
+          <p><b>Speed is one reason; accuracy is the other.</b> MAE's table 1c: with mask tokens in the encoder, ViT-L reached 84.2% fine-tuning and 59.6% linear probing at 3.3 times the FLOPs; without them, 84.9% and 73.5%.</p>
+          <p><b>Why accuracy drops.</b> During pretraining an encoder with mask tokens sees 75% of its inputs as one identical [MASK] vector; at test time it never sees that vector. That is a gap between the pretraining and deployment input distributions, and the linear probe, which uses the encoder exactly as pretrained, suffers most (14 points). An encoder that sees only real patches during pretraining sees the same kind of input at test time, just more of it.</p>
+          <p><b>Why this only works with a ViT.</b> A Transformer handles a set of tokens of any length, and attention does not care whether neighbours are present. A convolution slides over a dense grid, and a hidden patch must be filled with something; ConvNeXt V2's FCMAE solves that with sparse convolutions (lesson <a href="#m10-l06">10.6</a>), and Hiera drops the modules that need a full grid (lesson <a href="#m10-l05">10.5</a>).</p>
+          <p class="tip"><b>In an interview:</b> "Dropping masked tokens gives MAE its 3× speed and removes a train–test mismatch: in table 1c the linear probe goes from 59.6% with mask tokens in the encoder to 73.5% without."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why have a decoder at all, and why does its depth change the linear probe?</summary><div class="why-body">
+          <p><b>A division of labour.</b> Predicting raw pixels is a low-level job. If the encoder's last layers had to do it, they would specialize in pixel detail, and those are the layers a probe reads. A separate decoder takes over the low-level work, so the encoder's output can stay more abstract.</p>
+          <div class="eg"><p><b>MAE table 1a (ViT-L, decoder width 512; fine-tune / linear).</b> 1 block: 84.8 / 65.5. 2 blocks: 84.9 / 70.0. 4 blocks: 84.9 / 71.9. 8 blocks: 84.9 / 73.5. 12 blocks: 84.4 / 73.3. Fine-tuning is the same from 1 to 8 blocks, so a one-block decoder is the right choice if you will always fine-tune; the probe gains 8 points from a deeper decoder.</p></div>
+          <p><b>Width</b> (table 1b): 512 was best for the probe (73.5%); 128 gave 69.1%, 1,024 gave 73.1%.</p>
+          <p class="tip"><b>In an interview:</b> "The decoder absorbs the pixel-level specialization. Its depth hardly matters for fine-tuning but matters for frozen features, because without it the encoder's last blocks become a pixel decoder."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>The loss on masked patches only.</b> Computing the loss on all patches lowered MAE's accuracy by about 0.5%, and in SimMIM by more (82.8% masked-only against 81.7% for the full image). Reconstructing a visible patch is copying: the input is right there, and the residual connections can pass it through. That term teaches nothing about context and takes a share of the gradient and of the capacity (M1).</p>
+          <p><b>Normalized pixels.</b> MAE table 1d (ViT-L, fine-tune / linear): raw pixels 84.9 / 73.5; per-patch normalized pixels 85.4 / 73.9; PCA coefficients of the patch 84.6 / 72.3; BEiT's dVAE tokens 85.3 / 71.6. Normalization removes each patch's brightness and contrast, so a dark patch and a bright one count equally in the loss and the network spends its effort on structure (edges, texture) rather than on the exact intensity. The target widget in part 2 computes this.</p>
+          <p><b>Augmentation hardly matters.</b> Table 1e: no augmentation 84.0 / 65.7; random-size crops 84.9 / 73.5; crops plus colour jitter 84.3 / 71.9. Contrastive methods depend on strong augmentation because it defines what to be invariant to (lesson <a href="#m11-l02">11.2</a>); MAE's random masks already create a new task for every image at every epoch, so heavy augmentation only adds noise.</p>
+          <p><b>Results (ImageNet-1k, 1,600 epochs, fine-tuned).</b> ViT-B 83.6%, ViT-L 85.9%, ViT-H 86.9%, ViT-H at 448 pixels 87.8%, all without extra data. For comparison in the same table: MoCo v3 83.2% (ViT-B) and 84.1% (ViT-L), BEiT 83.2% and 85.2%, and MAE's own supervised baselines from scratch 82.3% and 82.6%. Supervised ViT-L barely improved over ViT-B, while MAE's gain grew with size. Transfer (ViT-L): COCO box AP 53.3 with Mask R-CNN (supervised ImageNet pretraining 49.3), ADE20K 53.6 mIoU (supervised 49.9). The linear probe stayed modest: 75.8% for ViT-L in the appendix.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why did MAE's gain grow with model size when supervised training's did not?</summary><div class="why-body">
+          <p><b>Supervised ImageNet-1k runs out of signal.</b> 1.28 million labels carry at most \(\log_2 1000 \approx 10\) bits each. A ViT-L can memorize them, so it overfits; MAE's from-scratch ViT-L (82.6%) was barely better than ViT-B (82.3%), even with a strong recipe.</p>
+          <p><b>Reconstruction is a far richer signal.</b> Every image yields a different task at every epoch (a new random mask), and each task asks for 147 × 768 numbers. There is no small label set to memorize, so larger models keep finding something to learn: ViT-B 83.6%, ViT-L 85.9%, ViT-H 86.9%.</p>
+          <p><b>Cheapness made it practical.</b> At 3 times less compute per epoch, 1,600 epochs were affordable. The paper argued that this is how BERT-style pretraining scaled in language: a simple, self-supervised task that bigger models keep improving on.</p>
+          <p class="tip"><b>In an interview:</b> "MAE's headline was not 83.6% for ViT-B; it was that ViT-H reached 87.8% on ImageNet-1k alone. The objective scales with model size where supervised ImageNet does not."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="s114Cost">
+          <header><h3>MAE against BEiT and SimMIM: pretraining cost</h3><span class="eyebrow">Exact counting, as in lesson 10.3</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Encoder</span><div class="seg" id="s114Enc"><button type="button" data-v="0">ViT-B/16</button><button type="button" data-v="1">ViT-L/16</button><button type="button" data-v="2">ViT-H/14</button></div></div>
+              <label class="ctl"><span>Masking ratio</span><input type="range" id="s114CR" min="0.1" max="0.9" step="0.05" value="0.75"><output id="s114CRo">75%</output></label>
+              <div class="ctl"><span>Decoder blocks</span><div class="seg" id="s114DD"><button type="button" data-v="1">1</button><button type="button" data-v="2">2</button><button type="button" data-v="4">4</button><button type="button" data-v="8">8</button><button type="button" data-v="12">12</button></div></div>
+              <div class="ctl"><span>Decoder width</span><div class="seg" id="s114DW"><button type="button" data-v="256">256</button><button type="button" data-v="512">512</button><button type="button" data-v="1024">1024</button></div></div>
+            </div>
+            <div class="scroll-x"><svg class="diag" id="s114CostSvg" viewBox="0 0 640 250" role="img" aria-label="Bar chart of multiply-adds per image for supervised training, BEiT, SimMIM, MAE with mask tokens in the encoder, and MAE"></svg></div>
+            <div class="results" id="s114CRes"></div>
+            <p class="figcap">Multiply-adds (MACs) of one forward pass per 224-pixel image, counted as in lesson 10.3 (M2): per block \(12Nd^2 + 2N^2d\) for \(N\) tokens of width \(d\), plus the patch embedding and the heads. A training step costs about 3 times a forward pass for every method, so the ratios hold for training. BEiT: the full encoder plus an 8,192-way head on masked tokens; its dVAE tokenizer's forward pass is not counted. SimMIM here is the ViT variant: the full encoder with mask tokens and a linear pixel head. "MAE, mask tokens in encoder" is MAE's table 1c baseline: the same decoder behind a full-length encoder.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> At the defaults (ViT-L, 75%, decoder 8 × 512) MAE costs 20.6 GMACs per image: 15.3 in the encoder and 5.4 in the decoder. Putting mask tokens into the encoder raises it to 66.9 G, 3.24 times more; the paper counted 3.3 times and measured 2.8 times in wall-clock time. BEiT and SimMIM pay the full-length encoder too (about 62 G). Switch to ViT-B: the same decoder is now 5.4 of 9.7 G, so MAE's saving shrinks to 2.4 times; pick a 1-block decoder to get it back. Drag the ratio to 15%: MAE is barely cheaper than the others, which is why a high ratio is both better and cheaper.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Strong fine-tuning, weak probes.</b> MAE ViT-L: 85.9% fine-tuned but about 75% with a linear probe, while joint-embedding models probe higher: DINO ViT-B 78.2%, iBOT ViT-L 81.0%. The paper's partial fine-tuning experiment shows how close the features are to useful: fine-tuning only the last Transformer block raised the probe-style accuracy from 73.5% to 81.0%. MAE's features are rich but not linearly separable; a little non-linear processing unlocks them. Part 2 explains why reconstruction produces this kind of feature.</p>
+          <p><b>What it became.</b> MAE-pretrained ViTs became the backbones of ViTDet (lesson <a href="#m10-l05">10.5</a>: ViT-L COCO box AP 49.6 supervised against 54.6 MAE), SAM's image encoder (an MAE ViT-H, lesson <a href="#m07-l07">7.7</a>) and Hiera (SAM 2's encoder). EfficientSAM's SAMI pretrains small ViTs with MAE-style masking but with SAM's encoder features as targets (lesson <a href="#m07-l07">7.7</a>), an example of the feature targets in part 2.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why is MAE good for detection and segmentation in particular?</summary><div class="why-body">
+          <p><b>Every token is trained.</b> A classification loss reaches the patch tokens only through the pooled vector; the network is free to throw away where things are. MAE's loss is defined at every masked patch, so every token must carry enough about its surroundings to help reconstruct its neighbours. That is local, spatial information: exactly what a detection head or a segmentation decoder reads from patch tokens.</p>
+          <p><b>The numbers.</b> MAE table 4–5 (ViT-L): COCO box AP 53.3 against 49.3 for supervised pretraining; ADE20K 53.6 against 49.9 mIoU. Lesson 10.5's ViTDet: with supervised ImageNet pretraining a plain ViT-B was no better on COCO than from random initialization (47.6 against 48.1), with MAE it gained 3 points (51.2).</p>
+          <p class="tip"><b>In an interview:</b> "MAE gives dense supervision to every patch token, so it keeps spatial detail that classification discards. That's why ViTDet and SAM used MAE weights, even though MAE's linear probe is worse than DINO's."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== VARIANTS ===================== -->
+    <section class="sec" id="variants" data-title="SimMIM, MaskFeat and ConvNets">
+      <div class="slide">
+        <h2>SimMIM, MaskFeat and masked ConvNets</h2>
+        <div class="prose">
+          <p><b>SimMIM (Microsoft, November 2021): the simplest version that works.</b> Random masking of large 32 × 32-pixel patches at a ratio of 0.6; masked patches are replaced by a learned mask token and the encoder sees the full grid; the head is a single linear layer that maps each feature to raw pixels; the loss is L1 on masked pixels. Each piece was ablated against heavier choices and lost or tied: a two-layer MLP head tied (82.8%), inverse-Swin decoders of 1.7 to 2.3 times the cost were slightly worse (82.4–82.5%); L2 and smooth-L1 losses tied with L1; classifying 8-bin colours or BEiT tokens tied with regression (82.7%).</p>
+          <p><b>Why SimMIM keeps mask tokens.</b> Its main target was Swin (lesson <a href="#m10-l05">10.5</a>), whose windowed attention and patch merging need a dense grid of tokens. Removing 60% of the tokens would leave windows half empty and break the merging. So SimMIM pays the full encoder cost, and gets results on Swin: Swin-B 84.0% (supervised 83.3%), Swin-L 85.4% (83.5%), and SwinV2-H, 658 million parameters, 87.1% on ImageNet-1k alone at 512 pixels. ViT-B reached 83.8%. SimMIM is also how SwinV2-G (3 billion parameters) was pretrained (lesson 10.5).</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does a linear head work as well as a deep decoder in SimMIM but not in MAE?</summary><div class="why-body">
+          <p><b>In SimMIM the encoder already processes the masked positions.</b> Its mask tokens travel through all 12 or 24 encoder layers, gathering context, so by the end each masked position has a feature that only needs a linear map to pixels. The encoder itself does the decoder's job.</p>
+          <p><b>In MAE the encoder never sees masked positions,</b> so someone else must turn the visible tokens' features into predictions at the hidden places. That is the decoder's job, and its 8 blocks are where the mask tokens gather context.</p>
+          <p><b>The cost.</b> SimMIM's encoder pays for mask tokens (the cost widget: about 62 G for ViT-L against MAE's 21 G). It is the right choice when the backbone needs a full grid; MAE's asymmetry is the right choice for a plain ViT.</p>
+          <p class="tip"><b>In an interview:</b> "Both run a Transformer over the mask tokens. SimMIM does it inside the encoder, so a linear head suffices; MAE does it in a cheap decoder, so the expensive encoder sees only visible tokens."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>MaskFeat (Meta, December 2021): predict HOG, not pixels.</b> A Histogram of Oriented Gradients (HOG; Dalal and Triggs, 2005; lesson <a href="#m01-l02">1.2</a>) describes a small region by the directions of its edges: compute the gradient at each pixel, then, for each 8 × 8-pixel cell, add up gradient magnitudes into 9 orientation bins from 0° to 180°. MaskFeat normalizes each cell's histogram to unit length, computes HOG for each RGB channel, and regresses the histograms of masked patches (40% block masking, as in BEiT).</p>
+          <p><b>Why HOG is a good target.</b> It keeps edge structure and drops what interpolation would latch onto: the absolute brightness and contrast (removed by the per-cell normalization) and the exact pixel positions (pooled within each cell). It costs almost nothing to compute, and needs no external model, unlike BEiT's dVAE. MaskFeat's table 2 compared targets in one setup (ViT-B, 300 epochs, fine-tuned): pixel colours 82.5%, HOG 83.6%, dVAE tokens 82.8%, DINO features 84.0%, MoCo v3 features 83.9%. HOG nearly matched features from a full self-supervised teacher. With 1,600 epochs: ViT-B 84.0%, ViT-L 85.7%. On video, MaskFeat reached 86.7% on Kinetics-400 with MViT-L at higher resolution.</p>
+          <p><b>Masked ConvNets.</b> Masking a CNN fails naively: a convolution over a zero-filled hole spreads the hole into its neighbours, and the hole's edge becomes a feature. Two 2023 fixes: <b>SparK</b> (Tian et al., ICLR 2023) and <b>ConvNeXt V2's FCMAE</b> run the encoder with sparse convolutions that compute only at visible positions, then decode with a light decoder (lesson <a href="#m10-l06">10.6</a> covers FCMAE and the GRN layer it needed). <b>Hiera</b> took the other route: it stripped MViTv2 of the modules that need a full grid, so MAE could drop tokens, and kept the accuracy at 2.4 times the speed (lesson <a href="#m10-l05">10.5</a>).</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why did HOG beat raw pixels by a point in MaskFeat but normalized pixels nearly match it in MAE?</summary><div class="why-body">
+          <p><b>The two settings differ.</b> MaskFeat used 40% block masking, like BEiT; MAE used 75% random masking. At 40%, raw pixel regression is partly interpolation, and HOG's normalization and pooling remove the part of the target that interpolation predicts best (smooth intensity). At 75% interpolation already fails, so the target matters less.</p>
+          <p><b>Normalized pixels are half of HOG.</b> Per-patch normalization removes brightness and contrast, the first thing HOG removes. What HOG adds is tolerance to small shifts (pooling inside a cell) and the explicit focus on gradients. The target widget in part 2 measures both: shift a patch by one pixel and compare how much each target changes.</p>
+          <p class="tip"><b>In an interview:</b> "A good reconstruction target throws away what the network shouldn't spend capacity on. HOG removes illumination and tiny misalignments; per-patch normalization removes illumination. Both beat raw pixels at the same masking."</p>
+        </div></details>
+      </div>
+    </section>
