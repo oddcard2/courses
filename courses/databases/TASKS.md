@@ -126,6 +126,11 @@ Status: todo · Lesson: V.3 → m05-l03 · Owner: you · From: —
 What: the lesson is new. Read it, try the eleven widgets (what a crash loses, throughput by persistence setting, probe writes while the disk is slow, restart time per file, fork and copy-on-write, failover data loss, a Sentinel failover step by step, split brain, which slot a key goes to, a cluster losing a primary, moving a slot) and, if you like, the Docker lab (Redis 8.12, 11 containers). Approve it or add entries to `FEEDBACK.md`.
 Done when: V.3 is `done` in `PLAN.md` or has feedback entries.
 
+## T-037 · Review lesson V.4 (Atomicity and coordination patterns)
+Status: todo · Lesson: V.4 → m05-l04 · Owner: you · From: —
+What: the lesson is new. Read it, try the ten widgets (reads that saw a but not b, time for 100 increments, what an error leaves behind, WATCH under contention, what another client sees while a script runs, the lock timeline simulator, lost updates by lock configuration, the rate limiter simulator, requests let through by six limiters, Pub/Sub vs Streams) and the stream step-through, and, if you like, the Docker lab (Redis 8.12 and PostgreSQL 18.7, two containers). Approve it or add entries to `FEEDBACK.md`.
+Done when: V.4 is `done` in `PLAN.md` or has feedback entries.
+
 ## Done
 
 ## T-021 · Review lesson III.1 (ACID, letter by letter)
