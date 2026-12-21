@@ -1,0 +1,858 @@
+<!-- Lesson III.4: Locks and deadlocks. Widgets, cards, quiz and interview answers live in m03-l04.js.
+     Recorded numbers come from PostgreSQL 18.7 (docker postgres:18) and MySQL 8.4.13 (docker mysql:8.4) runs on 2026-12-20,
+     on a 4 vCPU VM with default settings; the lab at the end repeats them. -->
+<section class="sec lk-lesson" id="intro" data-title="Introduction"><div class="slide hero">
+      <div class="eyebrow">Lesson III.4 &middot; Transactions and concurrency</div>
+      <h1>Locks and deadlocks</h1>
+      <p class="lede">MVCC lets readers ignore writers, but two writers that touch the same row still have to take turns, and so does a schema change and the queries around it. This lesson shows which locks PostgreSQL and InnoDB take and what they conflict with, why an <code>ALTER TABLE</code> can stop every query on a table, what InnoDB's gap locks protect and why they surprise people, how both engines find and break deadlocks, and the four tools you reach for in application code: lock ordering, <code>SKIP LOCKED</code> queues, advisory locks and optimistic version checks. Every behaviour is recorded on PostgreSQL 18 and MySQL 8.4.</p>
+      <div class="meta">
+        <span class="pill">About 75 min</span>
+        <span class="pill">PostgreSQL 18</span>
+        <span class="pill">MySQL 8.4</span>
+        <span class="pill pri-core">Interview weight: very high</span>
+      </div>
+    </div></section>
+<section class="sec lk-lesson" id="hook" data-title="Interview hook">
+<div class="slide">
+<h2 id="h-hook">Interview hook</h2>
+<div class="prose"><p>Lock questions sort candidates quickly. Everyone can say "a deadlock is two transactions waiting for each other". Fewer can say how the database notices, which transaction it kills, why the same two statements deadlock in MySQL and not in PostgreSQL, or how to build a job queue that eight workers can drain at eight times the speed of one.</p></div>
+<ul class="hook">
+        <li>What causes a deadlock, and how do you avoid it?</li>
+        <li>Optimistic vs pessimistic locking: when do you use each?</li>
+        <li>How would you build a job queue on PostgreSQL so that several workers don't block each other?</li>
+        <li>We ran <code>ALTER TABLE ... ADD COLUMN</code>, which should be instant, and the site went down for ten seconds. Why?</li>
+      </ul>
+<div class="prose"><p><b>Depth tiers in this lesson.</b> <i>Middle:</i> explain why writers lock rows even with MVCC, define a deadlock, prevent it by locking in a consistent order and retrying, and compare optimistic and pessimistic locking. <i>Senior:</i> table lock modes and the lock queue behind DDL (with <code>lock_timeout</code>), PostgreSQL's four row lock modes and why foreign keys use the weakest, InnoDB's record, gap and next-key locks and what changes under Read Committed, how each engine detects deadlocks and picks a victim, <code>SKIP LOCKED</code> queues and advisory locks. <i>Senior+:</i> row locks stored in the tuple header (and the writes that costs), multixacts, insert intention locks and the check-then-insert deadlock, a no-index <code>UPDATE</code> that locks a whole InnoDB table, and how to read a deadlock report.</p></div>
+</div>
+</section>
+<section class="sec lk-lesson" id="why" data-title="Why writers still lock">
+<div class="slide">
+<h2 id="h-why">Why writers still lock</h2>
+<div class="prose">
+        <p>Lesson <a href="#m03-l03">III.3</a> showed that a reader never waits: it reads the version its snapshot can see. A writer can't do that. To update a row it must change the <i>newest</i> version, and if another transaction has changed that version but not committed, nobody knows yet whether the change will stay. So the second writer waits for the first to commit or roll back. That wait is a <b>row lock</b>.</p>
+        <p>Both engines hold a row lock until the transaction ends, not until the statement ends. That is <b>two-phase locking</b>: a transaction takes locks as it goes and releases them all at once at commit or rollback. It is what makes a transaction's changes look atomic to other writers, and it is also why a slow transaction makes everyone queue behind it.</p>
+        <p>Recorded on PostgreSQL 18: session A runs <code>UPDATE accounts SET balance = balance - 100 WHERE id = 1</code> and doesn't commit; session B runs an update of the same row and waits. Here is what the server knows about the wait:</p>
+      </div>
+<pre class="lk-out">postgres=# SELECT pid, wait_event_type, wait_event, state, pg_blocking_pids(pid) FROM pg_stat_activity ...;
+ pid | wait_event_type |  wait_event   |        state        | pg_blocking_pids
+-----+-----------------+---------------+---------------------+------------------
+  89 | Client          | ClientRead    | idle in transaction | {}
+  90 | Lock            | transactionid | active              | {89}
+
+postgres=# SELECT locktype, transactionid, mode, granted, pid FROM pg_locks WHERE ...;
+   locktype    | transactionid |     mode      | granted | pid
+---------------+---------------+---------------+---------+-----
+ transactionid |           767 | ExclusiveLock | t       |  89    A holds its own transaction id
+ transactionid |           768 | ExclusiveLock | t       |  90
+ transactionid |           767 | ShareLock     | f       |  90    B waits for A's transaction to end
+ tuple         |               | ExclusiveLock | t       |  90    B is first in line for row (0,1)</pre>
+<div class="prose">
+        <p>Two things in that output surprise people. First, B is not waiting on a lock <i>on the row</i>; it waits for A's <b>transaction id</b> to finish. PostgreSQL doesn't keep row locks in memory at all: A's lock is written into the row itself, as the row's <code>xmax</code> (we read <code>xmax = 767</code> on the row while A was open). Second, B holds a short <code>tuple</code> lock, which only keeps its place in the line if a third session arrives. Lesson <a href="#m02-l04">II.4</a> uses exactly these columns to find a blocker in production.</p>
+        <p>InnoDB keeps row locks in memory, in a lock table attached to the index records, and you see them in <code>performance_schema.data_locks</code>. Its locks are on <b>index records</b>, not on rows, and that one fact explains gap locks, the "UPDATE without an index locked my table" incident, and a deadlock PostgreSQL never has. We get there below.</p>
+      </div>
+</div>
+<div class="slide">
+<figure class="diagram">
+        <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram (scrolls sideways on small screens)"><svg viewBox="0 0 760 300" role="img" aria-label="Three layers of locking. Top: table-level locks, taken by every statement on the table: SELECT takes ACCESS SHARE, UPDATE takes ROW EXCLUSIVE, ALTER TABLE takes ACCESS EXCLUSIVE. These are held in the shared lock table in memory until the transaction ends. Middle: row-level locks, taken by UPDATE, DELETE and SELECT FOR UPDATE: in PostgreSQL they are written into the row's xmax and waiters wait for the holder's transaction id; in InnoDB they are record, gap and next-key locks on index records in memory. Bottom: application locks: advisory locks in PostgreSQL and GET_LOCK in MySQL, which lock a number or a name chosen by the application.">
+          <text class="sv-head" x="14" y="24" style="fill:currentColor">Three layers of locks (table and row locks last until COMMIT or ROLLBACK)</text>
+          <rect class="p1" x="14" y="42" width="732" height="66" rx="8"/>
+          <text class="sv-head" x="28" y="64" style="fill:currentColor">Table locks</text>
+          <text class="sv-small" x="28" y="82">every statement takes one: SELECT &#8594; ACCESS SHARE, UPDATE &#8594; ROW EXCLUSIVE, ALTER TABLE &#8594; ACCESS EXCLUSIVE</text>
+          <text class="sv-small" x="28" y="98">PostgreSQL: lock table in shared memory. InnoDB: IS / IX intention locks, plus MySQL metadata locks for DDL.</text>
+          <rect class="p2" x="14" y="122" width="732" height="82" rx="8"/>
+          <text class="sv-head" x="28" y="144" style="fill:currentColor">Row locks</text>
+          <text class="sv-small" x="28" y="162">UPDATE, DELETE, SELECT ... FOR UPDATE / FOR SHARE, foreign key checks</text>
+          <text class="sv-small" x="28" y="178">PostgreSQL: written into the row (xmax); a waiter waits for the holder's transaction id to end.</text>
+          <text class="sv-small" x="28" y="194">InnoDB: record, gap and next-key locks on index records, kept in memory.</text>
+          <rect class="soft-box" x="14" y="218" width="732" height="66" rx="8"/>
+          <text class="sv-head" x="28" y="240" style="fill:currentColor">Application locks</text>
+          <text class="sv-small" x="28" y="258">PostgreSQL advisory locks, MySQL GET_LOCK(): a number or name your code chooses. The database</text>
+          <text class="sv-small" x="28" y="274">enforces nothing about data. Session-level ones outlive COMMIT until unlocked.</text>
+        </svg></div>
+        <figcaption>Readers that use MVCC take only the table-level ACCESS SHARE lock, which conflicts with almost nothing. Everything in this lesson is about the cases where something does conflict.</figcaption>
+      </figure>
+</div>
+</section>
+<section class="sec lk-lesson" id="table" data-title="Table locks and the DDL queue">
+<div class="slide">
+<h2 id="h-table">Table locks in PostgreSQL</h2>
+<div class="prose">
+        <p>Every statement takes a lock on each table it touches, and PostgreSQL has eight modes. The names are historical and misleading (<code>ROW EXCLUSIVE</code> is a <i>table</i> lock that every <code>UPDATE</code> takes), so learn them by what takes them and what they block. We verified all 64 pairs below with <code>LOCK TABLE ... NOWAIT</code> and checked what common statements take in <code>pg_locks</code>; both match the <a href="https://www.postgresql.org/docs/18/explicit-locking.html" target="_blank" rel="noopener">documentation</a>.</p>
+        <p>The rules worth remembering:</p>
+        <ul>
+          <li>Plain reads and writes never block each other at table level: <code>ACCESS SHARE</code> (SELECT), <code>ROW SHARE</code> (SELECT FOR UPDATE) and <code>ROW EXCLUSIVE</code> (INSERT, UPDATE, DELETE) are compatible.</li>
+          <li><code>CREATE INDEX</code> takes <code>SHARE</code>: reads go on, writes wait for the whole build. <code>CREATE INDEX CONCURRENTLY</code>, <code>VACUUM</code>, <code>ANALYZE</code> and <code>VALIDATE CONSTRAINT</code> take <code>SHARE UPDATE EXCLUSIVE</code>, which lets reads and writes continue.</li>
+          <li>Most <code>ALTER TABLE</code> forms, <code>DROP</code>, <code>TRUNCATE</code> and <code>VACUUM FULL</code> take <code>ACCESS EXCLUSIVE</code>, which conflicts with everything, including a plain <code>SELECT</code>. Adding a nullable column or a column with a constant default changes only the catalog and finishes in milliseconds, but it still needs this lock for those milliseconds.</li>
+        </ul>
+      </div>
+</div>
+<div class="slide">
+<div class="bench" id="lkm">
+  <header><h3>Which locks conflict?</h3><span class="eyebrow">Verified on PostgreSQL 18</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Level</span><div class="seg" id="lkmL"><button type="button" data-v="0">Table locks (8 modes)</button><button type="button" data-v="1">Row locks (4 modes)</button></div></div>
+    </div>
+    <div class="tbl-wrap" id="lkmT"></div>
+    <div class="nf-why" id="lkmWhy"></div>
+    <p class="figcap">Rows: the lock one session holds. Columns: the lock another session asks for. X = the second session waits. Click any cell. Table locks were checked with <code>LOCK TABLE m IN &lt;held&gt; MODE</code> in one session and <code>LOCK TABLE m IN &lt;requested&gt; MODE NOWAIT</code> in another; row locks with <code>SELECT ... FOR &lt;mode&gt;</code> on the same row.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> In the table view, find the <code>ACCESS SHARE</code> column: only <code>ACCESS EXCLUSIVE</code> blocks a plain SELECT, and that one is what a schema change takes. Then click <code>SHARE</code> against <code>ROW EXCLUSIVE</code> to see why a normal <code>CREATE INDEX</code> stops writes. Switch to row locks and click <code>FOR KEY SHARE</code> against <code>FOR NO KEY UPDATE</code>: they don't conflict, which is why inserting an order doesn't wait for an update of the customer's balance.</div>
+</div>
+</div>
+<div class="slide">
+<h3>The lock queue: how a 2 ms ALTER stops a table for 10 seconds</h3>
+<div class="prose">
+        <p>Lock requests on a table wait in line. When a request has to wait, the requests that arrive after it and conflict with it wait behind it, even if they don't conflict with the lock that is actually held. A plain SELECT is compatible with another SELECT, but not with the <code>ACCESS EXCLUSIVE</code> lock that an <code>ALTER TABLE</code> is waiting for, so it queues behind the ALTER.</p>
+        <p>The incident in the hook: a report (or an idle transaction, or <code>pg_dump</code>) holds <code>ACCESS SHARE</code> on a table. A migration runs <code>ALTER TABLE ... ADD COLUMN</code> and waits for it. Every new query on the table now waits behind the migration. The connection pool fills, the application times out, and the ALTER, which needs a few milliseconds once it has the lock, gets the blame. We recorded it with pgbench running primary-key lookups on four connections:</p>
+      </div>
+<figure class="diagram">
+        <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram (scrolls sideways on small screens)"><svg viewBox="0 0 760 230" role="img" aria-label="The lock queue on table items. Granted: session H, idle in transaction, holds ACCESS SHARE. Waiting, first in line: the ALTER TABLE, which wants ACCESS EXCLUSIVE and conflicts with H. Waiting behind it: three new SELECTs, each wanting ACCESS SHARE. They are compatible with H's lock but not with the ALTER's request ahead of them, so they wait too. When H commits, the ALTER runs for a few milliseconds and then the SELECTs run.">
+          <text class="sv-head" x="14" y="24" style="fill:currentColor">Lock queue on table items</text>
+          <rect class="ok-box" x="14" y="44" width="170" height="70" rx="8"/>
+          <text class="sv-tiny" x="26" y="62">GRANTED</text>
+          <text class="sv-mono" x="26" y="82">H: ACCESS SHARE</text>
+          <text class="sv-small" x="26" y="100">idle in transaction</text>
+          <rect class="warn-box" x="214" y="44" width="200" height="70" rx="8"/>
+          <text class="sv-tiny" x="226" y="62">WAITING, first in line</text>
+          <text class="sv-mono" x="226" y="82">ALTER: ACCESS EXCLUSIVE</text>
+          <text class="sv-small" x="226" y="100">conflicts with H</text>
+          <rect class="bad-box" x="444" y="44" width="300" height="70" rx="8"/>
+          <text class="sv-tiny" x="456" y="62">WAITING behind the ALTER</text>
+          <text class="sv-mono" x="456" y="82">SELECT, SELECT, SELECT ...: ACCESS SHARE</text>
+          <text class="sv-small" x="456" y="100">compatible with H, not with the ALTER</text>
+          <path class="arrow" d="M214,79 L188,79"/><path class="arrow" d="M192,75 L186,79 L192,83"/>
+          <path class="arrow" d="M444,79 L418,79"/><path class="arrow" d="M422,75 L416,79 L422,83"/>
+          <text class="sv-small" x="14" y="150">Nothing in this picture is slow. The ALTER needs milliseconds once it has the lock, and each SELECT needs 0.02 ms.</text>
+          <text class="sv-small" x="14" y="168">The outage lasts as long as H stays open, because each new request lines up behind the waiting ALTER.</text>
+          <text class="sv-small" x="14" y="196">With lock_timeout = 1s the ALTER leaves the queue after a second, the SELECTs run, and the migration retries later.</text>
+        </svg></div>
+        <figcaption>A waiting request blocks the requests behind it that conflict with it, even if they are compatible with every lock actually granted. That is how one idle session and one instant schema change stop a table.</figcaption>
+      </figure>
+<div class="bench" id="ddl">
+  <header><h3>One idle transaction, one ALTER TABLE</h3><span class="eyebrow">Recorded on PostgreSQL 18</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>The migration</span><div class="seg" id="ddlM"><button type="button" data-v="0">ALTER with no lock_timeout</button><button type="button" data-v="1">lock_timeout = 1s, retry every 3 s</button></div></div>
+    </div>
+    <div class="lk-bars" id="ddlBars" role="img" aria-label="Queries per second, one bar per second"></div>
+    <div class="lk-axis"><span>0 s</span><span>10 s</span><span>20 s</span><span>30 s</span></div>
+    <div class="lk-events" id="ddlEv"></div>
+    <div class="kpis" id="ddlK"></div>
+    <p class="figcap">pgbench <code>-c 4 -j 4 -T 30 -P 1</code> with <code>SELECT v FROM items WHERE id = :id</code> on a 100,000-row table. At 5 s another session ran <code>BEGIN; SELECT count(*) FROM items WHERE id &lt; 10;</code> and stayed idle in its transaction. At 10 s a third session ran <code>ALTER TABLE items ADD COLUMN note text</code>. Bars are queries per second; values from the second of two runs, the first was within a few percent.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Without a timeout, throughput drops from about 180,000 queries a second to zero for the ten seconds the ALTER waits (nine whole seconds read exactly 0), though the ALTER itself took no measurable time once it got the lock. With <code>lock_timeout = '1s'</code> each attempt costs one second of queueing (the short orange dips) and then gives up, so traffic recovers between attempts; the attempt after the holder commits succeeds at once. The idle transaction did nothing wrong by itself; the waiting ALTER turned it into an outage.</div>
+</div>
+</div>
+<div class="slide">
+<div class="prose">
+        <p><b>The fix is to make DDL give up instead of queueing.</b> Run migrations with <code>SET lock_timeout = '1s'</code> (or a few hundred milliseconds on a busy table) and retry in a loop; most migration tools can do this. A failed attempt ends with <code>ERROR: canceling statement due to lock timeout</code> (SQLSTATE 55P03) and blocks traffic only for the timeout. Then remove the reasons a lock is held for long: <code>idle_in_transaction_session_timeout</code> for forgotten transactions, and running long reports on a replica. Lesson <a href="#m04-l05">IV.5</a> covers which schema changes need the lock at all and how to avoid rewriting the table.</p>
+        <p><b>MySQL has the same queue, in its metadata locks (MDL).</b> Any statement that reads a table holds a shared metadata lock until its transaction ends; DDL needs an exclusive one, even for an <code>ALGORITHM=INSTANT</code> column add. Recorded on MySQL 8.4 with one idle transaction that had read the table:</p>
+      </div>
+<pre class="lk-out">mysql&gt; SELECT id, state, info FROM information_schema.processlist WHERE info LIKE '%items%';
++-----+---------------------------------+-------------------------------------------------------------------+
+| id  | state                           | info                                                              |
++-----+---------------------------------+-------------------------------------------------------------------+
+| 232 | Waiting for table metadata lock | ALTER TABLE items ADD COLUMN note varchar(10), ALGORITHM=INSTANT  |
+| 233 | Waiting for table metadata lock | SELECT * FROM items WHERE id = 2                                  |
++-----+---------------------------------+-------------------------------------------------------------------+
+performance_schema.metadata_locks: SHARED_READ GRANTED (idle tx), EXCLUSIVE PENDING (ALTER), SHARED_READ PENDING (SELECT)</pre>
+<div class="prose"><p>The MySQL setting is <code>lock_wait_timeout</code> (default 31,536,000 seconds, one year). With <code>SET SESSION lock_wait_timeout = 2</code> the ALTER failed after 2.0 s with error 1205. Note that <code>innodb_lock_wait_timeout</code> (default 50 s) is a different setting: it covers InnoDB row locks, not metadata locks.</p></div>
+</div>
+</section>
+<section class="sec lk-lesson" id="rows" data-title="Row locks in PostgreSQL">
+<div class="slide">
+<h2 id="h-rows">Row locks in PostgreSQL: four modes and why foreign keys use the weakest</h2>
+<div class="prose">
+        <p>PostgreSQL has four row lock modes, from weakest to strongest. Each statement picks one:</p>
+      </div>
+<div class="tbl-wrap"><table class="cmp">
+        <thead><tr><th scope="col">Mode</th><th scope="col">Taken by</th><th scope="col">Blocks</th></tr></thead>
+        <tbody>
+          <tr><th scope="row"><code>FOR KEY SHARE</code></th><td>foreign key checks: inserting or updating a child row locks the parent row in this mode</td><td>only <code>FOR UPDATE</code>: deleting the parent or changing its key</td></tr>
+          <tr><th scope="row"><code>FOR SHARE</code></th><td><code>SELECT ... FOR SHARE</code></td><td>any change to the row</td></tr>
+          <tr><th scope="row"><code>FOR NO KEY UPDATE</code></th><td><code>UPDATE</code> that doesn't change a column used by a unique index, <code>SELECT ... FOR NO KEY UPDATE</code></td><td>other updates, <code>FOR SHARE</code>; not foreign key checks</td></tr>
+          <tr><th scope="row"><code>FOR UPDATE</code></th><td><code>DELETE</code>, <code>UPDATE</code> of a key column, <code>SELECT ... FOR UPDATE</code></td><td>everything, including foreign key checks</td></tr>
+        </tbody>
+      </table></div>
+<div class="prose">
+        <p>The split exists for foreign keys. Before PostgreSQL 9.3 a foreign key check took a share lock on the parent, so inserting an order blocked an update of the customer's balance and vice versa, a common source of waits and deadlocks. Now the check locks only the key. Recorded: session A inserted an order for account 1 and stayed open (<code>pgrowlocks</code> showed account 1 locked <code>For Key Share</code>). Session B's <code>UPDATE accounts SET balance = 0 WHERE id = 1</code> went through at once; <code>UPDATE accounts SET id = 10 WHERE id = 1</code> waited until A ended. And the other way round: with B's <code>DELETE FROM accounts WHERE id = 2</code> uncommitted, A's insert of an order for account 2 waited, then failed with a foreign key violation when B committed.</p>
+        <p>Two consequences of storing row locks in the row:</p>
+        <ul>
+          <li><b>No limit on how many rows you lock, but locking writes.</b> Recorded: <code>SELECT ... FOR UPDATE</code> on all 1,000,000 rows of a 35 MB table took 0.5 s, added nothing to <code>pg_locks</code> (6 entries in total), and wrote 84 MB of WAL (54 MB on a second run, without full-page images after a checkpoint), because every row header changed. A plain <code>SELECT count(*)</code> wrote nothing.</li>
+          <li><b>Shared locks need a list.</b> When two transactions hold <code>FOR SHARE</code> on one row, <code>xmax</code> can't hold both ids, so PostgreSQL stores a <b>multixact</b>: an id that points to a list of transactions. Recorded: after two sessions locked bob's row <code>FOR SHARE</code>, its <code>xmax</code> was 2 (a multixact id) and <code>pgrowlocks</code> listed both transactions. Multixact ids have their own wraparound and their own freezing, which is why many concurrent child inserts that reference the same popular parent rows make <code>autovacuum_multixact_freeze_max_age</code> matter.</li>
+        </ul>
+      </div>
+</div>
+</section>
+<section class="sec lk-lesson" id="innodb" data-title="InnoDB: record, gap, next-key">
+<div class="slide">
+<h2 id="h-innodb">InnoDB: record, gap and next-key locks</h2>
+<div class="prose">
+        <p>InnoDB locks <b>index records</b>, and under its default isolation level, Repeatable Read, it also locks the <b>gaps between them</b>. Lesson <a href="#m03-l02">III.2</a> showed why: a locking read (<code>SELECT ... FOR UPDATE</code>, <code>UPDATE</code>, <code>DELETE</code>) must not see new rows appear in its range if it runs again, so InnoDB stops other transactions from inserting into the range it scanned. The lock types, as <code>performance_schema.data_locks</code> prints them:</p>
+        <ul>
+          <li><b>Record lock</b> (<code>X,REC_NOT_GAP</code>): the index record only.</li>
+          <li><b>Gap lock</b> (<code>X,GAP</code>): the open interval before an index record. It blocks inserts into the gap and nothing else. Two transactions can hold gap locks on the same gap at once, because a gap lock only says "nobody may insert here".</li>
+          <li><b>Next-key lock</b> (<code>X</code>): the record plus the gap before it. This is the default lock of a locking read at Repeatable Read.</li>
+          <li><b>Insert intention lock</b> (<code>X,GAP,INSERT_INTENTION</code>): what an <code>INSERT</code> asks for on the gap it is inserting into. Inserts into the same gap don't block each other, but they wait for a gap or next-key lock held by someone else.</li>
+        </ul>
+        <p>The last gap of an index ends at the <b>supremum</b> pseudo-record, so "everything above 30" is a next-key lock on the supremum. A unique lookup that finds its row needs no gap: there can be no second row with that key. Our table: <code>t(id PRIMARY KEY, k, note, KEY ix_k(k))</code> with rows (1, 10), (2, 20), (3, 30). Session A ran each statement and stayed open; session B tried five inserts.</p>
+      </div>
+</div>
+<div class="slide">
+<div class="bench" id="gap">
+  <header><h3>What does this statement lock?</h3><span class="eyebrow">Recorded on MySQL 8.4</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Session A runs</span><div class="seg" id="gapS"></div></div>
+      <div class="ctl"><span>Isolation</span><div class="seg" id="gapI"><button type="button" data-v="0">Repeatable Read (default)</button><button type="button" data-v="1">Read Committed</button></div></div>
+    </div>
+    <div class="readout" id="gapSql"></div>
+    <div class="scroll-x"><div class="lk-strip" id="gapStrip" style="min-width:520px"></div></div>
+    <div class="ctl"><span class="small muted">Session B's inserts (id, k):</span></div>
+    <div class="lk-ins" id="gapIns"></div>
+    <pre class="lk-out" id="gapLocks"></pre>
+    <div class="nf-why" id="gapWhy"></div>
+    <p class="figcap">The two strips are the index <code>ix_k</code> (entries ordered by k, then id) and the primary key, each with its three records and the gaps between them. Red: record locked. Amber: gap locked. The lock list is <code>SELECT index_name, lock_mode, lock_data FROM performance_schema.data_locks</code> as recorded (the table-level <code>IX</code> lock is left out). Each insert was tried in its own transaction and cancelled if it waited.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> <code>WHERE id = 2</code> locks one record: a unique hit needs no gap. <code>WHERE k = 20</code> on the non-unique index also locks the gaps on both sides of 20, so inserting k = 15 or 25 waits. <code>WHERE k = 25</code> finds nothing and still locks the gap from 20 to 30, which also blocks a new row with k = 20 (a higher id puts it after (20, 2), inside that gap). <code>WHERE note = 'b'</code> has no index: every record and the supremum is locked and every insert waits. Switch to Read Committed: the gaps disappear and only the matching rows stay locked.</div>
+</div>
+</div>
+<div class="slide">
+<h3>An UPDATE without an index locks the table</h3>
+<div class="prose">
+        <p>A locking statement locks every index record it <i>examines</i>, not only the ones that match, because InnoDB locks while it scans and the <code>WHERE</code> clause is checked after. Without a usable index it examines every row. Recorded on a 10,000-row table where 100 rows have <code>status = 'pending'</code> and <code>status</code> has no index:</p>
+      </div>
+<div class="tbl-wrap"><table class="cmp">
+        <thead><tr><th scope="col"><code>UPDATE big SET note = 'y' WHERE status = 'pending'</code></th><th scope="col" class="num">Record locks held</th><th scope="col">Another session updates row 7 (not pending)</th><th scope="col">... and row 100 (pending)</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Repeatable Read</th><td class="num">10,021</td><td>waits</td><td>waits</td></tr>
+          <tr><th scope="row">Read Committed</th><td class="num">100</td><td>goes through</td><td>waits</td></tr>
+        </tbody>
+      </table></div>
+<div class="prose">
+        <p>At Repeatable Read the 10,021 locks are next-key locks on all 10,000 rows plus the supremum record of each of the 21 pages: the whole table is locked against changes and inserts until commit. Read Committed releases the locks on rows that didn't match as soon as it has checked them (and uses a "semi-consistent read" so an <code>UPDATE</code> doesn't wait for rows another transaction has locked if their latest committed version doesn't match). An index on <code>status</code> fixes it at either level, because then only the matching records are examined. PostgreSQL never has this problem: a sequential scan checks the condition first and locks only the rows it changes.</p>
+        <p><b>Why many MySQL shops run Read Committed.</b> At Read Committed, InnoDB uses gap locks only for foreign key and duplicate-key checks. That removes most lock waits and deadlocks caused by gaps, and makes InnoDB's locking look much more like PostgreSQL's. The price is the protection gap locks gave: a locking read can see phantoms, and statement-based binary logging is not allowed (row-based, the default since 5.7.7, is fine). Choose it knowingly, and protect invariants that span rows with constraints or explicit locks (lesson <a href="#m03-l05">III.5</a>).</p>
+      </div>
+</div>
+</section>
+<section class="sec lk-lesson" id="deadlocks" data-title="Deadlocks">
+<div class="slide">
+<h2 id="h-dl">Deadlocks: how they happen and how each engine breaks them</h2>
+<div class="prose">
+        <p>A <b>deadlock</b> is a cycle of waits: A waits for a lock B holds while B waits for a lock A holds. Neither can move, and no timeout inside the transactions will fix it, so the database has to choose a transaction, roll it back, and let the other continue. The classic cause is two transactions taking the same locks in opposite order: one transfer moves money from account 1 to 2 while another moves money from 2 to 1.</p>
+        <p>The database tracks a <b>wait-for graph</b>: an arrow from each waiting transaction to the one it waits for. A deadlock is a cycle in that graph. The engines differ in when they look:</p>
+        <ul>
+          <li><b>PostgreSQL</b> doesn't check right away, because most waits end on their own. A waiting backend sleeps for <code>deadlock_timeout</code> (default 1 s), then searches the graph once; if it finds a cycle, it aborts <i>its own</i> transaction with SQLSTATE 40P01. So the victim is the first transaction whose check runs after the cycle exists. We recorded both cases: when the cycle closed 0.5 s after the first wait began, the first waiter was aborted; when it closed 2 s later, the first waiter's check had already found nothing, and the transaction that closed the cycle was aborted, exactly 1,001 ms after its statement. The documentation says which one is aborted "is difficult to predict and should not be relied upon".</li>
+          <li><b>InnoDB</b> checks at the moment a transaction has to wait (<code>innodb_deadlock_detect</code>, on by default), so the cycle is broken within milliseconds. It rolls back the "smaller" transaction, measured by rows inserted, updated or deleted, with error 1213. With detection turned off (some very high-concurrency systems do), deadlocks end only when <code>innodb_lock_wait_timeout</code> (50 s) expires.</li>
+        </ul>
+        <p>Step through four recorded cases:</p>
+      </div>
+</div>
+<div class="slide">
+<div class="bench" id="dl">
+  <header><h3>Two transactions, step by step</h3><span class="eyebrow">Recorded transcripts</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Case</span><div class="seg" id="dlC"><button type="button" data-v="0">PostgreSQL: opposite order</button><button type="button" data-v="1">PostgreSQL: same order</button><button type="button" data-v="2">MySQL: opposite order</button><button type="button" data-v="3">MySQL: check, then insert</button><button type="button" data-v="4">PostgreSQL: check, then insert</button></div></div>
+      <div class="sim-buttons"><button class="btn sm" type="button" id="dlBack">Back</button><button class="btn sm primary" type="button" id="dlNext">Next step</button><button class="btn sm" type="button" id="dlAll">Show all</button><span class="small muted" id="dlPos"></span></div>
+    </div>
+    <div class="lk-tx" id="dlTx"></div>
+    <svg class="lk-wf" id="dlG" viewBox="0 0 400 120" role="img" aria-label="Wait-for graph"></svg>
+    <div class="nf-why" id="dlWhy"></div>
+    <p class="figcap">Each statement was run from a script with two connections; times are from the client. Table <code>accounts(id PRIMARY KEY, balance)</code> with rows 1 and 2 at 1000; the booking cases use <code>slots(room, day)</code> with a unique key and two existing bookings on January 10 and 20.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> In PostgreSQL, A, which waited first, is the victim here, and the error arrives 1,001 ms after A started waiting (B closed the cycle within that second; had it come later, B would have been aborted). In MySQL the error is immediate, for the transaction whose wait would close the cycle (both are the same size here). "Same order" never deadlocks: B just waits. The booking case is the one that surprises people: in MySQL both sessions get the same gap lock on the empty slot, then each one's insert waits for the other's gap lock. PostgreSQL locks nothing for a row that doesn't exist, so the second insert simply waits on the unique index and gets a duplicate-key error.</div>
+</div>
+</div>
+<div class="slide">
+<h3>Preventing deadlocks</h3>
+<div class="prose">
+        <p>You can't make deadlocks impossible in a busy system, but you can make them rare and harmless:</p>
+        <ol>
+          <li><b>Lock in a consistent order.</b> If every transaction locks rows in ascending id order, no cycle can form. For a transfer, lock both accounts first: <code>SELECT ... FROM accounts WHERE id IN (1, 2) ORDER BY id FOR UPDATE</code>. For batch updates, sort the input the same way, or update through <code>WHERE id IN (SELECT id ... ORDER BY id FOR UPDATE)</code>.</li>
+          <li><b>Keep transactions short.</b> Fewer locks held for less time means fewer chances to collide. Never wait for a user, an HTTP call or a message broker inside a transaction.</li>
+          <li><b>Lock less.</b> In MySQL, index the columns in <code>WHERE</code> clauses of updates and deletes so they lock only matching records, and consider Read Committed to remove most gap locks. Replace check-then-insert with a single atomic statement: <code>INSERT ... ON CONFLICT DO NOTHING</code> in PostgreSQL (recorded: the second session waited 0.6 s for the first to commit, then inserted nothing, no error), <code>INSERT ... ON DUPLICATE KEY UPDATE</code> or a plain insert that catches the duplicate-key error in MySQL.</li>
+          <li><b>Retry the whole transaction.</b> A deadlock rolls back the victim's whole transaction in both engines (in MySQL the session is back in autocommit afterwards, lesson <a href="#m03-l01">III.1</a>). The application must retry from <code>BEGIN</code>, with a small random delay, on SQLSTATE 40P01 in PostgreSQL and error 1213 (SQLSTATE 40001) in MySQL. Retrying only the failed statement is wrong: the earlier statements were rolled back too.</li>
+          <li><b>Watch them.</b> PostgreSQL logs every deadlock with both statements (the <code>DETAIL</code> lines below). MySQL keeps only the latest one in <code>SHOW ENGINE INNODB STATUS</code> unless you turn on <code>innodb_print_all_deadlocks</code>. A sudden rise usually means a new code path that locks in a different order.</li>
+        </ol>
+      </div>
+<pre class="lk-out">ERROR:  deadlock detected
+DETAIL:  Process 155 waits for ShareLock on transaction 847; blocked by process 156.
+         Process 156 waits for ShareLock on transaction 846; blocked by process 155.
+         Process 155: UPDATE accounts SET balance = balance + 100 WHERE id = 2
+         Process 156: UPDATE accounts SET balance = balance + 30 WHERE id = 1
+HINT:  See server log for query details.
+CONTEXT:  while updating tuple (0,2) in relation "accounts"</pre>
+<details class="deeper"><summary>Reading MySQL's deadlock report</summary>
+        <p><code>SHOW ENGINE INNODB STATUS</code> prints a <code>LATEST DETECTED DEADLOCK</code> section with, for each transaction, its last statement, <code>HOLDS THE LOCK(S)</code> and <code>WAITING FOR THIS LOCK TO BE GRANTED</code>, then <code>WE ROLL BACK TRANSACTION (2)</code>. In our opposite-order case both held <code>lock_mode X locks rec but not gap</code> on one PRIMARY record (heap no 2 and 3, the rows with id 1 and 2: the first field of each record dump, <code>hex 80000001</code>, is the key 1 with its sign bit flipped) and waited for the other's. For gap deadlocks the lock lines say <code>lock_mode X locks gap before rec</code> and <code>insert intention waiting</code>. Only the last statement of each transaction is shown, so the statement that took the first lock is often missing: you find it in the application code.</p>
+        <p>To check that InnoDB picks the smaller transaction, we let A change four rows and B one, and made A's request close the cycle. B, the transaction that had waited first, was rolled back, and A went on.</p>
+      </details>
+</div>
+</section>
+<section class="sec lk-lesson" id="queue" data-title="SKIP LOCKED job queues">
+<div class="slide">
+<h2 id="h-queue">Job queues: FOR UPDATE SKIP LOCKED</h2>
+<div class="prose">
+        <p>A jobs table is the most common place where locks decide throughput. Each worker wants "the oldest pending job that nobody else is working on". The obvious query, <code>SELECT ... WHERE status = 'pending' ORDER BY id LIMIT 1 FOR UPDATE</code>, makes every worker pick the same row; all but one wait for its lock, and when it is released they re-check the row, find it done, and move on to the next one together. Workers run one at a time.</p>
+        <p><code>SKIP LOCKED</code> (PostgreSQL 9.5, MySQL 8.0) tells the read to skip rows that another transaction has locked instead of waiting, so each worker claims a different job. <code>NOWAIT</code> is the other option: fail at once with an error (PostgreSQL <code>could not obtain lock on row</code>, SQLSTATE 55P03; MySQL error 3572) instead of waiting. A typical claim:</p>
+      </div>
+<pre class="lk-out">BEGIN;
+SELECT id, payload FROM jobs
+ WHERE status = 'pending'
+ ORDER BY id
+ LIMIT 1
+ FOR UPDATE SKIP LOCKED;
+-- do the work, then
+UPDATE jobs SET status = 'done' WHERE id = $1;
+COMMIT;</pre>
+<figure class="diagram">
+        <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram (scrolls sideways on small screens)"><svg viewBox="0 0 760 250" role="img" aria-label="Left, FOR UPDATE: three workers all ask for job 1, the first pending row. Worker 1 holds it; workers 2 and 3 wait in line on its lock. Right, FOR UPDATE SKIP LOCKED: worker 1 locks job 1, worker 2 skips job 1 and locks job 2, worker 3 skips jobs 1 and 2 and locks job 3. All three work at the same time.">
+          <text class="sv-head" x="14" y="24" style="fill:currentColor">FOR UPDATE: everyone wants job 1</text>
+          <text class="sv-head" x="400" y="24" style="fill:currentColor">FOR UPDATE SKIP LOCKED</text>
+          <rect class="p1" x="14" y="44" width="110" height="34" rx="6"/><text class="sv-mono" x="26" y="66">job 1: W1</text>
+          <rect class="soft-box" x="14" y="88" width="110" height="34" rx="6"/><text class="sv-mono" x="26" y="110">job 2</text>
+          <rect class="soft-box" x="14" y="132" width="110" height="34" rx="6"/><text class="sv-mono" x="26" y="154">job 3</text>
+          <rect class="warn-box" x="190" y="44" width="150" height="34" rx="6"/><text class="sv-mono" x="200" y="66">W2: waits for W1</text>
+          <rect class="warn-box" x="190" y="88" width="150" height="34" rx="6"/><text class="sv-mono" x="200" y="110">W3: waits for W1</text>
+          <path class="arrow-warn" d="M190,61 L128,61"/><path class="arrow-warn" d="M190,105 C160,105 160,70 128,66"/>
+          <text class="sv-small" x="14" y="200">One job at a time, however many workers:</text>
+          <text class="sv-small" x="14" y="216">88 jobs a second with 1 worker or 8.</text>
+          <rect class="p1" x="400" y="44" width="110" height="34" rx="6"/><text class="sv-mono" x="412" y="66">job 1: W1</text>
+          <rect class="p1" x="400" y="88" width="110" height="34" rx="6"/><text class="sv-mono" x="412" y="110">job 2: W2</text>
+          <rect class="p1" x="400" y="132" width="110" height="34" rx="6"/><text class="sv-mono" x="412" y="154">job 3: W3</text>
+          <text class="sv-small" x="530" y="66">W1 takes the first pending job</text>
+          <text class="sv-small" x="530" y="110">W2 skips the locked job 1</text>
+          <text class="sv-small" x="530" y="154">W3 skips jobs 1 and 2</text>
+          <text class="sv-small" x="400" y="200">All workers busy at once: 672 jobs a second</text>
+          <text class="sv-small" x="400" y="216">with 8 workers in PostgreSQL, 662 in MySQL.</text>
+        </svg></div>
+        <figcaption>SKIP LOCKED changes one thing: a locked row is passed over instead of waited for. That is right for a queue, where any free job will do, and wrong for anything that must see every row.</figcaption>
+      </figure>
+<div class="bench" id="qu">
+  <header><h3>Workers draining a queue</h3><span class="eyebrow">Recorded on both engines</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Engine</span><div class="seg" id="quE"><button type="button" data-v="0">PostgreSQL 18</button><button type="button" data-v="1">MySQL 8.4</button></div></div>
+    </div>
+    <div class="ap-rows" id="quRows"></div>
+    <div class="nf-why" id="quWhy"></div>
+    <p class="figcap">50,000 pending jobs; each worker is a Python thread with its own connection running the claim above with 10 ms of simulated work between the SELECT and the UPDATE, for 10 seconds. MySQL sessions at Read Committed. PostgreSQL had a partial index on <code>jobs (id) WHERE status = 'pending'</code>, MySQL an index on <code>(status, id)</code>.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> With plain <code>FOR UPDATE</code> the rate stays at about 88 jobs a second whether one worker runs or eight: one job per 11 ms, one at a time. With <code>SKIP LOCKED</code> it grows with the workers, 85 to 672 in PostgreSQL and 83 to 662 in MySQL. The two engines behave the same here; the lock is what matters.</div>
+</div>
+</div>
+<div class="slide">
+<div class="prose">
+        <p>Production details that come up in interviews:</p>
+        <ul>
+          <li><b>Long jobs.</b> Holding the row lock while a job runs for minutes means a long transaction (with everything lesson <a href="#m03-l03">III.3</a> said about the horizon). For long jobs, claim in a short transaction instead: <code>UPDATE jobs SET status = 'running', locked_until = now() + interval '5 minutes' WHERE id = (SELECT id ... FOR UPDATE SKIP LOCKED) RETURNING ...</code>, commit, do the work, and let a sweeper put back jobs whose <code>locked_until</code> passed. A worker that dies then leaves a job that comes back later instead of a lock that vanishes with its connection.</li>
+          <li><b>Claim in batches</b> (<code>LIMIT 10</code>) to cut round trips when jobs are small.</li>
+          <li><b>Dead rows.</b> Every claim and completion writes a new row version, so a busy queue table depends on autovacuum and suffers first when the horizon is held. Deleting finished jobs or moving them out keeps the table small; a partial index on pending jobs keeps the claim fast.</li>
+          <li><b>SKIP LOCKED gives an inconsistent view on purpose.</b> It is right for queues and wrong for anything that must see all rows, like a report or a balance check.</li>
+          <li><b>When to use a real broker.</b> A database queue is simple and transactional (the job is created in the same transaction as the order). Past a few thousand jobs a second, or when you need fan-out to many consumers, a log or broker such as Kafka or RabbitMQ fits better (lesson <a href="#m06-l04">VI.4</a>).</li>
+        </ul>
+      </div>
+</div>
+</section>
+<section class="sec lk-lesson" id="advisory" data-title="Advisory locks">
+<div class="slide">
+<h2 id="h-adv">Advisory locks: locking an idea, not a row</h2>
+<div class="prose">
+        <p>Sometimes what must not run twice isn't a row: a nightly billing job, the rebuild of one customer's cache, the first creation of a monthly invoice. An <b>advisory lock</b> is a lock on a number that your application chooses; the database enforces only that two sessions can't hold it at once.</p>
+        <ul>
+          <li><code>pg_advisory_xact_lock(key)</code> waits for the lock and holds it until the transaction ends. This is the safe default.</li>
+          <li><code>pg_advisory_lock(key)</code> holds it for the <b>session</b>, across commits, until <code>pg_advisory_unlock</code> or disconnect. <code>pg_try_advisory_lock(key)</code> returns true or false without waiting.</li>
+          <li>Keys are one <code>bigint</code> or two <code>int</code>s, so a common scheme is <code>(kind, id)</code>: <code>pg_advisory_xact_lock(1, invoice_month_id)</code>.</li>
+          <li>MySQL's equivalent is <code>GET_LOCK('name', timeout)</code>, a session-level lock on a string, released by <code>RELEASE_LOCK</code> or disconnect.</li>
+        </ul>
+        <p>Recorded on PostgreSQL 18: A's <code>pg_try_advisory_lock(42)</code> returned true and B's false; after A ran a whole transaction and committed, B still got false, because the session lock survives commits; after <code>pg_advisory_unlock(42)</code>, B got it. With the transaction-level form, B waited until A committed. MySQL's <code>GET_LOCK('nightly-report', 0)</code> behaved the same way: 1 for A, 0 for B, 1 for B after A's <code>RELEASE_LOCK</code>.</p>
+      </div>
+<div class="callout"><b>The pooling trap.</b> With PgBouncer in transaction mode (lesson <a href="#m04-l02">IV.2</a>), consecutive transactions of one client can run on different server connections. A session-level advisory lock is then held by a server connection your client no longer uses, and the unlock may go to a connection that never held it. Use the <code>_xact_</code> form behind a transaction pooler.</div>
+</div>
+</section>
+<section class="sec lk-lesson" id="occ" data-title="Optimistic vs pessimistic">
+<div class="slide">
+<h2 id="h-occ">Optimistic vs pessimistic locking</h2>
+<div class="prose">
+        <p>The problem both solve is the lost update from lesson <a href="#m03-l02">III.2</a>: read a value, compute in the application, write it back, and overwrite what another session wrote in between.</p>
+        <ul>
+          <li><b>Pessimistic:</b> lock the row when you read it. <code>BEGIN; SELECT balance FROM acct WHERE id = $1 FOR UPDATE;</code> compute, <code>UPDATE</code>, <code>COMMIT</code>. Others wait while you compute.</li>
+          <li><b>Optimistic:</b> read without a lock, remember a version, and make the write conditional: <code>UPDATE acct SET balance = $2, version = version + 1 WHERE id = $1 AND version = $3</code>. If it updates 0 rows, someone else wrote first: read again and retry, or report a conflict. ORMs build this in (JPA's <code>@Version</code>, Rails' <code>lock_version</code>). A <code>updated_at</code> timestamp can work as the version if it has enough precision; in PostgreSQL the hidden <code>xmin</code> column is sometimes used too.</li>
+          <li><b>Neither, when you can:</b> if the change can be one statement, <code>UPDATE acct SET balance = balance - 1 WHERE id = $1</code> is atomic, takes the row lock only for the statement, and needs no version.</li>
+        </ul>
+        <p>Which one wins depends on contention. We ran 8 clients against PostgreSQL 18, each repeatedly picking a random row from a "hot set" of K rows, reading it, spending 2 ms "computing" in the application, and writing it back:</p>
+      </div>
+</div>
+<div class="slide">
+<div class="bench" id="occw">
+  <header><h3>Read, think 2 ms, write: three ways</h3><span class="eyebrow">Recorded on PostgreSQL 18</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Rows the 8 clients fight over</span><div class="seg" id="occK"><button type="button" data-v="0">1</button><button type="button" data-v="1">4</button><button type="button" data-v="2">64</button><button type="button" data-v="3">10,000</button></div></div>
+    </div>
+    <div class="ap-rows" id="occRows"></div>
+    <div class="kpis" id="occKp"></div>
+    <div class="nf-why" id="occWhy"></div>
+    <p class="figcap">8 threads (psycopg 3), 10 s per run. Naive: <code>SELECT balance</code>, sleep 2 ms, <code>UPDATE ... SET balance = $2</code>. Pessimistic: the same inside <code>BEGIN</code> ... <code>COMMIT</code> with <code>FOR UPDATE</code>. Optimistic: <code>SELECT balance, version</code>, sleep 2 ms, conditional <code>UPDATE</code>, retried immediately when it changed 0 rows. Latency counts from the first read to the successful write. "Applied" compares the total subtracted from the balances with the number of writes the clients counted. Values from the first of two runs; the second was within 9%, except the naive 4-row case (1,748 vs 2,273 writes a second).</p>
+  </div>
+  <div class="note"><b>What to notice.</b> On one hot row the naive version is fastest and wrong: 22,583 writes, 3,088 applied, 86% lost. Pessimistic and optimistic both apply every write, but on one or four hot rows the optimistic clients retry 6.3 and 1.6 times per success and the 95th percentile reaches 119 ms. From 64 rows up the order flips: conflicts are rare (0.09 retries per success), and optimistic is about 40% faster because it needs no <code>BEGIN</code> and <code>COMMIT</code> round trips and holds no lock while the client thinks.</div>
+</div>
+</div>
+<div class="slide">
+<div class="prose">
+        <p><b>How to choose.</b></p>
+        <ul>
+          <li><b>Pessimistic</b> when conflicts are likely (a hot row, a counter, an inventory item on sale) and the work between read and write is short. Retries would waste more than waiting.</li>
+          <li><b>Optimistic</b> when conflicts are rare, and when the "transaction" spans more than one request: a user opens an edit form, goes for coffee and saves. You can't hold a database lock across HTTP requests, but you can send the version with the form and reject a stale save ("someone changed this record, reload").</li>
+          <li><b>Atomic statements or constraints</b> whenever the logic fits in SQL: they beat both. Lesson <a href="#m03-l05">III.5</a> goes through the application-level races (check-then-act, double submit, idempotency) where these choices meet real code.</li>
+        </ul>
+        <p>One more detail: under Repeatable Read or Serializable in PostgreSQL, the pessimistic version can fail too. If the row changed after the snapshot was taken, <code>FOR UPDATE</code> raises "could not serialize access due to concurrent update" (III.2's lost-update widget shows it), so you need a retry loop at those levels anyway.</p>
+      </div>
+</div>
+</section>
+<section class="sec lk-lesson" id="compare" data-title="PostgreSQL vs InnoDB">
+<div class="slide">
+<h2 id="h-cmp">PostgreSQL vs InnoDB at a glance</h2>
+<div class="tbl-wrap"><table class="cmp">
+        <thead><tr><th scope="col"></th><th scope="col">PostgreSQL 18</th><th scope="col">MySQL 8.4 InnoDB</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Row locks stored</th><td>in the row header (<code>xmax</code>, multixacts); waiters wait on the holder's transaction id</td><td>in memory, on index records (<code>data_locks</code>)</td></tr>
+          <tr><th scope="row">Row lock modes</th><td>FOR KEY SHARE, FOR SHARE, FOR NO KEY UPDATE, FOR UPDATE</td><td>shared and exclusive, on records, gaps or both</td></tr>
+          <tr><th scope="row">Gap locks</th><td>none; Serializable uses predicate (SIRead) locks that never block</td><td>yes at Repeatable Read (default); only for FK and duplicate checks at Read Committed</td></tr>
+          <tr><th scope="row">Locking UPDATE without an index</th><td>locks only the changed rows</td><td>Repeatable Read: every row scanned (10,021 locks for 100 matches)</td></tr>
+          <tr><th scope="row">Lock wait limit</th><td><code>lock_timeout</code>, default 0 (wait forever)</td><td><code>innodb_lock_wait_timeout</code> 50 s (rows), <code>lock_wait_timeout</code> 1 year (metadata)</td></tr>
+          <tr><th scope="row">After a lock wait timeout</th><td>the statement errors and the transaction is aborted</td><td>only the statement rolls back (unless <code>innodb_rollback_on_timeout</code>)</td></tr>
+          <tr><th scope="row">Deadlock detection</th><td>after <code>deadlock_timeout</code> (1 s), by the waiting backend; usually aborts itself (40P01)</td><td>immediately; rolls back the transaction with fewer changed rows (1213)</td></tr>
+          <tr><th scope="row">DDL vs queries</th><td>ACCESS EXCLUSIVE in the table lock queue</td><td>exclusive metadata lock in the MDL queue</td></tr>
+          <tr><th scope="row">Queues and app locks</th><td>SKIP LOCKED, NOWAIT, advisory locks (session or transaction)</td><td>SKIP LOCKED, NOWAIT, GET_LOCK (session)</td></tr>
+        </tbody>
+      </table></div>
+</div>
+</section>
+<section class="sec lk-lesson" id="production" data-title="Production signals">
+<div class="slide">
+<h2 id="h-prod">Production signals</h2>
+<div class="tbl-wrap"><table class="cmp">
+        <thead><tr><th scope="col">Symptom</th><th scope="col">Likely cause</th><th scope="col">How you confirm it</th><th scope="col">Fix</th></tr></thead>
+        <tbody>
+          <tr><td>Every query on one table hangs during a deploy</td><td>DDL waiting for its lock, queries queued behind it</td><td><code>pg_stat_activity</code>: <code>wait_event = 'relation'</code>, <code>pg_blocking_pids</code> leading to an idle transaction; MySQL: "Waiting for table metadata lock"</td><td>cancel the DDL, end the holder; then <code>lock_timeout</code> / <code>lock_wait_timeout</code> plus retries in migrations</td></tr>
+          <tr><td>Updates to one row slow, p99 spikes</td><td>hot row, long transactions holding its lock</td><td>wait event <code>Lock:transactionid</code> or <code>Lock:tuple</code>; <code>sys.innodb_lock_waits</code></td><td>shorter transactions, atomic updates, spread the counter over several rows</td></tr>
+          <tr><td>Deadlock errors after a release</td><td>a new code path locks in a different order</td><td>PostgreSQL log <code>deadlock detected</code> with both statements; MySQL <code>innodb_print_all_deadlocks</code></td><td>consistent lock order, retry on 40P01 / 1213</td></tr>
+          <tr><td>MySQL: inserts wait, though nobody touches those rows</td><td>gap or next-key locks from a range or no-index locking read</td><td><code>data_locks</code> with <code>X,GAP</code> and <code>INSERT_INTENTION</code> waiting</td><td>index the predicate, Read Committed, smaller ranges</td></tr>
+          <tr><td>Queue workers don't scale</td><td>all workers block on the same first row</td><td>many sessions waiting on one transaction id</td><td><code>FOR UPDATE SKIP LOCKED</code>, short claim transactions</td></tr>
+          <tr><td>Lots of WAL from a "read-only" job</td><td><code>SELECT ... FOR UPDATE</code> over many rows writes every row header</td><td><code>pg_stat_statements.wal_bytes</code> for the query</td><td>lock only rows you will change, or use an advisory lock</td></tr>
+        </tbody>
+      </table></div>
+<div class="prose">
+        <p><b>Settings worth knowing.</b> PostgreSQL: <code>lock_timeout</code> (per statement, for DDL and lock-sensitive jobs), <code>deadlock_timeout</code> (also the delay before <code>log_lock_waits</code> logs a long wait; that setting is off by default in PostgreSQL 18, and turning it on is cheap and useful), <code>idle_in_transaction_session_timeout</code>, <code>max_locks_per_transaction</code> (64; table locks, which matters when one query touches thousands of partitions). MySQL: <code>innodb_lock_wait_timeout</code>, <code>lock_wait_timeout</code>, <code>innodb_print_all_deadlocks</code>, <code>innodb_deadlock_detect</code>.</p>
+      </div>
+</div>
+</section>
+<section class="sec lk-lesson" id="lab" data-title="Lab: make them wait">
+<div class="slide">
+<h2 id="h-lab">Lab: make sessions wait, deadlock and skip</h2>
+<div class="prose"><p>You need Docker and about 1 GB of memory. Terminal S is a shell on your laptop. Terminals P and Q are two psql sessions in the PostgreSQL 18 container; M and M2 are two MySQL 8.4 clients. Run each step in the terminal it names and paste each block as a whole. A step that says "waits" leaves its terminal busy until a later step releases it. Process ids and transaction ids will differ on your machine.</p></div>
+</div>
+<div class="slide">
+<h3>Part A: who waits for whom</h3>
+<ol class="lab-steps" id="lk-lab-a" data-ticks>
+        <li class="lab-step">
+          <h3 class="lab-t">Start PostgreSQL and open psql</h3>
+          <p class="lab-where">Terminal S</p>
+          <pre class="lab-cmd"><code>docker run --name lk-lab -e POSTGRES_PASSWORD=pg -d postgres:18
+sleep 5
+docker exec -it lk-lab psql -U postgres</code></pre>
+          <p class="lab-look">a container id, then a <code>postgres=#</code> prompt. This window is terminal P from now on.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Two accounts and an orders table</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>CREATE EXTENSION pgrowlocks;
+CREATE TABLE accounts (id int PRIMARY KEY, owner text, balance int);
+INSERT INTO accounts VALUES (1, 'alice', 1000), (2, 'bob', 1000);
+CREATE TABLE orders (id int PRIMARY KEY, account_id int REFERENCES accounts(id), total int);</code></pre>
+          <p class="lab-look"><code>CREATE EXTENSION</code>, <code>CREATE TABLE</code>, <code>INSERT 0 2</code>, <code>CREATE TABLE</code>.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Update alice and keep the transaction open</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>BEGIN;
+UPDATE accounts SET balance = balance - 100 WHERE id = 1;
+SELECT pg_backend_pid(), pg_current_xact_id();</code></pre>
+          <p class="lab-look"><code>UPDATE 1</code>, then P's process id and transaction id (we saw 83 and 757).</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Open a second psql</h3>
+          <p class="lab-where">a new terminal (Q)</p>
+          <pre class="lab-cmd"><code>docker exec -it lk-lab psql -U postgres</code></pre>
+          <p class="lab-look">a <code>postgres=#</code> prompt. This window is terminal Q.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Update the same row</h3>
+          <p class="lab-where">Terminal Q</p>
+          <pre class="lab-cmd"><code>UPDATE accounts SET balance = balance + 50 WHERE id = 1;</code></pre>
+          <p class="lab-look">nothing comes back: Q waits.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Ask the server what is going on</h3>
+          <p class="lab-where">Terminal S</p>
+          <pre class="lab-cmd"><code>docker exec lk-lab psql -U postgres -c "SELECT pid, state, wait_event_type, wait_event, pg_blocking_pids(pid) FROM pg_stat_activity WHERE backend_type = 'client backend' AND pid &lt;&gt; pg_backend_pid()" -c "SELECT locktype, transactionid, mode, granted, pid FROM pg_locks WHERE locktype IN ('transactionid', 'tuple') ORDER BY pid" -c "SELECT * FROM pgrowlocks('accounts')" -c "SELECT ctid, xmin, xmax, * FROM accounts"</code></pre>
+          <p class="lab-look">P <code>idle in transaction</code>; Q <code>active</code>, waiting on <code>Lock</code> / <code>transactionid</code>, blocked by P's pid. In <code>pg_locks</code>, Q's <code>ShareLock</code> on P's transaction id with <code>granted = f</code> and a granted <code>tuple</code> lock. <code>pgrowlocks</code>: row <code>(0,1)</code> locked <code>{"No Key Update"}</code> by P's pid. On the row, <code>xmax</code> equals P's transaction id: the lock is in the row.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Commit, and the waiter goes on</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>COMMIT;</code></pre>
+          <p class="lab-look"><code>COMMIT</code> here, and Q prints <code>UPDATE 1</code> at the same moment.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">An order holds a key share lock on its account</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>BEGIN;
+INSERT INTO orders VALUES (1, 1, 90);
+SELECT * FROM pgrowlocks('accounts');</code></pre>
+          <p class="lab-look"><code>INSERT 0 1</code>, and alice's row locked in mode <code>{"For Key Share"}</code>.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Change alice's balance, then her key</h3>
+          <p class="lab-where">Terminal Q</p>
+          <pre class="lab-cmd"><code>UPDATE accounts SET balance = 0 WHERE id = 1;
+UPDATE accounts SET id = 10 WHERE id = 1;</code></pre>
+          <p class="lab-look">the first <code>UPDATE 1</code> comes back at once: a balance change doesn't conflict with a foreign key check. The second waits.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Commit the order</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>COMMIT;</code></pre>
+          <p class="lab-look">in Q, the key change fails: <code>update or delete on table "accounts" violates foreign key constraint "orders_account_id_fkey" on table "orders"</code>. It had to wait to know whether the order would exist.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part B: a deadlock, and the fix</h3>
+<ol class="lab-steps" id="lk-lab-b" data-ticks>
+        <li class="lab-step">
+          <h3 class="lab-t">P moves money from alice to bob: first half</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>UPDATE accounts SET balance = 1000;
+BEGIN;
+UPDATE accounts SET balance = balance - 100 WHERE id = 1;</code></pre>
+          <p class="lab-look"><code>UPDATE 2</code>, <code>BEGIN</code>, <code>UPDATE 1</code>.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Q moves money from bob to alice: first half</h3>
+          <p class="lab-where">Terminal Q</p>
+          <pre class="lab-cmd"><code>BEGIN;
+UPDATE accounts SET balance = balance - 30 WHERE id = 2;</code></pre>
+          <p class="lab-look"><code>BEGIN</code>, <code>UPDATE 1</code>.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">P: second half</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>UPDATE accounts SET balance = balance + 100 WHERE id = 2;</code></pre>
+          <p class="lab-look">P waits for Q.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Q: second half closes the cycle</h3>
+          <p class="lab-where">Terminal Q</p>
+          <pre class="lab-cmd"><code>UPDATE accounts SET balance = balance + 30 WHERE id = 1;</code></pre>
+          <p class="lab-look">after about a second, Q gets <code>ERROR: deadlock detected</code> with two <code>Process ... waits for ShareLock on transaction ...</code> lines, and P prints <code>UPDATE 1</code>. Q is the victim because P's one check ran before the cycle existed (you took more than a second to switch terminals); see the Deadlocks section.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">End both and check the result</h3>
+          <p class="lab-where">Terminal Q</p>
+          <pre class="lab-cmd"><code>COMMIT;
+SELECT * FROM accounts ORDER BY id;</code></pre>
+          <p class="lab-look"><code>ROLLBACK</code> (an aborted transaction can't commit), then the rows as before P commits: 1000 and 1000 (alice is still locked by P, but the read doesn't wait).</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Commit P and read the server log</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>COMMIT;
+SELECT * FROM accounts ORDER BY id;</code></pre>
+          <p class="lab-look"><code>COMMIT</code>, then alice 900 and bob 1100: only P's transfer happened.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Read the deadlock in the server log</h3>
+          <p class="lab-where">Terminal S</p>
+          <pre class="lab-cmd"><code>docker logs lk-lab 2>&amp;1 | grep -A 6 "deadlock detected"</code></pre>
+          <p class="lab-look"><code>ERROR: deadlock detected</code>, the two <code>waits for ShareLock</code> lines, and both statements, <code>Process ...: UPDATE accounts SET balance = balance + 100 WHERE id = 2</code> and the one for id 1.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">The fix: lock both rows in id order first</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>BEGIN;
+SELECT id FROM accounts WHERE id IN (1, 2) ORDER BY id FOR UPDATE;</code></pre>
+          <p class="lab-look">ids 1 and 2: P holds both locks before changing anything.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Q asks for the same locks in the same order</h3>
+          <p class="lab-where">Terminal Q</p>
+          <pre class="lab-cmd"><code>BEGIN;
+SELECT id FROM accounts WHERE id IN (2, 1) ORDER BY id FOR UPDATE;</code></pre>
+          <p class="lab-look">Q waits, holding nothing, so no cycle can form.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">P finishes its transfer</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>UPDATE accounts SET balance = balance - 100 WHERE id = 1;
+UPDATE accounts SET balance = balance + 100 WHERE id = 2;
+COMMIT;</code></pre>
+          <p class="lab-look">two <code>UPDATE 1</code> and <code>COMMIT</code>; Q's SELECT returns ids 1 and 2.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Q finishes its transfer</h3>
+          <p class="lab-where">Terminal Q</p>
+          <pre class="lab-cmd"><code>UPDATE accounts SET balance = balance - 30 WHERE id = 2;
+UPDATE accounts SET balance = balance + 30 WHERE id = 1;
+COMMIT;
+SELECT * FROM accounts ORDER BY id;</code></pre>
+          <p class="lab-look">alice 830, bob 1170: both transfers applied, one after the other.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part C: one idle transaction, one ALTER TABLE</h3>
+<ol class="lab-steps" id="lk-lab-c" data-ticks>
+        <li class="lab-step">
+          <h3 class="lab-t">Read the table and stay in the transaction</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>BEGIN;
+SELECT count(*) FROM accounts;</code></pre>
+          <p class="lab-look"><code>2</code>. P now holds ACCESS SHARE on <code>accounts</code> until it ends.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Add a column</h3>
+          <p class="lab-where">Terminal Q</p>
+          <pre class="lab-cmd"><code>ALTER TABLE accounts ADD COLUMN note text;</code></pre>
+          <p class="lab-look">Q waits for ACCESS EXCLUSIVE.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">A plain SELECT now waits too</h3>
+          <p class="lab-where">Terminal S</p>
+          <pre class="lab-cmd"><code>docker exec lk-lab psql -U postgres -c "SELECT pid, state, wait_event, pg_blocking_pids(pid), left(query, 45) AS query FROM pg_stat_activity WHERE backend_type = 'client backend' AND pid &lt;&gt; pg_backend_pid()" -c "SET statement_timeout = '3s'" -c "SELECT count(*) FROM accounts"</code></pre>
+          <p class="lab-look">Q's ALTER waiting on <code>relation</code>, blocked by P. Then, after 3 seconds, <code>ERROR: canceling statement due to statement timeout</code>: a SELECT, compatible with P's lock, queued behind the ALTER.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">End the idle transaction</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>COMMIT;</code></pre>
+          <p class="lab-look"><code>COMMIT</code>, and Q prints <code>ALTER TABLE</code> at once.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Hold the lock again</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>BEGIN;
+SELECT count(*) FROM accounts;</code></pre>
+          <p class="lab-look"><code>2</code>.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">This time the migration gives up</h3>
+          <p class="lab-where">Terminal Q</p>
+          <pre class="lab-cmd"><code>SET lock_timeout = '2s';
+ALTER TABLE accounts ADD COLUMN note2 text;</code></pre>
+          <p class="lab-look">after 2 seconds, <code>ERROR: canceling statement due to lock timeout</code>. Traffic was blocked for 2 seconds, not until P ends. A migration tool would retry.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">End P's transaction</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>COMMIT;</code></pre>
+          <p class="lab-look"><code>COMMIT</code>.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part D: gap locks and the check-then-insert deadlock in MySQL</h3>
+<ol class="lab-steps" id="lk-lab-d" data-ticks>
+        <li class="lab-step">
+          <h3 class="lab-t">Start MySQL and open the client</h3>
+          <p class="lab-where">Terminal S</p>
+          <pre class="lab-cmd"><code>docker run --name lk-my -e MYSQL_ROOT_PASSWORD=my -d mysql:8.4
+until docker logs lk-my 2>&amp;1 | grep -q "port: 3306"; do sleep 2; done
+docker exec -it lk-my mysql -uroot -pmy</code></pre>
+          <p class="lab-look">after 15 to 30 seconds, a <code>mysql&gt;</code> prompt (the loop waits for the real server, not the temporary one the image starts first). This window is terminal M.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Three rows, an index on k, and a locking read</h3>
+          <p class="lab-where">Terminal M</p>
+          <pre class="lab-cmd"><code>CREATE DATABASE lab;
+USE lab;
+CREATE TABLE t (id int PRIMARY KEY, k int, note varchar(10), KEY ix_k (k));
+INSERT INTO t VALUES (1, 10, 'a'), (2, 20, 'b'), (3, 30, 'c');
+BEGIN;
+SELECT * FROM t WHERE k = 20 FOR UPDATE;</code></pre>
+          <p class="lab-look">one row, (2, 20, b). M is in an open transaction.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">List M's locks</h3>
+          <p class="lab-where">Terminal S</p>
+          <pre class="lab-cmd"><code>docker exec lk-my mysql -uroot -pmy -e "SELECT index_name, lock_type, lock_mode, lock_data FROM performance_schema.data_locks WHERE object_name = 't'"</code></pre>
+          <p class="lab-look">four rows: <code>TABLE IX</code>; on <code>ix_k</code>, <code>X</code> on <code>20, 2</code> (next-key: the record and the gap below it) and <code>X,GAP</code> on <code>30, 3</code> (the gap from 20 to 30); on <code>PRIMARY</code>, <code>X,REC_NOT_GAP</code> on <code>2</code>.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Open a second client</h3>
+          <p class="lab-where">a new terminal (M2)</p>
+          <pre class="lab-cmd"><code>docker exec -it lk-my mysql -uroot -pmy lab</code></pre>
+          <p class="lab-look">a <code>mysql&gt;</code> prompt. This window is terminal M2.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Insert outside and inside the locked range</h3>
+          <p class="lab-where">Terminal M2</p>
+          <pre class="lab-cmd"><code>SET SESSION innodb_lock_wait_timeout = 3;
+INSERT INTO t VALUES (14, 35, 'n');
+INSERT INTO t VALUES (11, 15, 'n');</code></pre>
+          <p class="lab-look">k = 35 goes in at once. k = 15, a row nobody has touched, waits 3 seconds and fails: <code>ERROR 1205 (HY000): Lock wait timeout exceeded; try restarting transaction</code>. It falls in the gap below 20.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">The same read at Read Committed</h3>
+          <p class="lab-where">Terminal M</p>
+          <pre class="lab-cmd"><code>ROLLBACK;
+SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED;
+BEGIN;
+SELECT * FROM t WHERE k = 20 FOR UPDATE;</code></pre>
+          <p class="lab-look">the same row, (2, 20, b).</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Insert into the gap again</h3>
+          <p class="lab-where">Terminal M2</p>
+          <pre class="lab-cmd"><code>INSERT INTO t VALUES (11, 15, 'n');</code></pre>
+          <p class="lab-look"><code>Query OK, 1 row affected</code> at once: at Read Committed only the matching records are locked.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">A booking table, and "is the slot free?"</h3>
+          <p class="lab-where">Terminal M</p>
+          <pre class="lab-cmd"><code>ROLLBACK;
+SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ;
+CREATE TABLE slots (id int AUTO_INCREMENT PRIMARY KEY, room int, day date, booked_by varchar(10), UNIQUE KEY (room, day));
+INSERT INTO slots (room, day, booked_by) VALUES (1, '2027-01-10', 'x'), (1, '2027-01-20', 'y');
+BEGIN;
+SELECT * FROM slots WHERE room = 1 AND day = '2027-01-15' FOR UPDATE;</code></pre>
+          <p class="lab-look"><code>Empty set</code>: the 15th is free. M now holds a gap lock between the 10th and the 20th.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">M2 checks the same slot</h3>
+          <p class="lab-where">Terminal M2</p>
+          <pre class="lab-cmd"><code>BEGIN;
+SELECT * FROM slots WHERE room = 1 AND day = '2027-01-15' FOR UPDATE;</code></pre>
+          <p class="lab-look"><code>Empty set</code> at once: gap locks don't conflict with each other.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">M books it</h3>
+          <p class="lab-where">Terminal M</p>
+          <pre class="lab-cmd"><code>INSERT INTO slots (room, day, booked_by) VALUES (1, '2027-01-15', 'ann');</code></pre>
+          <p class="lab-look">M waits: its insert intention lock conflicts with M2's gap lock.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">M2 books it too</h3>
+          <p class="lab-where">Terminal M2</p>
+          <pre class="lab-cmd"><code>INSERT INTO slots (room, day, booked_by) VALUES (1, '2027-01-15', 'ben');</code></pre>
+          <p class="lab-look">at once, <code>ERROR 1213 (40001): Deadlock found when trying to get lock; try restarting transaction</code>, and M prints <code>Query OK, 1 row affected</code>.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Commit and read the deadlock report</h3>
+          <p class="lab-where">Terminal M</p>
+          <pre class="lab-cmd"><code>COMMIT;
+SELECT room, day, booked_by FROM slots;
+SHOW ENGINE INNODB STATUS\G</code></pre>
+          <p class="lab-look">three bookings, the 15th by ann. In the status output, the <code>LATEST DETECTED DEADLOCK</code> section shows both transactions holding <code>lock_mode X locks gap before rec</code> and waiting for <code>lock_mode X locks gap before rec insert intention waiting</code>, then <code>WE ROLL BACK TRANSACTION (2)</code>.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part E: a queue with SKIP LOCKED, and an advisory lock</h3>
+<ol class="lab-steps" id="lk-lab-e" data-ticks>
+        <li class="lab-step">
+          <h3 class="lab-t">Ten jobs; P claims the first</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>CREATE TABLE jobs (id bigserial PRIMARY KEY, status text NOT NULL DEFAULT 'pending');
+INSERT INTO jobs (status) SELECT 'pending' FROM generate_series(1, 10);
+BEGIN;
+SELECT id FROM jobs WHERE status = 'pending' ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED;</code></pre>
+          <p class="lab-look"><code>INSERT 0 10</code>, then id 1. P holds job 1 while it "works".</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Q tries the same claim three ways</h3>
+          <p class="lab-where">Terminal Q</p>
+          <pre class="lab-cmd"><code>BEGIN;
+SELECT id FROM jobs WHERE status = 'pending' ORDER BY id LIMIT 1 FOR UPDATE NOWAIT;
+ROLLBACK;
+BEGIN;
+SELECT id FROM jobs WHERE status = 'pending' ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED;</code></pre>
+          <p class="lab-look"><code>ERROR: could not obtain lock on row in relation "jobs"</code> (NOWAIT refuses to wait), <code>ROLLBACK</code>, then id <b>2</b>: SKIP LOCKED passed over P's job. (Plain <code>FOR UPDATE</code> would have waited for P.)</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Both claims are visible as row locks</h3>
+          <p class="lab-where">Terminal S</p>
+          <pre class="lab-cmd"><code>docker exec lk-lab psql -U postgres -c "SELECT locked_row, modes, pids FROM pgrowlocks('jobs')"</code></pre>
+          <p class="lab-look">two rows, <code>(0,1)</code> and <code>(0,2)</code>, each <code>{"For Update"}</code> by a different pid.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Q finishes job 2</h3>
+          <p class="lab-where">Terminal Q</p>
+          <pre class="lab-cmd"><code>UPDATE jobs SET status = 'done' WHERE id = 2;
+COMMIT;</code></pre>
+          <p class="lab-look"><code>UPDATE 1</code>, <code>COMMIT</code>.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">P finishes job 1, then takes an advisory lock</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>UPDATE jobs SET status = 'done' WHERE id = 1;
+COMMIT;
+SELECT pg_try_advisory_lock(42);
+BEGIN;
+COMMIT;</code></pre>
+          <p class="lab-look"><code>UPDATE 1</code>, <code>COMMIT</code>, then <code>t</code>: P holds advisory lock 42 for its session, and the empty transaction after it changes nothing.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Q can't take it</h3>
+          <p class="lab-where">Terminal Q</p>
+          <pre class="lab-cmd"><code>SELECT pg_try_advisory_lock(42);</code></pre>
+          <p class="lab-look"><code>f</code>, although P committed after taking it.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">P lets it go</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>SELECT pg_advisory_unlock(42);</code></pre>
+          <p class="lab-look"><code>t</code>.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Now Q gets it</h3>
+          <p class="lab-where">Terminal Q</p>
+          <pre class="lab-cmd"><code>SELECT pg_try_advisory_lock(42);</code></pre>
+          <p class="lab-look"><code>t</code>.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Clean up</h3>
+          <p class="lab-where">Terminal S</p>
+          <pre class="lab-cmd"><code>docker rm -f lk-lab lk-my</code></pre>
+          <p class="lab-look"><code>lk-lab</code> and <code>lk-my</code>; the psql and mysql windows exit.</p>
+        </li>
+      </ol>
+<div class="callout"><b>Things to try next.</b> In Part D, replace the booking check with a plain insert in both sessions (no <code>SELECT ... FOR UPDATE</code>): the second waits on the unique index and gets a duplicate-key error, no deadlock. In Part B, set <code>SET deadlock_timeout = '5s';</code> in both sessions first and time the error. In MySQL, run Part D's first read with <code>WHERE note = 'b'</code> (no index) and count the rows in <code>data_locks</code>.</div>
+</div>
+</section>
+<section class="sec lk-lesson" id="cheats" data-title="Flip cards">
+<div class="slide"><h2 id="h-cards">Flip cards</h2><div class="prose"><p>Say the answer out loud before you flip. Click or press Enter on a card.</p></div><div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div><div class="cards" id="cards"></div></div>
+</section>
+<section class="sec lk-lesson" id="quiz" data-title="Quiz">
+<div class="slide"><h2 id="h-quiz">Quiz</h2><div class="prose"><p>Ten questions, most built on the behaviour recorded in this lesson. Results are saved in this browser.</p></div><div class="quiz-summary"><div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div><div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div><p class="muted small" style="flex:1 1 240px">Every option has an explanation, shown after you check.</p><button class="btn sm" type="button" id="qsReset">Reset answers</button></div></div><div class="qlist" id="qlist"></div>
+</section>
+<section class="sec lk-lesson" id="interview" data-title="Interview answers">
+<div class="slide"><h2 id="h-iv">Interview answers</h2><div class="prose"><p>Answer each question aloud first, then open the model answer. The Middle answer is what passes; the Senior points add the mechanisms, the engine differences and the failure cases.</p></div></div><div class="qlist" id="oelist"></div>
+</section>
+<section class="sec lk-lesson" id="mistakes" data-title="Common wrong answers">
+<div class="slide">
+<h2 id="h-wrong">Common wrong answers</h2>
+<div class="prose"><p>What weak candidates say about locks, and the fact from this lesson that answers each.</p></div>
+<div class="wrong-list" id="wrong"></div>
+</div>
+<div class="slide">
+<h3>Where to go next</h3>
+<div class="bridge">
+        <a href="#m03-l05"><span class="eyebrow">III.5 &middot; Transactions and concurrency</span><b>Concurrency bugs in application code</b><span class="muted small">Check-then-act, double submits and idempotency, where these locks meet real code</span></a>
+        <a href="#m04-l05"><span class="eyebrow">IV.5 &middot; Running and scaling</span><b>Zero-downtime schema migrations</b><span class="muted small">Which DDL needs the strong lock, and how to avoid long ones</span></a>
+        <a href="#m02-l04"><span class="eyebrow">II.4 &middot; Indexes and query performance</span><b>Query performance troubleshooting playbook</b><span class="muted small">Finding the blocker with wait events and pg_blocking_pids</span></a>
+      </div>
+</div>
+</section>
