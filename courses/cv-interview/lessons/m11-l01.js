@@ -508,28 +508,28 @@ const QS = [
     stem: "<p>Kolesnikov et al. (2019) trained rotation and relative-patch-location on ResNet-50 v1 and on RevNet-50 (both 4× wide). What did they find?</p>",
     options: [
       ["Rotation was best on both", "On ResNet-50 v1 rotation was last of the four tasks (41.7%), behind relative patch location (46.8%)."],
-      ["The ranking flipped: relative patch location best on ResNet-50 v1, rotation best on RevNet-50", "Correct. Conclusions about pretext tasks drawn on one architecture did not carry over."],
       ["Architecture made less than a point of difference", "It made huge differences: rotation scored 47.3% on RevNet-50 and 16.8% on VGG19-BN."],
+      ["The ranking flipped: relative patch location best on ResNet-50 v1, rotation best on RevNet-50", "Correct. Conclusions about pretext tasks drawn on one architecture did not carry over."],
       ["Both tasks failed on residual networks", "Residual networks were the best; VGG was the weak one."]
-    ], correct: [1],
+    ], correct: [2],
     explain: "<p>Other findings of the same study: wider networks were consistently better, residual networks' pre-logits were always the best layer to probe, and the linear probe needed long SGD training.</p>" },
   { id: "goyal", type: "single", diff: 2,
     stem: "<p>Goyal et al. (2019) pretrained jigsaw on 1 M to 100 M images. Which statement matches their result?</p>",
     options: [
-      ["Transfer improved linearly with data and passed supervised pretraining at 100 M images", "Gains were log-linear and flattened; on VOC07 linear SVM the best jigsaw features gave 71.0 mAP against 88.0 for supervised."],
       ["Transfer improved roughly log-linearly with data, gained more with a ResNet-50 than with an AlexNet, and stayed well below supervised on semantic tasks", "Correct. Capacity and task difficulty (more permutations) mattered."],
+      ["Transfer improved linearly with data and passed supervised pretraining at 100 M images", "Gains were log-linear and flattened; on VOC07 linear SVM the best jigsaw features gave 71.0 mAP against 88.0 for supervised."],
       ["More data made no difference at all", "It helped, just slowly."],
       ["Jigsaw lost to supervised pretraining on every task, including surface normals", "On surface-normal estimation jigsaw on 100 M images beat supervised ImageNet pretraining (22.4° against 26.4° mean error)."]
-    ], correct: [1],
+    ], correct: [0],
     explain: "<p>A fixed, easy pretext task saturates: once solved, more images add little error to learn from. Instance discrimination and masked modelling use targets that do not saturate as easily.</p>" },
   { id: "probe", type: "code", diff: 2,
     stem: "<p>A colleague evaluates a SimCLR ResNet-50 with this code and calls the result a linear probe. What should change?</p><pre><code>model = load_simclr_resnet50()          # encoder (2048-d) + projector (128-d)\nhead = nn.Linear(128, 1000)\nopt = SGD(list(model.parameters()) + list(head.parameters()), lr=0.1)\nfor x, y in train_loader:\n    z = model.projector(model.encoder(x))\n    loss = F.cross_entropy(head(z), y)\n    opt.zero_grad(); loss.backward(); opt.step()</code></pre>",
     options: [
       ["Nothing; this is the standard protocol", "The optimizer updates the backbone and the features come from the projector; neither matches the protocol."],
-      ["Freeze the backbone (no backbone parameters in the optimizer, eval mode, no gradients) and probe the 2,048-d encoder output instead of the 128-d projection", "Correct. As written it fine-tunes the whole network, and SimCLR probes before the projection head, where features are more general."],
       ["Only lower the learning rate to 0.01", "The learning rate is not the problem; the protocol is."],
-      ["Replace the cross-entropy with an MSE loss", "A linear probe is logistic regression; cross-entropy is right."]
-    ], correct: [1],
+      ["Replace the cross-entropy with an MSE loss", "A linear probe is logistic regression; cross-entropy is right."],
+      ["Freeze the backbone (no backbone parameters in the optimizer, eval mode, no gradients) and probe the 2,048-d encoder output instead of the 128-d projection", "Correct. As written it fine-tunes the whole network, and SimCLR probes before the projection head, where features are more general."]
+    ], correct: [3],
     explain: "<p>A linear probe trains only a linear layer on frozen features. Updating the backbone turns it into fine-tuning, a different protocol with different numbers. Lesson 11.2 explains why features before the projection head transfer better.</p>" },
   { id: "knn", type: "numeric", diff: 3,
     stem: "<p>A weighted k-NN classifier with k = 5 and τ = 0.07 finds neighbours with cosine similarities and labels: 0.82 dog, 0.78 cat, 0.75 dog, 0.71 cat, 0.70 cat. What share of the vote (in %) does \"dog\" get, with weights exp(s/τ)? One decimal.</p>",
@@ -540,37 +540,37 @@ const QS = [
     stem: "<p>MAE ViT-L scores 75.8% with a linear probe (MoCo v3: 77.6%) but 85.9% after fine-tuning (MoCo v3: 84.1%). Fine-tuning only its last block lifts it from 73.5% to 81.0%. Which explanation fits best?</p>",
     options: [
       ["MAE's features are poor; fine-tuning learns new features from scratch", "Fine-tuning one block is not enough to learn features from scratch, yet it gains 7.5 points: the information was already there."],
-      ["MAE's features hold the information in a form a single linear layer cannot separate; one nonlinear block on top unlocks most of it", "Correct. Reconstruction keeps detail rather than discarding nuisance variation, so classes are not linearly separable, while fine-tuning can rearrange the features."],
       ["The linear probe for MAE was trained on fewer images", "Both use the full ImageNet training set."],
+      ["MAE's features hold the information in a form a single linear layer cannot separate; one nonlinear block on top unlocks most of it", "Correct. Reconstruction keeps detail rather than discarding nuisance variation, so classes are not linearly separable, while fine-tuning can rearrange the features."],
       ["Fine-tuning numbers are always higher, so rankings never change", "They are higher, but here the ranking changes, which is the point."]
-    ], correct: [1],
+    ], correct: [2],
     explain: "<p>Invariance objectives (MoCo v3, DINO) make classes linearly separable by discarding what augmentations change; reconstruction keeps it. The probe rewards the first, fine-tuning the second.</p>" },
   { id: "bn", type: "single", diff: 3,
     stem: "<p>An MAE ViT-B/16 scores 32.3% with DINO's linear-probe protocol and 67.4% when a BatchNorm without affine parameters is added before the linear layer. Why can one normalization layer matter so much for a convex problem?</p>",
     options: [
+      ["The probe runs for a fixed budget of epochs, and very unequal feature scales make the problem ill-conditioned, so gradient descent barely uses many dimensions; standardizing fixes the conditioning", "Correct. Without regularization, rescaling a dimension can be undone by its weight, so the best achievable classifier is the same; but the probe is never trained to that optimum."],
       ["BatchNorm adds nonlinearity, so the probe is no longer linear", "BatchNorm at evaluation is a fixed affine map per dimension; the classifier stays linear."],
-      ["The probe runs for a fixed budget of epochs, and very unequal feature scales make the problem ill-conditioned, so gradient descent barely uses many dimensions; standardizing fixes the conditioning", "Correct. The optimum of the convex problem is the same family of classifiers, but the probe is never trained to the optimum."],
       ["BatchNorm leaks test labels into the probe", "It uses only feature statistics, no labels."],
       ["Without BatchNorm the features are random", "They are the same frozen features in both cases."]
-    ], correct: [1],
+    ], correct: [0],
     explain: "<p>The Hessian's eigenvalues scale with the feature variances (M1). If they differ by orders of magnitude, a fixed learning rate is too large for some directions and too small for others. That is why MAE's protocol standardizes the features, and why protocol details must match before comparing numbers.</p>" },
-  { id: "flowers", type: "single", diff: 2,
+  { id: "flowers", type: "single", diff: 1,
     stem: "<p>You pretrain a backbone with SimCLR's standard augmentations (including strong colour jitter) for a flower-species classifier. Probe accuracy disappoints on species that differ mainly in colour. What is the most likely cause?</p>",
     options: [
       ["Too few pretraining epochs", "Possible in general, but it would not single out the colour-defined species."],
-      ["The colour-jitter invariance trained the features to discard colour, the information these labels depend on", "Correct. An augmentation is a claim that the label does not depend on what it changes; here the claim is false. LooC-style colour-sensitive embeddings improved fine-grained species accuracy."],
       ["The linear probe should be replaced by k-NN", "k-NN uses the same features, which lack the colour information."],
-      ["Flowers are too small in the images", "That would affect all species, not mainly the colour-defined ones."]
-    ], correct: [1],
+      ["Flowers are too small in the images", "That would affect all species, not mainly the colour-defined ones."],
+      ["The colour-jitter invariance trained the features to discard colour, the information these labels depend on", "Correct. An augmentation is a claim that the label does not depend on what it changes; here the claim is false. LooC-style colour-sensitive embeddings improved fine-grained species accuracy."]
+    ], correct: [3],
     explain: "<p>Weaken hue jitter, or keep a colour-sensitive branch. M4: a label-changing invariance raises the Bayes error of any classifier on the features.</p>" },
   { id: "bayes", type: "single", diff: 3,
     stem: "<p>Handwritten 6s and 9s are equally frequent. A representation is made exactly invariant to 180° rotation. What is the best possible accuracy at telling 6 from 9 using only that representation?</p>",
     options: [
       ["100%: invariance never removes information", "It removes the difference between an image and its rotation, which here is the label."],
-      ["50%: a 6 and its rotated 9 get the same features, so any classifier must give them the same answer", "Correct. On each orbit holding a 6 and its rotated 9, one of the two is always wrong: the Bayes error becomes 0.5."],
       ["75%", "There is no partial information left about the rotation; the features are identical."],
+      ["50%: a 6 and its rotated 9 get the same features, so any classifier must give them the same answer", "Correct. On each orbit holding a 6 and its rotated 9, one of the two is always wrong: the Bayes error becomes 0.5."],
       ["It depends on the classifier's capacity", "No classifier, however large, can separate identical inputs."]
-    ], correct: [1],
+    ], correct: [2],
     explain: "<p>Invariance to a label-preserving transformation costs nothing; to a label-changing one it costs at least min(q<sub>a</sub>, q<sub>b</sub>)/(q<sub>a</sub> + q<sub>b</sub>) on each affected orbit (M4).</p>" },
   { id: "protocols", type: "multi", diff: 2,
     stem: "<p>Which of these change a linear-probe number <i>without changing the pretrained backbone</i>? Select all that apply.</p>",
