@@ -141,6 +141,11 @@ Status: todo · Lesson: V.6 → m05-l06 · Owner: you · From: —
 What: the lesson is new. Read it, try the ten widgets (explain reader, why is it a COLLSCAN with 12 cases and fixes, six index orders for one query, $in with a sort, a range on an array with and without $elemMatch, index sizes, TTL deletion delay, insert throughput by index set, aggregation pipelines, $lookup join strategies) and the index design step-through, and, if you like, the Docker lab (MongoDB 9.0, one container). Approve it or add entries to `FEEDBACK.md`.
 Done when: V.6 is `done` in `PLAN.md` or has feedback entries.
 
+## T-040 · Review lesson V.7 (Replica sets and consistency)
+Status: todo · Lesson: V.7 → m05-l07 · Owner: you · From: —
+What: the lesson is new. Read it, try the nine widgets (majorities, write concern cost, a failover step by step, writes during a failover, a partition from the clients' side, read concern on a cut-off primary, read your own write from a secondary, causal guarantees, PSA vs PSS with a member down) and, if you like, the Docker lab (MongoDB 9.0, three members, 34 steps). Approve it or add entries to `FEEDBACK.md`.
+Done when: V.7 is `done` in `PLAN.md` or has feedback entries.
+
 ## Done
 
 ## T-021 · Review lesson III.1 (ACID, letter by letter)
