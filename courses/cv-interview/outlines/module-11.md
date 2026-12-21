@@ -37,7 +37,7 @@ Approved by you in chat on 2026-12-21 (T-019). Module 11 had no old lessons, so 
 
 ## 11.4 Masked image modeling
 
-- **Part 1:** History: denoising autoencoders, context encoders, BERT's 15% masking, iGPT, ViT's masked-patch experiment (10.3). BEiT: dVAE tokens and 40% block masking. MAE: 75% masking, the encoder sees only the visible tokens, a light decoder, a normalized-pixel loss on masked patches only, why images need a high masking ratio, strong fine-tuning but weak linear probes. SimMIM with Swin; MaskFeat with HOG targets. FCMAE, SparK and Hiera as links back (10.6, 10.5).
+- **Part 1:** History: denoising autoencoders, context encoders, BERT's 15% masking, iGPT, ViT's masked-patch experiment (taught here: 10.3 does not cover it; corrected 2026-12-21). BEiT: dVAE tokens and 40% block masking. MAE: 75% masking, the encoder sees only the visible tokens, a light decoder, a normalized-pixel loss on masked patches only, why images need a high masking ratio, strong fine-tuning but weak linear probes. SimMIM with Swin; MaskFeat with HOG targets. FCMAE, SparK and Hiera as links back (10.6, 10.5).
 - **Part 2:** Choosing the target: pixels, HOG, discrete tokens (BEiT v2), teacher features (data2vec; iBOT's online tokenizer as patch-level DINO), CLIP features (EVA), noting the language supervision they bring in. I-JEPA (decided in chat): predicting representations, not pixels. Autoregressive models: AIM; AIMv2 only named (12.4). Why reconstruction features are less linearly separable. Hybrids (iBOT, MSN). VideoMAE and V-JEPA 2 at map level (14.3).
 - **Widgets:** (decided in chat: no training lab) New: masking-ratio and redundancy explorer (a naive interpolation baseline fills masked patches from visible neighbours: why 15% is trivial for images). New: MAE against BEiT and SimMIM cost calculator (computed). New: target-type comparison (computed HOG, normalized pixels and palette tokens for a patch, plus published numbers per target).
 - **Math:** M1 the masked-patch loss with per-patch normalization, and why a loss on visible patches hurts. M2 encoder and decoder FLOPs at masking ratio r. M3 BEiT as a two-stage ELBO. M4 the iBOT and data2vec losses. M5 reconstruction favours high-variance directions (the PCA view).
@@ -50,3 +50,8 @@ Approved by you in chat on 2026-12-21 (T-019). Module 11 had no old lessons, so 
 - **Widgets:** New: curation simulator (random against retrieval against balanced k-means sampling on a long-tailed cloud). New: Gram anchoring demo (illustrative, labelled as such). New: backbone chooser from published numbers (DINOv2, DINOv3, SigLIP 2, RADIO, MAE, OpenCLIP). New: frozen-feature cost planner.
 - **Math:** M1 DINOv2's loss, and KoLeo as an entropy estimator. M2 Sinkhorn against EMA centering. M3 Gram anchoring constrains the structure of patch features, not their values. M4 coverage of balanced sampling. M5 distilling the family.
 - **Boundaries:** CLIP and SigLIP are 12.1 and 12.2; vision encoders for LLMs are 12.4; model selection is 16.3.
+
+## Corrections after writing (2026-12-21)
+
+- 11.4: the ViT paper's masked-patch prediction experiment is not in 10.3, so 11.4 teaches it; the autoencoder history links to 0.4 and 3.3 (0.4 mentions stacked autoencoders only in passing).
+- Other deviations are listed in `PLAN.md` → Decisions, 2026-12-21 (module 11 wrap-up).

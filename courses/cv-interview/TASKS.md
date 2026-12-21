@@ -14,11 +14,6 @@ Status: todo · Owner: agent · From: —
 What: many older widgets draw a wide SVG (viewBox about 680 px) inside `.scroll-x` with no minimum width, so at 390 px the whole diagram shrinks to about half size and its text becomes hard to read (for example 3.2's Inception builder). Lesson 3.1 fixes its own widgets (stacked figures, or a `min-width` so the diagram scrolls sideways). Decide on one approach for the course or for `shared/` and apply it.
 Done when: every widget's text is readable at 390 px, and `tools/screens.py` shows no unintended change at 1280 px.
 
-## T-019 · Write module 11 (Self-supervised representation learning), 5 lessons
-Status: doing · Lesson: m11-l01 to m11-l05 · Owner: agent · From: T-004
-What: step 5 of the rewrite order (phase 3), see `PLAN.md` → Decisions. Start after T-022 (module 5, brought forward on 2026-12-19). First propose outlines for all 5 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. Outlines approved 2026-12-21, recorded in `outlines/module-11.md`. New lessons: add them to `ready` in the catalog when they reach `review`. Module 10 (decision 2026-12-07) already teaches ViT architecture practice (registers, QK-norm, FlexiViT, NaViT) in 10.3, DeiT's distillation token in 10.4 and Hiera in 10.5: 11.3, 11.4 and 11.5 link back to them and teach only the self-supervised objectives.
-Done when: all 5 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
-
 ## T-020 · Write module 12 (Vision–language and open-vocabulary models), 6 lessons
 Status: todo · Lesson: m12-l01 to m12-l06 · Owner: agent · From: T-004
 What: step 6 of the rewrite order (phase 3), see `PLAN.md` → Decisions. Start after T-019. First propose outlines for all 6 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. New lessons: add them to `ready` in the catalog when they reach `review`. SAM 3 is taught in full in 7.7 (decision 2026-12-06): 12.6 links back to it, and open-vocabulary segmentation in 12.3 builds on 7.6's mask classification. 10.3 teaches NaViT's packing and any-resolution ViTs and names SoViT-400m as SigLIP's encoder (decision 2026-12-07): 12.2 and 12.4 link back to it.
@@ -150,7 +145,23 @@ Status: todo · Lesson: m10-l03 · Owner: agent · From: T-019
 What: 10.3 sends readers to the wrong lessons for DINO. Part 1 says [CLS] survives in DINO-style models "(lesson 11.4 and module 11)", and part 2 says "DINO and DINOv2 (lesson 11.5)". In the approved module 11 outlines DINO is 11.3, DINOv2 is 11.5, and masked image modeling (iBOT, MAE) is 11.4. Correct both, and check 10.3's other links into module 11 against `outlines/module-11.md`.
 Done when: every link from 10.3 into module 11 names the lesson that teaches the topic.
 
+## T-047 · Review module 11
+Status: todo · Lesson: m11-l01 to m11-l05 · Owner: you · From: T-019
+What: read the five new lessons of module 11 (PRs #131 11.1, #132 11.2, #133 11.3, #134 11.4, #135 11.5, merged with the wrap-up PR #WRAP) and approve the module or write feedback in `FEEDBACK.md`. Open questions from the agents: 11.1's fine-tune numbers come from two tables whose recipes differ (DINO ViT-B 82.8 in MAE's table 3, 83.6 in iBOT's table 2; the caption says so), and its rank explorer shows "n/r" where MoCo v3 and BEiT report no k-NN; two of 11.1's values were checked through one reading of the source only (Lee et al. 2023: MAE ViT-B/16 k-NN 27.3, linear 32.3 under DINO's setting and 67.4 with BatchNorm; Kolesnikov et al.'s best 55.4%, whose architecture the paper does not name). 11.2: is it acceptable that the toy lab does not reproduce SimCLR's temperature and batch-size trends (best τ 0.05; no large-batch gain at a fixed number of pairs), taught as measured with the reason? 11.3: should the Sinkhorn-Knopp and DINO widgets get a phone layout (on phones they scroll sideways inside their own box, 520–560 px wide)? Some SimSiam ablations are described without numbers, because those tables were missing from the arXiv text. 11.4: MAE ViT-L's linear probe is 75.8% in MAE's appendix and 76.0% in I-JEPA's table 1 (each use names its source); its HOG link points to lesson 1.2, not written yet. 11.5: AM-RADIOv2.5 and Web-DINO sizes are approximate (≈1 B, ≈7 B; no exact counts published); the cost planner's effective TFLOP/s is a reader-set assumption; licences are stated as of 21 Dec 2026. Already handled: your review of 11.3's Barlow Twins preset (F-002, fixed in PR #133). You will also check the live labs of 11.2 (about 12 s per run) and 11.3 (about 17 s for all five objectives) on a real phone, and the rendered MathJax equations (checks ran with MathJax blocked).
+Done when: the module 11 lessons are `done` in `PLAN.md`, or have feedback entries.
+
+## T-048 · Qualify 4.5's claim that linear probes rank backbones like fine-tuning
+Status: todo · Lesson: m04-l05 · Owner: agent · From: T-019
+What: 4.5 ("Choosing a backbone") says a linear probe "usually ranks the candidates as fine-tuning would". Across objective families this fails: MAE ranks below MoCo v3 under a linear probe and above it after fine-tuning (lesson 11.1 shows the published numbers). Add a short caveat and a link to 11.1.
+Done when: 4.5 states when probe and fine-tune rankings agree (same objective family) and when they do not, with a link to 11.1.
+
 ## Done
+
+## T-019 · Write module 11 (Self-supervised representation learning), 5 lessons
+Status: done (2026-12-21, PR #WRAP) · Lesson: m11-l01 to m11-l05 · Owner: agent · From: T-004
+What: step 5 of the rewrite order (phase 3), see `PLAN.md` → Decisions. Start after T-022 (module 5, brought forward on 2026-12-19). First propose outlines for all 5 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. Outlines approved 2026-12-21, recorded in `outlines/module-11.md`. New lessons: add them to `ready` in the catalog when they reach `review`. Module 10 (decision 2026-12-07) already teaches ViT architecture practice (registers, QK-norm, FlexiViT, NaViT) in 10.3, DeiT's distillation token in 10.4 and Hiera in 10.5: 11.3, 11.4 and 11.5 link back to them and teach only the self-supervised objectives.
+Done when: all 5 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
+Result: all five lessons written in two parts (PRs #131 11.1, #132 11.2, #133 11.3, #134 11.4, #135 11.5; outlines PR #130) and set to `review`; catalog version 27; module hours 7 → 10 h. Review task: T-047.
 
 ## T-022 · Rewrite module 5 (Efficient networks and deployment), 5 lessons
 Status: done (2026-12-20, PR #109) · Lesson: m05-l01 to m05-l05 · Owner: agent · From: T-004
