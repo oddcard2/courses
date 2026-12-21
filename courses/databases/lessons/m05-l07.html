@@ -1,0 +1,703 @@
+<!-- Lesson V.7: Replica sets and consistency. Widgets, cards, quiz and interview answers live in m05-l07.js.
+     Recorded numbers come from MongoDB 9.0.9 (docker mongo:9.0.9) as a three-member replica set (m1, m2, m3) with default settings
+     unless named, runs on 2026-12-21 on one 4 vCPU VM with 16 GB of memory; the client (Python 3.13, PyMongo 4.20) ran on the same VM.
+     Network delay between the secondaries and the primary came from a TCP delay proxy in front of the primary (half the round trip
+     added in each direction). Two runs on fresh containers. The lab at the end repeats the key behaviour with three containers. -->
+<section class="sec rs-lesson" id="intro" data-title="Introduction"><div class="slide hero">
+      <div class="eyebrow">Lesson V.7 &middot; NoSQL engines</div>
+      <h1>Replica sets and consistency</h1>
+      <p class="lede">A MongoDB replica set keeps the same data on several servers so that one can fail without losing service. That raises the questions interviewers ask: who decides which server takes writes, how long a failover takes, which acknowledged writes can disappear, and what a read on a secondary may return. This lesson answers them with a three-member replica set on MongoDB 9.0: elections and the oplog, write concern and read concern, read preference, rollback after a network partition, causal consistency sessions and the trouble with arbiters. Every timing, loss count and transcript was recorded.</p>
+      <div class="meta">
+        <span class="pill">About 85 min</span>
+        <span class="pill">MongoDB 9.0</span>
+        <span class="pill">Write and read concern</span>
+        <span class="pill">Failover and rollback</span>
+        <span class="pill pri-important">Interview weight: high</span>
+      </div>
+    </div></section>
+<section class="sec rs-lesson" id="hook" data-title="Interview hook">
+<div class="slide">
+<h2 id="h-hook">Interview hook</h2>
+<div class="prose"><p>Replica set questions test whether you know what "acknowledged" means. Weak answers say MongoDB replicates, so data is safe, and reads from secondaries are fine. Strong answers say which write concern makes a write survive a failover, how long writes stop while a new primary is elected and what the driver does meanwhile, which writes are rolled back after a partition and where they end up, and which combination of read concern, write concern and session gives a user their own writes back.</p></div>
+<ul class="hook">
+        <li>Explain write concern and read concern and their effect on consistency.</li>
+        <li>What happens to writes during a failover? Which acknowledged writes can be lost?</li>
+        <li>What is a rollback, when does it happen, and how do you avoid it?</li>
+        <li>A user updates their profile and the next page shows the old one. You read from secondaries. Why, and how do you fix it?</li>
+        <li>Why is a primary, a secondary and an arbiter (PSA) a risky topology?</li>
+      </ul>
+<div class="prose"><p><b>Depth tiers in this lesson.</b> <i>Middle:</i> primary, secondaries and arbiters, the oplog, elections when the primary fails, write concern <code>w: 1</code> vs <code>w: "majority"</code>, read preference, why reads from secondaries can be stale. <i>Senior:</i> how long a failover takes and why (heartbeats, the 10 s election timeout, retryable writes), which acknowledged writes a failover or a partition loses and how rollback files are written, <code>wtimeout</code> and why a write concern error isn't a rollback, read concern levels (<code>local</code>, <code>majority</code>, <code>linearizable</code>, <code>snapshot</code>), causal consistency sessions, the oplog window and replication lag. <i>Senior+:</i> terms, dry-run elections, catch-up and priority takeover, an old primary that keeps acknowledging writes during a partition and how drivers ignore a stale primary, the implicit default write concern rule and why PSA sets fall back to <code>w: 1</code>, the majority commit point stalling and what it does to memory, and how to prove each claim on a live set.</p></div>
+</div>
+</section>
+
+<section class="sec rs-lesson" id="roles" data-title="Members and majorities">
+<div class="slide">
+<h2 id="h-roles">What a replica set is: one primary, secondaries, and majorities</h2>
+<div class="prose">
+        <p>A <b>replica set</b> is a group of <code>mongod</code> servers that keep the same data (<a href="https://www.mongodb.com/docs/manual/replication/" target="_blank" rel="noopener">replication</a>). Exactly one member at a time is the <b>primary</b>: it accepts every write and records each change in its <b>oplog</b>, a special collection (<code>local.oplog.rs</code>) of operations in commit order. The <b>secondaries</b> copy the primary's oplog and apply the same operations to their own data, so they hold the same documents a little later. This is single-leader replication, the same model as PostgreSQL streaming replication in lesson <a href="#m04-l01">IV.1</a>, with one big difference: the members elect a new primary by themselves when the old one disappears, with no external tool.</p>
+        <p>Members talk in two ways. Every member sends a <b>heartbeat</b> to every other member every 2 seconds and marks a member unreachable when no reply comes within 10 seconds (<code>heartbeatTimeoutSecs</code>). And each secondary <b>pulls</b> the oplog: it keeps a query open on its sync source's oplog (a tailable cursor whose <code>getMore</code> waits for new entries), applies what arrives in batches, and reports how far it got back upstream. Those reports are how the primary knows when a write has reached a majority.</p>
+        <p>A member is one of a few kinds (<a href="https://www.mongodb.com/docs/manual/reference/replica-configuration/" target="_blank" rel="noopener">configuration</a>):</p>
+        <ul>
+          <li><b>Data-bearing, voting, electable</b>: the normal member. It votes in elections and can become primary. <code>priority</code> (default 1) says how much it prefers to be primary.</li>
+          <li><b>Priority 0</b>: holds data and votes, but never becomes primary. Use it for a member in a far data centre or on weaker hardware.</li>
+          <li><b>Hidden</b> (priority 0, invisible to drivers): for backups or analytics jobs that must not receive application reads. <b>Delayed</b> (hidden, applying the oplog <code>secondaryDelaySecs</code> behind): a window to recover from a bad delete, covered in lesson <a href="#m04-l06">IV.6</a> for PostgreSQL.</li>
+          <li><b>Non-voting</b> (<code>votes: 0</code>, priority 0): extra copies beyond the 7-voter limit. A set can have up to 50 members, but at most 7 vote.</li>
+          <li><b>Arbiter</b>: votes, holds no data, can't become primary and can't acknowledge writes. It exists to break ties cheaply, and the section on <a href="#arbiter">arbiters</a> shows what it costs.</li>
+        </ul>
+        <p>Everything in a replica set comes back to one number: the <b>majority</b> of voting members, \(\lfloor n/2 \rfloor + 1\). A candidate needs votes from a majority to become primary, a primary that can't see a majority steps down, and a write that a majority has is the one that survives any election. Because two disjoint majorities can't exist, there is never more than one primary that can commit majority writes. Odd numbers of voters are the rule: four voters tolerate one failure, the same as three.</p>
+      </div>
+<figure class="diagram">
+  <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram of a three-member replica set, scrolls sideways on narrow screens">
+  <svg viewBox="0 0 760 330" role="img" aria-label="An application with a driver sends reads and writes to the primary m1. The primary writes each change to its oplog. Secondaries m2 and m3 each keep a getMore open on the primary's oplog, receive new entries, apply them and report their position back. All three members exchange heartbeats every two seconds.">
+    <defs>
+      <marker id="rsArr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker>
+      <marker id="rsArrA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker>
+    </defs>
+    <rect x="16" y="120" width="150" height="86" rx="10" class="soft-box"/>
+    <text x="91" y="150" text-anchor="middle" class="sv-head">Application</text>
+    <text x="91" y="170" text-anchor="middle" class="sv-small">driver: watches all</text>
+    <text x="91" y="186" text-anchor="middle" class="sv-small">members, sends writes</text>
+    <text x="91" y="200" text-anchor="middle" class="sv-small">to the primary</text>
+    <rect x="250" y="96" width="200" height="140" rx="10" class="acc-box"/>
+    <text x="350" y="122" text-anchor="middle" class="sv-head">m1 · PRIMARY</text>
+    <text x="350" y="140" text-anchor="middle" class="sv-small">accepts writes (term 1)</text>
+    <rect x="268" y="152" width="164" height="70" rx="6" class="soft-box"/>
+    <text x="350" y="170" text-anchor="middle" class="sv-mono">local.oplog.rs</text>
+    <text x="280" y="190" class="sv-tiny">ts 1  insert {_id: 7}</text>
+    <text x="280" y="204" class="sv-tiny">ts 2  update {_id: 7} n=6</text>
+    <text x="280" y="218" class="sv-tiny">ts 3  delete {_id: 9}</text>
+    <line x1="168" y1="150" x2="246" y2="150" class="arrow-acc" marker-end="url(#rsArrA)"/>
+    <text x="207" y="142" text-anchor="middle" class="sv-tiny">writes</text>
+    <line x1="246" y1="178" x2="168" y2="178" class="arrow" marker-end="url(#rsArr)"/>
+    <text x="207" y="196" text-anchor="middle" class="sv-tiny">ack after w</text>
+    <rect x="560" y="30" width="184" height="96" rx="10" class="p1"/>
+    <text x="652" y="56" text-anchor="middle" class="sv-head">m2 · SECONDARY</text>
+    <text x="652" y="76" text-anchor="middle" class="sv-small">applies batches,</text>
+    <text x="652" y="92" text-anchor="middle" class="sv-small">serves reads if asked</text>
+    <text x="652" y="110" text-anchor="middle" class="sv-tiny">copy at ts 2</text>
+    <rect x="560" y="206" width="184" height="96" rx="10" class="p2"/>
+    <text x="652" y="232" text-anchor="middle" class="sv-head">m3 · SECONDARY</text>
+    <text x="652" y="252" text-anchor="middle" class="sv-small">applies batches,</text>
+    <text x="652" y="268" text-anchor="middle" class="sv-small">serves reads if asked</text>
+    <text x="652" y="286" text-anchor="middle" class="sv-tiny">copy at ts 3</text>
+    <path d="M556,62 C500,62 480,110 454,128" class="arrow" marker-end="url(#rsArr)"/>
+    <text x="500" y="56" text-anchor="middle" class="sv-tiny">getMore (pull)</text>
+    <path d="M454,146 C490,128 510,96 556,88" class="arrow-acc" marker-end="url(#rsArrA)"/>
+    <text x="514" y="128" text-anchor="middle" class="sv-tiny">new entries</text>
+    <path d="M556,272 C500,272 480,220 454,204" class="arrow" marker-end="url(#rsArr)"/>
+    <text x="506" y="292" text-anchor="middle" class="sv-tiny">position reports</text>
+    <path d="M454,186 C490,206 510,236 556,244" class="arrow-acc" marker-end="url(#rsArrA)"/>
+    <line x1="652" y1="130" x2="652" y2="202" class="arrow-warn" marker-start="url(#rsArr)" marker-end="url(#rsArr)"/>
+    <text x="660" y="170" class="sv-tiny">heartbeats every 2 s</text>
+    <text x="660" y="184" class="sv-tiny">between all members</text>
+    <text x="16" y="296" class="sv-small">Majority of 3 voters = 2. A write on m1 and one secondary is committed;</text>
+    <text x="16" y="312" class="sv-small">it survives the loss of any one member and any election.</text>
+  </svg>
+  </div>
+  <figcaption>A three-member replica set. The primary records each write in its oplog; each secondary pulls new entries with a waiting <code>getMore</code>, applies them and reports its position, which is how the primary counts acknowledgements for <code>w: "majority"</code>. Heartbeats every 2 s tell each member who is alive. A secondary may also pull from another secondary (chaining), which is allowed by default.</figcaption>
+</figure>
+</div>
+<div class="slide">
+<div class="bench" id="mj">
+  <header><h3>Majorities: what a replica set survives</h3><span class="eyebrow">Exact rules</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Layout</span><div class="seg" id="mjL"><button type="button" data-v="0">PSS (3 data)</button><button type="button" data-v="1">PSA (2 data + arbiter)</button><button type="button" data-v="2">4 data</button><button type="button" data-v="3">5 data</button><button type="button" data-v="4">2 + 2 + 1 across 3 sites</button></div></div>
+    </div>
+    <p class="small muted">Click members to take them down (a crash, or the network cut between them and the rest).</p>
+    <div class="rs-members" id="mjM"></div>
+    <div class="kpis" id="mjK"></div>
+    <div class="nf-why" id="mjWhy"></div>
+    <p class="figcap">Arithmetic on the replica set rules: majority of voters \(= \lfloor n/2 \rfloor + 1\); a primary needs a majority of voters reachable; <code>w: "majority"</code> needs a majority of voting <i>data-bearing</i> members to have the write (arbiters can't acknowledge); the implicit default write concern rule is from the <a href="https://www.mongodb.com/docs/manual/reference/mongodb-defaults/" target="_blank" rel="noopener">defaults page</a> and was checked with <code>getDefaultRWConcern</code> on 9.0.9 for PSS and PSA.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> In PSS, take down one member: a primary stays (or is elected) and majority writes continue. Take down two: no primary at all, the set is read-only. In PSA, take down the data-bearing secondary: there is still a primary, because the arbiter's vote makes a majority, but <code>w: "majority"</code> writes can't complete, since only one member holds data. That is why the implicit default is <code>w: 1</code> there. "4 data" survives one failure, like three; in "2 + 2 + 1 across 3 sites", losing a whole site with two members still leaves a majority.</div>
+</div>
+</div>
+</section>
+
+<section class="sec rs-lesson" id="oplog" data-title="The oplog">
+<div class="slide">
+<h2 id="h-oplog">The oplog: what replication actually copies</h2>
+<div class="prose">
+        <p>The oplog is a capped collection, <code>local.oplog.rs</code>, on every data-bearing member. Each entry has a timestamp <code>ts</code> (seconds plus a counter, unique in the set), the election <code>t</code>erm it was written in, the operation type (<code>i</code>, <code>u</code>, <code>d</code>, or <code>c</code> for commands), the namespace and the change. The pair (term, timestamp) is the <b>optime</b>, and comparing optimes is how members decide who is more up to date.</p>
+        <p>Entries are <b>idempotent</b>: applying one twice gives the same result as once (<a href="https://www.mongodb.com/docs/manual/core/replica-set-oplog/" target="_blank" rel="noopener">replica set oplog</a>). That is what lets a secondary restart a batch after a crash without double-counting. The primary achieves it by logging the <i>result</i> of an update, not the operator: an <code>$inc</code> becomes the new value. Here is what MongoDB 9.0.9 wrote for three operations on one document:</p>
+      </div>
+<pre class="rs-out">// insertOne({_id: 1, n: 5, name: 'Ann'})
+{ op: 'i', ns: 'shop.t', o: { _id: 1, n: 5, name: 'Ann' } }
+// updateOne({_id: 1}, {$inc: {n: 1}})               the increment is logged as n = 6
+{ op: 'u', ns: 'shop.t', o: { '$v': 2, diff: { u: { n: 6 } } }, o2: { _id: 1 } }
+// updateOne({_id: 1}, {$push: {tags: 'vip'}, $set: {name: 'Anna'}})
+{ op: 'u', ns: 'shop.t', o: { '$v': 2, diff: { u: { name: 'Anna' }, i: { tags: [ 'vip' ] } } }, o2: { _id: 1 } }</pre>
+<div class="prose">
+        <p>Idempotence has a price: a multi-document write is split into one operation per document. On 9.0.9, <code>updateMany</code> over 1,000 documents wrote 1,000 separate oplog entries of 168 bytes each; <code>insertMany</code> of 1,000 wrote 2 <code>applyOps</code> entries holding 500 inserts each, and <code>deleteMany</code> of 1,000 wrote 100 <code>applyOps</code> entries of 10 deletes each. A one-line <code>updateMany</code> over 50 million documents is 50 million oplog operations that every secondary must apply, which is why bulk changes are run in batches with a pause (the same advice as backfills in lesson <a href="#m04-l05">IV.5</a>). Lesson <a href="#m05-l05">V.5</a> showed the other side: an update of a big document logs only a small diff.</p>
+        <p>Because the oplog is capped, old entries are deleted as new ones arrive. The default size is 5% of free disk space, at least 990 MB and at most 50 GB; on our VM it was 2,850 MB (<code>rs.printReplicationInfo()</code>). What matters is the <b>oplog window</b>: the time between the oldest and newest entry. A secondary that is down, or lags, for longer than the window can't find the entry it needs: it goes into the <code>RECOVERING</code> state as too stale to catch up and must be resynced from scratch (an <b>initial sync</b>: copy every collection, then replay the oplog from the start of the copy). Size the oplog for your worst outage plus a margin, watch the window in monitoring, and consider <code>oplogMinRetentionHours</code>, which keeps entries for a set time even past the size limit.</p>
+      </div>
+<details class="deeper"><summary>How a secondary applies the oplog</summary>
+        <p>The secondary's <b>oplog fetcher</b> keeps a tailable, awaiting cursor on its sync source and buffers what arrives. The <b>applier</b> takes a batch, splits its operations across writer threads by document (operations on one document stay in order), writes them, writes the entries into its own oplog, and moves its "applied" optime forward. Journaling then moves its "durable" optime. Both are reported upstream; <code>w: "majority"</code> counts durable optimes by default (<code>writeConcernMajorityJournalDefault: true</code>).</p>
+        <p>The sync source is usually the primary, but a secondary can pull from another secondary that is closer (by ping time) and ahead of it: <b>chaining</b>, on by default (<code>settings.chainingAllowed</code>). It saves cross-site bandwidth and adds one hop of lag.</p>
+      </details>
+</div>
+</section>
+
+<section class="sec rs-lesson" id="wc" data-title="Write concern">
+<div class="slide">
+<h2 id="h-wc">Write concern: when does the primary say "done"?</h2>
+<div class="prose">
+        <p><b>Write concern</b> is a property of each write: how many members must have it, and whether on disk, before the primary acknowledges it (<a href="https://www.mongodb.com/docs/manual/reference/write-concern/" target="_blank" rel="noopener">write concern</a>). It doesn't change what the primary does with the write. It changes only when the client hears back, and so which failures the acknowledgement survives.</p>
+        <ul>
+          <li><code>w: 0</code>: don't wait at all; the client doesn't even learn about errors. <code>w: 1</code>: the primary has applied it in memory. Survives nothing on its own: the primary's crash can lose it, and a failover can roll it back.</li>
+          <li><code>j: true</code>: also wait for the journal to be flushed on the acknowledging members. With <code>w: 1, j: true</code> the write survives a crash of the primary's process or host, but still not a failover.</li>
+          <li><code>w: "majority"</code>: a majority of voting, data-bearing members have it, journaled by default. This is the write that no election can undo, because any new primary needs votes from a majority, and a member won't vote for a candidate whose oplog is behind its own.</li>
+          <li><code>w: &lt;n&gt;</code> or a tag set such as "one copy in each data centre" (<code>settings.getLastErrorModes</code>): for specific placement needs.</li>
+          <li><code>wtimeout</code>: how long to wait for the acknowledgement. When it expires the client gets a write concern error, but the write is <i>not</i> undone; see the next slide.</li>
+        </ul>
+        <p>Since MongoDB 5.0 the <b>implicit default</b> is <code>w: "majority"</code>, with one exception: if a set has arbiters and the number of data-bearing voters isn't greater than the voting majority (the PSA layout), the default is <code>w: 1</code> (<a href="https://www.mongodb.com/docs/manual/reference/mongodb-defaults/" target="_blank" rel="noopener">defaults</a>). On our PSS set <code>db.adminCommand({getDefaultRWConcern: 1})</code> returned <code>{w: "majority", wtimeout: 0}</code> with source <code>implicit</code>; on a PSA set the reply had no default write concern at all, only <code>defaultWriteConcernSource: "implicit"</code>, and a write sent without a write concern was acknowledged by the primary alone, as <code>w: 1</code>. Many drivers and ORMs set their own write concern, so check what your application actually sends, not what the server defaults to.</p>
+        <p>The cost of <code>w: "majority"</code> is time: the primary waits for the next-fastest secondary to receive, apply, journal and report the write. That is about one network round trip between the primary and its nearest secondary, plus the secondary's work. The cost is per write, not per server: other writes keep flowing while one waits, so throughput with many clients stays high while each client's latency grows.</p>
+      </div>
+<div class="bench" id="wl">
+  <header><h3>What each write concern costs</h3><span class="eyebrow">Recorded on MongoDB 9.0.9</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Round trip from primary to secondaries</span><div class="seg" id="wlC"><button type="button" data-v="0">Same machine</button><button type="button" data-v="1">Both 2 ms</button><button type="button" data-v="2">Both 10 ms</button><button type="button" data-v="3">m2 2 ms, m3 20 ms</button></div></div>
+      <div class="ctl"><span>Show</span><div class="seg" id="wlP"><button type="button" data-v="0">Median</button><button type="button" data-v="1">99th percentile</button></div></div>
+    </div>
+    <div class="ap-rows" id="wlRows"></div>
+    <div class="nf-why" id="wlWhy"></div>
+    <p class="figcap">One client inserting small documents one at a time, 1,000 inserts per write concern after 100 warm-up inserts, two runs on fresh containers (both shown). Delay added by a TCP proxy in front of the primary on each secondary's connections (half the round trip in each direction); chaining was switched off for this test so that both secondaries pull from the primary. The client is next to the primary, so its own round trip is about 0.1 ms.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> <code>w: 1</code> doesn't depend on the secondaries at all. <code>w: "majority"</code> grows by about one round trip to the <i>nearest</i> secondary: at 10 ms it took about 12 ms. With one secondary at 2 ms and one at 20 ms, majority still took about 4 ms, because the near one is enough; <code>w: 3</code> waited for the far one and took about 43 ms, two of its round trips in our runs. A majority write in a three-site set costs the distance to the nearest other site, not the farthest.</div>
+</div>
+</div>
+<div class="slide">
+<h3>A write concern error is not a rollback</h3>
+<div class="prose">
+        <p>When <code>wtimeout</code> expires, or the primary steps down while the client waits, the client receives a <b>write concern error</b>: the write was applied on the primary, but the requested acknowledgement didn't arrive in time. MongoDB does not undo it. The write may still reach a majority later and become permanent, or be rolled back if the primary loses an election first. The outcome is unknown, so the application must treat it as "maybe written": re-read before retrying, or make the write idempotent (an upsert keyed by a request id, as in lesson <a href="#m03-l05">III.5</a>).</p>
+      </div>
+<pre class="rs-out" id="wtTranscript">&gt; db.orders.insertOne({_id: 1, item: "book"}, {writeConcern: {w: "majority", wtimeout: 2000}})
+MongoWriteConcernError: waiting for replication timed out
+{ code: 64, codeName: 'WriteConcernTimeout', errmsg: 'waiting for replication timed out',
+  errInfo: { wtimeout: true, writeConcern: { w: 'majority', wtimeout: 2000, provenance: 'clientSupplied' } } }
+&gt; db.orders.findOne({_id: 1})                      // same primary, right after the error
+{ _id: 1, item: 'book' }
+// docker start m2 m3, then 12 s later:
+&gt; db.orders.find({_id: 1}).readConcern("majority").toArray()
+[ { _id: 1, item: 'book' } ]                        // the "failed" write is now permanent</pre>
+<p class="figcap">Recorded on the three-member set with both secondaries stopped (<code>docker stop m2 m3</code>) and the write sent to the primary with <code>w: "majority", wtimeout: 2000</code>, then read back from the same primary.</p>
+</div>
+</section>
+
+<section class="sec rs-lesson" id="elections" data-title="Elections and failover">
+<div class="slide">
+<h2 id="h-elections">Elections: how a new primary is chosen</h2>
+<div class="prose">
+        <p>MongoDB's election protocol (replication protocol version 1, the only one since 4.0) is modelled on Raft. Time is divided into numbered <b>terms</b>; each term has at most one primary, and every oplog entry records the term it was written in. A member votes at most once per term, and only for a candidate whose last oplog entry is at least as recent as its own. A candidate that collects a majority of votes becomes primary for the new term (<a href="https://www.mongodb.com/docs/manual/core/replica-set-elections/" target="_blank" rel="noopener">elections</a>).</p>
+        <p>An election is triggered when a secondary hasn't heard from a primary for <code>electionTimeoutMillis</code> (10 s by default, plus a small random delay so that the secondaries don't all start at once), when the primary steps down (<code>rs.stepDown()</code>, a reconfiguration, losing sight of a majority), or when a member with higher priority catches up (<b>priority takeover</b>). Before a real election the candidate runs a <b>dry run</b>: it asks for votes without bumping the term, so a member that can't win (for example, one cut off from the rest) doesn't disrupt the set by raising the term over and over.</p>
+        <p>Once elected, the new primary doesn't take writes at once. It first enters <b>catch-up mode</b>: if another member reported a newer oplog entry in its heartbeats, the new primary fetches what it lacks, so that writes that reached only some secondaries aren't lost. Then it writes a "new primary" entry to the oplog and starts accepting writes. Catch-up ends once the new primary has heard every member's position or given up on a member, so it is usually a fraction of a second (0.1 to 0.5 s in three of our four kill runs) and sometimes much longer: in the fourth kill run, three of four partition runs and all four runs where the old host vanished, it lasted 8 to 10 s, until a heartbeat to the unreachable old primary had timed out. The old primary, if it comes back, finds the term has moved on and becomes a secondary; anything in its oplog that the new primary never had is <b>rolled back</b> (the <a href="#rollback">rollback</a> section).</p>
+        <p>Detection is the slow part. When we killed the primary's process, the secondaries knew within 70 ms (the dead server's sockets were closed, so the next heartbeat failed at once), and still waited for the election timeout, counted from the last time they heard from the primary. A host that loses power or its network sends no connection reset, so heartbeats simply time out; either way the clock is 10 s. Lowering <code>electionTimeoutMillis</code> shortens failovers and makes false ones more likely on a slow or overloaded network: a primary that is merely slow for a few seconds gets replaced, and every election interrupts writes.</p>
+      </div>
+<div class="bench" id="el">
+  <header><h3>A failover, step by step</h3><span class="eyebrow">Recorded server logs, MongoDB 9.0.9</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>What happened to the primary</span><div class="seg" id="elS"><button type="button" data-v="0">Process killed</button><button type="button" data-v="1">rs.stepDown()</button><button type="button" data-v="2">Cut off by the network</button><button type="button" data-v="3">Killed, electionTimeoutMillis 3 s</button></div></div>
+    </div>
+    <div class="scroll-x"><table class="cmp rs-steps" id="elT"></table></div>
+    <div class="nf-why" id="elWhy"></div>
+    <p class="figcap">Times in seconds from the start of a client's write loop; the event happened at 5.0 s. Log lines from <code>docker logs</code> of m1, m2 and m3 (the <code>msg</code> field, shortened), one run of each; the second run's times are in the explanation. "First write" is the client's first acknowledged insert after the event.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> "Process killed": about 10.5 s of silence between noticing the dead primary and starting an election, then the election itself takes 3 ms; catch-up took a tenth of a second in this run and 10 s in the other. "rs.stepDown()": the old primary waits for a secondary to catch up and hands the election to it; there is no timeout to wait for, and the new primary took writes within 10 ms. "Cut off by the network": the old primary keeps acting as primary for about 10 s, then steps down, and the others elect a new one. "electionTimeoutMillis 3 s": the election starts about 3 s after the kill instead of 10, but catch-up then waited 4 s for a heartbeat to the dead member to fail, so writes stopped for about 7 s (9.0.9 refuses 2 s: the timeout must be greater than the 2 s heartbeat interval).</div>
+</div>
+</div>
+<div class="slide">
+<h2 id="h-failover">What the application sees during a failover</h2>
+<div class="prose">
+        <p>The driver monitors every member (a <code>hello</code> command every 10 s, and immediately after an error), so it learns about a new primary within milliseconds of the election. Until then there is nowhere to send a write: the driver's <b>server selection</b> waits for a primary, up to <code>serverSelectionTimeoutMS</code> (30 s by default), and only then raises an error. So a write issued during the election doesn't fail; it waits.</p>
+        <p>The write that was <i>in flight</i> when the primary died is different. The driver sent it and the connection broke, so it can't know whether the server applied it. With <b>retryable writes</b> (on by default in current drivers) the driver retries such a write once, on the new primary, with the same session id and transaction number; the server remembers which of those it has executed, in a collection that replicates with the data, so a retry of a write that already committed isn't applied twice (<a href="https://www.mongodb.com/docs/manual/core/retryable-writes/" target="_blank" rel="noopener">retryable writes</a>). Without retries the application gets a network error and has to decide for itself.</p>
+      </div>
+<div class="bench" id="fo">
+  <header><h3>Writes during a failover</h3><span class="eyebrow">Recorded on MongoDB 9.0.9</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Event</span><div class="seg" id="foE"><button type="button" data-v="0">Process killed</button><button type="button" data-v="1">rs.stepDown()</button><button type="button" data-v="2">Killed, timeout 3 s</button><button type="button" data-v="3">Host vanished, w: 1</button><button type="button" data-v="4">Host vanished, majority</button></div></div>
+      <div class="ctl"><span>Retryable writes</span><div class="seg" id="foR"><button type="button" data-v="1">On (default)</button><button type="button" data-v="0">Off</button></div></div>
+      <div class="ctl"><span>Run</span><div class="seg" id="foN"><button type="button" data-v="0">1</button><button type="button" data-v="1">2</button></div></div>
+    </div>
+    <div class="scroll-x"><svg class="diag" id="foSvg" viewBox="0 0 680 230" role="img" aria-label="Acknowledged writes per quarter second over time, with the event and the gap marked"></svg></div>
+    <div class="kpis" id="foK"></div>
+    <div class="nf-why" id="foWhy"></div>
+    <p class="figcap">One client inserting back to back (PyMongo 4.20, default timeouts) with <code>w: "majority"</code> unless the event says <code>w: 1</code>. At 5 s the primary was killed with <code>docker kill</code>, stepped down with <code>rs.stepDown(60)</code>, or made to vanish: killed together with the delay proxies that carried its replication traffic, so that nothing it had sent was still on the way and later connections to it hung instead of being refused, as with a host that loses power. In the "vanished" runs the secondaries were 20 ms away; host-vanished runs were recorded with retryable writes on only. After 45 s the old primary was started again and, once the set had settled, every acknowledged <code>_id</code> was looked up. Bars: acknowledged inserts per 250 ms; red marks: errors returned to the application.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> With retryable writes on, a killed primary cost one insert that took about 10.5 s (20.6 s in the second run, when catch-up waited for a heartbeat to time out) and no errors at all: the in-flight insert was retried on the new primary. With them off, the same kill returned one network error, and that insert <i>was</i> in the collection afterwards: an error doesn't mean "not written". A planned stepdown interrupted writes for milliseconds. With a 3 s election timeout the gap shrank to about 7 s, not 3: catch-up still waited for a heartbeat to the dead member to fail. A vanished host took longer than a crash, and with <code>w: 1</code> it lost the inserts that hadn't reached a secondary yet.</div>
+</div>
+</div>
+</section>
+
+<section class="sec rs-lesson" id="rollback" data-title="Partitions and rollback">
+<div class="slide">
+<h2 id="h-rollback">Network partitions: an old primary that keeps saying yes, then a rollback</h2>
+<div class="prose">
+        <p>A crash is the easy failure: the old primary stops. A <b>network partition</b> is the hard one: the old primary keeps running, keeps its clients, and doesn't yet know it has been replaced. It steps down only when it notices it can't reach a majority, which takes about as long as the others need to elect a new primary: both wait about one election timeout. The two can even overlap for a moment, with two members calling themselves primary (MongoDB's documentation describes it; in our runs the old one stepped down just before the new one was elected). Only the side with a majority can commit majority writes, but until it steps down the old primary accepts and acknowledges <code>w: 1</code> writes that the rest of the set never receives.</p>
+        <p>When the partition heals, the old primary rejoins as a secondary, finds that its oplog has entries the new primary never had (the sync source's oplog and its own have "diverged"), and <b>rolls back</b>: it returns its data to the last point both oplogs share, writes the documents it is discarding to <b>rollback files</b>, and then replicates from the new primary (<a href="https://www.mongodb.com/docs/manual/core/replica-set-rollbacks/" target="_blank" rel="noopener">rollbacks</a>). The files are BSON, one directory per collection UUID under <code>&lt;dbpath&gt;/rollback/</code>, readable with <code>bsondump</code>. Nothing re-applies them: if those writes mattered, someone has to look at the files and decide. A rollback is refused if it would go back more than <code>rollbackTimeLimitSecs</code> (24 hours by default); the member then needs a full resync.</p>
+        <p>We cut the primary off from both secondaries with firewall rules while two clients wrote to it: the application's replica set client, and a client connected directly to the old primary (an app server stuck on the old primary's side of the partition).</p>
+      </div>
+<div class="bench" id="pt">
+  <header><h3>A partition, from the clients' side</h3><span class="eyebrow">Recorded on MongoDB 9.0.9</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Application's write concern</span><div class="seg" id="ptW"><button type="button" data-v="0">w: 1</button><button type="button" data-v="1">w: "majority"</button></div></div>
+      <div class="ctl"><span>Run</span><div class="seg" id="ptN"><button type="button" data-v="0">1</button><button type="button" data-v="1">2</button></div></div>
+    </div>
+    <div class="scroll-x"><svg class="diag" id="ptSvg" viewBox="0 0 680 270" role="img" aria-label="Acknowledged writes per quarter second over time, split into writes kept and writes later rolled back"></svg></div>
+    <p class="rs-legend small"><span><i class="rs-k"></i>application, kept</span><span><i class="rs-l"></i>application, rolled back</span><span><i class="rs-dk"></i>direct client, kept</span><span><i class="rs-l" style="opacity:.55"></i>direct client, rolled back</span></p>
+    <div class="kpis" id="ptK"></div>
+    <div class="nf-why" id="ptWhy"></div>
+    <p class="figcap">The primary m1 was cut off from m2 and m3 (iptables in its network namespace) at 5 s, while both clients could still reach every member. The replica set client inserted back to back with the write concern shown and retryable writes on; the direct client inserted every 50 ms with <code>w: 1</code>. At 45 s the rules were removed; 40 s later every acknowledged <code>_id</code> was looked up on the new primary. Bars: acknowledged inserts per 250 ms, stacked: kept, rolled back, and the direct client's.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> With <code>w: 1</code>, the application's writes kept succeeding on the old primary for about 10 seconds after the cut, and every one of them was rolled back, tens of thousands of acknowledged writes, while the client saw no error at all. With <code>w: "majority"</code> the old primary couldn't acknowledge anything after the cut, so the application waited and lost nothing. The directly connected <code>w: 1</code> client lost its writes in both cases: write concern is per client, and one careless client can still write data that disappears.</div>
+</div>
+</div>
+<div class="slide">
+<h3>Why drivers don't keep writing to the old primary</h3>
+<div class="prose">
+        <p>When two members briefly answer <code>hello</code> with <code>isWritablePrimary: true</code>, the driver resolves it with the election id: each primary reports the term it was elected in (<code>electionId</code>) and the configuration version, and a driver that has seen a newer primary marks an older one as unknown, even if it still claims to be primary. That only helps once the driver has seen a new primary; until then, as our runs show, the replica set client keeps writing to the old one, which is still the only primary it knows. And a client connected with <code>directConnection=true</code> never compares, so it writes to whatever it is pointed at.</p>
+        <p>How to avoid losing acknowledged writes: use <code>w: "majority"</code> for anything you can't lose (the default since 5.0, but check what your driver and ORM send), keep journaling on (it can't be turned off on WiredTiger anyway), don't use <code>directConnection</code> in applications, and make writes idempotent so that a retry after an unknown outcome is safe. For data written with <code>w: 1</code> on purpose (metrics, logs), accept that a failover can lose seconds of it, and alert on rollback files appearing.</p>
+      </div>
+</div>
+</section>
+
+<section class="sec rs-lesson" id="rc" data-title="Read concern">
+<div class="slide">
+<h2 id="h-rc">Read concern: which version of the data a read may return</h2>
+<div class="prose">
+        <p>Write concern decides when a write is acknowledged; <b>read concern</b> decides what a read is allowed to see (<a href="https://www.mongodb.com/docs/manual/reference/read-concern/" target="_blank" rel="noopener">read concern</a>). The key idea is the <b>majority commit point</b>: the newest oplog entry that a majority of members have. Everything at or before it is permanent; everything after it exists on fewer members and can still be rolled back. Each member learns the commit point from the primary and keeps a snapshot of its data at that point.</p>
+        <ul>
+          <li><code>local</code> (the default for reads): the newest data on the member that answers, committed or not. On a primary it includes <code>w: 1</code> writes that may later be rolled back. On a secondary it is whatever that secondary has applied.</li>
+          <li><code>available</code>: like <code>local</code> on a replica set. On a sharded cluster it also skips the checks for documents being moved between shards (V.8), so it can return orphans; it is never what you want for correctness.</li>
+          <li><code>majority</code>: data as of the majority commit point. It never returns a write that will be rolled back. It is not "newer": on a primary it can be a little behind <code>local</code>, and it can be stale if the commit point stops moving (the <a href="#arbiter">arbiter</a> section).</li>
+          <li><code>linearizable</code>: only on the primary and for a read that returns one document. Before answering, the primary writes a no-op and waits for a majority to acknowledge it, which proves it is still the primary. It costs a majority round trip and should always have <code>maxTimeMS</code>, because on a cut-off primary it would wait.</li>
+          <li><code>snapshot</code>: every read in a transaction (or a read with <code>atClusterTime</code>) sees one consistent point in time, committed by a majority. It belongs to multi-document transactions, lesson <a href="#m05-l08">V.8</a>.</li>
+        </ul>
+        <p>Read concern and write concern pair up. A <code>w: 1</code> write followed by a <code>majority</code> read on the primary can return the old value, because the write isn't committed yet; a <code>majority</code> write followed by a <code>local</code> read on a secondary can also return the old value, because that secondary may not be among the majority that acknowledged it. The widget below runs each level on a primary that has just been cut off from its secondaries and has accepted a <code>w: 1</code> write that the rest of the set never received.</p>
+      </div>
+<div class="bench" id="rl">
+  <header><h3>Read concern levels on a primary that has been cut off</h3><span class="eyebrow">Recorded mongosh transcripts, MongoDB 9.0.9</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Level</span><div class="seg" id="rlL"><button type="button" data-v="0">local</button><button type="button" data-v="1">available</button><button type="button" data-v="2">majority</button><button type="button" data-v="3">linearizable</button><button type="button" data-v="4">after it steps down</button></div></div>
+    </div>
+    <pre class="rs-out rs-in" id="rlCmd"></pre>
+    <pre class="rs-out" id="rlOut"></pre>
+    <div class="nf-why" id="rlWhy"></div>
+    <div class="ap-rows" id="rlLat"></div>
+    <p class="figcap">Transcripts: mongosh on m1 (<code>docker exec</code>, so it still reaches m1) after m1 was cut off from m2 and m3 with firewall rules; <code>{_id: 'x', v: 'old'}</code> was written with <code>w: "majority"</code> before the cut and updated to <code>'new'</code> with <code>w: 1</code> after it. Bars: median time of 500 reads of one document by <code>_id</code> on a healthy primary from PyMongo, at a 10 ms round trip to both secondaries, two runs.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> <code>local</code> and <code>available</code> return <code>'new'</code>, a value that will be rolled back a few seconds later. <code>majority</code> returns <code>'old'</code>, the value that survives. <code>linearizable</code> refuses: it can't prove it is still the primary, so it waits and fails at <code>maxTimeMS</code>. On a healthy set, <code>local</code> and <code>majority</code> cost the same, while <code>linearizable</code> pays a majority round trip on every read.</div>
+</div>
+</div>
+</section>
+<section class="sec rs-lesson" id="rp" data-title="Read preference">
+<div class="slide">
+<h2 id="h-rp">Read preference: reading from secondaries</h2>
+<div class="prose">
+        <p><b>Read preference</b> tells the driver which member to send a read to (<a href="https://www.mongodb.com/docs/manual/core/read-preference/" target="_blank" rel="noopener">read preference</a>): <code>primary</code> (the default), <code>primaryPreferred</code>, <code>secondary</code>, <code>secondaryPreferred</code> or <code>nearest</code> (lowest latency, primary or not). Among eligible members the driver picks at random within <code>localThresholdMS</code> (15 ms) of the fastest. Tag sets (<code>{dc: "eu"}</code>) restrict the choice further, and <code>maxStalenessSeconds</code> excludes secondaries estimated to lag more than that; it can't be set below 90 seconds, because the estimate comes from infrequent checks (<a href="https://www.mongodb.com/docs/manual/core/read-preference-staleness/" target="_blank" rel="noopener">staleness</a>).</p>
+        <p>Secondary reads are the right tool for a few jobs: analytics and reports that tolerate seconds of staleness and shouldn't compete with the primary, reads in a far region from a local secondary, and staying readable while there is no primary. They are a poor tool for scaling an ordinary application: every secondary applies every write too, so it has no spare capacity the primary lacks, and the application now reads data that may be behind what it just wrote. If reads outgrow the primary, the answers are indexes (V.6), a cache (V.2) or sharding (V.8) before secondary reads.</p>
+        <p>How stale is "may be behind"? We measured the classic bug: write a document, then read it back by <code>_id</code> from a secondary, 1,000 times in a row.</p>
+      </div>
+<div class="bench" id="ry">
+  <header><h3>Read your own write from a secondary</h3><span class="eyebrow">Recorded on MongoDB 9.0.9</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Round trip from primary to secondaries</span><div class="seg" id="ryC"><button type="button" data-v="0">Both 2 ms</button><button type="button" data-v="1">Both 10 ms</button><button type="button" data-v="2">m2 2 ms, m3 20 ms</button></div></div>
+    </div>
+    <div class="ap-rows" id="ryRows"></div>
+    <div class="nf-why" id="ryWhy"></div>
+    <p class="figcap">1,000 iterations of insert-then-read per row; the read goes to a secondary chosen by the driver (both were eligible) and counts as a miss if it returns nothing. Causal rows use one causally consistent session per iteration. Chaining was switched off for the 2 ms / 20 ms case, so that the far secondary pulls from the primary. Two runs on fresh containers; the bar shows the share of misses, the right column the misses of both runs and the median read time.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> After a <code>w: 1</code> insert the secondary practically never has the document yet. After a <code>w: "majority"</code> insert it depends on the layout: with equally distant secondaries both usually have it, but with one far secondary about half of the reads miss, because majority means "one of the two secondaries" and the driver picks either. Read concern <code>majority</code> doesn't help on a secondary. Only the causally consistent session never misses; the secondary's wait shows up in its read time.</div>
+</div>
+</div>
+</section>
+
+<section class="sec rs-lesson" id="causal" data-title="Causal consistency">
+<div class="slide">
+<h2 id="h-causal">Causal consistency sessions</h2>
+<div class="prose">
+        <p>A <b>causally consistent session</b> makes a sequence of operations by one client behave as if they happened in order, wherever they run (<a href="https://www.mongodb.com/docs/manual/core/read-isolation-consistency-recency/" target="_blank" rel="noopener">read isolation, consistency and recency</a>). It promises four things: <b>read your writes</b> (a read sees the session's earlier writes), <b>monotonic reads</b> (a later read never returns older data than an earlier one), <b>monotonic writes</b> (writes are applied in the order they were issued) and <b>writes follow reads</b> (a write that follows a read is ordered after the data that read saw).</p>
+        <p>The mechanism is a logical clock. Every reply from the server carries an <code>operationTime</code> (the cluster time of the operation), and the driver remembers the latest one it saw in the session. Each next read is sent with <code>afterClusterTime</code> set to that value, and the member that receives it, primary or secondary, <b>waits</b> until it has applied the oplog up to that time before answering. Nothing is routed differently and no extra round trip is made; a lagging secondary simply answers later. Sessions can also pass their clock to another session (<code>advanceClusterTime</code>, <code>advanceOperationTime</code>), which is how one request's guarantee can be carried to another service.</p>
+        <p>The guarantees hold under failures only with <code>majority</code> on both sides. With <code>w: 1</code>, a session's write can be rolled back after a failover, and then "read your writes" can't hold; with <code>local</code> reads, a read can see a write that is later rolled back, breaking monotonic reads. MongoDB's documentation has a table of the combinations (<a href="https://www.mongodb.com/docs/manual/core/causal-consistency-read-write-concerns/" target="_blank" rel="noopener">causal consistency and read and write concerns</a>); the helper below follows it.</p>
+      </div>
+<div class="bench" id="cc">
+  <header><h3>Which guarantees hold?</h3><span class="eyebrow">Rules from MongoDB's documentation</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Session</span><div class="seg" id="ccS"><button type="button" data-v="1">Causally consistent</button><button type="button" data-v="0">No session guarantees</button></div></div>
+      <div class="ctl"><span>Read concern</span><div class="seg" id="ccR"><button type="button" data-v="0">majority</button><button type="button" data-v="1">local</button></div></div>
+      <div class="ctl"><span>Write concern</span><div class="seg" id="ccW"><button type="button" data-v="0">majority</button><button type="button" data-v="1">w: 1</button></div></div>
+      <div class="ctl"><span>Conditions</span><div class="seg" id="ccF"><button type="button" data-v="0">Healthy set</button><button type="button" data-v="1">Failover or partition</button></div></div>
+    </div>
+    <div class="rs-checks" id="ccOut"></div>
+    <div class="nf-why" id="ccWhy"></div>
+    <p class="figcap">Under failures, the four rows follow the summary table of the documentation page linked above (counting a rolled-back <code>w: 1</code> write as a broken guarantee). "Healthy set" means no member fails and nothing is rolled back; in that case any causally consistent session gives all four guarantees, which the measurement in the read preference section confirms for <code>local</code> reads after <code>w: 1</code> writes.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Only <code>majority</code> reads with <code>majority</code> writes keep all four guarantees through a failover. <code>local</code> with <code>w: 1</code> keeps none of them under failures, even in a session. Without a session there are no guarantees across members at all: a read on a secondary can miss the write you just made.</div>
+</div>
+</div>
+<div class="slide">
+<h3>A causal read waits for a lagging secondary</h3>
+<div class="prose"><p>To make the wait visible, we stopped both secondaries from applying the oplog with <code>db.fsyncLock()</code> (it blocks writes, including replication, and keeps reads working), wrote a document with <code>w: 1</code> through a replica set connection, and read it back with read preference <code>secondary</code>, once without a session and once inside a causally consistent session with <code>maxTimeMS</code>.</p></div>
+<pre class="rs-out" id="ccTranscript">&gt; db.profiles.insertOne({_id: 42, name: "Ann"}, {writeConcern: {w: 1}})
+&gt; db.profiles.findOne({_id: 42})                            // read preference secondary, no session
+null
+&gt; const s = db.getMongo().startSession({causalConsistency: true}), sdb = s.getDatabase("shop")
+&gt; sdb.profiles.updateOne({_id: 42}, {$set: {name: "Anna"}}, {upsert: true, writeConcern: {w: 1}})
+&gt; s.getOperationTime()
+{ "$timestamp": "7721555048710275075" }
+&gt; sdb.profiles.find({_id: 42}).maxTimeMS(3000).toArray()
+MaxTimeMSExpired after 3002 ms: Error waiting for optime { ts: Timestamp(1797814632, 3), t: -1 },
+  current relevant optime is { ts: Timestamp(1797814630, 1), t: 36 }. :: caused by :: operation exceeded time limit
+// db.fsyncUnlock() on both secondaries, then in a new causally consistent session:
+&gt; sdb.profiles.updateOne({_id: 42}, {$set: {name: "Anna B"}}, {writeConcern: {w: 1}})
+&gt; sdb.profiles.find({_id: 42}).maxTimeMS(3000).toArray()        // 3 ms
+[ { _id: 42, name: 'Anna B' } ]</pre>
+<p class="figcap">Recorded with mongosh 2.14.3 on the three-member set (MongoDB 9.0.9). The connection string listed all three members with <code>readPreference=secondary</code>; the session was started with <code>startSession({causalConsistency: true})</code>.</p>
+</div>
+</section>
+
+<section class="sec rs-lesson" id="arbiter" data-title="Arbiters and PSA">
+<div class="slide">
+<h2 id="h-arbiter">Arbiters: why primary, secondary, arbiter (PSA) is risky</h2>
+<div class="prose">
+        <p>An arbiter is tempting: a third vote for the price of a tiny VM, so that two data-bearing members can still elect a primary when one fails (<a href="https://www.mongodb.com/docs/manual/core/replica-set-arbiter/" target="_blank" rel="noopener">arbiters</a>). It does keep a primary. What it can't do is hold the data, and every guarantee built on "a majority has it" needs data-bearing members.</p>
+        <ul>
+          <li><b>Majority writes stop.</b> With the secondary down, <code>w: "majority"</code> needs two data-bearing members and only one exists. That is why the implicit default write concern of a PSA set is <code>w: 1</code>: with <code>majority</code> as the default, the first failure would block every write. So a PSA set quietly runs on writes that a failover can roll back.</li>
+          <li><b>The majority commit point freezes.</b> Nothing new reaches a majority, so <code>majority</code> reads (and change streams, and causal sessions with majority reads) keep returning data from the moment the secondary left.</li>
+          <li><b>Memory and disk grow.</b> To serve majority reads, WiredTiger keeps every version of every document changed since the frozen commit point, first in cache and then in the history store on disk. On a busy primary that grows until the cache is under pressure. Our one-minute runs were too short and too throttled to show much, but per update the history store held about two and a half times what it held on PSS.</li>
+          <li><b>Writes slow to a crawl.</b> Flow control (on by default) throttles the primary's writers when the majority commit point lags more than 10 s, to let secondaries catch up. In PSA nothing can catch up, so it throttles to its floor: in our runs one client fell from thousands of updates a second to about 100.</li>
+          <li><b>Redundancy is gone.</b> While one member is down there is exactly one copy of the data. Lose the primary's disk now and the data is gone, with or without an arbiter.</li>
+        </ul>
+        <p>The fix is a third data-bearing member (PSS). If PSA can't be avoided, the documented escape hatch while the secondary is down is to reconfigure it with <code>votes: 0</code> (and priority 0), so that the majority is computed from the members that remain and the commit point moves again; restore its vote once it has caught up (<code>rs.reconfigForPSASet()</code> exists for that second step).</p>
+      </div>
+<div class="bench" id="pa">
+  <header><h3>One data-bearing member down: PSA vs PSS</h3><span class="eyebrow">Recorded on MongoDB 9.0.9</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Layout</span><div class="seg" id="paK"><button type="button" data-v="0">PSA</button><button type="button" data-v="1">PSS</button></div></div>
+      <div class="ctl"><span>Run</span><div class="seg" id="paN"><button type="button" data-v="0">1</button><button type="button" data-v="1">2</button></div></div>
+    </div>
+    <div class="kpis" id="paStats"></div>
+    <div class="ap-rows" id="paRows"></div>
+    <div class="nf-why" id="paWhy"></div>
+    <p class="figcap">10,000 documents of about 250 bytes; m2 (a data-bearing secondary) stopped with <code>docker stop</code>, then one <code>w: "majority"</code> insert with <code>wtimeout: 3000</code>, one <code>w: 1</code> insert read back with read concern <code>local</code> and <code>majority</code>, and 60 s of <code>$inc</code> updates with <code>w: 1</code> from one client, sampled every 10 s. Commit lag = <code>appliedOpTime</code> minus <code>lastCommittedOpTime</code> on the primary; history store = WiredTiger's "bytes belonging to the history store table in the cache"; throttling from <code>serverStatus().flowControl</code> (<code>isLagged</code>, <code>targetRateLimit</code>). Two runs on fresh containers per layout.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Both layouts keep a primary, so <code>w: 1</code> writes work in both. In PSA the majority insert times out, the <code>w: 1</code> insert is invisible to <code>majority</code> reads, the commit point falls one second further behind every second, and after the first 10 s flow control cuts the update rate to about 100 a second. In PSS nothing changes except that the set can't afford a second failure.</div>
+</div>
+</div>
+</section>
+
+<section class="sec rs-lesson" id="production" data-title="Production signals">
+<div class="slide">
+<h2 id="h-production">Trade-offs and production signals</h2>
+<div class="tbl-wrap"><table class="cmp">
+  <thead><tr><th>Symptom</th><th>What is going on</th><th>How you see it</th><th>What to do</th></tr></thead>
+  <tbody>
+    <tr><th>Writes stall for about 10 s now and then</th><td>Elections: the primary crashed, was restarted, lost its network, or a higher-priority member took over after rejoining.</td><td><code>serverStatus().electionMetrics</code> (elections called and why), "Election succeeded" and "Stepping down" in the logs, term changes in <code>rs.status()</code>.</td><td>Find the cause (OOM kills, host maintenance, a flapping network). Use <code>rs.stepDown()</code> for planned work; it handed over in about 10 ms. Keep retryable writes on. Lower <code>electionTimeoutMillis</code> only on a reliable network.</td></tr>
+    <tr><th>Replication lag grows</th><td>A secondary applies more slowly than the primary writes: a weaker disk, a bulk <code>updateMany</code> (one oplog entry per document), an index build, a long-running query, or network trouble.</td><td><code>rs.printSecondaryReplicationInfo()</code>, the gap between members' <code>optimeDate</code> in <code>rs.status()</code>, lag charts in monitoring.</td><td>Batch bulk changes, give secondaries the same hardware as the primary, move analytics to a hidden member. Flow control (on by default, target 10 s of majority lag on 9.0.9) slows the primary's writers when majority-committed lag grows.</td></tr>
+    <tr><th>A member is stuck in <code>RECOVERING</code>, "too stale"</th><td>It was away longer than the oplog window.</td><td><code>rs.printReplicationInfo()</code> on the primary: "log length start to end".</td><td>Resync it (initial sync). Size the oplog for your longest outage, or set <code>oplogMinRetentionHours</code>.</td></tr>
+    <tr><th>Rollback files appear</th><td>A primary accepted writes that never reached a majority, then lost its role: <code>w: 1</code> writes, a <code>directConnection</code> client, or a partition.</td><td>"Starting rollback" and "rollback file" in the logs; files under <code>&lt;dbpath&gt;/rollback/</code>.</td><td>Read them with <code>bsondump</code> and decide what to re-apply. Then fix the writer: <code>w: "majority"</code>.</td></tr>
+    <tr><th>Write concern errors (code 64, <code>wtimeout</code>)</th><td>Majority acknowledgement didn't arrive in time: secondaries down or far behind.</td><td>Driver errors with a <code>writeConcernError</code>; the write itself is on the primary.</td><td>Treat the result as unknown: re-read or retry idempotently. Find the missing members.</td></tr>
+    <tr><th>Majority reads return old data; writes slow down; memory and disk grow on the primary</th><td>The majority commit point has stopped (common in PSA with the secondary down): the primary keeps old versions for majority readers, and flow control throttles writers.</td><td><code>rs.status().optimes</code>: <code>lastCommittedOpTime</code> far behind <code>appliedOpTime</code>; <code>serverStatus().flowControl.isLagged</code> true; the WiredTiger history store growing in <code>serverStatus().wiredTiger.cache</code>.</td><td>Bring a data-bearing member back; avoid PSA; in an emergency, give the missing member <code>votes: 0</code> so that the majority is computed without it.</td></tr>
+    <tr><th>Users see stale data after their own update</th><td>Reads go to secondaries without a causal session.</td><td>Read preference in the connection string or code; bug reports right after updates.</td><td>Read from the primary, or use a causally consistent session with majority read and write concern.</td></tr>
+  </tbody>
+</table></div>
+<div class="prose"><p>Two habits keep these rare. Test failover on purpose: <code>rs.stepDown()</code> in staging and in production during quiet hours, while watching error rates; an application that hasn't survived a stepdown will meet its first one at the worst time. And treat write concern as part of the data model: decide per collection which writes may be lost in a failover and which may not, and write it down.</p></div>
+</div>
+</section>
+
+<section class="sec rs-lesson" id="lab" data-title="Lab: failover, rollback, causal reads">
+<div class="slide">
+<h2 id="h-lab">Lab: build a replica set, break it, and watch what happens to writes and reads</h2>
+<div class="prose"><p>You need Docker and three terminals: <b>Terminal A</b> for an interactive <code>mongosh</code>, <b>Terminal B</b> for a write loop, <b>Terminal C</b> for docker commands. Three containers, <code>rs1</code>, <code>rs2</code> and <code>rs3</code> (MongoDB 9.0.9), form the set on a Docker network; the shells run in throwaway client containers on the same network, so that stopping a member never kills your shell. Part D cuts a member off with firewall rules from the <code>nicolaka/netshoot</code> image. Timings depend on your machine and on randomness in elections; states, counts and errors don't. The lab takes about 35 minutes.</p></div>
+<h3>Part A: a three-member set and its oplog</h3>
+<ol class="lab-steps" id="rs-lab-a" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Start three members and initiate the set</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker network create rslab
+for n in rs1 rs2 rs3; do docker run -d --name $n --hostname $n --network rslab mongo:9.0.9 --replSet rs0 --bind_ip_all; done
+sleep 8
+docker exec rs1 mongosh --quiet --eval "rs.initiate({_id: 'rs0', members: [{_id: 0, host: 'rs1:27017', priority: 3}, {_id: 1, host: 'rs2:27017', priority: 2}, {_id: 2, host: 'rs3:27017'}]}).ok"</code></pre>
+    <p class="lab-look">a network id, three container ids, then <code>1</code>. If the last line prints <code>ECONNREFUSED</code>, the server wasn't up yet: run it again.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Watch the first elections</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>sleep 25
+docker exec rs1 mongosh --quiet --eval 'rs.status().members.map(m =&gt; m.name + " " + m.stateStr + " (priority " + rs.conf().members[m._id].priority + ")")'
+docker exec rs1 mongosh --quiet --eval 'rs.status().term'</code></pre>
+    <p class="lab-look">all three members, one <code>PRIMARY</code>, and a term of 1 or 2. We got <code>rs1:27017 PRIMARY (priority 3)</code> and two <code>SECONDARY</code> lines. Right after <code>rs.initiate</code> any member can win the first election; if rs2 won, rs1 called a priority takeover once it had caught up, which raised the term to 2.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Open mongosh on the replica set</h3>
+    <p class="lab-where">Terminal A (shell)</p>
+    <pre class="lab-cmd"><code>docker run -it --rm --network rslab mongo:9.0.9 mongosh --quiet "mongodb://rs1,rs2,rs3/shop?replicaSet=rs0"</code></pre>
+    <p class="lab-look">the prompt <code>rs0 [primary] shop&gt;</code>. The shell runs in its own container and follows the primary wherever it moves.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Default write concern and election settings</h3>
+    <p class="lab-where">mongosh (Terminal A)</p>
+    <pre class="lab-cmd"><code>db.adminCommand({getDefaultRWConcern: 1}).defaultWriteConcern
+const st = rs.conf().settings; ({heartbeatIntervalMillis: st.heartbeatIntervalMillis, electionTimeoutMillis: st.electionTimeoutMillis, chainingAllowed: st.chainingAllowed})</code></pre>
+    <p class="lab-look"><code>{ w: 'majority', wtimeout: 0 }</code> (the implicit default of a set without arbiters), then <code>heartbeatIntervalMillis: 2000</code>, <code>electionTimeoutMillis: 10000</code>, <code>chainingAllowed: true</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">What the oplog records for an <code>$inc</code></h3>
+    <p class="lab-where">mongosh (Terminal A)</p>
+    <pre class="lab-cmd"><code>db.t.insertOne({_id: 1, n: 5}).acknowledged
+db.t.updateOne({_id: 1}, {$inc: {n: 1}}).modifiedCount
+db.getSiblingDB('local').oplog.rs.find({ns: 'shop.t'}, {_id: 0, op: 1, o: 1, o2: 1}).toArray()</code></pre>
+    <p class="lab-look"><code>true</code>, <code>1</code>, then two entries: <code>{ op: 'i', o: { _id: 1, n: 5 }, … }</code> and <code>{ op: 'u', o: { '$v': 2, diff: { u: { n: 6 } } }, o2: { _id: 1 } }</code>. The increment was logged as its result, <code>n = 6</code>, so applying it twice gives the same document.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">One updateMany, a thousand oplog entries</h3>
+    <p class="lab-where">mongosh (Terminal A)</p>
+    <pre class="lab-cmd"><code>db.u.insertMany(Array.from({length: 1000}, (_, i) =&gt; ({_id: i}))).acknowledged
+db.u.updateMany({}, {$set: {s: 'paid'}}).modifiedCount
+db.getSiblingDB('local').oplog.rs.countDocuments({ns: 'shop.u', op: 'u'})
+rs.printReplicationInfo()</code></pre>
+    <p class="lab-look"><code>true</code>, <code>1000</code>, <code>1000</code>: one oplog entry per modified document. Then the oplog size (5% of free disk, at least 990 MB; we got about 2,780 MB) and a window of a few seconds, because the oplog is still nearly empty.</p>
+  </li>
+</ol>
+<h3>Part B: write concern, and what a timeout means</h3>
+<ol class="lab-steps" id="rs-lab-b" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Time three write concerns</h3>
+    <p class="lab-where">mongosh (Terminal A)</p>
+    <pre class="lab-cmd"><code>const tm = wc =&gt; { const t = Date.now(); for (let i = 0; i &lt; 300; i++) db.wc.insertOne({i}, {writeConcern: wc}); return (Date.now() - t) / 300 }
+({w1: tm({w: 1}), majority: tm({w: 'majority'}), w3: tm({w: 3})})</code></pre>
+    <p class="lab-look">three averages of 1 to 3 ms, close together; we got <code>{ w1: 1.36, majority: 1.91, w3: 1.97 }</code> and, on a busier machine, <code>{ w1: 2.36, majority: 2.6, w3: 2.07 }</code>. With all members on one machine the round trips are tiny, so the shell's own time dominates; the widget above shows the difference at real network distances.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Stop one secondary</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker stop rs3</code></pre>
+    <p class="lab-look"><code>rs3</code> after about 10 seconds (Docker waits for a clean shutdown).</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Ask for three copies</h3>
+    <p class="lab-where">mongosh (Terminal A)</p>
+    <pre class="lab-cmd"><code>db.orders.insertOne({_id: 1}, {writeConcern: {w: 3, wtimeout: 2000}})</code></pre>
+    <p class="lab-look"><code>MongoWriteConcernError[WriteConcernTimeout]: waiting for replication timed out</code> after 2 seconds, with <code>n: 1</code> and <code>code: 64</code> in the result: the insert happened, the third copy didn't.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Ask for a majority</h3>
+    <p class="lab-where">mongosh (Terminal A)</p>
+    <pre class="lab-cmd"><code>db.orders.insertOne({_id: 2}, {writeConcern: {w: 'majority', wtimeout: 2000}}).acknowledged</code></pre>
+    <p class="lab-look"><code>true</code>: two members out of three still make a majority.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Stop the second secondary</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker stop rs2</code></pre>
+    <p class="lab-look"><code>rs2</code> after about 10 seconds. rs1 is now alone and will step down about 10 seconds after it lost the last secondary, so do the next step right away.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">A write concern error, and the write is still there</h3>
+    <p class="lab-where">mongosh (Terminal A)</p>
+    <pre class="lab-cmd"><code>try { db.orders.insertOne({_id: 3}, {writeConcern: {w: 'majority', wtimeout: 2000}}) } catch (e) { print(e.name, e.codeName, e.message) }; db.orders.findOne({_id: 3})</code></pre>
+    <p class="lab-look"><code>MongoWriteConcernError WriteConcernTimeout waiting for replication timed out</code>, then <code>{ _id: 3 }</code>: the write that "failed" is on the primary.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Bring the secondaries back</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker start rs2 rs3
+sleep 20</code></pre>
+    <p class="lab-look"><code>rs2</code>, <code>rs3</code>, and the shell is back after the 20 seconds. rs1 stepped down meanwhile and was elected again: it has the newest oplog and the highest priority.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">The timed-out write survived</h3>
+    <p class="lab-where">mongosh (Terminal A)</p>
+    <pre class="lab-cmd"><code>db.orders.find({_id: 3}).readConcern('majority').toArray()</code></pre>
+    <p class="lab-look"><code>[ { _id: 3 } ]</code>: the write that returned a write concern error is now majority-committed. Had a member without it been elected first, it would have been rolled back instead.</p>
+  </li>
+</ol>
+<h3>Part C: a failover under writes</h3>
+<ol class="lab-steps" id="rs-lab-c" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Start a write loop</h3>
+    <p class="lab-where">Terminal B</p>
+    <pre class="lab-cmd"><code>docker run --rm --network rslab mongo:9.0.9 mongosh --quiet "mongodb://rs1,rs2,rs3/shop?replicaSet=rs0" --eval 'for (let i = 1; i &lt;= 300; i++) { const t = Date.now(); db.ticks.insertOne({_id: i}); const d = Date.now() - t; if (d &gt; 200) print("insert " + i + " took " + d + " ms"); sleep(100) }; print("done:", db.ticks.countDocuments(), "inserts")'</code></pre>
+    <p class="lab-look">nothing yet; the loop inserts ten documents a second for about 30 seconds and prints only inserts slower than 200 ms.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Kill the primary</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>sleep 5; docker kill rs1
+sleep 15
+docker exec rs2 mongosh --quiet --eval 'rs.status().members.map(m =&gt; m.name + " " + m.stateStr)'</code></pre>
+    <p class="lab-look"><code>rs1</code>, then after 15 seconds <code>rs1:27017 (not reachable/healthy)</code> and a new <code>PRIMARY</code>: rs2 or rs3 (priority makes rs2 more likely, not certain; we got rs2 once and rs3 twice).</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Read the loop's output</h3>
+    <p class="lab-where">Terminal B (just look)</p>
+    <p class="lab-look">one line like <code>insert 46 took 10379 ms</code> (we got 10,379 and 11,289 ms), then <code>done: 300 inserts</code>: no error and no gap in the ids. The driver waited for the new primary and retried the insert that was in flight.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Restart the old primary and watch it take over again</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker start rs1
+sleep 25
+docker exec rs1 mongosh --quiet --eval 'rs.status().members.map(m =&gt; m.name + " " + m.stateStr)'
+docker logs rs1 2&gt;&amp;1 | grep -c '"msg":"Starting an election for a priority takeover"'</code></pre>
+    <p class="lab-look"><code>rs1</code>, then after 25 seconds <code>rs1:27017 PRIMARY</code> again and <code>1</code>: once caught up, the highest-priority member called a priority takeover.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Start a shorter loop for a planned stepdown</h3>
+    <p class="lab-where">Terminal B</p>
+    <pre class="lab-cmd"><code>docker run --rm --network rslab mongo:9.0.9 mongosh --quiet "mongodb://rs1,rs2,rs3/shop?replicaSet=rs0" --eval 'db.ticks.deleteMany({}); for (let i = 1; i &lt;= 100; i++) { const t = Date.now(); db.ticks.insertOne({_id: i}); const d = Date.now() - t; if (d &gt; 50) print("insert " + i + " took " + d + " ms"); sleep(100) }; print("done:", db.ticks.countDocuments(), "inserts")'</code></pre>
+    <p class="lab-look">nothing yet; this loop runs about 10 seconds and prints inserts slower than 50 ms.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Step the primary down</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>sleep 3; docker exec rs1 mongosh --quiet --eval 'try { rs.stepDown(15) } catch (e) { print(e.message) }'
+sleep 10
+docker exec rs1 mongosh --quiet --eval 'rs.status().members.map(m =&gt; m.name + " " + m.stateStr)'</code></pre>
+    <p class="lab-look"><code>{ ok: 1, … }</code>, then rs2 (or rs3) as <code>PRIMARY</code> and rs1 as <code>SECONDARY</code>. In Terminal B the loop prints nothing, or one insert of a few tens of milliseconds, then <code>done: 100 inserts</code>: a planned stepdown hands over in milliseconds.</p>
+  </li>
+</ol>
+<h3>Part D: a partition and a rollback</h3>
+<ol class="lab-steps" id="rs-lab-d" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Leave the replica set shell</h3>
+    <p class="lab-where">Terminal A (shell)</p>
+    <pre class="lab-cmd"><code>exit</code></pre>
+    <p class="lab-look">the shell prompt again.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Open a shell connected straight to rs1</h3>
+    <p class="lab-where">Terminal A (shell)</p>
+    <pre class="lab-cmd"><code>sleep 20; docker run -it --rm --network rslab mongo:9.0.9 mongosh --quiet "mongodb://rs1/shop?directConnection=true"</code></pre>
+    <p class="lab-look">after 20 seconds (rs1's stepdown period ends after 15 and it takes over again), the prompt <code>rs0 [direct: primary] shop&gt;</code>. If it says <code>secondary</code>, type <code>exit</code>, wait ten seconds and open it again.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Cut rs1 off from rs2 and rs3</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>for h in rs2 rs3; do ip=$(docker inspect -f '{{(index .NetworkSettings.Networks "rslab").IPAddress}}' $h); docker run --rm --net container:rs1 --cap-add NET_ADMIN nicolaka/netshoot:v0.14 sh -c "iptables -A INPUT -s $ip -j DROP; iptables -A OUTPUT -d $ip -j DROP"; done</code></pre>
+    <p class="lab-look">nothing. From now on rs1 can't exchange heartbeats or oplog with rs2 and rs3, but your shell still reaches it. Do the next step within a few seconds.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Write to the old primary and read it four ways</h3>
+    <p class="lab-where">mongosh (Terminal A)</p>
+    <pre class="lab-cmd"><code>for (let i = 1; i &lt;= 5; i++) db.lost.insertOne({_id: i, note: 'acknowledged with w: 1'}, {writeConcern: {w: 1}}); db.lost.countDocuments()
+db.lost.find().readConcern('majority').toArray().length
+try { db.lost.insertOne({_id: 6}, {writeConcern: {w: 'majority', wtimeout: 2000}}) } catch (e) { print(e.codeName, e.message) }
+try { db.lost.find({_id: 1}).readConcern('linearizable').maxTimeMS(2000).toArray() } catch (e) { print(e.codeName, e.message) }</code></pre>
+    <p class="lab-look"><code>5</code>: five inserts acknowledged by rs1; <code>0</code>: none of them is majority-committed; <code>WriteConcernTimeout waiting for replication timed out</code> after 2 seconds; <code>MaxTimeMSExpired operation exceeded time limit</code>: a linearizable read can't prove rs1 is still primary.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">The old primary steps down, the others elect a new one</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker exec rs2 mongosh --quiet --eval 'rs.status().members.map(m =&gt; m.name + " " + m.stateStr)'
+sleep 15
+docker exec rs1 mongosh --quiet --eval 'db.hello().isWritablePrimary'
+docker exec rs2 mongosh --quiet --eval 'rs.status().members.map(m =&gt; m.name + " " + m.stateStr)'</code></pre>
+    <p class="lab-look">first rs2's view, which may still show rs1 as <code>PRIMARY</code> (it hasn't held an election yet), then after 15 seconds <code>false</code> from rs1 (it stepped down when it couldn't see a majority) and <code>rs1:27017 (not reachable/healthy)</code> with a new <code>PRIMARY</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Heal the partition and watch the rollback</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>for h in rs2 rs3; do ip=$(docker inspect -f '{{(index .NetworkSettings.Networks "rslab").IPAddress}}' $h); docker run --rm --net container:rs1 --cap-add NET_ADMIN nicolaka/netshoot:v0.14 sh -c "iptables -D INPUT -s $ip -j DROP; iptables -D OUTPUT -d $ip -j DROP"; done
+sleep 15
+docker logs rs1 2&gt;&amp;1 | grep -o '"msg":"Rollback complete"\|"rollbackCommandCounts":{[^}]*}'
+docker exec rs1 find /data/db/rollback -name 'removed.*.bson'
+docker exec rs1 sh -c 'bsondump --quiet /data/db/rollback/*-*/removed.*.bson'
+docker exec rs2 mongosh --quiet shop --eval 'db.lost.countDocuments()'</code></pre>
+    <p class="lab-look"><code>"msg":"Rollback complete"</code> and <code>rollbackCommandCounts</code> with <code>"insert":6</code> and <code>"create":1</code> (the collection itself was created during the partition), the paths of two rollback files (one for the collection under its UUID, one for the removed oplog entries under <code>local.oplog.rs</code>), the six rolled-back documents including <code>{"_id":6}</code>, the write that timed out, and finally <code>0</code>: the new primary never had any of them.</p>
+  </li>
+</ol>
+<h3>Part E: stale reads on secondaries and a causal session</h3>
+<ol class="lab-steps" id="rs-lab-e" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Make sure rs1 is primary, then freeze both secondaries</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>sleep 20; docker exec rs1 mongosh --quiet --eval 'rs.status().members.map(m =&gt; m.name + " " + m.stateStr)'
+for n in rs2 rs3; do docker exec $n mongosh --quiet --eval 'db.fsyncLock().lockCount'; done</code></pre>
+    <p class="lab-look">after 20 seconds <code>rs1:27017 PRIMARY</code> (it caught up and took over again; if not, wait and run the first line again), then <code>Long('1')</code> twice: both secondaries stopped applying the oplog.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Leave the direct shell</h3>
+    <p class="lab-where">Terminal A (shell)</p>
+    <pre class="lab-cmd"><code>exit</code></pre>
+    <p class="lab-look">the shell prompt again.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Open a shell that reads from secondaries</h3>
+    <p class="lab-where">Terminal A (shell)</p>
+    <pre class="lab-cmd"><code>docker run -it --rm --network rslab mongo:9.0.9 mongosh --quiet "mongodb://rs1,rs2,rs3/shop?replicaSet=rs0&amp;readPreference=secondary"</code></pre>
+    <p class="lab-look">the prompt <code>rs0 [secondary] shop&gt;</code>: reads go to a secondary, writes still go to the primary.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Write, then read it back from a secondary</h3>
+    <p class="lab-where">mongosh (Terminal A)</p>
+    <pre class="lab-cmd"><code>db.profiles.insertOne({_id: 42, name: 'Ann'}, {writeConcern: {w: 1}}).acknowledged
+db.profiles.findOne({_id: 42})</code></pre>
+    <p class="lab-look"><code>true</code>, then <code>null</code>: the secondary hasn't applied your insert.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">The same in a causally consistent session</h3>
+    <p class="lab-where">mongosh (Terminal A)</p>
+    <pre class="lab-cmd"><code>const s = db.getMongo().startSession({causalConsistency: true}), sdb = s.getDatabase('shop')
+sdb.profiles.updateOne({_id: 42}, {$set: {name: 'Anna'}}, {writeConcern: {w: 1}}).modifiedCount
+const t0 = Date.now(); try { sdb.profiles.find({_id: 42}).maxTimeMS(3000).toArray() } catch (e) { print(e.codeName, 'after', Date.now() - t0, 'ms') }</code></pre>
+    <p class="lab-look">nothing for the first line, <code>1</code>, then <code>MaxTimeMSExpired after 3005 ms</code> (about 3,000): the secondary waits until it has applied the session's write, and it can't.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Unfreeze the secondaries</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>for n in rs2 rs3; do docker exec $n mongosh --quiet --eval 'db.fsyncUnlock().lockCount'; done</code></pre>
+    <p class="lab-look"><code>Long('0')</code> twice.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Read again</h3>
+    <p class="lab-where">mongosh (Terminal A)</p>
+    <pre class="lab-cmd"><code>sdb.profiles.find({_id: 42}).maxTimeMS(3000).toArray()
+db.profiles.findOne({_id: 42})</code></pre>
+    <p class="lab-look"><code>[ { _id: 42, name: 'Anna' } ]</code> at once, and the plain read too now that the secondaries have caught up.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Clean up</h3>
+    <p class="lab-where">mongosh: type exit, then Terminal C</p>
+    <pre class="lab-cmd"><code>docker rm -f rs1 rs2 rs3
+docker network rm rslab</code></pre>
+    <p class="lab-look"><code>rs1</code>, <code>rs2</code>, <code>rs3</code>, <code>rslab</code>.</p>
+  </li>
+</ol>
+<div class="optional"><span class="eyebrow">Things to try next</span><p>Set <code>electionTimeoutMillis</code> to 3000 with <code>rs.reconfig()</code> (2000 is refused: it must be greater than the 2 s heartbeat interval) and repeat the kill in Part C: the slow insert should take a few seconds instead of ten (about 7 s in our runs, of which 4 s were catch-up). Add a hidden delayed member (<code>{host: 'rs4:27017', priority: 0, hidden: true, secondaryDelaySecs: 60}</code>) and delete something on the primary: the delayed member still has it for a minute. Replace <code>rs3</code> with an arbiter (<code>rs.remove</code>, then <code>rs.addArb</code>), check <code>getDefaultRWConcern</code> again, stop <code>rs2</code>, and compare <code>rs.status().optimes.lastCommittedOpTime</code> with <code>appliedOpTime</code> a minute later.</p></div>
+</div>
+</section>
+
+<section class="sec rs-lesson" id="cheats" data-title="Flip cards">
+<div class="slide"><h2 id="h-cards">Flip cards</h2><div class="prose"><p>Say the answer out loud before you flip. Click or press Enter on a card.</p></div><div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div><div class="cards" id="cards"></div></div>
+</section>
+<section class="sec rs-lesson" id="quiz" data-title="Quiz">
+<div class="slide"><h2 id="h-quiz">Quiz</h2><div class="prose"><p>Ten questions, most built on the failovers and numbers recorded in this lesson. Results are saved in this browser.</p></div><div class="quiz-summary"><div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div><div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div><p class="muted small" style="flex:1 1 240px">Every option has an explanation, shown after you check.</p><button class="btn sm" type="button" id="qsReset">Reset answers</button></div></div><div class="qlist" id="qlist"></div>
+</section>
+<section class="sec rs-lesson" id="interview" data-title="Interview answers">
+<div class="slide"><h2 id="h-iv">Interview answers</h2><div class="prose"><p>Answer each question aloud first, then open the model answer. The Middle answer is what passes; the Senior points add the mechanism, the numbers and the failure cases.</p></div></div><div class="qlist" id="oelist"></div>
+</section>
+<section class="sec rs-lesson" id="mistakes" data-title="Common wrong answers">
+<div class="slide">
+<h2 id="h-wrong">Common wrong answers</h2>
+<div class="prose"><p>What weak candidates say about replica sets and consistency, and the fact from this lesson that answers each.</p></div>
+<div class="wrong-list" id="wrong"></div>
+</div>
+<div class="slide">
+<h3>Where to go next</h3>
+<div class="bridge">
+        <a href="#m05-l08"><span class="eyebrow">V.8 &middot; NoSQL engines</span><b>MongoDB sharding and transactions</b><span class="muted small">Shard keys, targeted vs scatter-gather queries, multi-document transactions</span></a>
+        <a href="#m06-l02"><span class="eyebrow">VI.2 &middot; Distributed data</span><b>Consistency models</b><span class="muted small">Linearizability, causal and eventual consistency across systems</span></a>
+        <a href="#m06-l03"><span class="eyebrow">VI.3 &middot; Distributed data</span><b>Consensus and leader election</b><span class="muted small">Raft and Paxos, terms and quorums in general</span></a>
+        <a href="#m04-l01"><span class="eyebrow">IV.1 &middot; Running relational databases</span><b>Replication</b><span class="muted small">The same questions for PostgreSQL and MySQL</span></a>
+      </div>
+</div>
+</section>
