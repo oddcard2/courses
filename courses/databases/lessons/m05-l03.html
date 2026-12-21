@@ -1,0 +1,810 @@
+<!-- Lesson V.3: Redis persistence, replication and cluster. Widgets, cards, quiz and interview answers live in m05-l03.js.
+     Recorded numbers come from Redis 8.12.2 (docker redis:8.12.2), default settings unless named, runs on 2026-12-20 on one 4 vCPU VM
+     with 16 GB of memory; clients (Python 3.13, redis-py 6.4, redis-benchmark) ran on the same VM. fsync on this VM's disk took 0.07 ms;
+     slower disks were simulated with a small preload library that adds a fixed wait to every fsync and fdatasync call.
+     The lab at the end repeats the key behaviour on a handful of containers. -->
+<section class="sec ps-lesson" id="intro" data-title="Introduction"><div class="slide hero">
+      <div class="eyebrow">Lesson V.3 &middot; NoSQL engines</div>
+      <h1>Redis persistence, replication and cluster</h1>
+      <p class="lede">Redis keeps everything in memory, so every interviewer asks the same thing: what survives a crash? This lesson answers it with measurements. It covers the two ways Redis writes data to disk (snapshots and the append-only file) and what each fsync policy costs and loses, what a background save does to memory, how replication works and how much an asynchronous failover loses, how Sentinel decides and performs a failover, what happens in a network split, and how Redis Cluster spreads keys over 16,384 hash slots, redirects clients and moves slots. It ends with the question behind all of them: can Redis be your primary database? Every number was recorded on Redis 8.12.</p>
+      <div class="meta">
+        <span class="pill">About 85 min</span>
+        <span class="pill">Redis 8.12</span>
+        <span class="pill">Sentinel</span>
+        <span class="pill">Redis Cluster</span>
+        <span class="pill pri-important">Interview weight: high</span>
+      </div>
+    </div></section>
+<section class="sec ps-lesson" id="hook" data-title="Interview hook">
+<div class="slide">
+<h2 id="h-hook">Interview hook</h2>
+<div class="prose"><p>The durability question is a trap for candidates who learned "Redis has persistence" as a yes-or-no fact. Strong answers name the setting, the kind of crash and the number: how many seconds or writes each configuration loses when the process dies and when the machine dies, what the failover adds on top, and what it costs in throughput. The same goes for high availability: Sentinel and Cluster are not two brands of the same thing, and "use Cluster for HA" misses what Cluster is for.</p></div>
+<ul class="hook">
+        <li>How much data can you lose when Redis crashes?</li>
+        <li>Sentinel or Cluster? When would you pick each?</li>
+        <li>RDB or AOF, and which fsync policy?</li>
+        <li>Your Redis uses 10 GB and the server has 16 GB. Is a background save safe?</li>
+        <li>What are hash slots, and what is the difference between MOVED and ASK?</li>
+        <li>Can Redis be the primary database for this service?</li>
+      </ul>
+<div class="prose"><p><b>Depth tiers in this lesson.</b> <i>Middle:</i> RDB is a periodic snapshot, AOF logs every write; <code>appendfsync everysec</code> loses up to about a second on a machine crash; replication is asynchronous; Sentinel gives failover for one primary, Cluster shards keys over 16,384 slots; hash tags keep related keys in one slot. <i>Senior:</i> process crash vs machine crash with measured losses, what <code>always</code> costs and why many clients soften it (group commit), restart time from each file, fork time and copy-on-write memory during a save, the measured loss of an asynchronous failover, Sentinel's quorum vs majority and its failover timeline, split brain and <code>min-replicas-to-write</code>, MOVED vs ASK, multi-key limits. <i>Senior+:</i> the two-second rule of <code>everysec</code> on a slow disk, the ambiguous write after a crash, <code>WAIT</code> and <code>WAITAOF</code> and why they don't make Redis consistent, what a primary's failure does to a whole cluster for a few seconds, legacy resharding vs atomic slot migration, and how to check each claim on a live system.</p></div>
+</div>
+</section>
+<section class="sec ps-lesson" id="rdb-aof" data-title="RDB and AOF">
+<div class="slide">
+<h2 id="h-rdb-aof">Two ways to write memory to disk: snapshots and the append-only file</h2>
+<div class="prose">
+        <p>Redis serves every read and write from memory. Persistence is a second copy on disk, written in one of two ways, or both (<a href="https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/" target="_blank" rel="noopener">Redis persistence docs</a>):</p>
+        <ul>
+          <li><b>RDB (Redis Database file): a point-in-time snapshot.</b> Redis forks a child process; the child writes the whole dataset to a temporary file in a compact binary format and renames it over <code>dump.rdb</code>. Snapshots run when you call <code>BGSAVE</code> and on <i>save points</i>. Redis 8.12 ships with <code>save 3600 1 300 100 60 10000</code> (we read it with <code>CONFIG GET save</code>): snapshot after an hour if at least 1 key changed, after 5 minutes if 100 changed, after 1 minute if 10,000 changed. Everything written after the last snapshot is lost when the process dies.</li>
+          <li><b>AOF (append-only file): a log of every write command.</b> After each event-loop pass, Redis appends the write commands it executed to the AOF, in the same protocol clients use. On restart it replays them. How much of that log can be lost depends on <code>appendfsync</code>: <code>always</code> calls fsync before replying, <code>everysec</code> (the default) fsyncs once a second in a background thread, <code>no</code> leaves flushing to the operating system. AOF is off by default (<code>appendonly no</code>).</li>
+        </ul>
+        <p>The AOF grows forever unless it is <i>rewritten</i>. Since Redis 7.0 the AOF is a directory of files tracked by a manifest: one <b>base</b> file (a snapshot), and <b>incremental</b> files with the writes since that base. A rewrite (<code>BGREWRITEAOF</code>, or automatically when the AOF doubles in size: <code>auto-aof-rewrite-percentage 100</code>, minimum 64 MB) forks a child that writes a new base, while the parent starts a new incremental file; the manifest is then swapped atomically. With the default <code>aof-use-rdb-preamble yes</code> the base file is in RDB format, so a restart loads a snapshot and then replays only the recent writes. If both are enabled, Redis loads the AOF on restart, because it is the more complete copy.</p>
+      </div>
+<figure class="diagram">
+<div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram comparing RDB snapshots and the AOF, scrolls sideways on small screens">
+<svg viewBox="0 0 760 330" role="img" aria-label="A timeline of writes from 0 to 95 seconds. RDB: one snapshot at 60 seconds, after which the parent keeps serving writes while a forked child writes dump.rdb; a crash at 95 seconds loses the 35 seconds since the snapshot. AOF: every write is appended to the incremental file; everysec fsyncs once a second; after a process crash nothing is lost because the writes are already in the operating system's page cache; after a power loss up to the last second is lost. Below, the AOF directory: a manifest, a base file in RDB format and an incremental file in command format.">
+  <text x="20" y="26" class="sv-head" fill="currentColor">Writes over time, and a crash at 95 s</text>
+  <line x1="60" y1="70" x2="720" y2="70" class="sv-axis"/>
+  <text x="60" y="58" class="sv-tiny">0 s</text><text x="476" y="58" class="sv-tiny" text-anchor="middle">60 s</text><text x="718" y="58" class="sv-tiny" text-anchor="end">95 s</text>
+  <line x1="718" y1="44" x2="718" y2="250" class="arrow-warn"/><text x="712" y="270" text-anchor="end" class="sv-small">process killed</text>
+  <text x="20" y="104" class="sv-head" fill="currentColor">RDB</text>
+  <rect x="60" y="88" width="416" height="26" rx="4" class="ok-box"/><text x="268" y="105" text-anchor="middle" class="sv-tiny">in dump.rdb after the 60 s save point (fork, child writes the file)</text>
+  <rect x="476" y="88" width="242" height="26" rx="4" class="bad-box"/><text x="597" y="105" text-anchor="middle" class="sv-tiny">lost: 35 s of writes</text>
+  <text x="20" y="150" class="sv-head" fill="currentColor">AOF</text>
+  <rect x="60" y="134" width="640" height="26" rx="4" class="ok-box"/><text x="380" y="151" text-anchor="middle" class="sv-tiny">appended after every event-loop pass; fsync once a second (everysec)</text>
+  <rect x="700" y="134" width="18" height="26" rx="2" class="warn-box"/>
+  <text x="60" y="182" class="sv-small">process crash: the last second is already in the kernel's page cache, so nothing is lost</text>
+  <text x="60" y="198" class="sv-small">machine crash or power loss: whatever wasn't fsynced yet (orange, about one second) is gone</text>
+  <text x="20" y="232" class="sv-head" fill="currentColor">The AOF directory since Redis 7.0</text>
+  <rect x="60" y="280" width="170" height="36" rx="6" class="soft-box"/><text x="145" y="302" text-anchor="middle" class="sv-mono">appendonly.aof.manifest</text>
+  <rect x="250" y="280" width="200" height="36" rx="6" class="acc-box"/><text x="350" y="297" text-anchor="middle" class="sv-mono">appendonly.aof.3.base.rdb</text><text x="350" y="311" text-anchor="middle" class="sv-tiny">snapshot from the last rewrite</text>
+  <rect x="470" y="280" width="200" height="36" rx="6" class="p1"/><text x="570" y="297" text-anchor="middle" class="sv-mono">appendonly.aof.3.incr.aof</text><text x="570" y="311" text-anchor="middle" class="sv-tiny">commands since then</text>
+  <path d="M230 298 H250" class="arrow"/><path d="M450 298 H470" class="arrow"/>
+</svg>
+</div>
+<figcaption>The RDB numbers are the recorded run below: the default save points fired once, 60 s after writing began, and a kill at 95 s lost the 35 s since. The AOF line shows <code>everysec</code>.</figcaption>
+</figure>
+</div>
+<div class="slide">
+<h3>What a crash loses, measured</h3>
+<div class="prose">
+        <p>One client incremented a counter as fast as it could (about 17,000 increments a second) and remembered the last value Redis acknowledged. Then we killed the server with <code>docker kill</code> (SIGKILL: the process dies at once, the operating system keeps running), restarted it and read the counter. Two runs per setting:</p>
+      </div>
+<div class="bench" id="cr">
+  <header><h3>What a process crash loses</h3><span class="eyebrow">Recorded on Redis 8.12.2</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Crash</span><div class="seg" id="crK"><button type="button" data-v="0">Process killed (recorded)</button><button type="button" data-v="1">Machine loses power (documented bound)</button></div></div>
+    </div>
+    <div class="ap-rows" id="crRows"></div>
+    <div class="nf-why" id="crWhy"></div>
+    <p class="figcap">Process crash: two runs each, counter incremented by one client for 20 s (95 s for RDB, so that a save point could fire), then SIGKILL. Machine crash: we can't cut the power of a virtual machine from inside it, so that view shows the bound from the Redis documentation and the Linux setting it depends on (<code>vm.dirty_expire_centisecs</code> is 3000, that is 30 s, on this VM, the kernel default).</p>
+  </div>
+  <div class="note"><b>What to notice.</b> With the process killed, every AOF setting lost nothing on this healthy disk, even <code>appendfsync no</code>: the writes had already been handed to the kernel with <code>write()</code>, and the kernel survived. RDB lost the 35 s since its last save point, and no persistence lost everything. Switch to the machine crash: now the fsync policy is what matters, and <code>no</code> can lose half a minute. With <code>always</code>, the restarted server had one increment more than the client had seen acknowledged: Redis wrote and fsynced it, then died before the reply reached the client.</div>
+</div>
+</div>
+<div class="slide">
+<h3>What durability costs: fsync per write, and why many clients soften it</h3>
+<div class="prose">
+        <p>The price of <code>always</code> is one fsync before replying. How much that is depends on the disk: fsync took 0.07 ms on this VM's virtual disk (median of 2,000), which is unusually fast; network-attached cloud volumes often take about a millisecond, and some disks several. So we also ran each setting with every fsync made 1 ms and 5 ms slower (a small library loaded into Redis that waits before calling the real fsync). The benchmark: <code>redis-benchmark -t set</code>, 100-byte values, one client and 50 clients.</p>
+        <p>Redis doesn't fsync once per write. In each pass of its event loop it executes every command that arrived, appends them all to the AOF, fsyncs once and then sends all the replies. With 50 clients waiting, one fsync covered about 20 to 26 writes in our runs. Databases call this <i>group commit</i> (PostgreSQL's commit is the same idea, lesson <a href="#m01-l01">I.1</a>).</p>
+      </div>
+<div class="bench" id="fs">
+  <header><h3>Throughput and latency by persistence setting</h3><span class="eyebrow">Recorded on Redis 8.12.2</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>fsync takes</span><div class="seg" id="fsD"><button type="button" data-v="0">0.07 ms (this disk)</button><button type="button" data-v="1">+1 ms</button><button type="button" data-v="2">+5 ms</button></div></div>
+      <div class="ctl"><span>Clients</span><div class="seg" id="fsC"><button type="button" data-v="0">1</button><button type="button" data-v="1">50</button></div></div>
+    </div>
+    <div class="ap-rows" id="fsRows"></div>
+    <div class="nf-why" id="fsWhy"></div>
+    <p class="figcap">Two runs per bar of about 6 s each (the bar shows the mean, the numbers on the right both runs). Server and benchmark on the same 4 vCPU VM. "No persistence" and "RDB" don't fsync on the write path, so they were run on this disk only. The runs were too short for an RDB save point to fire (the quickest needs 60 s); what a snapshot costs is the fork and the copy-on-write, measured below.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> On this fast disk, <code>always</code> costs a lot with one client (8,800 vs 23,000 writes a second) and less with 50. Add 1 ms to every fsync: one client drops to about 780 writes a second, one per fsync, while 50 clients still get about 19,700, because each fsync now carries about 20 writes. <code>everysec</code> and <code>no</code> stay at the no-persistence numbers in every case: the fsync runs in a background thread, off the path of the reply.</div>
+</div>
+</div>
+<div class="slide">
+<h3>The fine print: what a slow disk does to <code>everysec</code> and to AOF rewrites</h3>
+<div class="prose">
+        <p>"<code>everysec</code> loses at most one second" holds only while the disk keeps up. The background thread fsyncs once a second. While that fsync is still running, Redis postpones writing new commands to the AOF file; once it has postponed for two seconds, it writes anyway, counts it in <code>aof_delayed_fsync</code> and logs <i>"Asynchronous AOF fsync is taking too long (disk is busy?)"</i> (<code>flushAppendOnlyFile</code> in <a href="https://github.com/redis/redis/blob/unstable/src/aof.c" target="_blank" rel="noopener">aof.c</a>). Those postponed commands exist only in Redis's own memory, yet their clients have already had their replies. We checked: with every fsync slowed to 3 s and nothing else changed, killing the process lost 2,421 to 28,678 acknowledged increments (0.15 to 1.83 s of writes) in three runs, against none on the fast disk. On a slow disk, <code>everysec</code> can lose up to two seconds even when only the process dies.</p>
+        <p>AOF rewrites are worse. When a rewrite starts and when it finishes, the main thread itself fsyncs the new files and the manifest, and every client waits. The rewrite starts by itself when the AOF reaches 64 MB and then each time it doubles, which under write load is every few seconds to minutes. We ran 20 benchmark clients plus one probe client sending a <code>SET</code> every millisecond for 15 s, with every fsync slowed to 0.5 s and to 3 s.</p>
+      </div>
+<div class="bench" id="sl">
+  <header><h3>Probe writes while the disk is slow</h3><span class="eyebrow">Recorded on Redis 8.12.2</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Disk</span><div class="seg" id="slD"><button type="button" data-v="0">fsync 0.07 ms</button><button type="button" data-v="1">fsync 0.5 s</button><button type="button" data-v="2">fsync 3 s</button><button type="button" data-v="3">fsync 3 s, rewrites off</button></div></div>
+    </div>
+    <div class="scroll-x"><svg class="diag" id="slSvg" viewBox="0 0 680 200" role="img" aria-label="Timeline of a 15 second run: periods when the probe got no reply, and the moments Redis logged a slow fsync or started and finished an AOF rewrite"></svg></div>
+    <div class="kpis" id="slK"></div>
+    <p class="figcap">Run 1 drawn, both runs in the numbers. Events from the server log. The slow disk is simulated by delaying only the fsync call: on a real slow disk, <code>write()</code> itself can also wait, because Linux may make a write to a file wait for an fsync of that file, so real stalls can be worse.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> With 3 s fsyncs and rewrites off, no probe write waited longer than about 20 ms, even though Redis gave up waiting for the fsync five times. With rewrites on, the probe got no reply for 6 s when a rewrite started and 12 s when it finished: two and four fsyncs on the main thread. With 0.5 s fsyncs the same stalls were 1 s and 2 s. On a slow or overloaded disk, the AOF rewrite is what freezes Redis.</div>
+</div>
+</div>
+<div class="slide">
+<h3>Restart: how long each file takes to load</h3>
+<div class="prose">
+        <p>Persistence also decides how long a restart takes, because Redis loads the whole dataset before it answers anything but <code>-LOADING</code> errors. We wrote 10 million keys (100-byte values, 1.7 GB in memory) twice, so the AOF held 20 million <code>SET</code> commands, and restarted from each kind of file.</p>
+      </div>
+<div class="bench" id="ld">
+  <header><h3>File size and restart time, 10 million keys</h3><span class="eyebrow">Recorded on Redis 8.12.2</span></header>
+  <div class="bench-body">
+    <div class="ap-rows" id="ldRows"></div>
+    <div class="nf-why" id="ldWhy"></div>
+    <p class="figcap">Load time is the "DB loaded from disk" or "DB loaded from append only file" line in the server log, two runs. Values are zero-padded numbers, so they compress well in RDB format (<code>rdbcompression yes</code> is the default); real data compresses less.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> An AOF that was never rewritten is the largest file and the slowest restart, because Redis replays every command, including the 10 million that were overwritten. After a rewrite it shrinks, and with the default RDB preamble it is a snapshot again. The restart time is part of your recovery time: a primary that restarts from a 20 GB AOF is down for minutes, which is one reason to fail over to a replica instead.</div>
+</div>
+</div>
+</section>
+<section class="sec ps-lesson" id="fork" data-title="Fork and copy-on-write">
+<div class="slide">
+<h2 id="h-fork">What a background save does to memory: fork and copy-on-write</h2>
+<div class="prose">
+        <p>Every RDB snapshot, every AOF rewrite and every full sync of a replica (including the diskless kind, where the child streams the snapshot to the socket) starts with <code>fork()</code>. Two costs follow:</p>
+        <ul>
+          <li><b>The fork itself blocks the main thread.</b> The kernel copies the process's page tables, which grow with memory: about 2 MB of page tables per GB with 4 KB pages (one 8-byte entry per page). Redis reports the last one as <code>latest_fork_usec</code> in <code>INFO stats</code>. Nothing else runs while it happens.</li>
+          <li><b>Copy-on-write (COW) memory during the save.</b> After the fork, parent and child share every page. When the parent changes a key, the kernel copies the 4 KB page that holds it, so the child still sees the old one. Every page touched during the save costs one extra page of RAM until the child exits. Redis reports it as <code>rdb_last_cow_size</code> (and <code>current_cow_size</code> while a save runs).</li>
+        </ul>
+        <p>So the memory a save needs depends on <i>how many different pages are written while it runs</i>, not on how many writes there are. We loaded 2.5, 5 and 10 million keys of 300 bytes, ran <code>BGSAVE</code> idle, under 50 clients rewriting the same 10,000 keys, and under 50 clients rewriting random keys across the whole dataset:</p>
+      </div>
+<div class="bench" id="cw">
+  <header><h3>Fork time and extra memory during a BGSAVE</h3><span class="eyebrow">Recorded on Redis 8.12.2</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Dataset</span><div class="seg" id="cwN"><button type="button" data-v="0">0.9 GB</button><button type="button" data-v="1">1.8 GB</button><button type="button" data-v="2">3.6 GB</button></div></div>
+      <div class="ctl"><span>Writes during the save</span><div class="seg" id="cwM"><button type="button" data-v="0">none</button><button type="button" data-v="1">same 10,000 keys</button><button type="button" data-v="2">random keys, all data</button></div></div>
+    </div>
+    <div class="kpis" id="cwK"></div>
+    <div class="ap-rows" id="cwRows"></div>
+    <div class="nf-why" id="cwWhy"></div>
+    <p class="figcap">Two runs each. Dataset = <code>used_memory</code>. Copy-on-write from <code>rdb_last_cow_size</code>; the container's peak memory (cgroup <code>memory.max_usage_in_bytes</code>) rose by the same amount plus 4 to 16 MB. Writes: <code>redis-benchmark -t set -c 50 -d 300</code>, 90,000 to 156,000 a second. Transparent huge pages were in <code>madvise</code> mode, and Redis turns them off for its own process (<code>disable-thp yes</code>, the default).</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Hot writes to 10,000 keys cost almost nothing: the same few thousand pages are copied once. Random writes over the whole dataset copied 58 to 70% of it during a save that lasted 2 to 10 seconds: a 3.6 GB instance needed 2.3 to 2.5 GB more. The fork itself took 8 to 93 ms and grew with the dataset; every client waited that long.</div>
+</div>
+</div>
+<div class="slide">
+<h3>Memory headroom: what <code>maxmemory</code> doesn't count</h3>
+<div class="prose">
+        <p>That is the answer to "Redis uses 10 GB on a 16 GB server, is a save safe?": it depends on the write pattern, and in the worst case a save needs close to double. If the server runs out, the kernel's OOM killer ends Redis or the fork fails (<code>rdb_last_bgsave_status:err</code>, and with <code>stop-writes-on-bgsave-error yes</code>, the default, Redis then refuses writes). Rules that follow:</p>
+        <ul>
+          <li><b>Leave headroom.</b> Set <code>maxmemory</code> well below the machine's memory, often 50 to 75% for write-heavy instances that persist or have replicas. Copy-on-write isn't the only item: replica output buffers (up to 256 MB each by default, the <code>client-output-buffer-limit replica 256mb 64mb 60</code> setting), the replication backlog and the AOF rewrite buffer are also outside the dataset. Redis subtracts some of them from what counts toward eviction; <code>INFO memory</code> shows that part as <code>mem_not_counted_for_evict</code>.</li>
+          <li><b><code>vm.overcommit_memory = 1</code>.</b> Redis logs <i>"WARNING Memory overcommit must be enabled!"</i> at start-up when it is 0, as on this VM: with heuristic overcommit, the kernel may refuse a fork of a large process even though copy-on-write would never touch most of its pages.</li>
+          <li><b>Smaller instances fork faster.</b> Fork time and the copy-on-write peak both scale with the instance. Many small shards (Cluster) or several instances per machine keep each fork short.</li>
+          <li><b>Persist on a replica.</b> A common setup turns RDB and AOF off on the primary and on one replica, and saves only on another replica. The primary then never forks for persistence, at the cost that a primary restart can't reload from its own disk and must not restart empty: with persistence off, an auto-restarted empty primary would replicate its emptiness to the replicas. The <a href="https://redis.io/docs/latest/operate/oss_and_stack/management/replication/" target="_blank" rel="noopener">replication docs</a> warn about exactly this.</li>
+        </ul>
+      </div>
+</div>
+</section>
+<section class="sec ps-lesson" id="replication" data-title="Replication">
+<div class="slide">
+<h2 id="h-replication">Replication: how a replica stays in sync, and what it doesn't do</h2>
+<div class="prose">
+        <p>A replica connects to the primary and sends <code>PSYNC</code> with the primary's <b>replication ID</b> and the <b>offset</b> it has processed. The primary keeps a <b>replication backlog</b>, a ring buffer of the most recent write stream (1 MB by default in Redis, <code>repl-backlog-size</code>; Valkey 9.2 ships 10 MB). Then:</p>
+        <ul>
+          <li><b>Partial resync:</b> if the ID matches and the offset is still in the backlog, the primary sends only the missing bytes. A short network blip costs nothing.</li>
+          <li><b>Full resync:</b> otherwise the primary forks, produces a snapshot (streamed straight to the socket by default, <code>repl-diskless-sync yes</code>), buffers the writes that arrive meanwhile and sends them after. The replica throws away its data and loads the snapshot. On a large dataset this costs a fork, copy-on-write memory, network bandwidth and a replica that is unusable for a while. If the buffered writes pass the replica output buffer limit (256 MB, or 64 MB for 60 s), the primary drops the replica, which then starts another full sync: a resync loop. Size the backlog to cover the longest disconnection you expect at your write rate.</li>
+          <li><b>Then the stream:</b> every write the primary executes is forwarded to the replica after the client has already got its reply. Replication is <b>asynchronous</b>: an acknowledged write may exist only on the primary.</li>
+        </ul>
+        <p>Three behaviours surprise people. <b>Replicas don't expire keys.</b> The primary deletes an expired key and sends a <code>DEL</code> down the stream; a replica only hides a key whose TTL has passed (reads return nil) but keeps it in memory and in <code>DBSIZE</code> until that <code>DEL</code> arrives (the lab shows it). <b>Replicas ignore <code>maxmemory</code></b> by default (<code>replica-ignore-maxmemory yes</code>), so evictions come from the primary too, and a replica with less memory can run out. <b>Replicas are read-only</b> (<code>replica-read-only yes</code>), and a read from a replica can be stale: the same read-your-writes problem as PostgreSQL replicas (lesson <a href="#m04-l01">IV.1</a>).</p>
+      </div>
+<figure class="diagram">
+<div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram of Redis replication, scrolls sideways on small screens">
+<svg viewBox="0 0 760 270" role="img" aria-label="The client sends SET to the primary and gets OK at once. The primary appends the command to its replication backlog, a ring buffer of 1 MB, and streams it to the replica, which applies it and acknowledges its offset once a second. The replica asks PSYNC with replication id and offset: inside the backlog it gets a partial resync, outside a full resync with a fork and a snapshot. A failover now loses whatever was acknowledged but not yet streamed.">
+  <rect x="20" y="40" width="110" height="50" rx="6" class="p1"/><text x="75" y="70" text-anchor="middle" class="sv-text">client</text>
+  <rect x="250" y="30" width="220" height="140" rx="8" class="acc-box"/><text x="360" y="52" text-anchor="middle" class="sv-head" fill="currentColor">primary</text>
+  <text x="360" y="72" text-anchor="middle" class="sv-tiny">replication id 8f3a&#8230;, offset 1,204,551</text>
+  <rect x="275" y="88" width="170" height="30" rx="4" class="soft-box"/><text x="360" y="107" text-anchor="middle" class="sv-tiny">backlog: last 1 MB of the stream</text>
+  <rect x="275" y="128" width="170" height="30" rx="4" class="warn-box"/><text x="360" y="147" text-anchor="middle" class="sv-tiny">acked, not yet on the replica</text>
+  <rect x="600" y="40" width="140" height="120" rx="8" class="ok-box"/><text x="670" y="62" text-anchor="middle" class="sv-head" fill="currentColor">replica</text>
+  <text x="670" y="84" text-anchor="middle" class="sv-tiny">read-only</text><text x="670" y="100" text-anchor="middle" class="sv-tiny">offset 1,203,980</text><text x="670" y="116" text-anchor="middle" class="sv-tiny">hides expired keys,</text><text x="670" y="130" text-anchor="middle" class="sv-tiny">deletes on primary's DEL</text>
+  <path d="M130 58 H250" class="arrow-acc"/><text x="190" y="50" text-anchor="middle" class="sv-tiny">1 SET</text>
+  <path d="M250 80 H130" class="arrow"/><text x="190" y="96" text-anchor="middle" class="sv-tiny">2 OK (now)</text>
+  <path d="M470 80 H600" class="arrow-acc"/><text x="535" y="72" text-anchor="middle" class="sv-tiny">3 stream (async)</text>
+  <path d="M600 130 H470" class="sv-muted-line"/><text x="535" y="146" text-anchor="middle" class="sv-tiny">REPLCONF ACK offset, 1/s</text>
+  <text x="20" y="200" class="sv-small">Reconnect: PSYNC &lt;replication id&gt; &lt;offset&gt;. Offset still in the backlog: partial resync, only the missing bytes.</text>
+  <text x="20" y="220" class="sv-small">Offset gone or id unknown: full resync, the primary forks and streams a snapshot, then the buffered writes.</text>
+  <text x="20" y="246" class="sv-small">Failover now: the orange part is lost. WAIT makes the client wait until a replica has it.</text>
+</svg>
+</div>
+<figcaption>The replica acknowledges its offset once a second; <code>WAIT</code> asks for an acknowledgement right away.</figcaption>
+</figure>
+</div>
+<div class="slide">
+<h3>The data-loss window of an asynchronous failover, measured</h3>
+<div class="prose">
+        <p>A primary and one replica; one client incrementing a counter as fast as it could (about 13,000 writes a second). The replica connected through a small proxy that holds every chunk of bytes for 1, 10 or 50 ms each way (about the same rack, another availability zone, another region). After 10 s we took the primary away in two ways. <b>Process killed:</b> <code>docker kill</code> on Redis alone. <b>Host lost:</b> the proxy killed at the same moment, so everything still in transit between the machines disappeared, as when a server or its network dies. Then we read the counter on the replica, which is what a promoted replica would serve. Last, the same with <code>WAIT 1 1000</code> after every write: the client counts a write as acknowledged only once a replica has it.</p>
+      </div>
+<div class="bench" id="rl">
+  <header><h3>Acknowledged writes missing on the replica after the primary dies</h3><span class="eyebrow">Recorded on Redis 8.12.2</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Delay each way</span><div class="seg" id="rlD"><button type="button" data-v="0">none</button><button type="button" data-v="1">1 ms</button><button type="button" data-v="2">10 ms</button><button type="button" data-v="3">50 ms</button></div></div>
+      <div class="ctl"><span>Client</span><div class="seg" id="rlW"><button type="button" data-v="0">plain writes</button><button type="button" data-v="1">WAIT 1 after each write</button></div></div>
+    </div>
+    <div class="kpis" id="rlK"></div>
+    <div class="nf-why" id="rlWhy"></div>
+    <p class="figcap">Three runs each. "Missing" = last value the client saw acknowledged minus the value on the replica afterwards. The proxy is a 30-line asyncio program; even with no added delay it buffers a few milliseconds of traffic, which is why "none" still lost a few hundred writes when the host was lost.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Killing only the process lost nothing at any delay: the kernel still delivered what Redis had already written to the socket. Losing the host lost what was in flight, and it grew with the distance: 296 to 403 writes with the proxy alone, 437 to 559 at 10 ms, 1,090 to 1,140 at 50 ms. With <code>WAIT</code> nothing acknowledged was missing, but each write now waits a round trip: one client fell to about 3,400 writes a second with no added delay, 350 at 1 ms and 10 at 50 ms.</div>
+</div>
+</div>
+<div class="slide">
+<h3><code>WAIT</code> and <code>WAITAOF</code> are not consensus</h3>
+<div class="prose">
+        <p><code>WAIT numreplicas timeout</code> blocks until that many replicas have acknowledged everything this connection wrote, or the timeout passes, and returns how many did. <code>WAITAOF numlocal numreplicas timeout</code> (Redis 7.2+) waits until the writes are fsynced to the AOF locally and on that many replicas. Both make loss much less likely. Neither makes Redis strongly consistent, and the <a href="https://redis.io/docs/latest/commands/wait/" target="_blank" rel="noopener">WAIT documentation</a> says so:</p>
+        <ul>
+          <li>On timeout the write is <b>not</b> rolled back: it stays on the primary, already visible to other clients, and may or may not survive a failover. The client must check the returned count and decide what to do.</li>
+          <li>The failover is best effort: Sentinel and Cluster try to promote the most up-to-date replica, but nothing guarantees that the one promoted received a write that <code>WAIT</code> confirmed on a different replica.</li>
+          <li>A replica that acknowledged a write has it in memory, not on disk, unless you use <code>WAITAOF</code>.</li>
+        </ul>
+        <p>A system that needs "acknowledged means it survives any single failure" needs replicated consensus on every write (Raft or Paxos, lesson <a href="#m06-l03">VI.3</a>), which is not how Redis replication works. Services that sell Redis-compatible durability do it underneath: Amazon MemoryDB, for example, describes "data durability using a Multi-AZ transactional log" (<a href="https://docs.aws.amazon.com/memorydb/latest/devguide/servicename-feature-overview.html" target="_blank" rel="noopener">its feature page</a>).</p>
+      </div>
+</div>
+</section>
+<section class="sec ps-lesson" id="sentinel" data-title="Sentinel">
+<div class="slide">
+<h2 id="h-sentinel">Sentinel: automatic failover for one primary and its replicas</h2>
+<div class="prose">
+        <p>Redis Sentinel is a separate process (<code>redis-sentinel</code>, or <code>redis-server --sentinel</code>) that watches a primary and its replicas, and promotes a replica when the primary fails. You run at least three, on separate machines (<a href="https://redis.io/docs/latest/operate/oss_and_stack/management/sentinel/" target="_blank" rel="noopener">Sentinel docs</a>). A failover goes through these steps:</p>
+        <ol>
+          <li><b>Subjectively down (<code>+sdown</code>).</b> One Sentinel got no valid reply to its pings for <code>down-after-milliseconds</code> (30,000 by default).</li>
+          <li><b>Objectively down (<code>+odown</code>).</b> At least <i>quorum</i> Sentinels agree. The quorum only decides that the primary is down.</li>
+          <li><b>Leader election.</b> A Sentinel asks the others for their vote in a new epoch. It needs the votes of a <b>majority of all Sentinels</b>, not the quorum, to run the failover. So with three Sentinels and quorum 2, losing two Sentinels stops failovers even though the quorum is 2.</li>
+          <li><b>Promotion.</b> The leader picks a replica (lowest <code>replica-priority</code>, then the most replication data processed, then the smallest run ID), sends it <code>REPLICAOF NO ONE</code>, then points the other replicas at it.</li>
+          <li><b>Announcement (<code>+switch-master</code>).</b> Clients ask a Sentinel <code>SENTINEL get-master-addr-by-name</code> and reconnect. Sentinel is not a proxy: the client library must support it, or you need a virtual IP or a proxy in front.</li>
+        </ol>
+        <p>We recorded it with three Sentinels, quorum 2, a primary and two replicas, and a client writing every 10 ms through redis-py's Sentinel support. Then we killed the primary.</p>
+      </div>
+<div class="bench" id="sn">
+  <header><h3>A Sentinel failover, step by step</h3><span class="eyebrow">Recorded on Redis 8.12.2</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span><code>down-after-milliseconds</code></span><div class="seg" id="snD"><button type="button" data-v="0">5,000</button><button type="button" data-v="1">30,000 (default)</button></div></div>
+      <div class="ctl"><span>Run</span><div class="seg" id="snR"><button type="button" data-v="0">1</button><button type="button" data-v="1">2</button></div></div>
+    </div>
+    <div class="scroll-x"><svg class="diag" id="snSvg" viewBox="0 0 680 250" role="img" aria-label="Timeline of Sentinel events after the primary was killed"></svg></div>
+    <div class="kpis" id="snK"></div>
+    <div class="tbl-wrap"><table class="cmp ps-steps" id="snT"></table></div>
+    <p class="figcap">Events from the log of the Sentinel that led the failover, timed from the moment <code>docker kill</code> returned. Client: one <code>INCR</code> every 10 ms with a 0.3 s timeout, asking the Sentinels for the primary again after every error.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Almost all of the outage is the detection timeout: the vote, the promotion and the reconfiguration took about one second, and the client was writing again about 1.3 s after <code>down-after-milliseconds</code> ran out. With the default of 30 s, writes were down for 30.5 to 30.8 s. A shorter timeout means faster failovers and more false ones: a 5 s garbage-collection pause in a VM, or a slow command (lesson <a href="#m05-l01">V.1</a>), can trigger a failover that loses writes for nothing.</div>
+</div>
+</div>
+<div class="slide">
+<h3>Split brain: the old primary keeps taking writes</h3>
+<div class="prose">
+        <p>A failover is safe when the old primary is really dead. In a network partition it isn't. We attached the primary to two networks, one shared with the Sentinels and replicas, one with an application client, then cut the first. The Sentinels promoted a replica after 5 s; the client on the other side kept writing to the old primary, which still believed it was the primary. After 30 s we healed the partition: Sentinel turned the old primary into a replica of the new one, and it threw its data away.</p>
+        <p>The defence is <code>min-replicas-to-write 1</code> with <code>min-replicas-max-lag 10</code>: a primary refuses writes (<code>-NOREPLICAS</code>) when no replica has acknowledged its offset for 10 seconds. It doesn't prevent the loss, it bounds it.</p>
+      </div>
+<div class="bench" id="sb">
+  <header><h3>Writes acknowledged by the isolated old primary, then lost</h3><span class="eyebrow">Recorded on Redis 8.12.2</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Old primary</span><div class="seg" id="sbM"><button type="button" data-v="0">defaults</button><button type="button" data-v="1">min-replicas-to-write 1, max-lag 10</button></div></div>
+    </div>
+    <div class="scroll-x"><svg class="diag" id="sbSvg" viewBox="0 0 680 200" role="img" aria-label="Timeline of a 30 second partition showing when the old primary accepted writes and when they were lost"></svg></div>
+    <div class="kpis" id="sbK"></div>
+    <p class="figcap">Two runs each. The isolated client wrote one <code>INCR</code> every 10 ms straight to the old primary's address; a second client, using Sentinel, wrote to whichever primary Sentinel announced. Partition by <code>docker network disconnect</code>; healed after 30 s.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> With the defaults, the old primary acknowledged every write for the whole 30 s partition, about 2,900, and every one was gone after the heal; its client saw no error at all. With the two settings, it acknowledged writes for 11.2 s, then answered <code>NOREPLICAS</code>: about 1,080 lost. The price is availability: with that setting, a primary whose only replica is down refuses all writes.</div>
+</div>
+</div>
+</section>
+<section class="sec ps-lesson" id="cluster" data-title="Redis Cluster">
+<div class="slide">
+<h2 id="h-cluster">Redis Cluster: 16,384 hash slots spread over primaries</h2>
+<div class="prose">
+        <p>Sentinel gives one primary a standby. It doesn't add write capacity or memory: every node holds the whole dataset. Redis Cluster <b>shards</b> the keys over several primaries, each with its own replicas, and has failover built in (<a href="https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/" target="_blank" rel="noopener">Cluster specification</a>):</p>
+        <ul>
+          <li><b>Hash slots.</b> Every key maps to one of 16,384 slots: <code>HASH_SLOT = CRC16(key) mod 16384</code>, with the XMODEM variant of CRC16. Each slot belongs to exactly one primary; <code>redis-cli --cluster create</code> splits them evenly (0 to 5460, 5461 to 10922, 10923 to 16383 for three primaries). Moving data means moving slots, not rehashing every key.</li>
+          <li><b>Hash tags.</b> If the key contains <code>{</code>, then later <code>}</code>, with at least one character between, only that part is hashed: <code>{user:1000}:cart</code> and <code>{user:1000}:orders</code> land in the same slot. Multi-key commands (<code>MGET</code>, <code>MSET</code>, transactions, Lua scripts) work only on keys of one slot; otherwise the node answers <code>-CROSSSLOT</code>.</li>
+          <li><b>Smart clients.</b> Clients connect to every primary, cache the slot map (<code>CLUSTER SLOTS</code> or <code>CLUSTER SHARDS</code>) and send each command straight to the owner. A node that doesn't own the slot answers <code>-MOVED 3999 10.0.0.5:6379</code>: update the map and retry there. During a slot move, <code>-ASK</code> means "this key has already moved: send this one command to the other node, preceded by <code>ASKING</code>, and don't update the map".</li>
+          <li><b>Cluster bus.</b> Nodes talk to each other on the data port + 10,000 (16379), exchange heartbeats and gossip about which nodes look down. A node that hasn't answered for <code>cluster-node-timeout</code> (15,000 ms by default) is <code>PFAIL</code> for whoever noticed; when a majority of primaries report it within twice that time, it becomes <code>FAIL</code>. Its replicas then wait <code>500 ms + random(0&#8211;500 ms) + rank &times; 1000 ms</code> (rank 0 is the most up-to-date replica) and ask the primaries for votes; a majority of primaries elects one.</li>
+        </ul>
+        <p>Why 16,384 slots? Every heartbeat carries the sender's slots as a bitmap: 16,384 bits are 2 KB, while 65,536 would be 8 KB in every packet, and 16,384 is still plenty for the size the spec recommends, "on the order of ~ 1000 nodes" (<a href="https://github.com/redis/redis/issues/2576" target="_blank" rel="noopener">antirez's answer</a>). Redis 8.12 also refuses to start a cluster node unless you choose how the bus port is protected: either <code>tls-cluster yes</code> or <code>cluster-bus-port-protected-mode no</code>, which says a firewall already keeps strangers away (we hit this error when building the cluster for this lesson).</p>
+      </div>
+<div class="bench" id="ks">
+  <header><h3>Which slot does a key go to?</h3><span class="eyebrow">Exact algorithm, checked against CLUSTER KEYSLOT</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <label class="ctl"><span>Key</span><input type="text" id="ksIn" value="{user:1000}:cart" spellcheck="false" autocomplete="off"></label>
+      <div class="ctl"><span>Examples</span><div class="seg" id="ksEx"></div></div>
+    </div>
+    <div class="kpis" id="ksK"></div>
+    <div class="ap-rows" id="ksRows"></div>
+    <div class="nf-why" id="ksWhy"></div>
+    <p class="figcap">CRC16-XMODEM in JavaScript on the UTF-8 bytes of the key. Every example gives the same slot as <code>CLUSTER KEYSLOT</code> on Redis 8.12.2 (the lab checks three). The owner shown assumes a three-primary cluster made by <code>redis-cli --cluster create</code>.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> <code>user:1000</code> and <code>{user:1000}:cart</code> share slot 1649, because only the tag is hashed. Try <code>foo{}{bar}</code> (an empty first tag: the whole key is hashed) and <code>foo{{bar}}zap</code> (the tag is <code>{bar</code>). A tag shared by too many keys, like <code>{tenant}</code> for your biggest tenant, puts them all on one node: a hot slot you can't split.</div>
+</div>
+</div>
+<div class="slide">
+<h3>When a primary dies, the whole cluster pauses for a moment</h3>
+<div class="prose">
+        <p>Six nodes (three primaries, three replicas), three clients each writing one key every 10 ms, one key per primary. We killed one primary, with <code>cluster-node-timeout</code> at 15,000 and at 5,000.</p>
+      </div>
+<div class="bench" id="cf">
+  <header><h3>Writes per half second for each primary's key</h3><span class="eyebrow">Recorded on Redis 8.12.2</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span><code>cluster-node-timeout</code></span><div class="seg" id="cfT"><button type="button" data-v="0">15,000 (default)</button><button type="button" data-v="1">5,000</button></div></div>
+      <div class="ctl"><span>Run</span><div class="seg" id="cfR"><button type="button" data-v="0">1</button><button type="button" data-v="1">2</button></div></div>
+    </div>
+    <div class="scroll-x"><svg class="diag" id="cfSvg" viewBox="0 0 680 260" role="img" aria-label="Three rows of successful and failed writes per half second, one row per primary, around the moment one primary was killed"></svg></div>
+    <div class="kpis" id="cfK"></div>
+    <p class="figcap">Each client had a 0.2 s timeout and re-read the slot map from any live node after every error. Default <code>cluster-require-full-coverage yes</code>.</p>
+  </div>
+  <div class="note" id="cfNote"><b>What to notice.</b> The dead primary's slots</div>
+</div>
+</div>
+<div class="slide">
+<h3>Moving a slot: MOVED, ASK and atomic slot migration</h3>
+<div class="prose">
+        <p>Adding a node means moving slots to it. The classic way (what <code>redis-cli --cluster reshard</code> does) moves a slot key by key: mark the slot <code>IMPORTING</code> on the target and <code>MIGRATING</code> on the source, copy keys in batches with <code>MIGRATE</code>, then assign the slot to the target. While that runs, a key may be on either node: the source serves keys it still has and answers <code>-ASK</code> for keys already gone; a multi-key command whose keys are split between the nodes gets <code>-TRYAGAIN</code>. Redis 8.4 added <b>atomic slot migration</b> (<code>CLUSTER MIGRATION IMPORT start end</code>, sent to the target): the target copies the slot's data and the live write stream like a replica, then ownership switches in one step, so clients see only a <code>-MOVED</code> at the end (<a href="https://redis.io/blog/atomic-slot-migration/" target="_blank" rel="noopener">Redis blog</a>). Valkey 9.0 added its own atomic migration (<code>CLUSTER MIGRATESLOTS</code>, <a href="https://valkey.io/blog/introducing-valkey-9/" target="_blank" rel="noopener">Valkey blog</a>).</p>
+        <p>We moved one slot holding 100,000 keys of 1 KB between two primaries both ways, while a client read, wrote and ran three-key <code>MGET</code>s on random keys in that slot, following redirects by hand and counting them:</p>
+      </div>
+<div class="bench" id="mg">
+  <header><h3>What a client sees while one slot moves</h3><span class="eyebrow">Recorded on Redis 8.12.2</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Method</span><div class="seg" id="mgM"><button type="button" data-v="0">MIGRATE key by key (legacy)</button><button type="button" data-v="1">CLUSTER MIGRATION IMPORT (atomic)</button></div></div>
+    </div>
+    <div class="kpis" id="mgK"></div>
+    <div class="ap-rows" id="mgRows"></div>
+    <p class="figcap" id="mgCap">Two runs each, fresh three-primary cluster per run. The legacy move used <code>CLUSTER SETSLOT ... IMPORTING/MIGRATING</code>, <code>CLUSTER GETKEYSINSLOT</code> and <code>MIGRATE ... KEYS</code> in batches of 100, then <code>SETSLOT ... NODE</code> on every primary. The client retried <code>TRYAGAIN</code> every 10 ms and gave up after 10 attempts.</p>
+  </div>
+  <div class="note" id="mgNote"><b>What to notice.</b> The key-by-key move sent the client 65 to 158 <code>ASK</code> redirects and 88 to 97 <code>TRYAGAIN</code>s, and 8 or 9 three-key <code>MGET</code>s failed after ten retries (the 110 ms worst case). The atomic move took 0.15 s and the client saw exactly one <code>MOVED</code>, at the switch; its slowest request was 4 ms, and <code>write_pause_ms</code> was 0. A client library must still handle ASK, because clusters older than 8.4, <code>redis-cli --cluster reshard</code> and manual moves use the legacy path.</div>
+</div>
+</div>
+<div class="slide">
+<h3>Sentinel or Cluster?</h3>
+<div class="tbl-wrap"><table class="cmp">
+  <thead><tr><th></th><th>Sentinel (primary + replicas)</th><th>Redis Cluster</th></tr></thead>
+  <tbody>
+    <tr><th>Solves</th><td>availability of one dataset</td><td>size and write throughput, plus availability</td></tr>
+    <tr><th>Data per node</th><td>everything</td><td>its slots</td></tr>
+    <tr><th>Writes scale with</th><td>one primary's single thread</td><td>number of primaries</td></tr>
+    <tr><th>Multi-key commands, transactions, Lua</th><td>any keys</td><td>keys of one slot (hash tags)</td></tr>
+    <tr><th>Databases (<code>SELECT</code>)</th><td>16 by default</td><td>only database 0 in Redis; Valkey 9.0 supports numbered databases in cluster mode</td></tr>
+    <tr><th>Failure detection</th><td>Sentinel processes, quorum, then majority vote</td><td>nodes gossip, majority of primaries vote</td></tr>
+    <tr><th>Client</th><td>asks Sentinel for the primary</td><td>cluster-aware: slot map, MOVED and ASK</td></tr>
+    <tr><th>Writes lost in a failover</th><td>asynchronous: what wasn't replicated yet</td><td>the same, per shard</td></tr>
+    <tr><th>Pick it when</th><td>data fits one machine with headroom and one thread handles the writes</td><td>data or writes outgrow one node, or forks of one big node are too costly</td></tr>
+  </tbody>
+</table></div>
+<div class="prose"><p>Both lose acknowledged writes in a failover, for the same reason: asynchronous replication. Neither turns Redis into a consistent store. Managed services (ElastiCache, Memorystore, Azure Cache, Redis Cloud) run one of these models for you, and the questions about loss windows still apply.</p></div>
+</div>
+</section>
+<section class="sec ps-lesson" id="primary" data-title="Redis as a primary database">
+<div class="slide">
+<h2 id="h-primary">Can Redis be your primary database?</h2>
+<div class="prose">
+        <p>"Primary database" means it holds the only copy that matters: if Redis loses a write, nothing can rebuild it. The honest answer is "for some data, with the right settings, if you accept the limits", and a strong candidate walks through them:</p>
+        <ul>
+          <li><b>Durability on one node.</b> <code>appendfsync always</code> loses nothing on a machine crash, if the disk honours fsync, and costs one fsync per event-loop pass (8,800 to 88,000 writes a second here on a 0.07 ms disk; 780 to 19,700 with 1 ms fsyncs). <code>everysec</code> keeps the speed and bounds the loss to about one second, two on a slow disk.</li>
+          <li><b>Durability across nodes.</b> Replication is asynchronous; a failover loses what was in flight (296 to 1,140 acknowledged writes when the primary's host died in our recording, more with more distance) and a split brain loses up to <code>min-replicas-max-lag</code> seconds. <code>WAIT</code>/<code>WAITAOF</code> narrow it at the cost of a round trip per write, without giving consensus.</li>
+          <li><b>Memory is the capacity.</b> All data plus headroom for forks lives in RAM, at several times the price per GB of a disk-based database.</li>
+          <li><b>Queries.</b> Access is by key and by the data structure you designed for it (lesson <a href="#m05-l01">V.1</a>). No joins, no ad-hoc queries, no secondary indexes unless you maintain them or use the Redis Query Engine, and no foreign keys or schema.</li>
+          <li><b>Operations.</b> Backups are copies of RDB files (take them from a replica), restores are restarts, and restart time grows with the dataset.</li>
+        </ul>
+        <p>Good fits: sessions, rate-limit counters, leaderboards, presence, queues of work that can be replayed, feature flags, data that can be rebuilt or whose loss of a second is acceptable. Bad fits: money, orders, anything with an audit requirement or ad-hoc reporting. Many teams keep Redis as the fast layer and write the record of truth to PostgreSQL, or use a managed Redis-compatible service built on a replicated log when they need both.</p>
+      </div>
+<div class="eg"><p><b>Example answer.</b> "For the session store, yes: sessions are small, keyed by id, and losing the last second means a few users log in again. I'd run AOF with <code>everysec</code>, a replica in another zone with Sentinel, <code>min-replicas-to-write 1</code>, and <code>maxmemory</code> at about 60% of RAM. For the payments ledger, no: an asynchronous failover can drop acknowledged writes, and I need queries and an audit trail. That goes to PostgreSQL with synchronous replication."</p></div>
+</div>
+</section>
+<section class="sec ps-lesson" id="production" data-title="Production signals">
+<div class="slide">
+<h2 id="h-production">Production signals</h2>
+<div class="prose">
+        <ul>
+          <li><b>Latency spikes every few minutes, all clients at once.</b> A fork for a save or AOF rewrite: check <code>latest_fork_usec</code> and the times in <code>INFO persistence</code> against the spikes. Smaller instances, saving on a replica, or fewer save points.</li>
+          <li><b>Memory jumps during saves, OOM kills or <code>rdb_last_bgsave_status:err</code>.</b> Copy-on-write: <code>rdb_last_cow_size</code> tells you how much. More headroom, <code>vm.overcommit_memory = 1</code>, fewer random writes during saves.</li>
+          <li><b><code>aof_delayed_fsync</code> growing, "Asynchronous AOF fsync is taking too long" in the log.</b> The disk can't keep up; writes stall and the loss window is two seconds. Faster disk, AOF on a dedicated volume, or <code>no-appendfsync-on-rewrite yes</code> if the stalls come during rewrites (accepting more loss then).</li>
+          <li><b>Replica keeps doing full syncs (<code>sync_full</code> rising on the primary).</b> The backlog is too small for the disconnections you have, or the replica's output buffer limit is hit during the sync. Larger <code>repl-backlog-size</code>, higher <code>client-output-buffer-limit replica</code>.</li>
+          <li><b>Replica <code>DBSIZE</code> higher than the primary's.</b> Expired keys the primary hasn't deleted yet, or a replica that fell behind. Compare <code>master_repl_offset</code> with the replica's <code>slave_repl_offset</code>.</li>
+          <li><b>Failovers nobody can explain.</b> A detection timeout shorter than your pauses: slow commands, fork stalls, VM pauses. Check <code>SLOWLOG</code> and <code>latest_fork_usec</code> before lowering <code>down-after-milliseconds</code> or <code>cluster-node-timeout</code>.</li>
+          <li><b><code>-CROSSSLOT</code>, <code>-MOVED</code> storms, <code>-TRYAGAIN</code>.</b> Missing hash tags; a client that doesn't refresh its slot map; multi-key commands during a key-by-key reshard.</li>
+          <li><b>One cluster node much busier or bigger than the others.</b> A hot slot (one big tag) or a hot key: <code>CLUSTER SLOT-STATS</code> (Redis 8.2+: keys, CPU time and network bytes per slot) and the hot-key tools from lesson <a href="#m05-l01">V.1</a>.</li>
+        </ul>
+      </div>
+</div>
+</section>
+<section class="sec ps-lesson" id="lab" data-title="Lab: persistence, replication, Sentinel and Cluster">
+<div class="slide">
+<h2 id="h-lab">Lab: what a kill loses, the AOF on disk, copy-on-write, a replica, a Sentinel failover and a cluster</h2>
+<div class="prose"><p>You need Docker, about 2 GB of free memory and two terminals: <i>Terminal C</i> for shell commands and <i>Terminal B</i> for an interactive <code>redis-cli</code>. Everything runs on one Docker network with fixed addresses in <code>172.28.5.0/24</code>, so that the Sentinels and cluster nodes can find each other after restarts; if that range is taken on your machine, change the third number everywhere. Counts that depend on timing are given as ranges.</p></div>
+</div>
+<div class="slide">
+<h3>Part A: RDB, a kill, and the AOF on disk</h3>
+<ol class="lab-steps" id="ps-lab-a" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Start Redis with its default persistence</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker network create --subnet 172.28.5.0/24 ps-lab
+docker run --name ps-a --network ps-lab --ip 172.28.5.11 -v ps-a-data:/data -d redis:8.12.2
+sleep 1
+docker exec ps-a redis-cli CONFIG GET save
+docker exec ps-a redis-cli CONFIG GET appendonly</code></pre>
+    <p class="lab-look">a network id, a container id, then <code>save</code> / <code>3600 1 300 100 60 10000</code> and <code>appendonly</code> / <code>no</code>: snapshots on the default save points, no AOF.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Write 1,000 keys and kill the process</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>seq 1 1000 | awk '{print "SET user:" $1 " v" $1}' | docker exec -i ps-a redis-cli &gt; /dev/null
+docker exec ps-a redis-cli INFO persistence | grep rdb_changes
+docker kill ps-a
+docker start ps-a
+sleep 1
+docker exec ps-a redis-cli DBSIZE</code></pre>
+    <p class="lab-look"><code>rdb_changes_since_last_save:1000</code>, then <code>ps-a</code> twice and <code>0</code>. No save point was reached (1,000 changes but less than 300 s), and SIGKILL gives Redis no chance to save: every key is gone.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">The same with a clean stop</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>seq 1 1000 | awk '{print "SET user:" $1 " v" $1}' | docker exec -i ps-a redis-cli &gt; /dev/null
+docker stop ps-a
+docker start ps-a
+sleep 1
+docker exec ps-a redis-cli DBSIZE
+docker logs ps-a 2&gt;&amp;1 | grep -E "final RDB|DB saved"</code></pre>
+    <p class="lab-look"><code>1000</code>, and the log lines <code>Saving the final RDB snapshot before exiting.</code> and <code>DB saved on disk</code>. <code>docker stop</code> sends SIGTERM, and Redis saves on shutdown when save points are configured. A crash, an OOM kill or a power cut doesn't.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">The wrong way to turn on the AOF</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker rm -f ps-a
+docker run --name ps-a --network ps-lab --ip 172.28.5.11 -v ps-a-data:/data -d redis:8.12.2 redis-server --appendonly yes
+sleep 1
+docker exec ps-a redis-cli DBSIZE
+docker logs ps-a 2&gt;&amp;1 | grep "on server start"</code></pre>
+    <p class="lab-look"><code>0</code>, and <code>Creating AOF base file appendonly.aof.1.base.rdb on server start</code>. With <code>appendonly yes</code> Redis loads only the AOF; there was none, so it started empty and ignored <code>dump.rdb</code>, which still holds the 1,000 keys. The persistence docs warn about exactly this.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">The right way: turn it on while the data is loaded</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker rm -f ps-a
+docker run --name ps-a --network ps-lab --ip 172.28.5.11 -v ps-a-data:/data -d redis:8.12.2
+sleep 1
+docker exec ps-a redis-cli DBSIZE
+docker exec ps-a redis-cli CONFIG SET appendonly yes
+sleep 1
+docker exec ps-a redis-cli INFO persistence | grep -E "aof_enabled|aof_last_bgrewrite_status"
+docker exec ps-a redis-cli CONFIG REWRITE</code></pre>
+    <p class="lab-look"><code>1000</code> (loaded from <code>dump.rdb</code>), <code>OK</code>, <code>aof_enabled:1</code>, <code>aof_last_bgrewrite_status:ok</code>, then <code>ERR The server is running without a config file</code>. <code>CONFIG SET</code> wrote a full AOF from memory, but the setting lives only in memory: in Docker you make it permanent on the command line, which the next step does.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">100,000 increments, then kill</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker rm -f ps-a
+docker run --name ps-a --network ps-lab --ip 172.28.5.11 -v ps-a-data:/data -d redis:8.12.2 redis-server --appendonly yes
+sleep 1
+docker exec ps-a redis-cli DBSIZE
+docker exec ps-a redis-benchmark -t incr -n 100000 -c 10 -q
+docker kill ps-a
+docker start ps-a
+sleep 1
+docker exec ps-a redis-cli GET counter:__rand_int__</code></pre>
+    <p class="lab-look"><code>1000</code>, a line like <code>INCR: 90000.00 requests per second</code> (anything from tens of thousands up), <code>ps-a</code> twice, then <code>100000</code>: the benchmark increments one key named <code>counter:__rand_int__</code>, and with <code>appendfsync everysec</code> a killed process lost none of the 100,000.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Look inside the AOF directory</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker exec ps-a ls -l /data/appendonlydir
+docker exec ps-a sh -c 'tail -c 41 /data/appendonlydir/appendonly.aof.2.incr.aof | tr -d "\r"'</code></pre>
+    <p class="lab-look">three files: <code>appendonly.aof.2.base.rdb</code> (about 15 KB, the 1,000 keys from step A5), <code>appendonly.aof.2.incr.aof</code> (about 4,100,000 bytes, every increment) and <code>appendonly.aof.manifest</code>. The tail is the last command, in the protocol clients use: <code>*2</code>, <code>$4</code>, <code>INCR</code>, <code>$20</code>, <code>counter:__rand_int__</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Rewrite the AOF</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker exec ps-a redis-cli BGREWRITEAOF
+sleep 1
+docker exec ps-a ls -l /data/appendonlydir
+docker exec ps-a cat /data/appendonlydir/appendonly.aof.manifest</code></pre>
+    <p class="lab-look"><code>Background append only file rewriting started</code>, then <code>appendonly.aof.3.base.rdb</code> (about 15 KB: one key holds the 100,000 increments), an empty <code>appendonly.aof.3.incr.aof</code>, and a manifest listing both (<code>type b</code> and <code>type i</code>). Four megabytes of commands became one value.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">A torn last write</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker exec ps-a redis-cli SET last-word hello
+docker exec ps-a sh -c 'printf "*3\r\n\$3\r\nSET\r\n\$4\r\nhalf" &gt;&gt; /data/appendonlydir/appendonly.aof.3.incr.aof'
+docker restart ps-a
+sleep 1
+docker logs ps-a 2&gt;&amp;1 | grep -E "Truncating|loaded anyway"
+docker exec ps-a redis-cli GET last-word</code></pre>
+    <p class="lab-look"><code>OK</code>, <code>ps-a</code>, then <code>!!! Truncating the AOF appendonly.aof.3.incr.aof at offset 62 !!!</code> and <code>... loaded anyway because aof-load-truncated is enabled</code>, and <code>hello</code>. A half-written command at the end, as after a power cut, is cut off and the rest loads. Corruption in the middle stops the start instead (<code>redis-check-aof</code> then).</p>
+  </li>
+</ol>
+</div>
+<div class="slide">
+<h3>Part B: fork time and copy-on-write</h3>
+<ol class="lab-steps" id="ps-lab-b" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Load 500,000 keys of 1 KB</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker exec ps-a redis-cli CONFIG SET appendonly no
+seq 0 499999 | awk '{printf "SET key:%012d %01000d\n", $1, $1}' | docker exec -i ps-a redis-cli --pipe
+docker exec ps-a redis-cli INFO memory | grep "^used_memory_human"</code></pre>
+    <p class="lab-look"><code>OK</code>, <code>errors: 0, replies: 500000</code> after a few seconds, and <code>used_memory_human</code> of about 516 MB. The AOF is off again to save disk space; the keys have the names <code>redis-benchmark -r</code> uses, so the next step overwrites them.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">A save with no writes</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker exec ps-a redis-cli BGSAVE
+sleep 3
+docker exec ps-a redis-cli INFO stats | grep latest_fork_usec
+docker exec ps-a redis-cli INFO persistence | grep -E "rdb_last_bgsave_status|rdb_last_cow_size"</code></pre>
+    <p class="lab-look"><code>Background saving started</code>, <code>latest_fork_usec</code> of a few thousand to 20,000 (a few milliseconds during which Redis answered nobody), <code>rdb_last_bgsave_status:ok</code>, and <code>rdb_last_cow_size</code> under 2 MB.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">The same save while every key is being rewritten</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker exec -d ps-a redis-benchmark -t set -r 500000 -d 1000 -n 1000000 -c 20 -q
+sleep 2
+docker exec ps-a redis-cli BGSAVE
+sleep 6
+docker exec ps-a redis-cli INFO persistence | grep -E "rdb_last_bgsave_status|rdb_last_cow_size"</code></pre>
+    <p class="lab-look"><code>Background saving started</code>, <code>rdb_last_bgsave_status:ok</code> and <code>rdb_last_cow_size</code> in the hundreds of millions of bytes, roughly 40 to 65% of the dataset: every page the benchmark touched during the save was copied. That is the extra memory a save needs on a write-heavy instance.</p>
+  </li>
+</ol>
+</div>
+<div class="slide">
+<h3>Part C: a replica, expired keys, WAIT and resyncs</h3>
+<ol class="lab-steps" id="ps-lab-c" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Empty the primary and start a replica</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>sleep 5
+docker exec ps-a redis-cli FLUSHALL
+docker run --name ps-b --network ps-lab --ip 172.28.5.12 -d redis:8.12.2 redis-server --replicaof 172.28.5.11 6379
+sleep 8
+docker exec ps-b redis-cli INFO replication | grep -E "^role|master_link_status"
+docker exec ps-b redis-cli SET x 1</code></pre>
+    <p class="lab-look"><code>OK</code>, a container id, <code>role:slave</code>, <code>master_link_status:up</code>, and <code>READONLY You can't write against a read only replica.</code> The first sync waits 5 s for other replicas to join it (<code>repl-diskless-sync-delay 5</code>), hence the sleep.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Open redis-cli on the primary</h3>
+    <p class="lab-where">Terminal B</p>
+    <pre class="lab-cmd"><code>docker exec -it ps-a redis-cli</code></pre>
+    <p class="lab-look">a <code>127.0.0.1:6379&gt;</code> prompt.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">A key that expires while the primary is paused</h3>
+    <p class="lab-where">redis-cli</p>
+    <pre class="lab-cmd"><code>SET temp 1 PX 3000
+CLIENT PAUSE 20000 WRITE</code></pre>
+    <p class="lab-look"><code>OK</code> twice. For 20 s the primary takes no writes, and it also stops expiring keys.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">The replica hides the key but keeps it</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>sleep 4
+docker exec ps-b redis-cli EXISTS temp
+docker exec ps-b redis-cli DBSIZE</code></pre>
+    <p class="lab-look"><code>0</code> and <code>1</code>: the TTL has passed, so the replica answers as if the key were gone, but it is still in memory, because only the primary deletes expired keys and it hasn't sent the <code>DEL</code> yet.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Unpause, and the replica follows</h3>
+    <p class="lab-where">redis-cli</p>
+    <pre class="lab-cmd"><code>CLIENT UNPAUSE</code></pre>
+    <p class="lab-look"><code>OK</code>. Run <code>docker exec ps-b redis-cli DBSIZE</code> in Terminal C a second later: <code>0</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">WAIT with a working replica</h3>
+    <p class="lab-where">redis-cli</p>
+    <pre class="lab-cmd"><code>SET a 1
+WAIT 1 100</code></pre>
+    <p class="lab-look"><code>OK</code> and <code>(integer) 1</code>: one replica has everything this connection wrote.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Freeze the replica</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker pause ps-b</code></pre>
+    <p class="lab-look"><code>ps-b</code>. The process is frozen; its connection stays open.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">WAIT times out, and the write stays</h3>
+    <p class="lab-where">redis-cli</p>
+    <pre class="lab-cmd"><code>SET a 2
+WAIT 1 1000
+GET a</code></pre>
+    <p class="lab-look"><code>OK</code>, then after one second <code>(integer) 0</code>, then <code>"2"</code>. The timeout didn't undo the write: every other client already sees 2, and whether it survives a failover is luck. Your code must check the number.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Refuse writes without a replica</h3>
+    <p class="lab-where">redis-cli</p>
+    <pre class="lab-cmd"><code>CONFIG SET min-replicas-to-write 1</code></pre>
+    <p class="lab-look"><code>OK</code>. Wait about 10 seconds (the replica is still frozen and stops acknowledging), then type <code>SET a 3</code>: <code>(error) NOREPLICAS Not enough good replicas to write.</code></p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Bring the replica back</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker unpause ps-b
+sleep 2
+docker exec ps-a redis-cli SET a 3
+docker exec ps-a redis-cli CONFIG SET min-replicas-to-write 0</code></pre>
+    <p class="lab-look"><code>ps-b</code>, <code>OK</code>, <code>OK</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">A short disconnection: partial resync</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker exec ps-a redis-cli CLIENT KILL TYPE replica
+sleep 2
+docker exec ps-a redis-cli INFO stats | grep -E "sync_full|sync_partial_ok"</code></pre>
+    <p class="lab-look"><code>1</code> (one connection killed), then <code>sync_full:1</code> (the first sync) and <code>sync_partial_ok:1</code>: the replica reconnected, asked for the bytes after its offset, and they were still in the backlog.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">A long disconnection: full resync</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker pause ps-b
+docker exec ps-a redis-cli CLIENT KILL TYPE replica
+seq 1 3000 | awk '{printf "SET pad:%d %01000d\n", $1, $1}' | docker exec -i ps-a redis-cli &gt; /dev/null
+docker unpause ps-b
+sleep 8
+docker exec ps-a redis-cli INFO stats | grep -E "sync_full|sync_partial_err"
+docker logs ps-a 2&gt;&amp;1 | grep "lack of backlog"</code></pre>
+    <p class="lab-look"><code>ps-b</code>, <code>1</code>, <code>ps-b</code>, then <code>sync_full:2</code> and <code>sync_partial_err:1</code>, and <code>Unable to partial resync with replica 172.28.5.12:6379 for lack of backlog</code>. Three megabytes of writes overflowed the 1 MB backlog, so the replica had to load a whole new snapshot. The log's next lines mention the <i>rdb channel</i>: Redis 8 sends the snapshot on a second connection while the first carries the live writes.</p>
+  </li>
+</ol>
+</div>
+<div class="slide">
+<h3>Part D: a Sentinel failover</h3>
+<ol class="lab-steps" id="ps-lab-d" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Start three Sentinels</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>for i in 1 2 3; do docker run --name ps-s$i --network ps-lab --ip 172.28.5.2$i -d redis:8.12.2 sh -c 'printf "port 26379\nsentinel monitor mymaster 172.28.5.11 6379 2\nsentinel down-after-milliseconds mymaster 5000\n" &gt; /tmp/s.conf &amp;&amp; exec redis-sentinel /tmp/s.conf'; done
+sleep 12
+docker exec ps-s1 redis-cli -p 26379 INFO sentinel | tail -1</code></pre>
+    <p class="lab-look">three container ids, then <code>master0:name=mymaster,status=ok,address=172.28.5.11:6379,slaves=1,sentinels=3</code>. The Sentinels found the replica and each other by themselves. If it shows fewer, wait a few seconds and run the last line again.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Kill the primary</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker kill ps-a
+sleep 9
+docker logs ps-s1 2&gt;&amp;1 | grep -oE "[+](sdown|odown|vote-for-leader|switch-master) .*"
+docker exec ps-s1 redis-cli -p 26379 SENTINEL get-master-addr-by-name mymaster
+docker exec ps-b redis-cli INFO replication | grep "^role"</code></pre>
+    <p class="lab-look"><code>ps-a</code>; then <code>+sdown master mymaster 172.28.5.11 6379</code>, <code>+odown ... #quorum 2/2</code> (or 3/2), a <code>+vote-for-leader</code> line and <code>+switch-master mymaster 172.28.5.11 6379 172.28.5.12 6379</code>; then <code>172.28.5.12</code> / <code>6379</code> and <code>role:master</code>. Terminal B's redis-cli lost its server: press Ctrl+C there.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">The old primary comes back as a replica</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker start ps-a
+sleep 20
+docker exec ps-a redis-cli INFO replication | grep -E "^role|master_host|master_link_status"
+docker exec ps-a redis-cli DBSIZE</code></pre>
+    <p class="lab-look"><code>role:slave</code>, <code>master_host:172.28.5.12</code>, <code>master_link_status:up</code> and <code>3001</code>. It restarted from its own AOF (the 1,002 keys of Part A, since the AOF was off after that), then Sentinel made it a replica, and it replaced all of that with the new primary's data. Anything only the old primary had is gone. If the link still says <code>down</code>, wait ten seconds and run it again.</p>
+  </li>
+</ol>
+</div>
+<div class="slide">
+<h3>Part E: a six-node cluster, slots, MOVED and CROSSSLOT</h3>
+<ol class="lab-steps" id="ps-lab-e" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Start six cluster nodes</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>for i in 1 2 3 4 5 6; do docker run --name ps-c$i --network ps-lab --ip 172.28.5.3$i -d redis:8.12.2 redis-server --cluster-enabled yes --cluster-node-timeout 5000 --cluster-bus-port-protected-mode no; done</code></pre>
+    <p class="lab-look">six container ids. Without <code>--cluster-bus-port-protected-mode no</code> (or TLS on the bus), Redis 8.12 refuses to start a cluster node and says why in <code>docker logs</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Create the cluster</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker exec ps-c1 redis-cli --cluster create 172.28.5.31:6379 172.28.5.32:6379 172.28.5.33:6379 172.28.5.34:6379 172.28.5.35:6379 172.28.5.36:6379 --cluster-replicas 1 --cluster-yes</code></pre>
+    <p class="lab-look"><code>Master[0] -&gt; Slots 0 - 5460</code>, <code>Master[1] -&gt; Slots 5461 - 10922</code>, <code>Master[2] -&gt; Slots 10923 - 16383</code>, a replica for each, and at the end <code>[OK] All 16384 slots covered.</code></p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Slots and hash tags</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker exec ps-c1 redis-cli CLUSTER KEYSLOT user:1000
+docker exec ps-c1 redis-cli CLUSTER KEYSLOT "{user:1000}:cart"
+docker exec ps-c1 redis-cli CLUSTER KEYSLOT foo
+docker exec ps-c1 redis-cli SET foo bar</code></pre>
+    <p class="lab-look"><code>1649</code>, <code>1649</code>, <code>12182</code> (the same numbers as the widget above), then <code>MOVED 12182 172.28.5.33:6379</code>: node 1 doesn't own slot 12182 and says who does.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">A cluster-aware redis-cli</h3>
+    <p class="lab-where">Terminal B</p>
+    <pre class="lab-cmd"><code>docker exec -it ps-c1 redis-cli -c</code></pre>
+    <p class="lab-look">a <code>127.0.0.1:6379&gt;</code> prompt. With <code>-c</code>, redis-cli follows MOVED and ASK redirects.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Redirects, tags and CROSSSLOT</h3>
+    <p class="lab-where">redis-cli</p>
+    <pre class="lab-cmd"><code>SET foo bar
+MSET {user:1000}:cart 1 {user:1000}:orders 2
+MSET a 1 b 2</code></pre>
+    <p class="lab-look"><code>-&gt; Redirected to slot [12182] located at 172.28.5.33:6379</code> and <code>OK</code> (the prompt now shows the node it moved to); a redirect to slot 1649 and <code>OK</code> (both keys share the tag); then <code>(error) CROSSSLOT Keys in request don't hash to the same slot</code>: <code>a</code> and <code>b</code> live in slots 15495 and 3300.</p>
+  </li>
+</ol>
+</div>
+<div class="slide">
+<h3>Part F: move a slot by hand (ASK), atomically, and fail over a primary</h3>
+<ol class="lab-steps" id="ps-lab-f" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Three keys in slot 8999, and start moving it</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker exec ps-c1 redis-cli -c MSET {mv}:1 one {mv}:2 two {mv}:3 three
+SRC=$(docker exec ps-c2 redis-cli CLUSTER MYID)
+DST=$(docker exec ps-c1 redis-cli CLUSTER MYID)
+docker exec ps-c1 redis-cli CLUSTER SETSLOT 8999 IMPORTING $SRC
+docker exec ps-c2 redis-cli CLUSTER SETSLOT 8999 MIGRATING $DST
+docker exec ps-c2 redis-cli MIGRATE 172.28.5.31 6379 "" 0 5000 KEYS {mv}:1</code></pre>
+    <p class="lab-look"><code>OK</code> four times. The tag <code>{mv}</code> hashes to slot 8999, owned by node 2; key <code>{mv}:1</code> is now on node 1, the other two are still on node 2. Keep this terminal open: the next steps use <code>$DST</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">What clients see in the middle of the move</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker exec ps-c2 redis-cli GET {mv}:1
+docker exec ps-c2 redis-cli GET {mv}:2
+docker exec ps-c2 redis-cli MGET {mv}:1 {mv}:2
+docker exec ps-c1 redis-cli GET {mv}:1
+printf 'ASKING\nGET {mv}:1\n' | docker exec -i ps-c1 redis-cli</code></pre>
+    <p class="lab-look"><code>ASK 8999 172.28.5.31:6379</code> (this key has moved: ask node 1, once); <code>two</code> (still here); <code>TRYAGAIN Multiple keys request during rehashing of slot</code> (the keys are split between nodes); <code>MOVED 8999 172.28.5.32:6379</code> (node 1 doesn't own the slot yet, so without <code>ASKING</code> it sends you back); then <code>OK</code> and <code>one</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Finish the move</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker exec ps-c2 redis-cli MIGRATE 172.28.5.31 6379 "" 0 5000 KEYS {mv}:2 {mv}:3
+for i in 1 2 3; do docker exec ps-c$i redis-cli CLUSTER SETSLOT 8999 NODE $DST; done
+docker exec ps-c2 redis-cli GET {mv}:2</code></pre>
+    <p class="lab-look"><code>OK</code> four times, then <code>MOVED 8999 172.28.5.31:6379</code>: the slot belongs to node 1 now. This is what <code>redis-cli --cluster reshard</code> does for every slot, in batches.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Move it back atomically</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker exec ps-c2 redis-cli CLUSTER MIGRATION IMPORT 8999 8999
+sleep 2
+docker exec ps-c2 redis-cli CLUSTER MIGRATION STATUS ALL | grep -A1 -E "^state$|^write_pause_ms$"
+docker exec ps-c1 redis-cli GET {mv}:2</code></pre>
+    <p class="lab-look">a task id (40 hex characters), then <code>state</code> / <code>completed</code> and <code>write_pause_ms</code> / <code>0</code> (or a few), then <code>MOVED 8999 172.28.5.32:6379</code>. One command on the target node copied the slot and switched the owner; no key was ever on both nodes for clients.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Kill a primary</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker kill ps-c3
+sleep 15
+docker exec ps-c1 redis-cli CLUSTER NODES | awk '{print $2, $3, $9}' | sort
+docker exec ps-c1 redis-cli -c GET foo</code></pre>
+    <p class="lab-look"><code>ps-c3</code>, then six lines: <code>172.28.5.33:6379@16379 master,fail</code> with no slots, and the node that was its replica (<code>172.28.5.34</code> when we ran it) now <code>master</code> with <code>10923-16383</code>; then <code>bar</code>, served by the promoted replica. With <code>cluster-node-timeout 5000</code> the switch took 7 to 10 seconds in our runs; if you still see <code>master,fail</code> with the slots, or <code>CLUSTERDOWN The cluster is down</code>, wait a few seconds and run the last two lines again.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Clean up</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker rm -f ps-a ps-b ps-s1 ps-s2 ps-s3 ps-c1 ps-c2 ps-c3 ps-c4 ps-c5 ps-c6
+docker volume rm ps-a-data
+docker network rm ps-lab</code></pre>
+    <p class="lab-look">the eleven names, <code>ps-a-data</code> and <code>ps-lab</code>. Type <code>exit</code> in Terminal B if its redis-cli is still open.</p>
+  </li>
+</ol>
+<div class="optional"><span class="eyebrow">Things to try next</span><p>In Part A, start Redis with <code>--appendfsync always</code> and compare the benchmark's requests per second with <code>everysec</code>. In Part B, run <code>redis-cli --latency</code> in Terminal B while the <code>BGSAVE</code> forks. In Part C, set <code>repl-backlog-size 10mb</code> on the primary and repeat the long disconnection. In Part D, run <code>SENTINEL failover mymaster</code> for a planned switch-over without a crash. In Part F, write a key with <code>docker exec ps-c1 redis-cli -c SET {mv}:4 four</code> while the slot is <code>MIGRATING</code> and see which node gets it. Repeat Part E with <code>valkey/valkey:9.2.2</code> and try <code>SELECT 1</code> on a cluster node.</p></div>
+</div>
+</section>
+<section class="sec ps-lesson" id="cheats" data-title="Flip cards">
+<div class="slide"><h2 id="h-cards">Flip cards</h2><div class="prose"><p>Say the answer out loud before you flip. Click or press Enter on a card.</p></div><div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div><div class="cards" id="cards"></div></div>
+</section>
+<section class="sec ps-lesson" id="quiz" data-title="Quiz">
+<div class="slide"><h2 id="h-quiz">Quiz</h2><div class="prose"><p>Ten questions, most built on the behaviour recorded in this lesson. Results are saved in this browser.</p></div><div class="quiz-summary"><div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div><div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div><p class="muted small" style="flex:1 1 240px">Every option has an explanation, shown after you check.</p><button class="btn sm" type="button" id="qsReset">Reset answers</button></div></div><div class="qlist" id="qlist"></div>
+</section>
+<section class="sec ps-lesson" id="interview" data-title="Interview answers">
+<div class="slide"><h2 id="h-iv">Interview answers</h2><div class="prose"><p>Answer each question aloud first, then open the model answer. The Middle answer is what passes; the Senior points add the mechanism, the numbers and the failure cases.</p></div></div><div class="qlist" id="oelist"></div>
+</section>
+<section class="sec ps-lesson" id="mistakes" data-title="Common wrong answers">
+<div class="slide">
+<h2 id="h-wrong">Common wrong answers</h2>
+<div class="prose"><p>What weak candidates say about Redis durability and scaling, and the fact from this lesson that answers each.</p></div>
+<div class="wrong-list" id="wrong"></div>
+</div>
+<div class="slide">
+<h3>Where to go next</h3>
+<div class="bridge">
+        <a href="#m05-l04"><span class="eyebrow">V.4 &middot; NoSQL engines</span><b>Atomicity and coordination patterns</b><span class="muted small">MULTI and Lua, locks that survive a failover, rate limiters</span></a>
+        <a href="#m05-l07"><span class="eyebrow">V.7 &middot; NoSQL engines</span><b>Replica sets and consistency</b><span class="muted small">MongoDB's majority writes: the consensus Redis replication lacks</span></a>
+        <a href="#m04-l01"><span class="eyebrow">IV.1 &middot; Relational</span><b>Replication</b><span class="muted small">PostgreSQL's synchronous commit, read-your-writes, fencing</span></a>
+        <a href="#m06-l03"><span class="eyebrow">VI.3 &middot; Distributed data</span><b>Consensus and leader election</b><span class="muted small">Why quorum detection is not the same as a safe failover</span></a>
+      </div>
+</div>
+</section>
