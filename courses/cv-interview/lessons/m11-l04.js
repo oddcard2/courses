@@ -395,12 +395,197 @@ const Tgt = (function () {
   return { init, render, prepare, targets, transformed, rel, PRESETS };
 })();
 
-window.__s114 = { Mask, Cost, Tgt };
 
 /* ================= cheat sheet ================= */
-const CARDS = [];
-const QS = [];
-const OES = [];
+const CARDS = [
+  ["Why mask 75% of image patches, not 15%?", "Images are redundant: at 15% about half the hidden patches have all 4 neighbours visible (0.85⁴ ≈ 0.52) and interpolation fills them. At 75%, 0.25⁴ ≈ 0.4% are surrounded. MAE ViT-L probe: 54.6% at 10%, 73.5% at 75%, 66.1% at 90%."],
+  ["MAE in one line", "Mask 75% at random; ViT encoder on the 49 visible patches only; decoder 8 × 512 inserts mask tokens and predicts normalized pixels; MSE on masked patches; decoder discarded."],
+  ["MAE ablations (ViT-L, ft / lin)", "Mask tokens in encoder 84.2 / 59.6 vs 84.9 / 73.5. Norm pixels 85.4 / 73.9. dVAE tokens 85.3 / 71.6. Block 75% 82.8 / 63.9. Decoder 1 block 84.8 / 65.5, 8 blocks 84.9 / 73.5."],
+  ["MAE cost", "ViT-L, 75%, 8 × 512: encoder 15.3 + decoder 5.4 = 20.6 GMACs vs 66.9 with mask tokens in the encoder: 3.24× (paper 3.3×; wall-clock 2.8×, 3.7× with 1 decoder block)."],
+  ["MAE results", "ImageNet-1k only, 1,600 ep: ViT-B 83.6, ViT-L 85.9, ViT-H 86.9, ViT-H@448 87.8. Linear ViT-L ≈ 75.8. COCO box AP ViT-L 53.3 vs 49.3 supervised."],
+  ["BEiT", "DALL-E dVAE tokens (8,192 codes, 14 × 14 grid); ~40% block masking (≥16 patches per block); [MASK] tokens in the encoder; softmax over tokens. ViT-B 83.2, linear 56.7 (layer 9)."],
+  ["SimMIM", "Random 32 × 32-pixel masks at 0.6; mask tokens in the encoder (Swin needs the grid); one linear head to pixels; L1 on masked. Swin-B 84.0, SwinV2-H 87.1 on ImageNet-1k only. Best AvgDist ≈ 10–20 px."],
+  ["MaskFeat", "Predict HOG (8 × 8 cells, 9 bins, L2 per cell, per RGB channel) of 40% block-masked patches. ViT-B 300 ep: pixels 82.5, dVAE 82.8, HOG 83.6, DINO features 84.0. No external model."],
+  ["Feature targets", "data2vec: EMA teacher, mean of top-6 layer-normed blocks, smooth L1, 60% masking, ViT-B 84.2. iBOT: patch-level DINO over 8,192 prototypes (online tokenizer), linear 79.5 (B). EVA, BEiT v2: CLIP features → language supervision."],
+  ["I-JEPA", "Context block (85–100%) → context encoder; 4 target blocks (15–20%) from an EMA target encoder on the full image; narrow predictor (width 384); L2 in representation space. ViT-H/14 linear 79.3% in < 1,200 GPU-h. Pixel targets: 1% probe 66.9 → 40.7."],
+  ["AIM", "Autoregressive next-patch prediction in raster order, normalized pixels, prefix attention, 12-block MLP head; 0.6–7B on DFN-2B+. Attentive probe ImageNet 82.4% (84.0% from layer 20); loss tracks downstream accuracy."],
+  ["Why weak linear probes", "Squared error keeps high-variance pixel directions (PCA view), no augmentation invariance, best features in middle layers. Fixes: fine-tune 1 block (73.5 → 81.0), attentive probe, hybrids (iBOT, DINOv2), feature targets."]
+];
+
+/* ================= questions ================= */
+const QS = [
+  { id: "ratio", type: "single", diff: 1,
+    stem: "<p>BERT masks 15% of words. Why does MAE mask 75% of image patches?</p>",
+    options: [
+      ["Images have more tokens than sentences, so 75% keeps the same number of masked tokens", "The count is not the point: 15% of 196 patches is still 29 targets per image. What matters is how hard each one is."],
+      ["Images are highly redundant: at low ratios a hidden patch can be filled by interpolating its visible neighbours, which needs no understanding", "Correct. At 15% about half the hidden patches are surrounded on all sides; at 75% almost none are, so the model must use distant context."],
+      ["A higher ratio is needed because pixel targets are noisier than word targets", "Noise in targets is not the reason; MAE also masks 75% when predicting dVAE tokens in its ablation."],
+      ["75% was chosen only to make training 3× faster; accuracy is the same at 15%", "Speed is a welcome side effect, but MAE's probe drops from 73.5% at 75% to 54.6% at 10%, and fine-tuning from 84.9% to 83.2%."]
+    ], correct: [1],
+    explain: "<p>MAE figure 5 (ViT-L): linear probe 54.6% at 10%, 67.0% at 40%, 73.5% at 75%; fine-tuning 83.2%, 84.7%, 84.9%.</p>" },
+  { id: "vis", type: "numeric", diff: 1,
+    stem: "<p>MAE with a ViT-B/16 at 224 × 224 pixels and a masking ratio of 75%. How many <b>patch</b> tokens does the encoder process per image (not counting [CLS])?</p>",
+    answer: 49, tol: 0, unit: "tokens",
+    mistakes: { 147: "That is the number of masked patches; MAE's encoder never sees them.", 196: "That is all patches. A full-length encoder (BEiT, SimMIM) processes 196; MAE only the visible quarter.", 50: "50 includes the [CLS] token; the question asks for patch tokens only.", 197: "197 is all patches plus [CLS]: the full-length encoder." },
+    explain: "<p>224/16 = 14, so 196 patches; 25% visible = 49. With [CLS], 50 tokens. The decoder then processes all 197.</p>" },
+  { id: "enc", type: "single", diff: 1,
+    stem: "<p>What does MAE's encoder do with the masked patches?</p>",
+    options: [
+      ["Replaces them with a learned [MASK] embedding, as BERT does", "That is BEiT and SimMIM. MAE's table 1c tried it: 84.2% fine-tuning and 59.6% linear, at 3.3× the FLOPs."],
+      ["Replaces them with zeros", "Zeros would still be processed, cost the same as mask tokens, and be a value never seen at test time."],
+      ["Removes them from the sequence; only the visible patches (with their position embeddings) go through the encoder", "Correct. Mask tokens are inserted only in the decoder."],
+      ["Replaces them with random other patches", "That is part of BERT's 80/10/10 corruption, which ViT's masked patch prediction copied; MAE does not."]
+    ], correct: [2],
+    explain: "<p>Dropping masked tokens is both the speed-up (encoder on 25% of tokens) and an accuracy gain: the encoder never sees an input type that does not exist at test time.</p>" },
+  { id: "ablate", type: "multi", diff: 2,
+    stem: "<p>Which statements are supported by MAE's ablations (table 1, ViT-L)? Select all that apply.</p>",
+    options: [
+      ["Decoder depth barely changes fine-tuning accuracy but strongly changes the linear probe", "Correct. 1 block: 84.8 / 65.5; 8 blocks: 84.9 / 73.5."],
+      ["Normalizing each target patch by its mean and standard deviation improves accuracy", "Correct. 84.9 → 85.4 fine-tuned, 73.5 → 73.9 linear."],
+      ["Adding colour jitter to the crops improves the features, as in contrastive learning", "Wrong. Colour jitter lowered both: 84.3 / 71.9 against 84.9 / 73.5 with crops alone."],
+      ["Block masking at 75% beats random masking at 75%", "Wrong. Block 75%: 82.8 / 63.9; random 75%: 84.9 / 73.5. At 75%, blocks hide whole objects."],
+      ["Putting mask tokens into the encoder lowers the linear probe by about 14 points", "Correct. 59.6% against 73.5%."]
+    ], correct: [0, 1, 4],
+    explain: "<p>The pattern: what matters for frozen features (decoder depth, mask tokens) can be invisible after fine-tuning.</p>" },
+  { id: "nb", type: "numeric", diff: 2,
+    stem: "<p>Patches are masked independently at random with probability 0.15. For a patch away from the border, what is the probability that, given it is masked, all four of its neighbours (up, down, left, right) are visible? Give a decimal to two places.</p>",
+    answer: 0.52, tol: 0.01, unit: "",
+    mistakes: { 0.85: "That is one neighbour. All four must be visible: multiply four independent probabilities.", 0: "Not zero: each neighbour is visible with probability 0.85.", 0.0005: "That is the probability that all four are masked (0.15⁴).", 0.0039: "That is 0.25⁴, the answer at 75% masking." },
+    explain: "<p>0.85⁴ = 0.522. At 75% the same number is 0.25⁴ ≈ 0.004. (With exact sampling without replacement the numbers barely change.) The widget measured 57% over ten masks at 15%, because border patches have fewer neighbours to be visible.</p>" },
+  { id: "simmim", type: "single", diff: 2,
+    stem: "<p>SimMIM, published the same week as MAE, keeps mask tokens in the encoder and pays the full encoder cost. Why?</p>",
+    options: [
+      ["Its authors had not thought of dropping tokens", "Unlikely, and not the reason given: dropping tokens is incompatible with their main backbone."],
+      ["Swin's windowed attention and patch merging need a dense grid of tokens, which removing 60% of them would break", "Correct. MAE's trick needs a plain ViT; hierarchical models need either mask tokens (SimMIM), sparse operations (FCMAE, SparK) or a redesign (Hiera)."],
+      ["Mask tokens give higher accuracy than dropping tokens for every architecture", "MAE showed the opposite for ViT-L (84.9% vs 84.2% fine-tuned)."],
+      ["A linear head can only predict pixels if the encoder sees mask tokens, and SimMIM wanted a linear head for speed", "This is a consequence, not the cause: with mask tokens in the encoder, a linear head suffices. The cause is the Swin backbone."]
+    ], correct: [1],
+    explain: "<p>SimMIM's encoder processes the mask tokens through all its layers, so a single linear layer can map each to pixels; MAE's encoder never sees them, so it needs a decoder.</p>" },
+  { id: "losscode", type: "code", diff: 2,
+    stem: "<p>A teammate's MAE loss. <code>pred</code>, <code>target</code>: (B, 196, 768); <code>mask</code>: (B, 196), 1 for masked patches.</p><pre><code>mean = target.mean(dim=-1, keepdim=True)\nvar = target.var(dim=-1, keepdim=True)\ntarget = (target - mean) / (var + 1e-6) ** 0.5\nloss = ((pred - target) ** 2).mean()</code></pre><p>What is wrong, compared with MAE?</p>",
+    options: [
+      ["The normalization should be over the batch dimension, not over each patch", "MAE normalizes each patch over its own 768 values: dim = -1 is right."],
+      ["The loss averages over all 196 patches, visible ones included; MAE averages only over masked patches", "Correct. It should be <code>loss = (((pred - target) ** 2).mean(-1) * mask).sum() / mask.sum()</code>. The visible terms are solved by copying."],
+      ["The epsilon should be added after the square root", "Either placement is a numerical detail; MAE adds it to the variance as here."],
+      ["Normalized targets cannot be used with a squared-error loss", "They can and are: MAE's default is exactly MSE on normalized pixels."]
+    ], correct: [1],
+    explain: "<p>MAE reports about 0.5% lower accuracy when the loss covers all pixels; SimMIM 82.8% against 81.7%. M1 explains why: the visible terms reward copying.</p>" },
+  { id: "beit", type: "single", diff: 1,
+    stem: "<p>What does BEiT predict at each masked position?</p>",
+    options: [
+      ["The 768 raw pixel values of the patch", "That is SimMIM or MAE without normalization. BEiT's ablation found pixel regression worse at its 40% ratio (81.04% vs 82.86%)."],
+      ["The id of the patch's visual token from a frozen DALL-E dVAE, with a softmax over 8,192 classes", "Correct."],
+      ["A HOG descriptor of the patch", "That is MaskFeat."],
+      ["The EMA teacher's feature at that patch", "That is data2vec (regression) or iBOT (prototype distribution)."]
+    ], correct: [1],
+    explain: "<p>BEiT turned images into BERT's setting: a fixed vocabulary and a cross-entropy over it, with about 40% block masking.</p>" },
+  { id: "chron", type: "order", diff: 1,
+    stem: "<p>Put these in chronological order, earliest first (by first publication).</p>",
+    items: ["Context encoders (inpainting with a CNN)", "BEiT", "MAE", "data2vec", "I-JEPA", "AIM"],
+    start: [3, 5, 0, 4, 2, 1],
+    explain: "<p>Context encoders 2016; BEiT June 2021; MAE November 2021; data2vec February 2022; I-JEPA January 2023; AIM January 2024.</p>" },
+  { id: "partial", type: "single", diff: 3,
+    stem: "<p>MAE ViT-L: 84.9% fine-tuned, 73.5% linear probe, 81.0% when only the last Transformer block is fine-tuned. What is the best reading?</p>",
+    options: [
+      ["The features are poor, and only full fine-tuning can repair them", "One block, a small fraction of the parameters, recovers most of the gap, so the information is there."],
+      ["The features contain the class information, but not in a linearly separable form; a little non-linear processing exposes it", "Correct. MAE's paper argues exactly this, and suggests linear probing undersells such models."],
+      ["The linear probe was badly tuned", "MAE tuned it (with BatchNorm on the features); other papers report similar numbers (I-JEPA's table: 76.0%)."],
+      ["The last block contains the decoder, which is why fine-tuning it helps", "The decoder is discarded; the last block is the encoder's."]
+    ], correct: [1],
+    explain: "<p>Reconstruction keeps rich but entangled features (M5); contrastive and DINO-style losses ask for linear separability directly through their invariance objectives.</p>" },
+  { id: "extsup", type: "multi", diff: 3,
+    stem: "<p>A paper reports \"self-supervised masked image modeling on ImageNet-1k\". Which targets bring in information from data or models beyond those ImageNet-1k images? Select all that apply.</p>",
+    options: [
+      ["Regressing CLIP image features (EVA)", "Correct. CLIP was trained on 400 M image–text pairs: language supervision."],
+      ["Predicting tokens of a VQ-KD tokenizer distilled from CLIP (BEiT v2)", "Correct. The codes were trained to reconstruct CLIP features."],
+      ["Predicting tokens of DALL-E's dVAE (BEiT)", "Correct. No labels, but the tokenizer was trained on DALL-E's 250 M web images; MAE's table lists BEiT as IN1K + DALL-E."],
+      ["Predicting HOG features (MaskFeat)", "Wrong. HOG is a fixed formula, computed from the image itself."],
+      ["Regressing an EMA teacher's averaged layers (data2vec)", "Wrong. The teacher is a moving average of the student trained on the same images."]
+    ], correct: [0, 1, 2],
+    explain: "<p>Compare methods at equal supervision: a CLIP-distilled target adds language supervision, a pretrained tokenizer adds data and compute.</p>" },
+  { id: "ceil", type: "numeric", diff: 3,
+    stem: "<p>For ViT-L/16 at 224 px, a full-length encoder costs 61.6 GMACs and MAE's 8 × 512 decoder 5.4 GMACs. As the masking ratio approaches 100%, what speedup over \"full-length encoder + same decoder\" does MAE approach? One decimal.</p>",
+    answer: 12.4, tol: 0.3, unit: "×",
+    mistakes: { 11.4: "61.6 / 5.4 forgets that the baseline also runs the decoder: (61.6 + 5.4) / 5.4.", 4: "1/(1 − r) at r = 0.75 counts only the encoder's linear part at 75%; the question asks for the limit.", 3.24: "That is the speedup at 75%, not the ceiling." },
+    explain: "<p>The encoder cost goes to zero, the decoder's stays: (61.6 + 5.4) / 5.4 ≈ 12.4. With ViT-B (17.6 G) the same decoder caps the speedup at about 4.3.</p>" },
+  { id: "jepacol", type: "single", diff: 3,
+    stem: "<p>MAE needs no mechanism against representation collapse. I-JEPA does. What prevents it in I-JEPA?</p>",
+    options: [
+      ["Negative pairs from other images in the batch", "I-JEPA uses no negatives; that is lesson 11.2's family."],
+      ["The asymmetry between a gradient-trained context encoder with a predictor, and a target encoder updated only by EMA, as in BYOL", "Correct. The target is a learned representation, so a constant would minimize the loss; the EMA target and predictor prevent it in practice, without a guarantee (LeJEPA's SIGReg adds one, lesson 11.3)."],
+      ["Predicting pixels as an auxiliary loss", "I-JEPA predicts no pixels at all; its table 7 shows pixel targets are much worse."],
+      ["Per-patch normalization of the targets", "That is MAE's target normalization; it does not apply to learned targets."]
+    ], correct: [1],
+    explain: "<p>On the module's first thread: a fixed target (pixels) cannot collapse; a learned target (features) can, so the BYOL-style asymmetry returns.</p>" },
+  { id: "decdepth", type: "single", diff: 2,
+    stem: "<p>Why does a deeper MAE decoder (8 blocks rather than 1) raise the encoder's linear-probe accuracy from 65.5% to 73.5%?</p>",
+    options: [
+      ["The decoder's weights are kept and used by the probe", "The decoder is discarded after pretraining; the probe reads the encoder only."],
+      ["A deeper decoder takes over the low-level pixel specialization, so the encoder's last layers can stay more abstract", "Correct. With a 1-block decoder the encoder's last blocks must act as a pixel decoder, and those are the layers the probe reads."],
+      ["A deeper decoder makes pretraining cheaper, so more epochs fit", "It makes it more expensive, and both runs had the same 800 epochs."],
+      ["A deeper decoder sees more visible patches", "The decoder always sees all tokens; the encoder sees the visible ones, independent of decoder depth."]
+    ], correct: [1],
+    explain: "<p>Fine-tuning hardly changes (84.8% vs 84.9%) because fine-tuning re-trains the last layers anyway.</p>" }
+];
+
+/* ================= open-ended ================= */
+const OES = [
+  { id: "maedino", code: "X", label: "Compare & contrast", diff: 2,
+    prompt: "Compare MAE, DINO(v2)-style and I-JEPA pretraining: what each objective makes the encoder keep, how their frozen and fine-tuned results differ, and which you would choose for (a) a frozen backbone serving retrieval and many light heads and (b) a fine-tuned instance-segmentation model on in-domain data.",
+    model: `<p><b>MAE</b> reconstructs normalized pixels of 75% masked patches from the visible 25%. It keeps whatever is needed to redraw patches: local structure, colour, position. No invariance is asked for. Fine-tuned it is among the best (ViT-L 85.9%, ViTDet/SAM backbones, COCO +4 AP over supervised), frozen it is weak (ViT-L linear ≈ 76%). No collapse risk: the target is fixed.</p>
+<p><b>DINO / DINOv2</b> make the image vector of two augmented views agree (plus, in DINOv2, iBOT's masked patch loss). They keep what survives the augmentations and drop colour, crop position and scale: features that are linearly separable (DINO ViT-B 78.2%, iBOT ViT-L 81.0%; DINOv2 much higher). Need anti-collapse machinery (EMA teacher, centering, sharpening) and augmentation design.</p>
+<p><b>I-JEPA</b> predicts the target encoder's representations of large masked blocks from one context block: masked context like MAE, but in feature space, so unpredictable pixel detail does not count. No hand-crafted augmentations. Probe between the two (ViT-H/14 79.3%), at low compute (< 1,200 GPU-hours for ViT-H); collapse prevented by the EMA/predictor asymmetry.</p>
+<p><b>Choice.</b> (a) Frozen, shared, retrieval: DINOv2-style (or a hybrid); k-NN and linear quality is what matters. (b) Fine-tuned instance segmentation with in-domain data: MAE-style pretraining (possibly continued on the domain) is a strong, simple default; DINOv2 initialization is also good, so compare both after fine-tuning on a validation split.</p>`,
+    must: ["States each objective and what it keeps (pixels/context vs invariance vs features)", "Frozen vs fine-tuned difference with numbers or direction", "A justified choice for both scenarios"],
+    nice: ["Collapse: none for MAE, EMA/centering for DINO, EMA+predictor for I-JEPA", "iBOT/DINOv2 as the hybrid"],
+    senior: ["Says fine-tuning hides the differences, so evaluate the way the backbone will be used", "Mentions augmentation assumptions that may not hold in the domain"],
+    flags: ["Claims MAE features are simply worse", "Ignores how the backbone will be deployed"],
+    follow: ["Why do MAE's best linear features sit before the last layer?", "What would you try to raise MAE's frozen accuracy without full fine-tuning?", "Where does EVA fit in this comparison?"] },
+  { id: "flops", code: "M", label: "Derivation", diff: 2,
+    prompt: "Derive the compute of MAE's encoder and decoder as a function of the masking ratio r, compute the speedup for ViT-L/16 at 224 px with a 8 × 512 decoder at r = 0.75, and explain when the decoder limits the saving.",
+    model: `<p>A block on \\(N\\) tokens of width \\(d\\) costs \\(12Nd^2 + 2N^2d\\) multiply-adds. Encoder on \\(N_v = (1-r)N_p + 1\\) tokens: \\(C_{enc} = N_v 3P^2 d + L(12N_vd^2 + 2N_v^2 d)\\): linear part ∝ (1−r), attention ∝ (1−r)². Decoder on all \\(N = N_p + 1\\) tokens: \\(C_{dec} = N_v d d' + L'(12Nd'^2 + 2N^2 d') + N_p d' 3P^2\\).</p>
+<p>ViT-L (d = 1,024, L = 24, N_p = 196): \\(N_v = 50\\), \\(C_{enc}\\) = 15.3 G, \\(C_{dec}\\) = 5.4 G, total 20.6 G. Full-length encoder 61.6 G; with the same decoder 66.9 G. Speedup 3.24× (paper: 3.3× in FLOPs, 2.8× measured wall-clock; 3.7× with a 1-block decoder).</p>
+<p>As r → 1 the speedup tends to \\((C_{full} + C_{dec})/C_{dec}\\) ≈ 12 for ViT-L. For ViT-B the same decoder (5.4 G) costs more than the encoder at 75% (4.3 G), so the saving is only 2.4×; a 1-block decoder brings it to 3.6×. The decoder's per-token cost must be small relative to the encoder's: 8 × 512 is 8% of ViT-L's per-token linear cost but 30% of ViT-B's.</p>`,
+    must: ["Per-block cost formula", "Encoder on (1−r)N_p + 1 tokens, decoder on all tokens", "Numbers for ViT-L at 75% (≈ 15 + 5 G, ≈ 3.2×)"],
+    nice: ["Attention part scales as (1−r)²", "Ceiling as r → 1"],
+    senior: ["Points out the decoder dominates for small encoders", "Separates FLOPs from wall-clock (2.8× measured)"],
+    flags: ["Says the speedup is 1/(1−r) = 4×", "Forgets the decoder"],
+    follow: ["How does the picture change at 448 px?", "Why is the measured speedup below the FLOP ratio?", "What does SimMIM pay, and why does it accept it?"] },
+  { id: "debug", code: "D", label: "Debug scenario", diff: 3,
+    prompt: "Your team pretrained a ViT-B with MAE on 5 million unlabelled factory images. Reconstructions look sharp and the pretraining loss is lower than a colleague's earlier run. But a linear probe for product type gives 35%, while public DINOv2 weights give 80%, and fine-tuned defect detection improved only slightly over ImageNet MAE weights. You find the loss averages over all patches, the decoder has 1 block, the ratio is 40%, and targets are raw pixels. What is going on, and what do you change?",
+    model: `<p><b>Why the loss is low and the features weak.</b> The loss includes visible patches, which are copied, so it is lower without the model learning more (MAE: ≈ 0.5% worse; SimMIM 81.7 vs 82.8). At 40% random masking many hidden patches have visible neighbours: much of the task is interpolation (MAE probe: 67.0% at 40% vs 73.5% at 75% on ImageNet). Raw pixels make the loss chase brightness and contrast, which factory lighting changes a lot. A 1-block decoder leaves the pixel specialization in the encoder's last blocks: MAE's probe was 65.5% with 1 block vs 73.5% with 8. Sharp reconstructions are not evidence of good features.</p>
+<p><b>Changes, one at a time, measured with a frozen probe and a low-shot fine-tune:</b></p>
+<ol><li>Loss on masked patches only.</li><li>Ratio 75% (check the data's redundancy: very uniform images may need more).</li><li>Per-patch normalized pixels.</li><li>Decoder 8 × 512 if frozen features matter (≈ +5 G per image for ViT-B, so the speedup falls to ≈ 2.4×).</li><li>Start from ImageNet MAE weights and continue on factory data rather than from scratch.</li></ol>
+<p><b>Expectations.</b> The linear probe of an MAE model will stay below DINOv2's; that is the objective, not a bug. If frozen product-type features are the goal, use DINOv2-style weights or a hybrid objective. For defect detection (local, dense), judge MAE after fine-tuning, and check that augmentation-free pretraining keeps the colour and texture cues defects depend on.</p>`,
+    must: ["Identifies loss on visible patches as making the loss misleading", "Low ratio makes the task interpolation", "Proposes the MAE defaults (masked-only, 75%, normalized pixels)"],
+    nice: ["Decoder depth vs linear probe", "Continue from public weights"],
+    senior: ["Separates 'MAE probes are low by nature' from bugs", "Picks the evaluation that matches the use (probe vs fine-tune)"],
+    flags: ["Uses reconstruction quality or pretraining loss to judge features", "Changes everything at once"],
+    follow: ["How would you pick the ratio for this data without many runs?", "Would HOG targets help under varying factory lighting?", "How would you test whether DINOv2's augmentations destroy defect cues?"] },
+  { id: "design", code: "S", label: "System design", diff: 3,
+    prompt: "A hospital network has 3 million unlabelled chest CT slices and radiographs and 8,000 labelled studies for five findings. Design the pretraining for a ViT backbone that will be fine-tuned for classification and segmentation: objective, masking, starting weights, compute, evaluation, and risks.",
+    model: `<p><b>Objective.</b> MAE as the default: no augmentation invariances to design (colour/intensity and orientation carry meaning in medical images), a fixed target with no collapse risk, cheap per epoch because the encoder sees 25% of patches, and strong after fine-tuning for dense tasks. Consider a feature target or hybrid later if frozen features matter (iBOT/DINOv2-style), or I-JEPA if compute is tight.</p>
+<p><b>Masking.</b> Start at 75% random; CT slices have large uniform regions (air, soft tissue), so test 75% vs 85–90% with a frozen probe; for 3-D volumes mask tubes or 3-D blocks so adjacent slices don't leak the answer (as VideoMAE does across frames). Normalized-pixel targets, but normalize intensities first (Hounsfield windowing).</p>
+<p><b>Start.</b> Continue from ImageNet MAE weights (as RETFound did for retinal images) rather than from scratch; ViT-B or ViT-L depending on budget. Decoder 8 × 512 for ViT-L; lighter for ViT-B (it would cost more than the encoder).</p>
+<p><b>Compute.</b> ViT-L at 224 px, 75%: ≈ 21 GMACs per image forward, ×3 for training ≈ 62 G; 3 M images × 400 epochs ≈ 7.4 × 10¹⁹ MACs; estimate GPU-days from measured throughput, not FLOPs.</p>
+<p><b>Evaluation.</b> Frozen linear probe and k-NN on the five findings during pretraining (cheap tracking), low-shot fine-tuning (1%, 10% of labels), segmentation fine-tuning; compare with ImageNet MAE and DINOv2 starting points; split by patient and by site.</p>
+<p><b>Risks.</b> Shortcuts in the data (scanner text, markers), site bias, privacy of pretraining data, licences of starting weights.</p>`,
+    must: ["Chooses an objective with reasons tied to the domain", "Masking ratio and 3-D/slice leakage considered", "Evaluation with probe and low-shot fine-tuning, patient-level splits"],
+    nice: ["Continue from public MAE weights", "Compute estimate from the MAC count"],
+    senior: ["Intensity normalization and shortcuts specific to medical data", "Plans to compare against DINOv2-style weights rather than assuming"],
+    flags: ["Uses colour/rotation augmentations as invariances without thought", "No held-out patients or sites"],
+    follow: ["How would you mask 3-D volumes?", "When would you switch to a hybrid or feature target?", "How do you detect that pretraining has stopped helping?"] },
+  { id: "paper", code: "P", label: "Paper discussion", diff: 3,
+    prompt: "EVA reports 89.7% ImageNet top-1 from 'masked image modeling', and BEiT v2 beats MAE by about 2 points at ViT-B. A colleague concludes that masked image modeling has surpassed supervised and contrastive learning. Discuss what these results show and what they do not.",
+    model: `<p><b>What they show.</b> Masked prediction is an efficient way to transfer knowledge into a ViT: regressing a strong teacher's features at masked positions works very well, scales to 1 B parameters (EVA: 29.6 M public images, 150 epochs), and gives excellent dense results (EVA: 64.2 box AP on COCO, 61.5 mIoU on ADE20K single-scale).</p>
+<p><b>What they do not.</b> (1) The targets are CLIP features: OpenAI CLIP-L/14 for EVA, a CLIP-B/16-distilled tokenizer for BEiT v2. CLIP was trained on 400 M image–text pairs, so the pipeline contains language supervision and CLIP's compute. BEiT v2's own ablation: CLIP teacher 85.0 / 52.7 against DINO teacher 84.4 / 49.2 (ImageNet / ADE20K). (2) EVA's 89.7% used intermediate fine-tuning on ImageNet-21k labels and 560 px inputs. (3) Comparisons with MAE (ImageNet-1k pixels, no teacher) mix objective, data and supervision.</p>
+<p><b>A fair claim.</b> "Masked feature prediction is an excellent distillation objective for ViTs." To credit masking itself, compare at equal supervision: pixel or HOG targets on the same images (MaskFeat table 2), or teacher features with the teacher's cost and data counted.</p>`,
+    must: ["Identifies CLIP targets as language supervision", "Notes the intermediate ImageNet-21k fine-tuning", "Proposes an equal-supervision comparison"],
+    nice: ["Cites BEiT v2's DINO vs CLIP teacher ablation", "Mentions dense-task strength"],
+    senior: ["Reframes as distillation through masked prediction", "Counts teacher compute and data"],
+    flags: ["Accepts the 89.7% as a pure self-supervised result", "Dismisses the results entirely"],
+    follow: ["How would you design a fair comparison?", "Is predicting DINOv2 features 'self-supervised'?", "Why might masked prediction be a better distillation objective than matching the [CLS] output?"] }
+];
 
 /* ================= boot ================= */
 Course.lesson({
