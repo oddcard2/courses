@@ -320,7 +320,7 @@ const Bb = (function () {
       imLabel: "ImageNet val",
       rows: [
         ["DINOv3 ViT-7B/16", "6.7 B", 6.7e9, [88.4, 55.9, 0.309], "v3"],
-        ["AM-RADIOv2.5 ViT-g/14", "≈1 B (giant)", 1.1e9, [88.0, 53.0, 0.340], "radio"],
+        ["AM-RADIOv2.5 ViT-g/14", "≈1 B", 1.1e9, [88.0, 53.0, 0.340], "radio"],
         ["DINOv2 ViT-g/14", "1.1 B", 1.1e9, [87.3, 49.5, 0.372], "v2"],
         ["SigLIP 2 ViT-g/16", "1 B", 1.0e9, [89.1, 42.7, 0.494], "sig"],
         ["Web-DINO ViT-7B/14", "≈7 B", 7.0e9, [85.9, 42.7, 0.466], "web"]
@@ -360,8 +360,9 @@ const Bb = (function () {
     rows.sort((a, b) => task === 2 ? a.r[3][2] - b.r[3][2] : b.r[3][task] - a.r[3][task]);
     const best = rows.find(x => !x.why);
     const fmtv = (v, k) => k === 2 ? v.toFixed(3) : v.toFixed(1);
-    const head = `<thead><tr><th>Model</th><th class="num">Size</th><th class="num">${S.imLabel}</th><th class="num">ADE20k mIoU</th><th class="num">NYU RMSE ↓</th><th>Licence (21 Dec 2026)</th></tr></thead>`;
-    const body = rows.map(x => `<tr class="${x === best ? "gp5-best" : ""}${x.why ? " gp5-out" : ""}"><td>${x.r[0]}${x.why ? ` <span class="small muted">(${x.why})</span>` : ""}</td><td class="num">${x.r[1]}</td>${[0, 1, 2].map(k => `<td class="num${k === task ? " gp5-key" : ""}">${fmtv(x.r[3][k], k)}</td>`).join("")}<td>${x.lic[0]}</td></tr>`).join("");
+    const COLS = [S.imLabel, "ADE20k mIoU", "NYU RMSE ↓"], ord = [task].concat([0, 1, 2].filter(k => k !== task));
+    const head = `<thead><tr><th>Model</th>${ord.map(k => `<th class="num">${COLS[k]}</th>`).join("")}<th class="num">Size</th><th>Licence (21 Dec 2026)</th></tr></thead>`;
+    const body = rows.map(x => `<tr class="${x === best ? "gp5-best" : ""}${x.why ? " gp5-out" : ""}"><td>${x.r[0]}${x.why ? ` <span class="small muted">(${x.why})</span>` : ""}</td>${ord.map(k => `<td class="num${k === task ? " gp5-key" : ""}">${fmtv(x.r[3][k], k)}</td>`).join("")}<td class="num">${x.r[1]}</td><td>${x.lic[0]}</td></tr>`).join("");
     $("#gp5BbTab").innerHTML = head + "<tbody>" + body + "</tbody>";
     $("#gp5BbOut").textContent = best
       ? `Best eligible for ${TASK[task]} in this table: ${best.r[0]} (${fmtv(best.r[3][task], task)}${task === 0 ? "%" : task === 1 ? " mIoU" : " RMSE"}; ${best.lic[0]}). Confirm with a probe on your own data.`
@@ -447,7 +448,7 @@ const QS = [
     ], correct: [1],
     explain: "<p>That freedom lets the DINO and iBOT terms keep improving the features while the local similarity structure stays anchored.</p>" },
   { id: "code", type: "code", diff: 2,
-    stem: "<p>A colleague implements a Gram loss for a batch of B images, each with P patch features of dimension d:</p><pre><code>def gram_loss(xs, xg):            # xs, xg: (B, P, d)\n    xs = F.normalize(xs, dim=-1).reshape(B * P, d)\n    xg = F.normalize(xg, dim=-1).reshape(B * P, d)\n    return ((xs @ xs.T - xg @ xg.T) ** 2).sum()</code></pre><p>How does it differ from DINOv3's loss?</p>",
+    stem: "<p>A colleague implements a Gram loss for a batch of B images, each with P patch features of dimension d:</p><pre>def gram_loss(xs, xg):            # xs, xg: (B, P, d)\n    xs = F.normalize(xs, dim=-1).reshape(B * P, d)\n    xg = F.normalize(xg, dim=-1).reshape(B * P, d)\n    return ((xs @ xs.T - xg @ xg.T) ** 2).sum()</pre><p>How does it differ from DINOv3's loss?</p>",
     options: [
       ["It is identical.", "The reshape changes what the Gram matrix contains."],
       ["It builds one (B·P) × (B·P) Gram matrix, so it also constrains similarities between patches of different images, and its memory grows with B²; DINOv3 compares P × P matrices per image.", "Correct. Use a batched matrix product, xs @ xs.transpose(1, 2), to get B separate P × P matrices."],
