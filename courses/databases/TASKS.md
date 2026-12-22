@@ -181,6 +181,16 @@ Status: todo · Lesson: V.13 → m05-l13 · Owner: you · From: —
 What: the lesson is new. Read it, try the widgets (PostgreSQL full-text search vs Elasticsearch, the inverted index and BM25 in the page, seven analyzers, query vs filter context, 1 to 64 shards, losing a node, refresh visibility, deep pagination, five sync designs under failure, drop-and-rebuild vs alias swap) and, if you like, the Docker lab (Elasticsearch 9.6.0 and PostgreSQL 18.7, 20 steps). Approve it or add entries to `FEEDBACK.md`.
 Done when: V.13 is `done` in `PLAN.md` or has feedback entries.
 
+## T-048 · Review lesson VI.1 (CAP and PACELC without the clichés)
+Status: todo · Lesson: VI.1 → m06-l01 · Owner: you · From: —
+What: the lesson is new. Read it, try the widgets (what a client sees for five failures, quorums on both sides of a split, one network cut on PostgreSQL / MongoDB / Cassandra / Redis Cluster in two runs, `synchronous_commit` latency vs stale reads, the system-by-setting map) and, if you like, the Docker lab (PostgreSQL, MongoDB and Cassandra, 20 steps). Approve it or add entries to `FEEDBACK.md`.
+Done when: VI.1 is `done` in `PLAN.md` or has feedback entries.
+
+## T-049 · V.13's style block is labelled as V.12
+Status: todo · Lesson: V.13 → m05-l13 · Owner: agent · From: —
+What: in `assets/databases.css`, the comment that opens the `.se-lesson` block (and a second one before the V.12 add-ons inside it) says "Lesson V.12 (m05-l12) … scoped by .se-lesson", but the block belongs to V.13. Cosmetic: it only misleads the next agent who searches for V.13's styles.
+Done when: both comments name V.13 (m05-l13); no style changes.
+
 ## Done
 
 ## T-021 · Review lesson III.1 (ACID, letter by letter)
