@@ -80,7 +80,7 @@
 <div class="tbl-wrap"><table class="cmp">
   <thead><tr><th>Access pattern</th><th>Table and primary key</th><th>Query</th><th>Why this key</th></tr></thead>
   <tbody>
-    <tr><th>Newest 50 messages in a room, then older pages</th><td><code>messages_by_room_day</code>: <code>((room_id, day), message_id)</code>, <code>message_id DESC</code></td><td><code>WHERE room_id = ? AND day = ? LIMIT 50</code>, then the previous day if fewer than 50</td><td>Equality on the room picks the partition; the day bounds its size; the timeuuid orders rows by time and keeps two messages in the same millisecond apart.</td></tr>
+    <tr><th>Newest 50 messages in a room, then older pages</th><td><code>messages_by_room_day</code>: <code>((room_id, day), message_id)</code>, <code>message_id DESC</code></td><td><code>WHERE room_id = ? AND day = ? LIMIT 50</code>, then the previous day if fewer than 50</td><td>Equality on the room picks the partition; the day bounds its size; the timeuuid orders rows by time and keeps two messages in the same millisecond apart. That matters because an <code>INSERT</code> with an existing primary key silently overwrites the row: a clustering key of time and sender would lose one of two messages a user sends in the same second.</td></tr>
     <tr><th>Older messages before a given one (scroll back)</th><td>same table</td><td><code>… AND message_id &lt; ? LIMIT 50</code></td><td>A clustering range: one contiguous slice from the position you stopped at. Paging by position, not by offset.</td></tr>
     <tr><th>A user's newest messages</th><td><code>messages_by_user</code>: <code>(user_id, message_id)</code> DESC (bucket by month if users are very active)</td><td><code>WHERE user_id = ? LIMIT 50</code></td><td>A different equality means a different partition key, so a second table holding the same messages.</td></tr>
     <tr><th>One message by id (edit, delete, link)</th><td><code>messages_by_id</code>: <code>(message_id)</code> with <code>room_id</code> and <code>day</code> as columns</td><td><code>WHERE message_id = ?</code></td><td>The lookup that finds which room partition to edit. Often you can avoid this table by putting room and day in the message link.</td></tr>
@@ -306,7 +306,7 @@
   <thead><tr><th>Idea</th><th>Cassandra</th><th>DynamoDB</th></tr></thead>
   <tbody>
     <tr><th>Where data lives</th><td>Partition key &rarr; Murmur3 token &rarr; RF replicas you run</td><td>Partition key &rarr; internal hash &rarr; partitions AWS runs and splits</td></tr>
-    <tr><th>Order inside a key</th><td>Clustering columns, several, typed</td><td>One sort key (string, number or binary); compose several values into it, like <code>MSG#2026-12-22T10:16:00Z#u2</code></td></tr>
+    <tr><th>Order inside a key</th><td>Clustering columns, several, typed</td><td>One sort key (string, number or binary); compose several values into it and end with something unique, like <code>MSG#2026-12-22T10:17:00Z#m06</code> (time, then the message id)</td></tr>
     <tr><th>Rows with one partition key</th><td>A partition</td><td>An item collection</td></tr>
     <tr><th>Size limits</th><td>2 billion cells; trouble long before</td><td>400 KB per item; 10 GB per item collection only if the table has a local secondary index</td></tr>
     <tr><th>A read of many rows</th><td>Paged by the driver (default 5,000 rows a page)</td><td>At most 1 MB per <code>Query</code> call, then <code>LastEvaluatedKey</code></td></tr>
@@ -323,11 +323,12 @@
 <h3 id="h-single">Single-table design</h3>
 <div class="prose">
         <p>Because DynamoDB has no joins and every table carries its own capacity and indexes, the common style is to put every entity of an application in <b>one table</b> with generic key names (<code>PK</code>, <code>SK</code>) and typed prefixes, arranged so that each access pattern is one <code>Query</code>. Items that are read together share a partition key: a room's metadata, its members and its messages all live under <code>PK = ROOM#r1</code>, sorted by <code>SK</code>. Because <code>MEMBER#…</code> and <code>META</code> sort before <code>MSG#…</code>, one query with <code>SK &lt; "MSG#"</code> returns the room and its members together, and <code>begins_with(SK, "MSG#")</code> in reverse returns the newest messages. A global secondary index with its own generic keys (<code>GSI1PK</code>, <code>GSI1SK</code>) serves the "by user" side: rooms of a user and a user's messages.</p>
+        <p><b>The sort key must be unique per message.</b> A <code>PutItem</code> to an existing primary key replaces the item without an error, so <code>MSG#&lt;time&gt;#&lt;sender&gt;</code> loses one of two messages a user sends in the same second (the lab shows the second put returning the first message as the item it replaced). End the sort key with the message id instead, and keep the sender as an attribute. A ULID makes a good message id: it is unique and sorts by creation time, so two messages in the same second still come back in the order they were sent. A condition <code>attribute_not_exists(SK)</code> on the put turns a collision into an error instead of a silent overwrite.</p>
         <p>Single-table design is a tool, not a rule. It saves requests when entities really are read together; it costs readability, makes analytics exports harder, and every new access pattern needs a key that fits. Many teams use one table per service with a few entity types, which is the same idea at a sensible scale.</p>
       </div>
 <figure class="diagram">
   <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram of the single-table chat layout, scrolls sideways on narrow screens">
-  <svg viewBox="0 0 760 300" role="img" aria-label="The Chat table. Item collection PK = ROOM#r1 holds, sorted by SK: MEMBER#u1, MEMBER#u2, META, then messages MSG#2026-12-21T09:00:00Z#u1 up to MSG#2026-12-22T10:16:00Z#u2. Query SK less than MSG# returns the members and META; begins_with MSG# with ScanIndexForward false returns the newest messages. Member and message items also carry GSI1PK = USER#u and GSI1SK = ROOM#r or MSG#time, so the index GSI1 groups them by user: USER#u2 holds ROOM#r1, ROOM#r2 and the user's messages.">
+  <svg viewBox="0 0 760 300" role="img" aria-label="The Chat table. Item collection PK = ROOM#r1 holds, sorted by SK: MEMBER#u1, MEMBER#u2, META, then six messages, MSG#2026-12-21T09:00:00Z#m01 up to MSG#2026-12-22T10:17:00Z#m05 and MSG#2026-12-22T10:17:00Z#m06, the last two sent by u2 in the same second; the sender is an attribute, not part of the key. Query SK less than MSG# returns the members and META; begins_with MSG# with ScanIndexForward false returns the newest messages. Member and message items also carry GSI1PK = USER#u and GSI1SK = ROOM#r or MSG#time#id, so the index GSI1 groups them by user: USER#u2 holds ROOM#r1, ROOM#r2 and the user's messages.">
     <text x="20" y="28" class="sv-head">Table Chat (PK, SK)</text>
     <text x="420" y="28" class="sv-head">GSI1 (GSI1PK, GSI1SK), eventually consistent</text>
     <rect x="20" y="40" width="370" height="248" rx="12" class="soft-box"/>
@@ -336,15 +337,15 @@
       <rect x="34" y="72" width="342" height="26" rx="6" class="acc-box"/><text x="44" y="90" class="sv-mono">MEMBER#u1     GSI1: USER#u1 / ROOM#r1</text>
       <rect x="34" y="102" width="342" height="26" rx="6" class="acc-box"/><text x="44" y="120" class="sv-mono">MEMBER#u2     GSI1: USER#u2 / ROOM#r1</text>
       <rect x="34" y="132" width="342" height="26" rx="6" class="acc-box"/><text x="44" y="150" class="sv-mono">META          name = "Backend team"</text>
-      <rect x="34" y="162" width="342" height="26" rx="6" class="ok-box"/><text x="44" y="180" class="sv-mono">MSG#2026-12-21T09:00:00Z#u1</text>
-      <rect x="34" y="192" width="342" height="26" rx="6" class="ok-box"/><text x="44" y="210" class="sv-mono">MSG#2026-12-21T09:01:00Z#u2</text>
-      <rect x="34" y="222" width="342" height="26" rx="6" class="ok-box"/><text x="44" y="240" class="sv-mono">MSG#2026-12-22T10:15:00Z#u1</text>
-      <rect x="34" y="252" width="342" height="26" rx="6" class="ok-box"/><text x="44" y="270" class="sv-mono">MSG#2026-12-22T10:16:00Z#u2</text>
+      <rect x="34" y="162" width="342" height="26" rx="6" class="ok-box"/><text x="44" y="180" class="sv-mono">MSG#2026-12-21T09:00:00Z#m01 (u1)</text>
+      <text x="205" y="208" text-anchor="middle" class="sv-tiny">m02 to m04 &hellip;</text>
+      <rect x="34" y="222" width="342" height="26" rx="6" class="ok-box"/><text x="44" y="240" class="sv-mono">MSG#2026-12-22T10:17:00Z#m05 (u2)</text>
+      <rect x="34" y="252" width="342" height="26" rx="6" class="ok-box"/><text x="44" y="270" class="sv-mono">MSG#2026-12-22T10:17:00Z#m06 (u2)</text>
     </g>
     <rect x="420" y="40" width="320" height="248" rx="12" class="soft-box"/>
     <text x="434" y="62" class="sv-mono">GSI1PK = USER#u2</text>
-    <rect x="434" y="72" width="292" height="26" rx="6" class="acc-box"/><text x="444" y="90" class="sv-mono">MSG#2026-12-21T09:01:00Z</text>
-    <rect x="434" y="102" width="292" height="26" rx="6" class="acc-box"/><text x="444" y="120" class="sv-mono">MSG#2026-12-22T10:16:00Z</text>
+    <rect x="434" y="72" width="292" height="26" rx="6" class="acc-box"/><text x="444" y="90" class="sv-mono">MSG#2026-12-21T09:01:00Z#m02</text>
+    <rect x="434" y="102" width="292" height="26" rx="6" class="acc-box"/><text x="444" y="120" class="sv-mono">&hellip; m04, m05, m06</text>
     <rect x="434" y="132" width="292" height="26" rx="6" class="acc-box"/><text x="444" y="150" class="sv-mono">ROOM#r1</text>
     <rect x="434" y="162" width="292" height="26" rx="6" class="acc-box"/><text x="444" y="180" class="sv-mono">ROOM#r2</text>
     <text x="434" y="214" class="sv-small">"rooms of u2": begins_with(GSI1SK, "ROOM#")</text>
@@ -367,9 +368,9 @@
     <pre class="tc-out tc-in" id="stReq"></pre>
     <pre class="tc-out" id="stRes"></pre>
     <div class="readout" id="stOut"></div>
-    <p class="figcap">DynamoDB Local 3.3.2 with boto3, 2026-12-22. One table <code>Chat</code> with GSI1: 20 rooms with 12 members each, 200 user profiles, 5,000 messages of 3 to 15 words, and a room <code>busy</code> with 3,000 messages of about 1 KB. Capacity is what DynamoDB Local reported with <code>ReturnConsumedCapacity</code>; for reads and writes it follows the documented rounding, for transactions it doesn't (see the note). DynamoDB Local doesn't model partitions, throttling or replication lag.</p>
+    <p class="figcap">DynamoDB Local 3.3.2 with boto3, 2026-12-22. One table <code>Chat</code> with GSI1: 20 rooms with 12 members each, 200 user profiles, 5,000 messages of 3 to 15 words keyed <code>MSG#&lt;time&gt;#&lt;ULID&gt;</code>, two more messages from u42 in r7 in the same second, and a room <code>busy</code> with 3,000 messages of about 1 KB. Capacity is what DynamoDB Local reported with <code>ReturnConsumedCapacity</code>; for reads and writes it follows the documented rounding, for transactions it doesn't (see the note). DynamoDB Local doesn't model partitions, throttling or replication lag.</p>
   </div>
-  <div class="note"><b>What to notice.</b> Every access pattern is one <code>Query</code> of half a read unit to a few units, and the newest 50 messages cost 1.5 units eventually consistent and 3.0 strongly consistent. The same "user's messages" question without the GSI is a <code>Scan</code>: 4 pages, 8,460 items evaluated to return 29, 492.5 read units. A strongly consistent read on the GSI is refused, as is a <code>Query</code> without the partition key. A query returns at most 1 MB: 991 items of about 1 KB per page. A 2.5 KB item cost 3 write units, and 6 when it also carried GSI keys. DynamoDB Local reported 2.0 units for a three-item transaction; the documented cost is two underlying operations per item, so trust the documentation, not the emulator, for transaction pricing.</div>
+  <div class="note"><b>What to notice.</b> Every access pattern is one <code>Query</code> of half a read unit to a few units, and the newest 50 messages cost 1.5 units eventually consistent and 3.0 strongly consistent. The same "user's messages" question without the GSI is a <code>Scan</code>: 5 pages, 8,462 items evaluated to return 26, 542.5 read units. The two messages u42 sent in the same second both come back, newest first. A strongly consistent read on the GSI is refused, as is a <code>Query</code> without the partition key. A query returns at most 1 MB: 958 items of about 1 KB per page. A 2.5 KB item cost 3 write units, and 6 when it also carried GSI keys. DynamoDB Local reported 2.0 units for a three-item transaction; the documented cost is two underlying operations per item, so trust the documentation, not the emulator, for transaction pricing.</div>
 </div>
 </div>
 <div class="slide">
@@ -483,7 +484,7 @@ with open('/tmp/messages.csv', 'w') as f:
     for i in range(20000):
         t = end - datetime.timedelta(seconds=random.uniform(0, 7 * 86400))
         ticks = int(t.timestamp() * 1e7) + 0x01B21DD213814000
-        mid = uuid.UUID(fields=(ticks &amp; 0xffffffff, (ticks &gt;&gt; 32) &amp; 0xffff, ((ticks &gt;&gt; 48) &amp; 0x0fff) | 0x1000, 0x80 | (i &gt;&gt; 8 &amp; 0x3f), i &amp; 0xff, 0x0242ac120002))
+        mid = uuid.UUID(fields=(ticks &amp; 0xffffffff, (ticks &gt;&gt; 32) &amp; 0xffff, ((ticks &gt;&gt; 48) &amp; 0x0fff) | 0x1000, 0x80 | (i &gt;&gt; 8 &amp; 0x3f), i &amp; 0xff, 0x0242ac120000 | i &gt;&gt; 14))
         body = ' '.join(random.choice(words) for _ in range(random.randint(3, 10)))
         f.write('%s,room-%d,%s,u%d,%s\n' % (mid, random.randrange(50), t.date(), random.randrange(500), body))
 print('wrote 20000 rows')
@@ -513,7 +514,7 @@ docker exec c1 cqlsh -e "SELECT count(*) FROM chat.messages_by_room_day WHERE ro
     <h3 class="lab-t">Add ALLOW FILTERING and trace it</h3>
     <p class="lab-where">Terminal</p>
     <pre class="lab-cmd"><code>docker exec c1 cqlsh -e "TRACING ON; SELECT toTimestamp(message_id) AS sent FROM chat.messages_by_id WHERE room_id = 'room-7' LIMIT 5 ALLOW FILTERING;" | grep -E '^ +20|rows\)|Read [0-9]+ live'</code></pre>
-    <p class="lab-look">five timestamps from different days, in no order, then <code>(5 rows)</code> and a trace line like <code>Read 356 live rows and 0 tombstone cells</code>. The node scanned the table until five rows matched: hundreds of rows read for five, and not the latest five either. <code>ORDER BY</code> isn't allowed here at all, because the rows aren't sorted by time across partitions.</p>
+    <p class="lab-look">five timestamps from different days, in no order, then <code>(5 rows)</code> and a trace line like <code>Read 475 live rows and 0 tombstone cells</code>. The node scanned the table until five rows matched: hundreds of rows read for five, and not the latest five either. <code>ORDER BY</code> isn't allowed here at all, because the rows aren't sorted by time across partitions.</p>
   </li>
   <li class="lab-step">
     <h3 class="lab-t">Messages by a user: the second table against filtering</h3>
@@ -616,7 +617,7 @@ ddb create-table --table-name Chat --billing-mode PAY_PER_REQUEST \
     <p class="lab-look">a container id, then <code>["Chat", "ACTIVE"]</code> (over several lines). <code>ddb</code> is a shell function that runs the AWS CLI in a container against DynamoDB Local; keep this terminal open so the function stays defined. Only the key attributes are declared: everything else is schemaless.</p>
   </li>
   <li class="lab-step">
-    <h3 class="lab-t">Write ten items of four kinds into the one table</h3>
+    <h3 class="lab-t">Write twelve items of four kinds into the one table</h3>
     <p class="lab-where">Terminal</p>
     <pre class="lab-cmd"><code>cat &gt; /tmp/qflab/items.json &lt;&lt;'EOF'
 {"Chat": [
@@ -626,14 +627,16 @@ ddb create-table --table-name Chat --billing-mode PAY_PER_REQUEST \
  {"PutRequest": {"Item": {"PK": {"S": "ROOM#r2"}, "SK": {"S": "META"}, "name": {"S": "Lunch"}}}},
  {"PutRequest": {"Item": {"PK": {"S": "ROOM#r2"}, "SK": {"S": "MEMBER#u2"}, "GSI1PK": {"S": "USER#u2"}, "GSI1SK": {"S": "ROOM#r2"}}}},
  {"PutRequest": {"Item": {"PK": {"S": "USER#u2"}, "SK": {"S": "PROFILE"}, "name": {"S": "Dana"}}}},
- {"PutRequest": {"Item": {"PK": {"S": "ROOM#r1"}, "SK": {"S": "MSG#2026-12-21T09:00:00Z#u1"}, "GSI1PK": {"S": "USER#u1"}, "GSI1SK": {"S": "MSG#2026-12-21T09:00:00Z"}, "body": {"S": "standup?"}}}},
- {"PutRequest": {"Item": {"PK": {"S": "ROOM#r1"}, "SK": {"S": "MSG#2026-12-21T09:01:00Z#u2"}, "GSI1PK": {"S": "USER#u2"}, "GSI1SK": {"S": "MSG#2026-12-21T09:01:00Z"}, "body": {"S": "in 5"}}}},
- {"PutRequest": {"Item": {"PK": {"S": "ROOM#r1"}, "SK": {"S": "MSG#2026-12-22T10:15:00Z#u1"}, "GSI1PK": {"S": "USER#u1"}, "GSI1SK": {"S": "MSG#2026-12-22T10:15:00Z"}, "body": {"S": "deploy done"}}}},
- {"PutRequest": {"Item": {"PK": {"S": "ROOM#r1"}, "SK": {"S": "MSG#2026-12-22T10:16:00Z#u2"}, "GSI1PK": {"S": "USER#u2"}, "GSI1SK": {"S": "MSG#2026-12-22T10:16:00Z"}, "body": {"S": "thanks"}}}}
+ {"PutRequest": {"Item": {"PK": {"S": "ROOM#r1"}, "SK": {"S": "MSG#2026-12-21T09:00:00Z#m01"}, "sender": {"S": "u1"}, "GSI1PK": {"S": "USER#u1"}, "GSI1SK": {"S": "MSG#2026-12-21T09:00:00Z#m01"}, "body": {"S": "standup?"}}}},
+ {"PutRequest": {"Item": {"PK": {"S": "ROOM#r1"}, "SK": {"S": "MSG#2026-12-21T09:01:00Z#m02"}, "sender": {"S": "u2"}, "GSI1PK": {"S": "USER#u2"}, "GSI1SK": {"S": "MSG#2026-12-21T09:01:00Z#m02"}, "body": {"S": "in 5"}}}},
+ {"PutRequest": {"Item": {"PK": {"S": "ROOM#r1"}, "SK": {"S": "MSG#2026-12-22T10:15:00Z#m03"}, "sender": {"S": "u1"}, "GSI1PK": {"S": "USER#u1"}, "GSI1SK": {"S": "MSG#2026-12-22T10:15:00Z#m03"}, "body": {"S": "deploy done"}}}},
+ {"PutRequest": {"Item": {"PK": {"S": "ROOM#r1"}, "SK": {"S": "MSG#2026-12-22T10:16:00Z#m04"}, "sender": {"S": "u2"}, "GSI1PK": {"S": "USER#u2"}, "GSI1SK": {"S": "MSG#2026-12-22T10:16:00Z#m04"}, "body": {"S": "thanks"}}}},
+ {"PutRequest": {"Item": {"PK": {"S": "ROOM#r1"}, "SK": {"S": "MSG#2026-12-22T10:17:00Z#m05"}, "sender": {"S": "u2"}, "GSI1PK": {"S": "USER#u2"}, "GSI1SK": {"S": "MSG#2026-12-22T10:17:00Z#m05"}, "body": {"S": "one more thing"}}}},
+ {"PutRequest": {"Item": {"PK": {"S": "ROOM#r1"}, "SK": {"S": "MSG#2026-12-22T10:17:00Z#m06"}, "sender": {"S": "u2"}, "GSI1PK": {"S": "USER#u2"}, "GSI1SK": {"S": "MSG#2026-12-22T10:17:00Z#m06"}, "body": {"S": "the logs are in the ticket"}}}}
 ]}
 EOF
 ddb batch-write-item --request-items file://items.json</code></pre>
-    <p class="lab-look"><code>"UnprocessedItems": {}</code>. Rooms, memberships, a user profile and messages share one table; the key prefixes (<code>ROOM#</code>, <code>MEMBER#</code>, <code>MSG#</code>, <code>USER#</code>) tell them apart. That is single-table design.</p>
+    <p class="lab-look"><code>"UnprocessedItems": {}</code>. Rooms, memberships, a user profile and six messages share one table; the key prefixes (<code>ROOM#</code>, <code>MEMBER#</code>, <code>MSG#</code>, <code>USER#</code>) tell them apart. That is single-table design. Each message's sort key ends with its own id (<code>m01</code> to <code>m06</code>; a ULID in a real application), and u2 sends <code>m05</code> and <code>m06</code> in the same second.</p>
   </li>
   <li class="lab-step">
     <h3 class="lab-t">Query the access patterns</h3>
@@ -642,14 +645,25 @@ ddb batch-write-item --request-items file://items.json</code></pre>
 ddb query --table-name Chat --key-condition-expression "PK = :pk AND begins_with(SK, :m)" \
   --expression-attribute-values '{":pk": {"S": "ROOM#r1"}, ":m": {"S": "MSG#"}}' \
   --no-scan-index-forward --limit 3 --return-consumed-capacity TOTAL \
-  --query '{sk: Items[].SK.S, more: LastEvaluatedKey != null, capacity: ConsumedCapacity.CapacityUnits}'
+  --query '{sk: Items[].SK.S, sender: Items[].sender.S, more: LastEvaluatedKey != null, capacity: ConsumedCapacity.CapacityUnits}'
 echo "--- room and members"
 ddb query --table-name Chat --key-condition-expression "PK = :pk AND SK &lt; :m" \
   --expression-attribute-values '{":pk": {"S": "ROOM#r1"}, ":m": {"S": "MSG#"}}' --query 'Items[].SK.S'
 echo "--- rooms of u2"
 ddb query --table-name Chat --index-name GSI1 --key-condition-expression "GSI1PK = :u AND begins_with(GSI1SK, :r)" \
   --expression-attribute-values '{":u": {"S": "USER#u2"}, ":r": {"S": "ROOM#"}}' --query 'Items[].PK.S'</code></pre>
-    <p class="lab-look">the three newest message keys (<code>MSG#2026-12-22T10:16:00Z#u2</code> first), <code>"more": true</code> and <code>"capacity": 0.5</code>; then <code>MEMBER#u1</code>, <code>MEMBER#u2</code>, <code>META</code> (the room and its members in one request, because they sort before <code>MSG#</code>); then <code>ROOM#r1</code>, <code>ROOM#r2</code> from the index: the rooms of u2.</p>
+    <p class="lab-look">the three newest message keys, <code>MSG#2026-12-22T10:17:00Z#m06</code>, <code>MSG#2026-12-22T10:17:00Z#m05</code> and <code>MSG#2026-12-22T10:16:00Z#m04</code>, all from <code>u2</code>, with <code>"more": true</code> and <code>"capacity": 0.5</code>: both messages of the same second are there, newest first; then <code>MEMBER#u1</code>, <code>MEMBER#u2</code>, <code>META</code> (the room and its members in one request, because they sort before <code>MSG#</code>); then <code>ROOM#r1</code>, <code>ROOM#r2</code> from the index: the rooms of u2.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Write the same two messages with the old key: room, time and sender</h3>
+    <p class="lab-where">Terminal</p>
+    <pre class="lab-cmd"><code>echo "--- the same two messages with the old key: room, time and sender"
+for body in "one more thing" "the logs are in the ticket"; do
+  ddb put-item --table-name Chat --return-values ALL_OLD --query 'Attributes.body.S' \
+    --item "{\"PK\": {\"S\": \"ROOM#r3\"}, \"SK\": {\"S\": \"MSG#2026-12-22T10:17:00Z#u2\"}, \"body\": {\"S\": \"$body\"}}"
+done
+ddb query --table-name Chat --key-condition-expression "PK = :pk" --expression-attribute-values '{":pk": {"S": "ROOM#r3"}}' --query '[Count, Items[].body.S]'</code></pre>
+    <p class="lab-look"><code>null</code> (nothing was there), then <code>"one more thing"</code>: the second <code>PutItem</code> found an item with the same key and replaced it, and <code>--return-values ALL_OLD</code> shows what it threw away. The query then returns <code>1</code> item, <code>"the logs are in the ticket"</code>. A put to an existing key is an overwrite, with no error, so a sort key of time and sender loses one of two messages sent in the same second. Cassandra's <code>INSERT</code> behaves the same way, which is why its tables key messages by a timeuuid.</p>
   </li>
   <li class="lab-step">
     <h3 class="lab-t">Hit three limits: a strongly consistent GSI read, a query without the partition key, a 410 KB item</h3>
@@ -676,12 +690,12 @@ echo "--- transaction"
 cat &gt; /tmp/qflab/post.json &lt;&lt;'EOF'
 [
  {"ConditionCheck": {"TableName": "Chat", "Key": {"PK": {"S": "ROOM#r2"}, "SK": {"S": "MEMBER#u1"}}, "ConditionExpression": "attribute_exists(PK)"}},
- {"Put": {"TableName": "Chat", "Item": {"PK": {"S": "ROOM#r2"}, "SK": {"S": "MSG#2026-12-22T11:00:00Z#u1"}, "body": {"S": "hi all"}}}},
+ {"Put": {"TableName": "Chat", "Item": {"PK": {"S": "ROOM#r2"}, "SK": {"S": "MSG#2026-12-22T11:00:00Z#m07"}, "sender": {"S": "u1"}, "body": {"S": "hi all"}}}},
  {"Update": {"TableName": "Chat", "Key": {"PK": {"S": "ROOM#r2"}, "SK": {"S": "META"}}, "UpdateExpression": "ADD msg_count :one", "ExpressionAttributeValues": {":one": {"N": "1"}}}}
 ]
 EOF
 ddb transact-write-items --transact-items file://post.json
-sed 's/MEMBER#u1/MEMBER#u2/; s/#u1"/#u2"/' /tmp/qflab/post.json &gt; /tmp/qflab/post2.json
+sed 's/MEMBER#u1/MEMBER#u2/; s/#m07"/#m08"/; s/"sender": {"S": "u1"}/"sender": {"S": "u2"}/' /tmp/qflab/post.json &gt; /tmp/qflab/post2.json
 ddb transact-write-items --transact-items file://post2.json &amp;&amp; ddb get-item --table-name Chat --key '{"PK": {"S": "ROOM#r2"}, "SK": {"S": "META"}}' --query 'Item.msg_count.N'</code></pre>
     <p class="lab-look"><code>claimed by u1</code>, then <code>ConditionalCheckFailedException</code> for u2. The first transaction fails with <code>TransactionCanceledException … [ConditionalCheckFailed, None, None]</code> because u1 isn't a member of r2, so neither the message nor the counter was written; the second, by member u2, succeeds and the counter reads <code>"1"</code>.</p>
   </li>
