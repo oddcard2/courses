@@ -1,0 +1,596 @@
+<!-- Lesson VI.4: Distributed transactions and messaging. Widgets, cards, quiz and interview answers live in m06-l04.js.
+     Recorded numbers come from runs on 2026-12-22 on one 4 vCPU VM with 16 GB of memory, all services in Docker on one bridge network:
+     PostgreSQL 18.7 (postgres:18.7) as every database, Apache Kafka 4.3.1 (apache/kafka:4.3.1, one KRaft node, topics with 3 partitions).
+     Clients: Python 3.13 with psycopg 3.3.10 and confluent-kafka 2.16.2 (librdkafka 2.16.0) in a container on the same network.
+     Crashes are docker kill (SIGKILL) of the client or database container, or os._exit inside the coordinator; outages are docker pause. -->
+<section class="sec dt-lesson" id="intro" data-title="Introduction"><div class="slide hero">
+      <div class="eyebrow">Lesson VI.4 &middot; Distributed data and system design</div>
+      <h1>Distributed transactions and messaging</h1>
+      <p class="lede">One business action often touches two systems: an order and a payment in different databases, or a row and the event that announces it. Each system can commit or fail on its own, and a process can die between the two. This lesson is about what you do then. You'll run two-phase commit on PostgreSQL and watch a crashed coordinator leave rows locked, measure how often &ldquo;save, then publish&rdquo; loses events when Kafka hiccups, see the transactional outbox deliver every event (sometimes twice), make consumers safe to run twice, and build a saga whose compensations, step order and crash recovery you can count. By the end you can answer &ldquo;payment succeeds but the inventory write fails, now what?&rdquo; with mechanisms, numbers and limits.</p>
+      <div class="meta">
+        <span class="pill">About 90 min</span>
+        <span class="pill">PostgreSQL 18</span>
+        <span class="pill">Kafka 4.3</span>
+        <span class="pill pri-core">Interview weight: very high</span>
+      </div>
+    </div></section>
+<section class="sec dt-lesson" id="hook" data-title="Interview hook">
+<div class="slide">
+<h2 id="h-hook">Interview hook</h2>
+<div class="prose"><p>This topic comes up in almost every system design round that has more than one service, usually as a follow-up: you drew an order service, a payment service and a queue, and the interviewer asks what happens when one call succeeds and the next one fails. Weak answers reach for &ldquo;wrap it in a distributed transaction&rdquo; or &ldquo;Kafka gives exactly-once&rdquo;. Strong answers name the failure window, pick a mechanism that closes it, and say what that mechanism costs.</p></div>
+<ul class="hook">
+        <li>Payment succeeds but the inventory write fails. Now what?</li>
+        <li>What problem does the transactional outbox solve, and what does it not solve?</li>
+        <li>How does two-phase commit work, and why is it called a blocking protocol?</li>
+        <li>Choreography or orchestration for a saga? What is a compensating transaction, and what is the pivot step?</li>
+        <li>Your consumer processes some messages twice. Is that a bug? How do you get &ldquo;exactly once&rdquo;?</li>
+      </ul>
+<div class="prose"><p><b>Depth tiers in this lesson.</b> <i>Middle:</i> the dual-write problem, what 2PC, a saga and the outbox are, at-least-once delivery and why consumers must be idempotent. <i>Senior:</i> the window in which 2PC blocks and what it holds while blocked, the coordinator log, outbox relay design (batches, duplicates, order per key), inbox tables and offsets stored with the data, compensations, the pivot step and choosing the step order, orchestrator recovery. <i>Senior+:</i> what an in-doubt transaction does to VACUUM, the Kafka exactly-once scope, outbox through the WAL with <code>pg_logical_emit_message</code>, sagas' missing isolation and the countermeasures, and how to verify each claim on a live system.</p></div>
+</div>
+</section>
+<section class="sec dt-lesson" id="problem" data-title="One action, two systems">
+<div class="slide">
+<h2 id="h-problem">One action, two systems</h2>
+<div class="prose">
+        <p>Inside one PostgreSQL database, &ldquo;take the money and reserve the item&rdquo; is one transaction: both changes commit together or neither does (III.1). Split the data across two databases, or across a database and a message broker, and that guarantee is gone. Each side commits on its own, and between the two commits there is a window where the first is done and the second isn't. A crash, a timeout or a rejected write in that window leaves the systems disagreeing, and nothing in either system remembers that they should agree.</p>
+        <p>Three things make the window worse than it looks. A timeout doesn't tell you whether the other side committed: V.13 recorded Elasticsearch calls that timed out and were applied anyway, and you'll see Kafka do the same below. Retrying turns &ldquo;maybe once&rdquo; into &ldquo;maybe twice&rdquo;. And the window isn't rare at scale: a service doing 2,000 actions a second hits a one-in-a-million event several times a day.</p>
+        <p>There are three families of answers, and a Senior answer says which one it uses and why:</p>
+        <ul>
+          <li><b>Atomic commit across participants</b> (two-phase commit): make both sides commit or neither, by asking them to promise first. Strong, but it blocks when the coordinator fails, holds locks across network round trips, and needs every participant to support it.</li>
+          <li><b>One local transaction plus reliable messaging</b> (transactional outbox or change data capture, with idempotent consumers): commit your own change and the intent to tell others in one local transaction, then deliver the message at least once. The other side catches up later.</li>
+          <li><b>A saga</b>: a sequence of local transactions, each with a compensating action that undoes it in business terms (a refund, a release) if a later step fails. Every step is visible as soon as it commits: there is no isolation between sagas.</li>
+        </ul>
+      </div>
+<div class="callout"><b>The question behind the question</b>&ldquo;Payment succeeds but inventory fails&rdquo; is really asking whether you know that the two writes can't be made atomic for free, which of the three families you'd use, and what the user sees in each case: an error and nothing done (2PC), a short delay and the item arriving later (outbox), or a charge followed by a refund (saga with the wrong step order). You'll measure all three.</div>
+</div>
+</section>
+<section class="sec dt-lesson" id="twopc" data-title="Two-phase commit">
+<div class="slide">
+<h2 id="h-twopc">Two-phase commit</h2>
+<div class="prose">
+        <p>Two-phase commit (2PC, Gray 1978) adds a coordinator and splits commit into a promise and a decision. In <b>phase 1</b> the coordinator asks every participant to <i>prepare</i>: write everything needed to commit to durable storage, keep the locks, and vote yes, or vote no. After a yes vote the participant may no longer decide on its own; it must wait for the coordinator. If every vote is yes, the coordinator writes <i>commit</i> to its own durable log: that write is the moment the transaction commits. In <b>phase 2</b> it tells every participant to commit (or, on any no, to roll back), and retries until each one has.</p>
+        <p>PostgreSQL implements the participant side: <code>PREPARE TRANSACTION 'gid'</code> ends the transaction in the prepared state, written to disk and detached from the session, and <code>COMMIT PREPARED 'gid'</code> or <code>ROLLBACK PREPARED 'gid'</code> finishes it later from any session. The coordinator is up to you: Citus's coordinator (IV.4), an XA transaction manager in Java, or the script used for the recordings below. MySQL offers the same through <code>XA PREPARE</code> / <code>XA COMMIT</code>. MongoDB uses 2PC internally for transactions that span shards (V.8), and Kafka's transactions use a two-phase protocol between producers and a transaction coordinator.</p>
+      </div>
+<figure class="diagram">
+  <div class="diagram-scroll" tabindex="0" role="region" aria-label="Two-phase commit diagram, scrolls sideways on narrow screens">
+  <svg viewBox="0 0 760 360" role="img" aria-label="Two-phase commit. Three lifelines: coordinator, participant P1 (accounts) and participant P2 (stock). Both participants run their updates. Phase 1: the coordinator sends PREPARE to both; each writes its changes and locks to disk and votes yes. The coordinator writes COMMIT to its log: this is the commit point. Phase 2: the coordinator sends COMMIT PREPARED to both, and each releases its locks. A shaded band marks the in-doubt window, from each participant's yes vote until it receives the decision: during it the participant holds its locks and cannot decide alone. If the coordinator crashes inside the band, the participants wait.">
+    <defs><marker id="dtArr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs>
+    <rect x="330" y="116" width="410" height="166" rx="6" class="dt-doubt"/>
+    <text x="525" y="322" text-anchor="middle" class="sv-small">shaded: in doubt, locks held, cannot decide alone</text>
+    <text x="90" y="24" text-anchor="middle" class="sv-head">Coordinator</text>
+    <text x="400" y="24" text-anchor="middle" class="sv-head">P1 (accounts)</text>
+    <text x="650" y="24" text-anchor="middle" class="sv-head">P2 (stock)</text>
+    <line x1="90" y1="34" x2="90" y2="196" class="sv-muted-line"/><line x1="90" y1="230" x2="90" y2="300" class="sv-muted-line"/><line x1="400" y1="34" x2="400" y2="290" class="sv-muted-line"/><line x1="650" y1="34" x2="650" y2="290" class="sv-muted-line"/>
+    <path d="M90 52 L396 52" class="arrow" marker-end="url(#dtArr)"/><text x="240" y="47" text-anchor="middle" class="sv-mono">BEGIN; UPDATE account …</text>
+    <path d="M90 72 L646 72" class="arrow" marker-end="url(#dtArr)"/><text x="520" y="67" text-anchor="middle" class="sv-mono">BEGIN; UPDATE stock …</text>
+    <text x="14" y="104" class="sv-head">Phase 1</text>
+    <path d="M90 100 L396 100" class="arrow-acc" marker-end="url(#dtArr)"/><text x="240" y="95" text-anchor="middle" class="sv-mono">PREPARE TRANSACTION 'g1'</text>
+    <path d="M396 120 L94 120" class="arrow" marker-end="url(#dtArr)"/><text x="300" y="134" text-anchor="middle" class="sv-small">yes (changes + locks on disk)</text>
+    <path d="M90 150 L646 150" class="arrow-acc" marker-end="url(#dtArr)"/><text x="520" y="145" text-anchor="middle" class="sv-mono">PREPARE TRANSACTION 'g1'</text>
+    <path d="M646 170 L94 170" class="arrow" marker-end="url(#dtArr)"/><text x="520" y="184" text-anchor="middle" class="sv-small">yes</text>
+    <rect x="20" y="196" width="140" height="34" rx="8" class="acc-box"/><text x="90" y="212" text-anchor="middle" class="sv-head">log: commit g1</text><text x="90" y="225" text-anchor="middle" class="sv-tiny">the commit point</text>
+    <text x="14" y="252" class="sv-head">Phase 2</text>
+    <path d="M90 248 L396 248" class="arrow-acc" marker-end="url(#dtArr)"/><text x="240" y="243" text-anchor="middle" class="sv-mono">COMMIT PREPARED 'g1'</text>
+    <path d="M90 270 L646 270" class="arrow-acc" marker-end="url(#dtArr)"/><text x="520" y="265" text-anchor="middle" class="sv-mono">COMMIT PREPARED 'g1'</text>
+    <text x="400" y="306" text-anchor="middle" class="sv-small">locks released</text><text x="650" y="306" text-anchor="middle" class="sv-small">locks released</text>
+    <text x="14" y="346" class="sv-small">Coordinator crash before the log write: roll back everywhere. After it: commit everywhere.</text>
+  </svg>
+  </div>
+  <figcaption>The coordinator's durable decision is the commit point, not any participant's commit. A participant that voted yes is in doubt until it hears the decision; it keeps its row locks the whole time.</figcaption>
+</figure>
+</div>
+<div class="slide">
+<h3 id="h-block">Why 2PC is a blocking protocol</h3>
+<div class="prose">
+        <p>A participant that voted yes has given away its right to decide. If the coordinator crashes before it sends the decision, the participant can't commit (another participant may have voted no) and can't roll back (the coordinator may have logged commit and told someone else to commit). It must wait until the coordinator recovers and reads its log. That's what &ldquo;blocking&rdquo; means: one crashed process stops the others from finishing. Skeen's three-phase commit (1981) removes the block only under assumptions real networks break (bounded delays, no partitions); modern systems instead make the coordinator itself fault-tolerant by replicating its log with consensus (Spanner runs 2PC over Paxos groups, CockroachDB over Raft ranges), which is the VI.3 machinery applied to the decision.</p>
+        <p>We ran it: two PostgreSQL 18.7 participants, a Python coordinator that writes its decision to a table in P1 before phase 2, and a process that calls <code>os._exit</code> at each point in the protocol. Then a recovery step, either reading the coordinator log or, without a log, rolling back everything in doubt.</p>
+      </div>
+<div class="bench" id="tp">
+  <header><h3>Crash the coordinator, then recover</h3><span class="eyebrow">Recorded: two runs</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Coordinator dies</span><div class="seg" id="tpP"><button type="button" data-v="before_prepare2">after P1 prepares</button><button type="button" data-v="after_prepares">after both prepare</button><button type="button" data-v="after_decision">after logging commit</button><button type="button" data-v="after_commit1">after committing P1</button><button type="button" data-v="none">doesn't die</button></div></div>
+      <div class="ctl"><span>Recovery</span><div class="seg" id="tpR"><button type="button" data-v="log">read the coordinator log</button><button type="button" data-v="abort">no log: roll back what's in doubt</button></div></div>
+    </div>
+    <div class="dt-steps" id="tpSteps"></div>
+    <div class="kpis" id="tpK"></div>
+    <div class="readout" id="tpOut"></div>
+    <p class="figcap">One transfer per case: debit 100 from account 7 in P1, take one unit of SKU 7 in P2. &ldquo;In doubt&rdquo; is what <code>pg_prepared_xacts</code> listed on each participant after the crash. Both runs gave identical outcomes. 2026-12-22.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> The only crash that recovery can't fix without the log is the last one, after P1 committed and before P2 did: P2 is in doubt, and rolling it back leaves the money taken and the stock untouched. With the log, every case ends consistent, because the log says what was decided. Also notice that a crash before the decision leaves prepared transactions on the participants: they don't disappear when the coordinator's connection does.</div>
+</div>
+</div>
+<div class="slide">
+<h3 id="h-doubt">What an in-doubt transaction holds</h3>
+<div class="prose"><p>The PostgreSQL manual is blunt about prepared transactions: &ldquo;It is unwise to leave transactions in the prepared state for a long time. This will interfere with the ability of VACUUM to reclaim storage, and in extreme cases could cause the database to shut down to prevent transaction ID wraparound. Keep in mind also that the transaction continues to hold whatever locks it held.&rdquo; We left one in doubt and measured each claim.</p></div>
+<div class="kpis" id="tpDoubt"></div>
+<div class="prose">
+        <p>Readers aren't blocked (MVCC shows them the old row), but every writer to the same rows waits; with a <code>lock_timeout</code> it fails, without one it queues behind the prepared transaction indefinitely, and so does whatever queues behind it. The prepared transaction also pins the xmin horizon (III.3), so VACUUM can't remove any row version that died after it, in any table of that database. A restart doesn't help: the prepared state is on disk by design, so it comes back with its locks. Only <code>COMMIT PREPARED</code> or <code>ROLLBACK PREPARED</code> ends it, and choosing between them needs the coordinator's decision.</p>
+        <p>That's why <code>max_prepared_transactions</code> defaults to 0 (our third server answered <code>prepared transactions are disabled</code>), and why the manual says that unless you're writing a transaction manager, you probably shouldn't use <code>PREPARE TRANSACTION</code>. If you do run 2PC, monitor <code>SELECT gid, prepared, now() - prepared FROM pg_prepared_xacts</code> and alert on anything older than a few seconds.</p>
+      </div>
+</div>
+<div class="slide">
+<h3 id="h-cost">What 2PC costs when nothing fails</h3>
+<div class="prose"><p>Each participant does two durable writes instead of one (the prepare and the commit), and the coordinator adds a round trip per phase plus its own log write. The bigger cost is that locks are held from the first update until the second phase reaches the participant, across network round trips. A hot row can then commit at most once per lock-hold time.</p></div>
+<div class="bench" id="hc">
+  <header><h3>Latency and a hot row, with and without 2PC</h3><span class="eyebrow">Recorded: two runs</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Show</span><div class="seg" id="hcV"><button type="button" data-v="lat">one client, latency</button><button type="button" data-v="hot">8 clients, one hot row</button></div></div>
+      <div class="ctl"><span>Run</span><div class="seg" id="hcR"><button type="button" data-v="1">Run 1</button><button type="button" data-v="2">Run 2</button></div></div>
+    </div>
+    <div class="ap-rows" id="hcRows"></div>
+    <div class="readout" id="hcOut"></div>
+    <p class="figcap">Latency: 2,000 transfers from one client, each updating one row in P1 and one in P2 (or two rows in one database for &ldquo;one database&rdquo;), <code>synchronous_commit = on</code>, all on one VM, so network round trips are about 0.05 ms. Hot row: 8 clients for 10 s, every transfer debiting account 1; &ldquo;extra hold&rdquo; is a sleep between phase 1 and phase 2 (2PC) or before COMMIT (one database), standing in for a coordinator in another zone. 2026-12-22.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> With no added delay, 2PC on the hot row committed about 960 transfers a second against about 2,220 in one database: the lock is held through two extra durable writes and round trips. Add 5 ms of hold time and both collapse to the same ceiling of about 1 / 5 ms = 200 a second (150 and 168 measured): the hot row's throughput is set by how long its lock is held, and 2PC stretches that to cover the whole protocol. Across zones, with 1 to 2 ms per round trip, that ceiling is what you'd hit.</div>
+</div>
+<div class="prose"><p><b>When 2PC is the right answer.</b> When every participant is a database you control that supports it, the transaction must be atomic and isolated (money moving between shards of one ledger), and the coordinator is replicated or recovers automatically: Citus, Spanner, CockroachDB, MongoDB sharded transactions, Kafka transactions. <b>When it isn't:</b> across services owned by different teams, across a database and a broker (Kafka has no XA support), or across third-party APIs (a card network won't hold a lock for you). There you use the outbox and sagas.</p></div>
+</div>
+</section>
+<section class="sec dt-lesson" id="dualwrite" data-title="The dual-write problem">
+<div class="slide">
+<h2 id="h-dual">The dual-write problem</h2>
+<div class="prose">
+        <p>The most common version of &ldquo;two systems&rdquo; isn't two databases. It's a database and a message broker: the order service saves the order and publishes <code>OrderCreated</code> so that payments, email and analytics can react. Writing to both from the request handler is a <b>dual write</b>, and there are only two orders to do it in, both wrong:</p>
+        <ul>
+          <li><b>Commit, then publish.</b> If the publish fails, times out, or the process dies after the commit, the order exists and nobody hears about it. The payment is never taken, the email never sent.</li>
+          <li><b>Publish, then commit.</b> If the commit fails (a constraint, a deadlock, the database restarting), the event announces an order that doesn't exist. Consumers act on a ghost.</li>
+        </ul>
+        <p>Retries don't fix either: a publish that timed out may have been delivered, so retrying can duplicate it, and a process that died can't retry at all. What's needed is for the change and the intent to publish to commit together, which is what the outbox does. We measured all three on PostgreSQL 18.7 and a one-node Kafka 4.3.1: a writer creating 200 orders a second for 30 s, a fault 10 s in, then every order compared with every event in the topic.</p>
+      </div>
+<figure class="diagram">
+  <div class="diagram-scroll" tabindex="0" role="region" aria-label="Dual write and outbox diagram, scrolls sideways on narrow screens">
+  <svg viewBox="0 0 760 300" role="img" aria-label="Left, dual write: the service commits the order to PostgreSQL in step 1, then publishes to Kafka in step 2. A crash or broker outage between the two loses the event. Right, transactional outbox: the service writes the order row and an outbox row in one local transaction. A separate relay reads the outbox, publishes to Kafka, and deletes the rows it published. If the relay crashes after publishing and before deleting, the rows are published again: duplicates, never loss.">
+    <defs><marker id="dtArr2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs>
+    <text x="20" y="22" class="sv-head">Dual write</text>
+    <rect x="20" y="40" width="130" height="44" rx="10" class="soft-box"/><text x="85" y="67" text-anchor="middle" class="sv-head">Order service</text>
+    <rect x="200" y="40" width="130" height="44" rx="10" class="acc-box"/><text x="265" y="67" text-anchor="middle" class="sv-head">PostgreSQL</text>
+    <rect x="200" y="170" width="130" height="44" rx="10" class="warn-box"/><text x="265" y="197" text-anchor="middle" class="sv-head">Kafka</text>
+    <path d="M150 62 L198 62" class="arrow" marker-end="url(#dtArr2)"/><text x="174" y="56" text-anchor="middle" class="sv-tiny">1 commit</text>
+    <path d="M85 84 L85 192 L198 192" class="arrow-warn" marker-end="url(#dtArr2)"/><text x="92" y="150" class="sv-tiny">2 publish</text>
+    <text x="40" y="240" class="sv-small">crash or outage between 1 and 2:</text><text x="40" y="256" class="sv-small">the order exists, the event never does</text>
+    <text x="40" y="276" class="sv-small">swap the order: events for orders that don't exist</text>
+    <line x1="370" y1="20" x2="370" y2="290" class="sv-muted-line"/>
+    <text x="392" y="22" class="sv-head">Transactional outbox</text>
+    <rect x="392" y="40" width="120" height="44" rx="10" class="soft-box"/><text x="452" y="67" text-anchor="middle" class="sv-head">Order service</text>
+    <rect x="552" y="34" width="190" height="96" rx="10" class="acc-box"/><text x="647" y="54" text-anchor="middle" class="sv-head">PostgreSQL</text>
+    <rect x="566" y="64" width="76" height="52" rx="6" class="soft-box"/><text x="604" y="86" text-anchor="middle" class="sv-mono">orders</text><text x="604" y="102" text-anchor="middle" class="sv-tiny">+1 row</text>
+    <rect x="652" y="64" width="76" height="52" rx="6" class="soft-box"/><text x="690" y="86" text-anchor="middle" class="sv-mono">outbox</text><text x="690" y="102" text-anchor="middle" class="sv-tiny">+1 row</text>
+    <path d="M512 62 L550 62" class="arrow" marker-end="url(#dtArr2)"/><text x="530" y="56" text-anchor="middle" class="sv-tiny">1 txn</text>
+    <rect x="600" y="170" width="100" height="44" rx="10" class="soft-box"/><text x="650" y="197" text-anchor="middle" class="sv-head">Relay</text>
+    <rect x="420" y="170" width="120" height="44" rx="10" class="warn-box"/><text x="480" y="197" text-anchor="middle" class="sv-head">Kafka</text>
+    <path d="M690 118 L690 168" class="arrow-acc" marker-end="url(#dtArr2)"/><text x="696" y="146" class="sv-tiny">2 read batch</text>
+    <path d="M600 192 L542 192" class="arrow-acc" marker-end="url(#dtArr2)"/><text x="572" y="184" text-anchor="middle" class="sv-tiny">3 publish</text>
+    <path d="M650 214 L650 240 L720 240 L720 120" class="arrow" marker-end="url(#dtArr2)"/><text x="726" y="232" class="sv-tiny">4 delete</text>
+    <text x="392" y="262" class="sv-small">crash between 3 and 4: the batch is published again</text>
+    <text x="392" y="278" class="sv-small">(duplicates), never lost</text>
+  </svg>
+  </div>
+  <figcaption>The outbox turns &ldquo;two systems, two commits&rdquo; into one local commit plus at-least-once delivery. The price is a relay to run, some delay, and duplicates that consumers must tolerate.</figcaption>
+</figure>
+<div class="bench" id="dw">
+  <header><h3>Three ways to publish an event, under four faults</h3><span class="eyebrow">Recorded: two runs</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Design</span><div class="seg" id="dwD"><button type="button" data-v="commit_then_publish">commit, then publish</button><button type="button" data-v="publish_then_commit">publish, then commit</button><button type="button" data-v="outbox">outbox + relay</button></div></div>
+      <div class="ctl"><span>Fault 10 s in</span><div class="seg" id="dwF"><button type="button" data-v="none">none</button><button type="button" data-v="broker_pause">Kafka frozen 8 s</button><button type="button" data-v="writer_kill">writer killed</button><button type="button" data-v="db_crash">PostgreSQL killed</button><button type="button" data-v="relay_kill">relay killed 4 times</button></div></div>
+      <div class="ctl"><span>Run</span><div class="seg" id="dwR"><button type="button" data-v="1">Run 1</button><button type="button" data-v="2">Run 2</button></div></div>
+    </div>
+    <div class="kpis" id="dwK"></div>
+    <div class="ap-rows" id="dwRows"></div>
+    <div class="readout" id="dwOut"></div>
+    <p class="figcap">Writer: one connection, 200 orders a second for 30 s, each a UUID key. Producer: confluent-kafka with <code>acks=all</code>, idempotence on, <code>linger.ms=5</code>, <code>message.timeout.ms=3000</code>; &ldquo;publish, then commit&rdquo; waits for the broker's acknowledgement (up to 3 s) before inserting. Relay: every 50 ms, <code>SELECT … FOR UPDATE SKIP LOCKED LIMIT 500</code>, publish, wait for acknowledgements, <code>DELETE … WHERE id = ANY(…)</code>, commit. Killed processes were restarted at once. For the relay kill only, the relay paused 200 ms between publishing and deleting so that the kills would land in that window. Lost = orders with no event; ghost = events with no order. 2026-12-22.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Freezing Kafka for 8 s made &ldquo;commit, then publish&rdquo; lose about 1,030 events in both runs: the producer gave up after 3 s and the orders stayed. Its error count was two higher than the lost count, because two sends reported as failed had in fact arrived: a timeout means unknown. &ldquo;Publish, then commit&rdquo; lost nothing, but every request now waits for Kafka: the writer sat blocked through the freeze and took about 1,640 fewer orders, two requests timed out, and both of those events arrived anyway as ghosts. Killing PostgreSQL left one more ghost per run (a published event whose insert died with the server). The outbox rode through every fault with 0 lost and 0 ghosts; what it produced instead was duplicates (3 to 7 after the freeze, about 160 after four relay kills) and delay.</div>
+</div>
+</div>
+</section>
+<section class="sec dt-lesson" id="outbox" data-title="Transactional outbox">
+<div class="slide">
+<h2 id="h-outbox">The transactional outbox, done properly</h2>
+<div class="prose">
+        <p>The pattern is one sentence: in the same local transaction as the business change, insert a row describing the event into an <code>outbox</code> table; a separate process publishes outbox rows and removes them once the broker has acknowledged them. Because the order and its outbox row commit together, there is no window: either both exist or neither does. Everything after the commit is retryable, so delivery is at least once.</p>
+        <pre><code>BEGIN;
+INSERT INTO orders (id, customer_id, amount) VALUES ($1, $2, $3);
+INSERT INTO outbox (aggregate_id, topic, payload)
+  VALUES ($1, 'orders', '{"type": "OrderCreated", "order_id": "…", "amount": 120}');
+COMMIT;</code></pre>
+        <p>The relay is where the details live, and interviewers probe them:</p>
+        <ul>
+          <li><b>Delete or mark exactly the rows you published.</b> <code>WHERE id = ANY(:ids)</code>, never <code>WHERE id &lt;= :max_id</code>. A bigserial is taken at insert, not at commit, so a transaction with a lower id can commit after you've read past it; V.13 recorded this bug leaving 8 changes unsent.</li>
+          <li><b>Expect duplicates.</b> A relay that dies after publishing and before its delete commits publishes the batch again on restart. Larger batches mean more duplicates per crash. Consumers must deduplicate, by event id (next section).</li>
+          <li><b>Order per key, not globally.</b> Use the aggregate id (the order id) as the Kafka message key so every event of one order lands in one partition in order. One relay reading in id order keeps that; several relays with <code>SKIP LOCKED</code> can publish two events of the same order out of order, so either partition the outbox by key hash across relays or carry a version in the event and let consumers ignore older ones.</li>
+          <li><b>Delay is the poll interval plus the batch.</b> With a 50 ms poll our relay delivered the median event 25 ms after the commit and the 99th percentile in about 51 ms. During the 8 s Kafka freeze the backlog grew in PostgreSQL and the 99th percentile rose to 7.2 to 7.4 s; nothing was lost.</li>
+          <li><b>Keep the table small.</b> An outbox is a queue table: constant inserts and deletes make dead tuples, so it needs aggressive autovacuum (III.3). At high volume, partition by time and drop old partitions instead of deleting.</li>
+          <li><b>Publish what consumers need, not your schema.</b> The payload is a public contract; version it (<code>"type": "OrderCreated", "v": 2</code>) and keep it stable when the table changes.</li>
+        </ul>
+      </div>
+<div class="callout"><b>What the outbox does not solve</b>It guarantees the event is published if and only if the change committed. It doesn't make the consumer's side happen: the payment service can still fail to take the money. That failure is handled by the next layers: idempotent consumers retry safely, and a saga decides what to undo when a step fails for good.</div>
+</div>
+<div class="slide">
+<h3 id="h-cdc">Change data capture and the outbox in the WAL</h3>
+<div class="prose">
+        <p>Polling a table isn't the only way to read the outbox. With <b>change data capture</b> (CDC), a reader follows PostgreSQL's write-ahead log through a logical replication slot and sees every committed change in commit order. Debezium does this and has an Outbox Event Router that turns inserts into an outbox table into Kafka messages routed by aggregate type and keyed by aggregate id. Reading the WAL instead of polling gives lower delay, no polling load, commit order for free (so the bigserial trap above can't happen), and the option to delete the outbox row in the same transaction that inserts it: the WAL still carries the insert, and the table never grows.</p>
+        <p>PostgreSQL can even skip the table: <code>pg_logical_emit_message(true, prefix, content)</code> (since 9.6) writes a message straight into the WAL as part of the current transaction, and logical decoding delivers it only if the transaction commits. We recorded all three forms through a <code>test_decoding</code> slot:</p>
+      </div>
+<div class="dt-wal" id="walOut"></div>
+<div class="prose">
+        <p>Read the output top to bottom. The committed transaction delivered its row change and its message together. The rolled-back transaction delivered nothing. The <i>non</i>-transactional message (first argument <code>false</code>) was delivered even though its transaction rolled back: useful for logging, wrong for an outbox. The insert-then-delete outbox delivered the event while <code>SELECT count(*) FROM outbox</code> returned 0. And two transactions that emitted A then B, where B committed first, came out B then A: the slot delivers in commit order, which is the order consumers should see.</p>
+        <p>The cost is a slot to look after. A slot keeps WAL until its reader confirms it; after 200,000 inserts with nobody reading, our idle slot held 51 MB of WAL, and a reader that's down for a day on a busy primary can fill the disk (V.13 covered <code>max_slot_wal_keep_size</code> and slot monitoring). Debezium's outbox router expects a table, so the table-free form needs your own reader or a newer tool that understands logical messages.</p>
+      </div>
+<div class="tbl-wrap"><table class="cmp">
+  <thead><tr><th></th><th>Outbox table + polling relay</th><th>Outbox via CDC (WAL)</th><th>CDC of the business tables</th></tr></thead>
+  <tbody>
+    <tr><th>What's published</th><td>Events you designed</td><td>Events you designed</td><td>Row changes: your schema becomes the contract</td></tr>
+    <tr><th>Delay</th><td>Poll interval (25 to 51 ms here)</td><td>Milliseconds after commit</td><td>Milliseconds after commit</td></tr>
+    <tr><th>Order</th><td>Id order, which isn't commit order (handle it)</td><td>Commit order</td><td>Commit order</td></tr>
+    <tr><th>Sees changes made outside the app</th><td>No</td><td>No</td><td>Yes (V.13 recorded 238 missed updates and 100 missed deletes with a polling outbox)</td></tr>
+    <tr><th>Runs and breaks</th><td>A small process; table bloat</td><td>Slot, connector, WAL retention</td><td>Slot, connector, WAL retention, schema changes</td></tr>
+  </tbody>
+</table></div>
+</div>
+</section>
+<section class="sec dt-lesson" id="consumers" data-title="Idempotent consumers">
+<div class="slide">
+<h2 id="h-consumers">At least once, and consumers that don't mind</h2>
+<div class="prose">
+        <p>Every hop in a messaging pipeline can fail after doing its work and before saying so, which leaves three delivery guarantees. <b>At most once:</b> acknowledge first, then process; a crash loses the message. <b>At least once:</b> process first, then acknowledge; a crash redelivers it. <b>Exactly once</b> as an end-to-end effect is at least once plus processing that has the same effect when repeated, because no protocol can stop a consumer from crashing between its side effect and its acknowledgement. Kafka consumers acknowledge by committing an offset per partition, so the question becomes when the offset is committed relative to the database write.</p>
+        <p>We gave a consumer 6,000 payment messages (each adds an amount to one of 100 account balances in PostgreSQL), killed it three times part-way through with <code>docker kill</code>, restarted it each time, and then compared every balance with the sum it should have.</p>
+      </div>
+<figure class="diagram">
+  <div class="diagram-scroll" tabindex="0" role="region" aria-label="Consumer commit order diagram, scrolls sideways on narrow screens">
+  <svg viewBox="0 0 760 250" role="img" aria-label="Where a consumer crash leaves you. Four rows. Commit the offset before processing: a crash after the commit loses the message. Process, then commit the offset every 100 messages: a crash redelivers up to 100 messages that were already applied. Inbox: the message id is inserted into an inbox table in the same database transaction as the effect; a redelivered message hits the primary key and is skipped. Offsets in the database: the consumer stores the next offset in the same transaction as the effect and seeks to it on restart, so database state and position always agree.">
+    <defs><marker id="dtArr3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs>
+    <text x="20" y="24" class="sv-head">Order of steps for each message</text><text x="580" y="24" class="sv-head">Crash in between</text>
+    <rect x="20" y="40" width="150" height="34" rx="8" class="warn-box"/><text x="95" y="62" text-anchor="middle" class="sv-mono">commit offset</text>
+    <path d="M170 57 L208 57" class="arrow" marker-end="url(#dtArr3)"/>
+    <rect x="210" y="40" width="150" height="34" rx="8" class="soft-box"/><text x="285" y="62" text-anchor="middle" class="sv-mono">UPDATE balance</text>
+    <text x="580" y="62" class="sv-small">lost (at most once)</text>
+    <rect x="20" y="90" width="150" height="34" rx="8" class="soft-box"/><text x="95" y="112" text-anchor="middle" class="sv-mono">UPDATE balance</text>
+    <path d="M170 107 L208 107" class="arrow" marker-end="url(#dtArr3)"/>
+    <rect x="210" y="90" width="230" height="34" rx="8" class="warn-box"/><text x="325" y="112" text-anchor="middle" class="sv-mono">commit offset (every 100)</text>
+    <text x="580" y="112" class="sv-small">applied twice (at least once)</text>
+    <rect x="20" y="140" width="420" height="34" rx="8" class="acc-box"/><text x="230" y="162" text-anchor="middle" class="sv-mono">one txn: INSERT inbox(msg_id) + UPDATE balance</text>
+    <path d="M440 157 L478 157" class="arrow" marker-end="url(#dtArr3)"/><rect x="480" y="140" width="80" height="34" rx="8" class="soft-box"/><text x="520" y="162" text-anchor="middle" class="sv-mono">offset</text>
+    <text x="580" y="162" class="sv-small">redelivered, skipped by key</text>
+    <rect x="20" y="190" width="420" height="34" rx="8" class="acc-box"/><text x="230" y="212" text-anchor="middle" class="sv-mono">one txn: UPDATE balance + UPDATE stored offset</text>
+    <text x="580" y="212" class="sv-small">restart seeks to stored offset</text>
+  </svg>
+  </div>
+  <figcaption>The two safe designs put the record of &ldquo;this message is done&rdquo; in the same database transaction as its effect. Kafka's own offset commit is then just a hint (inbox) or not used at all (offsets in the database).</figcaption>
+</figure>
+<div class="bench" id="cs">
+  <header><h3>A consumer killed three times</h3><span class="eyebrow">Recorded: two runs</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Consumer</span><div class="seg" id="csM"><button type="button" data-v="commit_before">commit offset first</button><button type="button" data-v="auto_commit">auto-commit every 1 s</button><button type="button" data-v="commit_after">commit after every 100</button><button type="button" data-v="inbox">inbox table</button><button type="button" data-v="offsets_in_db">offsets in PostgreSQL</button></div></div>
+      <div class="ctl"><span>Run</span><div class="seg" id="csR"><button type="button" data-v="1">Run 1</button><button type="button" data-v="2">Run 2</button></div></div>
+    </div>
+    <div class="kpis" id="csK"></div>
+    <div class="readout" id="csOut"></div>
+    <div class="ap-rows" id="csRows"></div>
+    <p class="figcap">6,000 messages in a 3-partition topic, keyed by account. The consumer processes one message per PostgreSQL transaction with 1 ms of simulated work, and is killed when 1,500, 3,000 and 4,500 effects have been written (plus a random 0 to 0.9 s), then restarted. &ldquo;Applied twice&rdquo; counts effects written more than once, from an effects log written in the same transaction as each balance update. The bars underneath are throughput without kills and without the simulated work: 20,000 messages, one transaction each. 2026-12-22.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Committing the offset first lost 3 payments in each run. Committing after every 100 messages lost nothing but applied 188 to 224 payments twice, leaving 59 to 74 of the 100 balances wrong; auto-commit every second applied about 1,150 twice. The inbox and the stored offsets went through the same three kills with every balance right. Their price is a second write per message: about 2,500 to 2,800 messages a second against 3,200 to 3,400 without deduplication.</div>
+</div>
+</div>
+<div class="slide">
+<h3 id="h-inbox">The inbox, and other ways to be idempotent</h3>
+<div class="prose">
+        <p>The inbox is the consumer-side twin of the outbox: a table keyed by message id, written in the same transaction as the effect.</p>
+        <pre><code>BEGIN;
+INSERT INTO inbox (msg_id) VALUES ($1) ON CONFLICT DO NOTHING;   -- 0 rows: seen before, skip
+UPDATE balance SET amount = amount + $2 WHERE account = $3;      -- only if the insert returned 1 row
+COMMIT;</code></pre>
+        <p>It needs a stable id that the producer sets once per event (the outbox row's id or a UUID in the payload), never one generated per delivery. Delete old inbox rows after a window longer than any possible redelivery, the same way III.5 expires idempotency keys. Alternatives, in rough order of preference:</p>
+        <ul>
+          <li><b>Make the effect naturally idempotent.</b> <code>UPDATE orders SET status = 'PAID' WHERE id = $1 AND status = 'PENDING'</code> can run twice. So can an upsert of the latest state with a version check (<code>… WHERE version &lt; $v</code>). Increments, inserts of new rows and emails can't.</li>
+          <li><b>Store the offset with the data.</b> If the consumer's state lives in one database, keep the next offset per partition there and update it in the same transaction; seek to it on start. This is what the Confluent docs mean by storing the consumer position together with its output, and what Kafka Connect sinks often do.</li>
+          <li><b>Pass the key downstream.</b> When the effect is a call to someone else (a card charge, an email provider), send them your idempotency key so they deduplicate (III.5).</li>
+        </ul>
+      </div>
+<details class="deeper"><summary>What Kafka's &ldquo;exactly-once&rdquo; covers, and what it doesn't</summary>
+<p>Kafka has two features with exactly-once in their names. The <b>idempotent producer</b> gives each producer a sequence number per partition so a retried send isn't written twice; the Java client has had it on by default since Kafka 3.0 (KIP-679). <b>Transactions</b> let a producer write to several partitions and commit consumer offsets atomically, and consumers with <code>isolation.level=read_committed</code> skip messages from aborted transactions. Together they give exactly-once for read from Kafka, process, write to Kafka, which is what Kafka Streams uses.</p>
+<p>Neither covers a side effect outside Kafka. A consumer that updates PostgreSQL and then commits its offset in a Kafka transaction can still crash between the two. For a database sink you need one of the designs above: an inbox, a naturally idempotent write, or offsets stored in the same database transaction. &ldquo;We use Kafka exactly-once&rdquo; isn't an answer to &ldquo;why don't you double-charge?&rdquo;</p>
+</details>
+</div>
+</section>
+<section class="sec dt-lesson" id="sagas" data-title="Sagas">
+<div class="slide">
+<h2 id="h-sagas">Sagas: local transactions and compensations</h2>
+<div class="prose">
+        <p>A <b>saga</b> (Garcia-Molina and Salem, 1987) is a long-running business transaction split into a sequence of local transactions T1, T2, &hellip;, Tn, each committed on its own in one service's database. If Tk fails, the saga runs <b>compensating transactions</b> Ck-1, &hellip;, C1 that undo the earlier steps in business terms. Compensation is not rollback: the charge happened, the customer may have seen it, and the compensation is a refund, a released reservation, a cancellation email. Some steps can't be compensated at all (shipping a parcel, sending a text).</p>
+        <p>Microsoft's saga pattern guide names three kinds of step, and a Senior answer uses the words:</p>
+        <ul>
+          <li><b>Compensable</b> steps can be undone by a later transaction with the opposite effect (reserve stock / release it; charge / refund).</li>
+          <li>The <b>pivot</b> step is the point of no return: once it succeeds the saga only moves forward. It's the last step that can fail for a business reason, or the first that can't be undone.</li>
+          <li><b>Retryable</b> steps come after the pivot. They must be idempotent and are retried until they succeed (send the confirmation, notify the warehouse).</li>
+        </ul>
+        <p>Design rule: put the steps most likely to fail, and the cheapest to undo, first; put the pivot as late as possible; make everything after it retryable.</p>
+      </div>
+<figure class="diagram">
+  <div class="diagram-scroll" tabindex="0" role="region" aria-label="Choreography and orchestration diagram, scrolls sideways on narrow screens">
+  <svg viewBox="0 0 760 290" role="img" aria-label="Left, choreography: services react to each other's events. Order service emits OrderCreated; inventory reserves stock and emits StockReserved; payment charges and emits PaymentCompleted; order service confirms. On PaymentFailed, inventory releases stock and the order is cancelled. No one holds the whole flow. Right, orchestration: an orchestrator with a saga log sends commands to inventory (reserve) and payment (charge) and receives replies; on failure it sends compensating commands (release). The flow and its state live in one place.">
+    <defs><marker id="dtArr4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs>
+    <text x="20" y="22" class="sv-head">Choreography: services react to events</text>
+    <rect x="20" y="44" width="110" height="40" rx="10" class="soft-box"/><text x="75" y="69" text-anchor="middle" class="sv-head">Order</text>
+    <rect x="220" y="44" width="110" height="40" rx="10" class="soft-box"/><text x="275" y="69" text-anchor="middle" class="sv-head">Inventory</text>
+    <rect x="120" y="170" width="110" height="40" rx="10" class="soft-box"/><text x="175" y="195" text-anchor="middle" class="sv-head">Payment</text>
+    <path d="M130 58 L218 58" class="arrow-acc" marker-end="url(#dtArr4)"/><text x="174" y="52" text-anchor="middle" class="sv-tiny">OrderCreated</text>
+    <path d="M262 84 L200 168" class="arrow-acc" marker-end="url(#dtArr4)"/><text x="250" y="132" class="sv-tiny">StockReserved</text>
+    <path d="M140 168 L80 86" class="arrow-acc" marker-end="url(#dtArr4)"/><text x="18" y="132" class="sv-tiny">PaymentCompleted</text>
+    <path d="M230 200 L300 200 L300 86" class="arrow-warn" marker-end="url(#dtArr4)"/><text x="236" y="222" class="sv-tiny">PaymentFailed: release</text>
+    <text x="20" y="252" class="sv-small">No central owner. Simple flows stay simple;</text><text x="20" y="268" class="sv-small">long ones are hard to follow and to test.</text>
+    <line x1="370" y1="20" x2="370" y2="280" class="sv-muted-line"/>
+    <text x="392" y="22" class="sv-head">Orchestration: one owner sends commands</text>
+    <rect x="490" y="40" width="160" height="52" rx="10" class="acc-box"/><text x="570" y="63" text-anchor="middle" class="sv-head">Orchestrator</text><text x="570" y="80" text-anchor="middle" class="sv-tiny">saga log: steps done</text>
+    <rect x="400" y="170" width="110" height="40" rx="10" class="soft-box"/><text x="455" y="195" text-anchor="middle" class="sv-head">Inventory</text>
+    <rect x="630" y="170" width="110" height="40" rx="10" class="soft-box"/><text x="685" y="195" text-anchor="middle" class="sv-head">Payment</text>
+    <path d="M520 92 L465 168" class="arrow-acc" marker-end="url(#dtArr4)"/><text x="484" y="118" text-anchor="end" class="sv-tiny">1 reserve</text>
+    <path d="M600 92 L670 168" class="arrow-acc" marker-end="url(#dtArr4)"/><text x="622" y="140" text-anchor="end" class="sv-tiny">2 charge</text>
+    <path d="M692 168 L642 96" class="arrow" marker-end="url(#dtArr4)" stroke-dasharray="4 3"/><text x="686" y="124" class="sv-tiny">declined</text>
+    <path d="M505 168 L558 96" class="arrow-warn" marker-end="url(#dtArr4)"/><text x="540" y="158" class="sv-tiny">3 release</text>
+    <text x="392" y="252" class="sv-small">Flow and state in one place, easy to see and test;</text><text x="392" y="268" class="sv-small">the orchestrator must persist its log and recover.</text>
+  </svg>
+  </div>
+  <figcaption>Both styles move the same commands and events, usually through outboxes. Choreography suits two or three steps; past that, an orchestrator (often a workflow engine such as Temporal, AWS Step Functions or Camunda) keeps the flow understandable.</figcaption>
+</figure>
+</div>
+<div class="slide">
+<h3 id="h-sagarun">A saga, measured</h3>
+<div class="prose"><p>We built an orchestrated order saga over three PostgreSQL databases (orders, payments, inventory): create the order as PENDING, charge the customer's wallet, reserve stock, confirm; on a declined charge or missing stock, compensate the steps already done and cancel. Each step in a participant is one local transaction, and each call waits 2 to 10 ms to stand in for the network. Then we changed two things: the order of the two middle steps, and whether the orchestrator survives being killed.</p></div>
+<div class="bench" id="sg">
+  <header><h3>Step order and orchestrator crashes</h3><span class="eyebrow">Recorded: two runs</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Experiment</span><div class="seg" id="sgE"><button type="button" data-v="order:payment_first">charge, then reserve</button><button type="button" data-v="order:reserve_first">reserve, then charge</button><button type="button" data-v="crash:memory:idem1">killed: no saga log</button><button type="button" data-v="crash:log:idem0">killed: log, steps not idempotent</button><button type="button" data-v="crash:log:idem1">killed: log + idempotent steps</button></div></div>
+      <div class="ctl"><span>Run</span><div class="seg" id="sgR"><button type="button" data-v="1">Run 1</button><button type="button" data-v="2">Run 2</button></div></div>
+    </div>
+    <div class="kpis" id="sgK"></div>
+    <div class="readout" id="sgOut"></div>
+    <p class="figcap">Step order: 1,000 orders from 40 customers (wallets of 2,200) for 40 SKUs (40 units each), 8 orchestrator threads, 2 ms per call; about a quarter of orders can't be filled. Crashes: 600 orders, 4 threads, 10 ms per call, charge first; the orchestrator process was killed when 150, 300 and 450 orders had been taken (plus 0 to 0.9 s) and restarted; with a log, it first resumes every saga whose log has no outcome. A &ldquo;false decline&rdquo; is a charge declined while another saga of the same customer held money that it later refunded, enough to have covered it; a &ldquo;false out of stock&rdquo; is the same for stock. 2026-12-22.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Charging first turned about 150 stock failures per run into a charge followed by a refund, which the customer sees; reserving first turned the same failures into 0 refunds and 44 released reservations, which nobody outside inventory sees. The 1 or 2 false declines are the missing isolation at work: money held by a saga that was about to refund it. Killing an orchestrator that kept no log left 12 orders PENDING for ever in both runs, 5 and 11 of them with the money already taken. A log fixed that, but replayed steps whose completion it hadn't recorded yet: 1 and 4 customers charged twice. With the log and steps keyed by saga id, nothing was stuck or doubled, and money and stock added up exactly.</div>
+</div>
+</div>
+<div class="slide">
+<h3 id="h-iso">No isolation: the anomalies and the countermeasures</h3>
+<div class="prose">
+        <p>A saga is atomic in the end (all steps or all compensations) but not isolated: every step is visible the moment it commits. Other sagas and readers can see the money taken before the order is confirmed, act on a reservation that will be released, or overwrite each other. The pattern guides list three anomalies, the same ones III.2 described inside one database: <b>lost updates</b> (one saga overwrites another's change), <b>dirty reads</b> (a saga reads a change that will be compensated, as in our false declines), and <b>fuzzy reads</b> (two steps of one saga read different values).</p>
+        <p>The countermeasures come from Frank and Zahle's work on multidatabase transactions (1998) and are popularized in Richardson's <i>Microservices Patterns</i>:</p>
+      </div>
+<div class="tbl-wrap"><table class="cmp">
+  <thead><tr><th>Countermeasure</th><th>What you do</th><th>Example</th></tr></thead>
+  <tbody>
+    <tr><th>Semantic lock</th><td>A compensable step sets a status that says &ldquo;in progress&rdquo;; other sagas check it and wait, fail, or treat the record specially</td><td>Order <code>PENDING</code> can't be cancelled by the customer's cancel saga until it's <code>CONFIRMED</code> or <code>CANCELLED</code></td></tr>
+    <tr><th>Commutative updates</th><td>Make updates order-independent so interleaving doesn't matter</td><td>Debit and credit as increments, never &ldquo;set balance = x&rdquo;</td></tr>
+    <tr><th>Pessimistic view</th><td>Reorder steps so the risky update happens in a retryable step after the pivot</td><td>Charge last, as the pivot, so other sagas never see money that a later step gives back (the second experiment above)</td></tr>
+    <tr><th>Reread value</th><td>Check that the data hasn't changed before updating (optimistic locking across the saga)</td><td>Update the order only <code>WHERE version = $v</code>; restart the saga if it moved</td></tr>
+    <tr><th>Version file</th><td>Record operations so they can be applied in the right order even if they arrive out of order</td><td>A cancel that arrives before the create is stored and applied after it</td></tr>
+    <tr><th>By value</th><td>Pick the mechanism per request by business risk</td><td>Sagas for ordinary orders, a single-database transaction or 2PC for large transfers</td></tr>
+  </tbody>
+</table></div>
+<div class="prose"><p>Two more rules from the recordings. The orchestrator's state must be durable and written in step with the work (a saga log or a workflow engine's history), or a crash strands sagas half-done. And every step and compensation must be idempotent, keyed by the saga id, because recovery replays the step whose completion wasn't logged yet. Compensations must also be retryable until they succeed: a refund that fails needs a retry and an alert, not a shrug.</p></div>
+</div>
+</section>
+<section class="sec dt-lesson" id="answer" data-title="Payment succeeds, inventory fails">
+<div class="slide">
+<h2 id="h-answer">&ldquo;Payment succeeds but inventory fails: now what?&rdquo;</h2>
+<div class="prose"><p>Here's a structured answer, about two minutes out loud. It uses everything above and states its assumptions.</p></div>
+<div class="deriv">
+  <h3><span class="eyebrow">Answer</span> Four moves</h3>
+  <ol class="steps">
+    <li><div><p><b>Name the problem.</b> Payments and inventory are separate services with separate databases, so there's no shared transaction. Each local write is atomic; the pair isn't. A timeout from inventory doesn't even mean it failed, so the first question is &ldquo;failed how?&rdquo;: a business refusal (out of stock), a transient error (retry with the same key), or unknown (retry with the same key, it's idempotent).</p></div></li>
+    <li><div><p><b>Pick the mechanism.</b> Not 2PC: the payment provider won't hold a lock or join our coordinator, and we don't want a crashed coordinator to freeze stock. Use an orchestrated saga with a durable log: create order PENDING, reserve stock, charge, confirm. Each step goes through an outbox so the command and the state change commit together, and each participant deduplicates by saga id.</p></div></li>
+    <li><div><p><b>Order the steps.</b> Reserve stock before charging: a reservation is cheap to release and invisible to the customer, a refund isn't. Charging is the pivot; after it, confirming the order and notifying the warehouse are retryable. So &ldquo;payment succeeded, inventory failed&rdquo; shouldn't happen in this design, and if it does (stock was reserved but the warehouse later finds it damaged) the saga compensates with a refund and a cancellation email, and the refund is retried until it succeeds.</p></div></li>
+    <li><div><p><b>Say what the user sees and what you monitor.</b> The order shows &ldquo;processing&rdquo; for a moment (semantic lock), then confirmed or cancelled. Other reads can see the reservation before the charge: acceptable, or hidden behind the PENDING status. Monitor sagas stuck without an outcome, outbox backlog and age, consumer lag, compensation rate, and reconcile payments against orders daily, because something will eventually slip through.</p></div></li>
+  </ol>
+</div>
+</div>
+</section>
+<section class="sec dt-lesson" id="production" data-title="Production signals">
+<div class="slide">
+<h2 id="h-prod">Production signals</h2>
+<div class="tbl-wrap"><table class="cmp">
+  <thead><tr><th>What you see</th><th>What it means</th><th>What to do</th></tr></thead>
+  <tbody>
+    <tr><th>Rows in <code>pg_prepared_xacts</code> older than a few seconds; writers stuck on locks; <code>n_dead_tup</code> growing although autovacuum runs</th><td>An in-doubt 2PC transaction: the coordinator died or lost track</td><td>Let the coordinator's recovery resolve it from its log; resolve by hand only with the log's decision; alert on prepared age</td></tr>
+    <tr><th>Orders with no matching event, or downstream counts that drift from the source</th><td>A dual write somewhere, or a relay that deletes more than it sent</td><td>Outbox or CDC; reconcile counts per hour between source and consumers</td></tr>
+    <tr><th>Outbox row count or oldest row age climbing</th><td>Relay down, broker unavailable, or relay slower than writers</td><td>Alert on oldest unsent age, not only count; scale the relay by partitioning the outbox; vacuum the table</td></tr>
+    <tr><th>Replication slot <code>pg_current_wal_lsn() - confirmed_flush_lsn</code> growing; disk filling on the primary</th><td>The CDC reader is down or stuck</td><td><code>max_slot_wal_keep_size</code>, alerting on slot lag, a runbook to drop and re-snapshot</td></tr>
+    <tr><th>Duplicate side effects after deploys or rebalances</th><td>At-least-once redelivery hitting a non-idempotent consumer</td><td>Inbox or offsets in the same transaction; idempotency keys for external calls</td></tr>
+    <tr><th>Consumer lag rising after a poison message</th><td>One message fails every time and blocks its partition</td><td>Bounded retries, then a dead-letter topic with an alert; never skip silently</td></tr>
+    <tr><th>Sagas with no outcome after minutes; money held for cancelled orders</th><td>Orchestrator crashed without durable state, or a compensation keeps failing</td><td>Durable saga log or workflow engine; retry compensations with alerts; a sweeper for stuck sagas</td></tr>
+    <tr><th>Customers see charges and refunds for the same order</th><td>The step most likely to fail runs after the charge</td><td>Reorder: reserve or validate first, charge as the pivot</td></tr>
+  </tbody>
+</table></div>
+<div class="prose"><p>Verify on a live system the way this lesson did: run a steady load, kill each process at the worst moment (between its two writes), freeze the broker and the database, and count afterwards. Lost, duplicated, stuck and wrong are four different numbers, and a design is only as good as the one you didn't count.</p></div>
+</div>
+</section>
+<section class="sec dt-lesson" id="lab" data-title="Lab: 2PC, the WAL outbox, redelivery">
+<div class="slide">
+<h2 id="h-lab">Lab: an in-doubt transaction, an outbox in the WAL, a redelivered message</h2>
+<div class="prose"><p>Part A plays coordinator for two PostgreSQL servers, walks away after phase 1, and shows what the in-doubt transaction holds until you finish it. Part B uses a logical replication slot to watch transactional messages and a throwaway outbox row come out of the WAL in commit order. Part C starts Kafka, delivers five payments to a consumer twice, and fixes the double count with an inbox. Run the parts in order in one terminal: Parts B and C reuse Part A's servers. About 20 minutes and 2 GB of memory; everything runs in Docker.</p></div>
+<h3 id="h-labA">Part A: two-phase commit, interrupted</h3>
+<ol class="lab-steps" id="dt-lab" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Start two PostgreSQL servers that allow prepared transactions</h3>
+    <p class="lab-where">Terminal (bash or zsh)</p>
+    <pre class="lab-cmd"><code>docker network create dtlab
+docker run -d --name pa --network dtlab -e POSTGRES_HOST_AUTH_METHOD=trust postgres:18.7 -c max_prepared_transactions=10 -c wal_level=logical
+docker run -d --name pb --network dtlab -e POSTGRES_HOST_AUTH_METHOD=trust postgres:18.7 -c max_prepared_transactions=10
+for n in pa pb; do until docker logs $n 2&gt;&amp;1 | grep -q "init process complete"; do sleep 1; done; until docker exec $n pg_isready -q; do sleep 1; done; done
+docker exec pa psql -U postgres -qc "CREATE TABLE account (id int PRIMARY KEY, balance int NOT NULL)" -c "INSERT INTO account VALUES (7, 1000)"
+docker exec pb psql -U postgres -qc "CREATE TABLE stock (sku int PRIMARY KEY, qty int NOT NULL)" -c "INSERT INTO stock VALUES (7, 10)" -c "CREATE TABLE churn (id int PRIMARY KEY, v int) WITH (autovacuum_enabled = off)" -c "INSERT INTO churn SELECT g, 0 FROM generate_series(1, 10000) g"
+docker exec pa psql -U postgres -Atc "SHOW max_prepared_transactions"</code></pre>
+    <p class="lab-look">a network id, two container ids, then <code>10</code>. The default is <code>0</code>, which disables <code>PREPARE TRANSACTION</code>. <code>pa</code> holds accounts, <code>pb</code> holds stock and a <code>churn</code> table we'll use to watch VACUUM.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Be the coordinator: prepare on both, then walk away</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker exec pa psql -U postgres -c "BEGIN" -c "UPDATE account SET balance = balance - 100 WHERE id = 7" -c "PREPARE TRANSACTION 'order-42'"
+docker exec pb psql -U postgres -c "BEGIN" -c "UPDATE stock SET qty = qty - 1 WHERE sku = 7" -c "PREPARE TRANSACTION 'order-42'"
+docker exec pb psql -U postgres -Atc "SELECT gid FROM pg_prepared_xacts"</code></pre>
+    <p class="lab-look"><code>BEGIN</code>, <code>UPDATE 1</code>, <code>PREPARE TRANSACTION</code> twice, then <code>order-42</code>. Both participants voted yes, and the psql sessions that did it have exited: as far as the databases know, the coordinator is gone before sending the decision. The prepared transactions stay.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Readers pass, writers wait</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker exec pb psql -U postgres -Atc "SELECT qty FROM stock WHERE sku = 7"
+docker exec pb psql -U postgres -c "SET lock_timeout = '2s'" -c "UPDATE stock SET qty = qty - 1 WHERE sku = 7"</code></pre>
+    <p class="lab-look"><code>10</code> at once (the reader sees the last committed value), then after 2 s <code>ERROR:  canceling statement due to lock timeout</code>. The prepared transaction still holds the row lock. Without <code>lock_timeout</code>, the update would wait for ever.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">VACUUM can't clean up, and a restart doesn't help</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker exec pb psql -U postgres -qc "UPDATE churn SET v = v + 1" -c "VACUUM (VERBOSE) churn" 2&gt;&amp;1 | grep -o "tuples: .*"
+docker restart pb &gt;/dev/null; until docker exec pb pg_isready -q; do sleep 1; done
+docker exec pb psql -U postgres -Atc "SELECT gid FROM pg_prepared_xacts"</code></pre>
+    <p class="lab-look"><code>tuples: 0 removed, 20000 remain, 10000 are dead but not yet removable</code>: the old versions of all 10,000 rows died after the prepared transaction started, so VACUUM must keep them. After the restart, <code>order-42</code> is still there: the prepared state is on disk by design, locks included.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Recover with the coordinator's decision</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>for n in pa pb; do docker exec $n psql -U postgres -c "COMMIT PREPARED 'order-42'"; done
+docker exec pa psql -U postgres -Atc "SELECT balance FROM account"; docker exec pb psql -U postgres -Atc "SELECT qty FROM stock"
+docker exec pb psql -U postgres -c "VACUUM (VERBOSE) churn" 2&gt;&amp;1 | grep -o "tuples: .*"</code></pre>
+    <p class="lab-look"><code>COMMIT PREPARED</code> twice, <code>900</code> and <code>9</code>, then <code>tuples: 10000 removed, 10000 remain, 0 are dead but not yet removable</code>. Here we knew the decision was commit; a real coordinator reads it from its log. Rolling back one side and committing the other would have been a silent inconsistency.</p>
+  </li>
+</ol>
+</div>
+<div class="slide">
+<h3 id="h-labB">Part B: an outbox in the WAL</h3>
+<ol class="lab-steps" id="dt-labB" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Create a logical slot and the tables</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker exec pa psql -U postgres -qc "CREATE TABLE orders (id int PRIMARY KEY, amount int)" -c "CREATE TABLE outbox (id bigserial PRIMARY KEY, topic text, payload jsonb)"
+docker exec pa psql -U postgres -Atc "SELECT slot_name FROM pg_create_logical_replication_slot('events', 'test_decoding')"</code></pre>
+    <p class="lab-look"><code>events</code>. From now on PostgreSQL keeps every WAL record the slot hasn't read yet. <code>test_decoding</code> is the built-in demo output plugin that prints changes as text; Debezium would use <code>pgoutput</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Commit one event, roll back two, use a throwaway outbox row</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker exec pa psql -U postgres -q -c "BEGIN" -c "INSERT INTO orders VALUES (1, 120)" -c "SELECT pg_logical_emit_message(true, 'orders', '{\"type\":\"OrderCreated\",\"id\":1}')" -c "COMMIT" &gt;/dev/null
+docker exec pa psql -U postgres -q -c "BEGIN" -c "INSERT INTO orders VALUES (2, 80)" -c "SELECT pg_logical_emit_message(true, 'orders', '{\"type\":\"OrderCreated\",\"id\":2}')" -c "ROLLBACK" &gt;/dev/null
+docker exec pa psql -U postgres -q -c "BEGIN" -c "INSERT INTO orders VALUES (3, 50)" -c "SELECT pg_logical_emit_message(false, 'orders', '{\"type\":\"OrderCreated\",\"id\":3}')" -c "ROLLBACK" &gt;/dev/null
+docker exec pa psql -U postgres -q -c "BEGIN" -c "INSERT INTO orders VALUES (4, 70)" -c "INSERT INTO outbox (topic, payload) VALUES ('orders', '{\"type\":\"OrderCreated\",\"id\":4}')" -c "DELETE FROM outbox" -c "COMMIT"
+docker exec pa psql -U postgres -Atc "SELECT count(*) FROM outbox"</code></pre>
+    <p class="lab-look">nothing from the first four commands (their output goes to <code>/dev/null</code>), then <code>0</code>: the outbox table is empty because the fourth transaction deleted its own row.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Read what the slot delivers</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker exec pa psql -U postgres -Atc "SELECT data FROM pg_logical_slot_get_changes('events', NULL, NULL)"</code></pre>
+    <p class="lab-look">the first transaction as <code>BEGIN</code>, the <code>orders</code> insert, <code>message: transactional: 1 prefix: orders … content:{"type":"OrderCreated","id":1}</code> and <code>COMMIT</code>. Nothing from order 2: its message rolled back with it. Order 3's row is missing too, but its message is there, marked <code>transactional: 0</code>: a non-transactional message is written whatever happens to the transaction. Last, order 4's insert with the outbox row's <code>INSERT</code> and <code>DELETE</code>: the event is in the WAL although the table is empty.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Two transactions: the slot follows commit order</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker exec pa psql -U postgres -q -c "BEGIN" -c "SELECT pg_logical_emit_message(true, 'orders', 'A, started first')" -c "SELECT pg_sleep(2)" -c "COMMIT" &gt;/dev/null &amp;
+sleep 0.5
+docker exec pa psql -U postgres -q -c "BEGIN" -c "SELECT pg_logical_emit_message(true, 'orders', 'B, started second')" -c "COMMIT" &gt;/dev/null
+wait
+docker exec pa psql -U postgres -Atc "SELECT data FROM pg_logical_slot_get_changes('events', NULL, NULL) WHERE data LIKE 'message%'"</code></pre>
+    <p class="lab-look">two lines, <code>B, started second</code> first and <code>A, started first</code> second. A wrote its message first but committed 1.5 s later; logical decoding hands out transactions in commit order, which is what consumers should see. A polling relay that reads the outbox in id order wouldn't.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Drop the slot</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker exec pa psql -U postgres -Atc "SELECT pg_drop_replication_slot('events')"
+docker exec pa psql -U postgres -Atc "SELECT count(*) FROM pg_replication_slots"</code></pre>
+    <p class="lab-look">an empty line, then <code>0</code>. Never leave an unread slot behind: it keeps WAL until the disk is full.</p>
+  </li>
+</ol>
+</div>
+<div class="slide">
+<h3 id="h-labC">Part C: a redelivered message and an inbox</h3>
+<ol class="lab-steps" id="dt-labC" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Start Kafka and create a topic</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker run -d --name kafka apache/kafka:4.3.1
+until docker exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list &gt;/dev/null 2&gt;&amp;1; do sleep 1; done
+docker exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --create --topic payments --partitions 1</code></pre>
+    <p class="lab-look">a container id, then <code>Created topic payments.</code> after 10 to 20 seconds. The image's default configuration is one node that is both broker and controller (KRaft), listening on <code>localhost:9092</code> inside the container, so every client below runs there with <code>docker exec</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Publish five payments and prepare the consumer's tables</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>printf '%s\n' '{"msg_id":"m1","account":1,"amount":10}' '{"msg_id":"m2","account":2,"amount":20}' '{"msg_id":"m3","account":1,"amount":30}' '{"msg_id":"m4","account":2,"amount":40}' '{"msg_id":"m5","account":1,"amount":50}' | docker exec -i kafka /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server localhost:9092 --topic payments
+docker exec pb psql -U postgres -qc "CREATE TABLE balance (account int PRIMARY KEY, amount int NOT NULL)" -c "INSERT INTO balance VALUES (1, 0), (2, 0)" -c "CREATE TABLE inbox (msg_id text PRIMARY KEY)"
+docker exec pb psql -U postgres -Atc "SELECT count(*) FROM balance"</code></pre>
+    <p class="lab-look"><code>2</code>. Account 1 should end at 10 + 30 + 50 = 90 and account 2 at 20 + 40 = 60. Each message carries an id that the producer set once.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Consume, apply, crash before committing the offset</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>consume() { docker exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic payments --group billing --command-property enable.auto.commit=false --from-beginning --max-messages 5 --timeout-ms 20000 2&gt;/dev/null; }
+for attempt in 1 2; do consume | while read -r m; do docker exec pb psql -U postgres -qc "UPDATE balance SET amount = amount + ('$m'::jsonb-&gt;&gt;'amount')::int WHERE account = ('$m'::jsonb-&gt;&gt;'account')::int"; done; done
+docker exec pb psql -U postgres -Atc "SELECT account, amount FROM balance ORDER BY 1"</code></pre>
+    <p class="lab-look"><code>1|180</code> and <code>2|120</code>: double the right answer. The consumer applied all five payments, then exited without committing its offset (auto-commit is off), exactly like a consumer killed after its database writes. The second attempt got the same five messages again and applied them again. The <code>consume</code> function is reused below.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Kafka agrees: nothing was committed</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker exec kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --group billing 2&gt;&amp;1
+docker exec kafka /opt/kafka/bin/kafka-get-offsets.sh --bootstrap-server localhost:9092 --topic payments</code></pre>
+    <p class="lab-look"><code>Consumer group 'billing' has no active members.</code> and no table of offsets: the group never committed one. Then <code>payments:0:5</code>, the end of partition 0. Whoever reads next for group <code>billing</code> starts from the beginning again.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">The same crash, with an inbox</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker exec pb psql -U postgres -qc "UPDATE balance SET amount = 0"
+for attempt in 1 2; do consume | while read -r m; do docker exec pb psql -U postgres -qc "WITH new AS (INSERT INTO inbox VALUES ('$m'::jsonb-&gt;&gt;'msg_id') ON CONFLICT DO NOTHING RETURNING msg_id) UPDATE balance SET amount = amount + ('$m'::jsonb-&gt;&gt;'amount')::int WHERE account = ('$m'::jsonb-&gt;&gt;'account')::int AND EXISTS (SELECT 1 FROM new)"; done; done
+docker exec pb psql -U postgres -Atc "SELECT account, amount FROM balance ORDER BY 1" -c "SELECT count(*) FROM inbox"</code></pre>
+    <p class="lab-look"><code>1|90</code>, <code>2|60</code> and <code>5</code>. Each statement inserts the message id and updates the balance in one transaction; the second delivery of each message finds its id already in the inbox, inserts nothing, and the update's <code>EXISTS</code> is false. Same redelivery, right answer.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Clean up</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker rm -f pa pb kafka
+docker network rm dtlab</code></pre>
+    <p class="lab-look">the three container names and <code>dtlab</code>.</p>
+  </li>
+</ol>
+<div class="callout"><b>Things to try next</b>In Part A, roll back on one participant and commit on the other, then look at the balance and the stock: that's what recovery without a coordinator log can do. In Part B, stop reading the slot, insert 100,000 rows into a table, and check <code>pg_current_wal_lsn() - restart_lsn</code> in <code>pg_replication_slots</code>. In Part C, change <code>enable.auto.commit=false</code> to <code>true</code> and run the consumer twice: the second run gets nothing, because the first committed its offset.</div>
+</div>
+</section>
+<section class="sec dt-lesson" id="cheats" data-title="Flip cards">
+  <div class="slide">
+    <h2>Flip cards</h2>
+    <p class="muted">Click a card to flip it. Try to answer before flipping.</p>
+    <div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div>
+    <div class="cards" id="cards"></div>
+  </div>
+</section>
+<section class="sec dt-lesson" id="quiz" data-title="Quiz">
+  <div class="slide">
+    <h2>Check yourself</h2>
+    <div class="quiz-summary">
+      <div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div>
+      <div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div>
+      <p class="muted small" style="flex:1 1 240px">Every option has an explanation, shown after you check. Results are saved in this browser.</p>
+      <button class="btn sm" type="button" id="qsReset">Reset answers</button>
+    </div>
+  </div>
+  <div class="qlist" id="qlist"></div>
+</section>
+<section class="sec dt-lesson" id="interview" data-title="Interview answers">
+  <div class="slide"><h2>Interview practice</h2><div class="prose"><p>Answer out loud first, then open the model answer. Each one has a Middle and a Senior layer; tick the checklist against what you said.</p></div></div>
+  <div class="qlist" id="oelist"></div>
+</section>
+<section class="sec dt-lesson" id="mistakes" data-title="Common wrong answers">
+<div class="slide">
+<h2>Common wrong answers</h2>
+<div class="prose"><p>What weak candidates say, and why it fails.</p></div>
+<div class="wrong-list" id="wrong"></div>
+<div class="bridge">
+  <a href="#m06-l05"><span class="eyebrow">VI.5 &middot; Next</span><b>Choosing and combining databases</b><span class="muted small">Picking stores on purpose, and paying for the pipelines between them</span></a>
+  <a href="#m06-l03"><span class="eyebrow">VI.3 &middot; Back</span><b>Consensus and leader election</b><span class="muted small">Majorities, terms and fencing tokens</span></a>
+  <a href="#m05-l13"><span class="eyebrow">V.13</span><b>Search next to the primary database</b><span class="muted small">Dual writes, the outbox and CDC for Elasticsearch</span></a>
+  <a href="#m03-l05"><span class="eyebrow">III.5</span><b>Concurrency bugs in application code</b><span class="muted small">Idempotency keys and double submits</span></a>
+</div>
+</div>
+</section>
