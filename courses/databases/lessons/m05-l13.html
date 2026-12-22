@@ -1,0 +1,753 @@
+<!-- Lesson V.13: Search next to the primary database. Widgets, cards, quiz and interview answers live in m05-l13.js.
+     Recorded numbers come from Elasticsearch 9.6.0 (docker elasticsearch:9.6.0, Lucene 10.5.2), PostgreSQL 18.7 (docker postgres:18.7)
+     and OpenSearch 3.10.0 (docker opensearchproject/opensearch:3.10.0), runs on 2026-12-22 on one 4 vCPU VM with 16 GB of memory.
+     Elasticsearch ran as one node with a 1 GB heap unless a figure says otherwise (three nodes with 512 MB heaps for the node-loss recording).
+     Data: one million generated products (title, description, brand, category, price, stock, seller), seeded so every run sees the same rows.
+     Clients: Python 3.13 with requests and psycopg 3.3, on the same VM. -->
+<section class="sec se-lesson" id="intro" data-title="Introduction"><div class="slide hero">
+      <div class="eyebrow">Lesson V.13 &middot; NoSQL engines</div>
+      <h1>Search next to the primary database</h1>
+      <p class="lede">Users type three words with a typo and expect the best ten products in a few milliseconds, with counts per brand beside them. A relational database can match words, but it ranks by reading every match, and it has no answer for typos at scale. So most systems keep PostgreSQL (or MySQL) as the system of record and copy the searchable part into Elasticsearch or OpenSearch. This lesson explains what the search engine does differently (an inverted index, analyzers, BM25 scoring, shards, refreshes and segments), measures it on a million products, and spends the second half on the part interviews probe hardest: keeping the copy correct. Dual writes, an outbox, change data capture, versions, reindexing behind an alias, and why the search index must never become the only copy.</p>
+      <div class="meta">
+        <span class="pill">About 90 min</span>
+        <span class="pill">Elasticsearch 9.6</span>
+        <span class="pill">PostgreSQL 18</span>
+        <span class="pill">OpenSearch 3.10</span>
+        <span class="pill">Sync and CDC</span>
+        <span class="pill pri-important">Interview weight: high</span>
+      </div>
+    </div></section>
+<section class="sec se-lesson" id="hook" data-title="Interview hook">
+<div class="slide">
+<h2 id="h-hook">Interview hook</h2>
+<div class="prose"><p>Search comes up in system design rounds (&ldquo;add search to this product catalog&rdquo;) and in deep-dive rounds about a search outage or a stale result. Weak answers say &ldquo;put it in Elasticsearch&rdquo; and stop. Strong answers say what the index stores and why it ranks fast, why a new document isn't visible yet, how many shards and why, and, above all, how the copy stays in step with the database when one side is down, when two updates race, and when the mapping has to change.</p></div>
+<ul class="hook">
+        <li>How does an inverted index work?</li>
+        <li>Why isn't a document searchable right after indexing?</li>
+        <li>How do you keep Elasticsearch in sync with PostgreSQL?</li>
+        <li>How many shards would you pick, and what happens if you get it wrong?</li>
+        <li>Is PostgreSQL full-text search enough? When would you add a search engine?</li>
+      </ul>
+<div class="prose"><p><b>Depth tiers in this lesson.</b> <i>Middle:</i> inverted index and analyzers, text vs keyword, BM25 in one sentence, primary shards and replicas, refresh and near-real-time search, why from/size stops at 10,000, sync through an outbox or CDC rather than dual writes, reindexing behind an alias. <i>Senior:</i> query vs filter context, shard sizing and fan-out cost, routing, refresh vs translog vs flush, external versions against out-of-order updates, what a timeout means for a write, replication-slot WAL retention, catching up writes that arrive during a reindex, why the search index isn't the system of record. <i>Senior+:</i> shard-local term statistics and <code>dfs_query_then_fetch</code>, search-idle shards, an outbox that loses rows because sequence order isn't commit order, async translog loss, what a node loss looks like from the client, and the OpenSearch fork's real differences.</p></div>
+</div>
+</section>
+<section class="sec se-lesson" id="why" data-title="Why a search engine">
+<div class="slide">
+<h2 id="h-why">Why a second database for search</h2>
+<div class="prose">
+        <p>The primary database is built to answer &ldquo;give me these rows&rdquo; exactly and transactionally. Search asks a different question: &ldquo;which documents are the <em>best</em> match for these words, and how many of each kind are there?&rdquo; Three things make that hard for a B-tree database:</p>
+        <ul>
+          <li><b>Ranking.</b> Relevance depends on every matching document, so a database that ranks after matching has to score all matches before it can return the top ten. A search engine stores per-term statistics and skips documents that can't reach the top ten (Lucene's block-max WAND), so the cost tracks the result size, not the match count.</li>
+          <li><b>Language.</b> &ldquo;Running shoes&rdquo; should match &ldquo;run&rdquo; and &ldquo;shoe&rdquo;, &ldquo;headphnes&rdquo; should match &ldquo;headphones&rdquo;, &ldquo;wi-fi&rdquo; should match &ldquo;wifi&rdquo;. That's text analysis plus fuzzy and prefix matching, all built into the index.</li>
+          <li><b>Facets.</b> Counts per brand, category and price band for the current result set, on every keystroke. Column-oriented doc values make those aggregations cheap.</li>
+        </ul>
+        <p>PostgreSQL has real full-text search (<code>tsvector</code>, <code>tsquery</code>, a GIN index) and trigram matching (<code>pg_trgm</code>). For many catalogs that's enough, and it saves you a second system and the whole sync problem. The widget shows where it stops: we loaded the same million products into both and asked for the 20 best matches.</p>
+      </div>
+<div class="bench" id="pf">
+  <header><h3>The same million products: PostgreSQL full-text search vs Elasticsearch</h3><span class="eyebrow">Recorded: one run</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Query</span><div class="seg" id="pfQ"><button type="button" data-v="rare">Rare words</button><button type="button" data-v="medium">wireless headphones</button><button type="button" data-v="common">A common word</button><button type="button" data-v="pair">Two common words</button><button type="button" data-v="typo">A typo</button><button type="button" data-v="prefix">A prefix</button></div></div>
+    </div>
+    <div class="ap-rows" id="pfRows"></div>
+    <div class="readout" id="pfOut"></div>
+    <p class="figcap">One million generated products in PostgreSQL 18.7 (default settings, a stored <code>tsvector</code> over title and description with weights A and B, a 35 MB GIN index, a 64 MB <code>pg_trgm</code> GIN index on title) and in one Elasticsearch 9.6.0 shard (<code>english</code> analyzer, 273 MB, force-merged). Latency is the median of 15 runs from a Python client on the same VM, 2026-12-22. PostgreSQL ranks with <code>ts_rank</code>; Elasticsearch with BM25 over <code>title^2</code> and <code>description</code>.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> When few documents match, both answer in 3 to 5 ms. When a word appears in 955,469 of the million products, PostgreSQL still matches through the index but must compute <code>ts_rank</code> for every match before it can sort: 722 ms, against 4 ms for Elasticsearch, which never scores most of them. Unranked, PostgreSQL returns any 20 matches in 70 ms. A typo finds nothing in <code>tsvector</code>; <code>pg_trgm</code> finds it in 550 to 900 ms; Elasticsearch's fuzzy match took 14 ms. Prefixes are cheap in both.</div>
+</div>
+</div>
+<div class="slide">
+<h3 id="h-arch">The shape of the system</h3>
+<figure class="diagram">
+  <div class="diagram-scroll" tabindex="0" role="region" aria-label="Architecture diagram, scrolls sideways on narrow screens">
+  <svg viewBox="0 0 760 300" role="img" aria-label="Writes go from the application to PostgreSQL, the system of record. In the same transaction the application writes an outbox row, or PostgreSQL's write-ahead log is read through a replication slot. A relay or a CDC connector turns those changes into bulk index requests with external versions and sends them to Elasticsearch through an alias. Search requests go to Elasticsearch, which returns ids, scores and facet counts; the application then reads current prices and stock from PostgreSQL for the ten ids it shows.">
+    <defs><marker id="seArr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs>
+    <rect x="20" y="118" width="130" height="64" rx="10" class="soft-box"/><text x="85" y="145" text-anchor="middle" class="sv-head">Application</text><text x="85" y="164" text-anchor="middle" class="sv-small">API servers</text>
+    <rect x="250" y="30" width="190" height="96" rx="10" class="acc-box"/><text x="345" y="56" text-anchor="middle" class="sv-head">PostgreSQL</text><text x="345" y="76" text-anchor="middle" class="sv-small">system of record</text><text x="345" y="96" text-anchor="middle" class="sv-small">products + outbox in one transaction</text><text x="345" y="114" text-anchor="middle" class="sv-small">WAL &rarr; replication slot</text>
+    <rect x="250" y="190" width="190" height="80" rx="10" class="ok-box"/><text x="345" y="216" text-anchor="middle" class="sv-head">Elasticsearch</text><text x="345" y="236" text-anchor="middle" class="sv-small">alias products &rarr; products_v2</text><text x="345" y="256" text-anchor="middle" class="sv-small">derived, rebuildable</text>
+    <rect x="540" y="96" width="200" height="80" rx="10" class="warn-box"/><text x="640" y="122" text-anchor="middle" class="sv-head">Relay or CDC connector</text><text x="640" y="142" text-anchor="middle" class="sv-small">outbox poller / Debezium</text><text x="640" y="160" text-anchor="middle" class="sv-small">bulk, version_type=external</text>
+    <path d="M150 136 L246 92" class="arrow-acc" marker-end="url(#seArr)"/><text x="170" y="100" class="sv-small">1 write</text>
+    <path d="M440 80 L536 120" class="arrow" marker-end="url(#seArr)"/><text x="468" y="82" class="sv-small">2 changes</text>
+    <path d="M560 176 L444 220" class="arrow-warn" marker-end="url(#seArr)"/><text x="498" y="222" class="sv-small">3 index</text>
+    <path d="M150 166 L246 224" class="arrow-acc" marker-end="url(#seArr)"/><text x="160" y="214" class="sv-small">4 search</text>
+    <path d="M246 248 L150 182" class="arrow" marker-end="url(#seArr)" stroke-dasharray="3 3"/><text x="160" y="262" class="sv-small">ids, scores, facets</text>
+    <path d="M150 128 L246 60" class="arrow" marker-end="url(#seArr)" stroke-dasharray="3 3"/><text x="120" y="66" class="sv-small">5 read 10 rows by id</text>
+  </svg>
+  </div>
+  <figcaption>The database owns the data. The search index is a projection of it, fed asynchronously from changes the database has already committed, and queried for ids, scores and counts. Prices and stock shown to the user come from the database (or a cache of it), because the index is up to a refresh behind.</figcaption>
+</figure>
+</div>
+</section>
+<section class="sec se-lesson" id="inverted" data-title="Inverted index">
+<div class="slide">
+<h2 id="h-inv">The inverted index</h2>
+<div class="prose">
+        <p>A B-tree maps a key to rows. An <b>inverted index</b> maps each <b>term</b> (a word after analysis) to a <b>postings list</b>: the ids of the documents that contain it, in id order, usually with how often it occurs (term frequency) and where (positions, for phrase queries). Answering <code>wireless AND headphones</code> means intersecting two sorted lists; <code>OR</code> means merging them; a phrase means checking that positions are adjacent.</p>
+        <p>Lucene, the library inside Elasticsearch and OpenSearch, writes the index as immutable <b>segments</b>. Each segment has its own term dictionary (a finite-state transducer, so looking up a term or a prefix is fast and compact), postings, stored fields (the original JSON in <code>_source</code>), and <b>doc values</b>: a column-oriented copy of keyword and numeric fields used for sorting and aggregations. A search runs on every segment and merges the results.</p>
+        <p>The same structure carries the statistics BM25 needs: how many documents contain each term (document frequency), how long each document's field is, and the average length. The widget builds the index for eight product titles in your browser and scores a query exactly the way Elasticsearch does.</p>
+      </div>
+<div class="bench" id="ii">
+  <header><h3>Build an inverted index and score a query</h3><span class="eyebrow">Computed in the page, checked against Elasticsearch</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><label for="iiQ">Query</label><input id="iiQ" type="text" value="wireless headphones" autocomplete="off" spellcheck="false"></div>
+      <div class="ctl"><span>Try</span><div class="seg" id="iiP"><button type="button" data-v="wireless headphones">wireless headphones</button><button type="button" data-v="noise cancelling">noise cancelling</button><button type="button" data-v="headphones">headphones</button><button type="button" data-v="wireless">wireless</button></div></div>
+      <div class="ctl"><span>Term statistics from</span><div class="seg" id="iiS"><button type="button" data-v="one">One shard (all 8 titles)</button><button type="button" data-v="five">Each of 5 shards separately</button></div></div>
+    </div>
+    <div class="se-docs" id="iiDocs"></div>
+    <div class="se-post" id="iiPost"></div>
+    <div class="ap-rows" id="iiRows"></div>
+    <div class="readout" id="iiOut"></div>
+    <p class="figcap">The page lowercases and splits on anything that isn't a letter or digit (what the <code>standard</code> analyzer does to these titles) and applies BM25 with k1 = 1.2 and b = 0.75: score = 2.2 &times; idf &times; tf, idf = ln(1 + (N &minus; n + 0.5) / (n + 0.5)), tf = f / (f + k1 &times; (1 &minus; b + b &times; dl / avgdl)). For the four suggested queries its scores match Elasticsearch 9.6.0's to within 10<sup>&minus;7</sup> on one shard and on five shards (doc-to-shard placement recorded from the real index), 2026-12-22.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> &ldquo;headphones&rdquo; is in 4 of 8 titles and &ldquo;wireless&rdquo; in 5, so &ldquo;headphones&rdquo; has the higher idf (0.69 against 0.49): rare terms weigh more. Short titles score higher for the same term (length normalization), so &ldquo;wired headphones&rdquo; (two words) beats the long noise-cancelling title on &ldquo;headphones&rdquo;. Switch to five shards: each shard now computes idf from its own one or two documents, and &ldquo;wired headphones&rdquo; jumps to first place for &ldquo;wireless headphones&rdquo; although it doesn't contain &ldquo;wireless&rdquo;.</div>
+</div>
+</div>
+<div class="slide">
+<h3 id="h-an">Analyzers decide what a term is</h3>
+<div class="prose">
+        <p>An <b>analyzer</b> turns text into terms in three stages: character filters (strip HTML, map characters), one <b>tokenizer</b> (split into tokens: <code>standard</code> follows Unicode word boundaries, <code>whitespace</code> splits on spaces only, <code>keyword</code> doesn't split at all, <code>edge_ngram</code> emits prefixes), and token filters (lowercase, stop words, stemming, ASCII folding, synonyms). The same analyzer runs on the document at index time and on the query at search time, so the two meet in the middle.</p>
+        <p>That symmetry is the source of most &ldquo;why doesn't it match?&rdquo; bugs: if the index stemmed &ldquo;shoes&rdquo; to <code>shoe</code> but the query field uses a different analyzer, nothing matches. The <code>_analyze</code> API shows exactly which terms a string becomes.</p>
+      </div>
+<div class="bench" id="an">
+  <header><h3>One string, seven analyzers</h3><span class="eyebrow">Recorded from <code>_analyze</code></span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Text</span><div class="seg" id="anT"></div></div>
+    </div>
+    <div class="se-an" id="anRows"></div>
+    <p class="figcap">Output of <code>POST _analyze</code> on Elasticsearch 9.6.0. &ldquo;custom&rdquo; is the <code>standard</code> tokenizer with <code>lowercase</code>, <code>asciifolding</code> and the English <code>stemmer</code> filter; &ldquo;edge_ngram&rdquo; is an <code>edge_ngram</code> tokenizer (2 to 5 characters, letters and digits) with <code>lowercase</code>, the usual base for search-as-you-type. 2026-12-22.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> <code>english</code> removes stop words (&ldquo;the&rdquo;, &ldquo;for&rdquo;, &ldquo;on&rdquo;) and stems aggressively: &ldquo;lazy&rdquo; becomes <code>lazi</code> and &ldquo;iPhone&rdquo; becomes <code>iphon</code>, harmless because queries are stemmed the same way. <code>simple</code> drops digits, so &ldquo;size 38&rdquo; and &ldquo;256GB&rdquo; lose their numbers. <code>standard</code> keeps <code>example.com</code> together but splits the phone number into <code>1</code>, <code>555</code>, <code>0100</code>. Only the custom chain folds &ldquo;crème brûlée&rdquo; into <code>creme brule</code>, so users without accents on their keyboard still find it.</div>
+</div>
+</div>
+</section>
+<section class="sec se-lesson" id="mapping" data-title="Mappings">
+<div class="slide">
+<h2 id="h-map">Mappings: text vs keyword, and how a mapping explodes</h2>
+<div class="prose">
+        <p>A <b>mapping</b> is the index's schema: each field's type and how it's indexed. Two string types do different jobs:</p>
+        <ul>
+          <li><b><code>text</code></b> is analyzed into terms for full-text search (<code>match</code> queries). It has no doc values, so you can't sort or aggregate on it.</li>
+          <li><b><code>keyword</code></b> is stored as one exact term, with doc values: for filters (<code>term</code>), sorting, aggregations and ids like SKUs, statuses and tags.</li>
+        </ul>
+        <p>Dynamic mapping, the default, maps a new JSON string to <em>both</em>: a <code>text</code> field with a <code>.keyword</code> sub-field (ignored above 256 characters). That's convenient in a demo and wasteful in production, where you declare each field explicitly. The table shows what each query does on three documents.</p>
+      </div>
+<div class="tbl-wrap"><table class="cmp">
+  <thead><tr><th>Query on <code>title</code> (dynamic mapping)</th><th>Matches</th><th>Why</th></tr></thead>
+  <tbody id="tkRows"></tbody>
+</table></div>
+<div class="prose"><p>Asking for a terms aggregation or a sort on the <code>text</code> field fails with <code>Fielddata is disabled on [title] … Text fields are not optimised for operations that require per-document field data like aggregations and sorting … Please use a keyword field instead.</code> Turning on <code>fielddata</code> builds that data in heap by un-inverting the index, which is how clusters ran out of memory before the setting was off by default.</p></div>
+</div>
+<div class="slide">
+<h3 id="h-explode">Mapping explosion</h3>
+<div class="prose">
+        <p>Every distinct field name becomes an entry in the mapping, which lives in the cluster state that every node holds and the master must publish on each change. Let users put arbitrary keys into a dynamically mapped object (product attributes, HTTP headers, labels) and the mapping grows with every new key. Elasticsearch caps it with <code>index.mapping.total_fields.limit</code> (default 1000). We indexed 3,000 products, each with three random attributes out of 2,000 possible keys:</p>
+      </div>
+<div class="kpis" id="mxKpi"></div>
+<div class="prose">
+        <p>Each new key cost two fields (<code>text</code> plus <code>.keyword</code>), so the limit hit at 498 attribute keys, on document 194, and 2,757 of the 3,000 writes failed with <code>Limit of total fields [1000] has been exceeded</code>. Raising the limit only postpones the problem. The fixes: map such objects as <b><code>flattened</code></b> (one field; every leaf value indexed as a keyword, queryable as <code>attrs.color</code>), or model attributes as an array of <code>{name, value}</code> pairs with a <code>nested</code> type, or set <code>dynamic: strict</code> so unknown fields are rejected at the door. With <code>flattened</code>, all 3,000 documents went in and the mapping stayed at three fields; the trade-off is that values are keywords (no numeric ranges, no analysis, case-sensitive).</p>
+        <p>Dynamic mapping has a second trap: the first value decides the type. A first document with <code>"release": "2026-12-22"</code> made <code>release</code> a <code>date</code>, and the second document's <code>"release": "soon"</code> was rejected: <code>failed to parse field [release] of type [date]</code>. In a sync pipeline that's a document missing from search, silently, unless you count the failures.</p>
+      </div>
+</div>
+</section>
+<section class="sec se-lesson" id="relevance" data-title="Relevance and filters">
+<div class="slide">
+<h2 id="h-rel">Relevance: BM25, and query vs filter context</h2>
+<div class="prose">
+        <p><b>BM25</b> (the default similarity since Elasticsearch 5) scores a document as the sum, over query terms, of idf &times; a saturating term frequency normalized by field length. In words: a match on a rare term counts more than on a common one; the second occurrence of a word adds less than the first (k1 = 1.2 controls the saturation); and the same match counts more in a short field than in a long one (b = 0.75 controls the length normalization). Lucene drops the constant <code>(k1 + 1)</code> from the formula and Elasticsearch puts it back as a 2.2 boost, which is why OpenSearch's scores for the same data are exactly Elasticsearch's divided by 2.2 (recorded at the end of the lesson).</p>
+        <p>The statistics are <b>per shard</b>. Each shard scores its documents with its own document counts and average lengths, and the coordinating node merges the top hits by score. With millions of documents per shard the statistics converge and nobody notices. With few documents per shard, or one tenant's data concentrated by routing, they don't, as the widget above showed. <code>search_type=dfs_query_then_fetch</code> adds a round trip that collects global statistics first: on the five-shard index it restored exactly the one-shard order and scores.</p>
+        <p>Not every clause needs a score. In a <code>bool</code> query, <code>must</code> and <code>should</code> run in <b>query context</b> (they match and contribute to the score); <code>filter</code> and <code>must_not</code> run in <b>filter context</b> (yes or no, no scoring, and their results can be cached per segment as bitsets). The rule: words the user typed go in <code>must</code>; category, price range, stock, tenant and permissions go in <code>filter</code>.</p>
+      </div>
+<div class="bench" id="qc">
+  <header><h3>The same conditions, scored or filtered</h3><span class="eyebrow">Recorded: two runs</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Run</span><div class="seg" id="qcR"><button type="button" data-v="0">Run 1</button><button type="button" data-v="1">Run 2</button></div></div>
+      <div class="ctl"><span>Cache</span><div class="seg" id="qcC"><button type="button" data-v="warm">Warm (repeated query)</button><button type="button" data-v="cold">Caches cleared before each run</button></div></div>
+    </div>
+    <div class="ap-rows" id="qcRows"></div>
+    <p class="figcap">One shard, one million products. Conditions: <code>match title "wireless headphones"</code>, <code>term category "audio"</code>, <code>range price &le; 50</code>; size 10. Median of 30 runs (15 with caches cleared through <code>POST /products/_cache/clear</code> before each). Elasticsearch 9.6.0, 2026-12-22.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Moving the category and price conditions from <code>must</code> to <code>filter</code> took 5.0 ms down to 4.0 to 4.2 ms and left the same documents on top: they only stopped adding to the score (10.05 became 6.97). With no text at all, the filter-only query took 2.4 to 2.6 ms warm and about 5.6 ms with the caches cleared, the cached bitsets doing the rest. The scored version of the same term and range (3.3 ms) doesn't depend on the cache, because scoring queries aren't cached.</div>
+</div>
+</div>
+</section>
+<section class="sec se-lesson" id="shards" data-title="Shards and replicas">
+<div class="slide">
+<h2 id="h-shards">Index, shards, replicas and routing</h2>
+<div class="prose">
+        <p>An Elasticsearch <b>index</b> is split into <b>primary shards</b>, each a complete Lucene index holding part of the documents. Each primary can have <b>replicas</b>: full copies on other nodes that serve searches and take over if the primary's node fails. A document goes to shard <code>hash(_routing) % number_of_routing_shards</code>, then folded down to the number of primaries; <code>_routing</code> is the document id unless you give one.</p>
+        <p>Because the shard is computed from the count, <b>the number of primary shards is fixed at creation</b>. Changing it means a new index: <code>_split</code> multiplies it (by a factor that <code>number_of_routing_shards</code> allows), <code>_shrink</code> divides it on a read-only index, and anything else is a <code>_reindex</code>. Replicas, on the other hand, can be changed at any time.</p>
+        <p>A search is <b>scatter-gather</b>: the coordinating node sends the query to one copy of every shard, each shard returns its top <code>from + size</code> ids and scores, the coordinator merges them, then fetches the documents. Each shard searches on one thread (the shard-sizing guide says so in those words), so more shards means more parallelism for one big query but more work, more threads and more merging for every query.</p>
+      </div>
+<figure class="diagram">
+  <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram of shards and replicas on three nodes, scrolls sideways on narrow screens">
+  <svg viewBox="0 0 760 270" role="img" aria-label="An index with three primary shards and one replica each, on three nodes. Node n1 holds primary 2 and replica 1; node n2 holds primary 0 and replica 2; node n3 holds primary 1 and replica 0. A search sent to n1 goes to one copy of each shard and the results are merged; an index request for document 42 goes to shard hash(42) mod 3, first to its primary, which forwards it to the replica.">
+    <defs><marker id="seArr2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs>
+    <g><rect x="20" y="70" width="220" height="150" rx="12" class="soft-box"/><text x="130" y="94" text-anchor="middle" class="sv-head">node n1</text>
+      <rect x="40" y="108" width="180" height="42" rx="8" class="acc-box"/><text x="130" y="134" text-anchor="middle" class="sv-text">primary 2</text>
+      <rect x="40" y="160" width="180" height="42" rx="8" class="ok-box"/><text x="130" y="186" text-anchor="middle" class="sv-text">replica 1</text></g>
+    <g><rect x="270" y="70" width="220" height="150" rx="12" class="soft-box"/><text x="380" y="94" text-anchor="middle" class="sv-head">node n2</text>
+      <rect x="290" y="108" width="180" height="42" rx="8" class="acc-box"/><text x="380" y="134" text-anchor="middle" class="sv-text">primary 0</text>
+      <rect x="290" y="160" width="180" height="42" rx="8" class="ok-box"/><text x="380" y="186" text-anchor="middle" class="sv-text">replica 2</text></g>
+    <g><rect x="520" y="70" width="220" height="150" rx="12" class="soft-box"/><text x="630" y="94" text-anchor="middle" class="sv-head">node n3</text>
+      <rect x="540" y="108" width="180" height="42" rx="8" class="acc-box"/><text x="630" y="134" text-anchor="middle" class="sv-text">primary 1</text>
+      <rect x="540" y="160" width="180" height="42" rx="8" class="ok-box"/><text x="630" y="186" text-anchor="middle" class="sv-text">replica 0</text></g>
+    <text x="20" y="30" class="sv-text">index "cat3": number_of_shards 3, number_of_replicas 1</text>
+    <text x="20" y="52" class="sv-small">doc 42 &rarr; shard hash(42) mod 3 &rarr; its primary &rarr; forwarded to the replica before the write is acknowledged</text>
+    <text x="20" y="250" class="sv-small">search: one copy of every shard answers with its top from + size, the coordinator merges and fetches</text>
+  </svg>
+  </div>
+  <figcaption>The real layout of the three-node recording below. A primary and its replica never share a node, so losing any one node loses no data, only redundancy until the replica is rebuilt elsewhere.</figcaption>
+</figure>
+</div>
+<div class="slide">
+<h3 id="h-count">How many shards?</h3>
+<div class="prose">
+        <p>Elastic's sizing guide gives the rules of thumb: aim for shards between 10 GB and 50 GB, keep each under 200 million documents, and don't run more than 1,000 non-frozen shards per node (<a href="https://www.elastic.co/docs/deploy-manage/production-guidance/optimize-performance/size-shards" target="_blank" rel="noopener">Size your shards</a>). For a 300 MB catalog that means one shard. We loaded the same million products into indexes with 1, 4, 16 and 64 primaries on one node and ran the same queries:</p>
+      </div>
+<div class="bench" id="sh">
+  <header><h3>One million products in 1, 4, 16 or 64 shards</h3><span class="eyebrow">Recorded: two runs</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Primary shards</span><div class="seg" id="shN"><button type="button" data-v="products">1</button><button type="button" data-v="products_s4">4</button><button type="button" data-v="products_s16">16</button><button type="button" data-v="products_s64">64</button></div></div>
+      <div class="ctl"><span>Run</span><div class="seg" id="shR"><button type="button" data-v="0">Run 1</button><button type="button" data-v="1">Run 2</button></div></div>
+    </div>
+    <div class="kpis" id="shKpi"></div>
+    <div class="ap-rows" id="shRows"></div>
+    <p class="figcap">One node, 1 GB heap, 4 vCPUs shared with the client; each index force-merged to one segment per shard. Latency: median (and 90th percentile) of 30 runs from one client. Throughput: eight client threads for 10 s running the first query. Elasticsearch 9.6.0, 2026-12-22.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Small queries got slower and throughput fell as the shard count grew: 834 to 922 searches a second with one shard, 399 to 405 with 64, because every search now runs 64 small searches and merges 64 result lists on the same four CPUs. Deep pages hurt most: <code>from 9980</code> makes every shard return 10,000 hits to the coordinator, 38 to 40 ms with one shard and 93 ms with 64. The index grew from 286 MB to 306 MB (per-shard overhead), and the top-10 order of tied scores changed between indexes.</div>
+</div>
+<div class="prose">
+        <p>Too <b>few</b> shards is the opposite failure: one 400 GB shard can't spread over more nodes, recovers slowly after a failure (it's copied as one unit), and you can't add primaries without a split or reindex. The interview answer is a calculation: expected size in two years &divide; 30 GB, rounded up to a count that divides evenly over the nodes, plus replicas for read throughput and availability. For data that grows without end (logs, events), use time-based indexes or data streams behind an alias, so each new index can have a new count.</p>
+        <p><b>Custom routing</b> puts related documents on one shard: route by <code>seller_id</code> and a seller's catalog lives on one shard, so a search with <code>?routing=1234</code> asks one shard instead of all. In our 16-shard index it asked 1 shard instead of 16 (2.4 to 2.6 ms against 2.9 to 3.0 ms) and found the same 207 products. Two costs: shards become uneven when sellers are (57,696 to 68,194 documents per shard here, against 62,108 to 62,932 by id), and a search with the wrong routing value doesn't fail: it asked the wrong shard and returned 0 hits.</p>
+      </div>
+</div>
+<div class="slide">
+<h3 id="h-nodes">Losing a node</h3>
+<div class="bench" id="nf">
+  <header><h3>Three nodes, one replica, one node lost under load</h3><span class="eyebrow">Recorded: two runs</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>How the node went away</span><div class="seg" id="nfH"><button type="button" data-v="stop">docker stop (clean shutdown)</button><button type="button" data-v="kill">docker kill (process killed)</button></div></div>
+    </div>
+    <div class="se-tl" id="nfTl"></div>
+    <div class="kpis" id="nfKpi"></div>
+    <div class="readout" id="nfOut"></div>
+    <p class="figcap">Three Elasticsearch 9.6.0 nodes (512 MB heaps), index <code>cat3</code> with 3 primaries and 1 replica holding 300,000 products. A writer (one document every 10 ms) and a searcher ran against n1 throughout; n3 was stopped or killed 5 s in and started again after the cluster was green. Health sampled every 0.5 s (shard counts include two system index shards). 2026-12-22.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> The client saw nothing: no failed write or search in either run. The primaries that lived on n3 were promoted from their replicas at once (5 active primaries throughout), so the cluster went <b>yellow</b> (all data available, some replicas missing), not red. Elasticsearch then waited: <code>index.unassigned.node_left.delayed_timeout</code> defaults to 1 minute, so the replicas were rebuilt on the remaining nodes only about 60 s later, and the cluster was green at 68 s. A write asking for <code>wait_for_active_shards=all</code> during the yellow period failed after its 5 s timeout with <code>Not enough active copies to meet shard count of [ALL] (have 1, needed 2)</code>.</div>
+</div>
+</div>
+</section>
+<section class="sec se-lesson" id="nrt" data-title="Near real time">
+<div class="slide">
+<h2 id="h-nrt">Why a document isn't searchable right away</h2>
+<div class="prose">
+        <p>Elasticsearch is <b>near real time</b>. An index request goes through four stages, and each stage gives a different promise:</p>
+        <ol>
+          <li><b>Indexing buffer and translog.</b> The shard adds the document to an in-memory buffer and appends the operation to the <b>translog</b> (the shard's write-ahead log). With the default <code>index.translog.durability: request</code> the translog is fsynced before the request is acknowledged, on the primary and every replica. Now the write is durable, and a GET by id can already return it (GET reads the latest version, not a search).</li>
+          <li><b>Refresh.</b> Every <code>index.refresh_interval</code> (default 1 s) the buffer is written as a new <b>segment</b> into the file-system cache and opened for search. Only now does the document show up in searches. Refresh doesn't fsync anything.</li>
+          <li><b>Flush.</b> Occasionally (by translog size, 10 GB by default, or time) Lucene commits: segments are fsynced, a new commit point is written, and the translog is trimmed.</li>
+          <li><b>Merge.</b> Many small segments make searches slower (each search visits every segment), so a background merge policy rewrites them into bigger ones and drops deleted documents. An update is a delete plus an insert; the old version disappears only when its segment is merged.</li>
+        </ol>
+      </div>
+<figure class="diagram">
+  <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram of the write path, scrolls sideways on narrow screens">
+  <svg viewBox="0 0 760 250" role="img" aria-label="An index request goes to the in-memory buffer and to the translog, which is fsynced before the acknowledgement by default. Every refresh interval, one second by default, the buffer becomes a new segment in the file-system cache and the document becomes searchable. A flush fsyncs the segments, writes a commit point and trims the translog. Merges combine small segments into larger ones.">
+    <defs><marker id="seArr3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs>
+    <rect x="20" y="96" width="110" height="50" rx="8" class="soft-box"/><text x="75" y="126" text-anchor="middle" class="sv-head">index request</text>
+    <rect x="180" y="40" width="150" height="56" rx="8" class="acc-box"/><text x="255" y="64" text-anchor="middle" class="sv-head">in-memory buffer</text><text x="255" y="82" text-anchor="middle" class="sv-small">GET by id sees it</text>
+    <rect x="180" y="150" width="150" height="56" rx="8" class="warn-box"/><text x="255" y="174" text-anchor="middle" class="sv-head">translog</text><text x="255" y="192" text-anchor="middle" class="sv-small">fsync before the ack</text>
+    <rect x="390" y="40" width="160" height="56" rx="8" class="ok-box"/><text x="470" y="64" text-anchor="middle" class="sv-head">new segment</text><text x="470" y="82" text-anchor="middle" class="sv-small">searchable, not fsynced</text>
+    <rect x="600" y="40" width="140" height="56" rx="8" class="soft-box"/><text x="670" y="64" text-anchor="middle" class="sv-head">merged segments</text><text x="670" y="82" text-anchor="middle" class="sv-small">fewer, larger</text>
+    <rect x="390" y="150" width="350" height="56" rx="8" class="soft-box"/><text x="565" y="174" text-anchor="middle" class="sv-head">flush (Lucene commit)</text><text x="565" y="192" text-anchor="middle" class="sv-small">fsync segments, write commit point, trim translog</text>
+    <path d="M130 112 L176 76" class="arrow-acc" marker-end="url(#seArr3)"/><path d="M130 130 L176 168" class="arrow-warn" marker-end="url(#seArr3)"/>
+    <path d="M330 68 L386 68" class="arrow-acc" marker-end="url(#seArr3)"/><text x="358" y="34" text-anchor="middle" class="sv-small">refresh (1 s)</text>
+    <path d="M550 68 L596 68" class="arrow" marker-end="url(#seArr3)"/><text x="573" y="34" text-anchor="middle" class="sv-small">merge</text>
+    <path d="M470 96 L470 146" class="arrow" marker-end="url(#seArr3)"/><path d="M330 178 L386 178" class="arrow" marker-end="url(#seArr3)"/>
+    <text x="20" y="236" class="sv-small">searchable after refresh &middot; durable after the translog fsync &middot; committed after flush</text>
+  </svg>
+  </div>
+  <figcaption>Refresh controls visibility, the translog controls durability, flush controls recovery time. They are three separate knobs, and interviewers like candidates who don't mix them up.</figcaption>
+</figure>
+</div>
+<div class="slide">
+<div class="bench" id="rf">
+  <header><h3>From index request to first search hit</h3><span class="eyebrow">Recorded</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Setting</span><div class="seg" id="rfM"><button type="button" data-v="interval_1s">refresh_interval 1s</button><button type="button" data-v="interval_5s">refresh_interval 5s</button><button type="button" data-v="wait_for">?refresh=wait_for</button><button type="button" data-v="refresh_true">?refresh=true</button><button type="button" data-v="idle">After 36 s with no searches</button></div></div>
+    </div>
+    <div class="kpis" id="rfKpi"></div>
+    <div class="se-hist" id="rfHist"></div>
+    <div class="readout" id="rfOut"></div>
+    <p class="figcap">One shard. A client indexed one document, then searched for it every 5 ms until it appeared; writes were spaced by a random pause (up to one refresh interval) so they didn't line up with the refresh schedule. 200 writes for 1 s, 40 for 5 s, 100 each for <code>wait_for</code> and <code>true</code>, 4 for the idle case (on an index with <code>refresh_interval</code> left unset). Elasticsearch 9.6.0, 2026-12-22.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> With the default 1 s interval a document became searchable after 16 to 1,010 ms, 579 ms at the median: half an interval on average, a full one at worst. A GET by id found it every time, immediately. <code>wait_for</code> moved that wait into the index request (median 495 ms) without extra segments; <code>true</code> made every write visible in 13 ms by forcing a refresh per request, which creates a segment per request and merge work later. On a shard nobody had searched for 36 s, the first search after a write came back in 2 to 3 ms <em>without</em> the document, and it appeared about a second later.</div>
+</div>
+<div class="prose">
+        <p>That last case is the <b>search-idle</b> optimization. If <code>index.refresh_interval</code> isn't set explicitly, a shard that has seen no search for <code>index.search.idle.after</code> (30 s) skips its scheduled refreshes until a search arrives. The documentation says a search that hits an idle shard with pending changes triggers a refresh for that shard (<a href="https://www.elastic.co/guide/en/elasticsearch/reference/8.19/index-modules.html" target="_blank" rel="noopener">index modules</a>); on 9.6.0 our first search came back without the new document and only woke the schedule. Setting <code>refresh_interval: 1s</code> explicitly opts out, which the lab does to get predictable results. Production consequence: a rarely searched index can look a few seconds staler than its interval suggests.</p>
+      </div>
+</div>
+<div class="slide">
+<h3 id="h-tl">Durability: the translog setting that loses acknowledged writes</h3>
+<div class="prose">
+        <p><code>index.translog.durability: async</code> fsyncs the translog every <code>sync_interval</code> (5 s by default) instead of on every request, trading durability for write throughput, and it shows up in tuning guides for that reason. We wrote with four threads for 12 s, killed the Elasticsearch process with <code>SIGKILL</code>, started it again and checked every acknowledged id:</p>
+      </div>
+<div class="tbl-wrap"><table class="cmp">
+  <thead><tr><th><code>translog.durability</code></th><th class="num">Acknowledged writes</th><th class="num">Acknowledged but missing after restart</th><th>Run</th></tr></thead>
+  <tbody id="tlRows"></tbody>
+</table></div>
+<div class="prose">
+        <p>With <code>request</code>, every acknowledged document survived (and one more: a write the process had made durable but never acknowledged, the reverse ambiguity). With <code>async</code>, 1,792 and 1,885 acknowledged documents vanished, about the last 2.5 s of writes. The lab reproduces it deterministically with a 30 s interval. In a pipeline fed from PostgreSQL this is survivable only because the source can replay the changes, which is the theme of the rest of the lesson.</p>
+        <p>The refresh interval matters for bulk loading too, but less than folklore says. Loading one million products with three client threads took 14.0 to 14.1 s at about 71,000 documents a second whether refresh ran every second, every 30 s or never: our client was the limit. What changed was the work left behind: with 1 s refreshes the shard had 29 to 32 segments when the load ended and had already spent 9 to 11 s merging, against 14 segments and no merges with refresh off. On a busy cluster that merge work competes with searches, which is why initial loads turn refresh off (<code>-1</code>) and replicas to 0, then set both back.</p>
+      </div>
+</div>
+</section>
+<section class="sec se-lesson" id="paging" data-title="Deep pagination">
+<div class="slide">
+<h2 id="h-paging">Deep pagination: from + size, search_after and point in time</h2>
+<div class="prose">
+        <p><code>from: 9980, size: 20</code> looks like a cheap request, but each shard must collect its top 10,000 hits so the coordinator can sort them and throw away 9,980. The cost grows with the depth and with the number of shards, so Elasticsearch refuses <code>from + size</code> above <code>index.max_result_window</code> (10,000): <code>Result window is too large, from + size must be less than or equal to: [10000] but was [10020]</code>.</p>
+        <p><b><code>search_after</code></b> pages by position instead of offset: sort by something unique (price, then id), and ask for the hits after the last sort values you saw. Each page costs the same at any depth. Add a <b>point in time</b> (<code>POST /index/_pit</code>) so all pages see one consistent view of the index while writes continue. The documentation no longer recommends the scroll API for deep pagination (<a href="https://www.elastic.co/docs/reference/elasticsearch/rest-apis/paginate-search-results" target="_blank" rel="noopener">Paginate search results</a>); scroll stays for batch exports.</p>
+      </div>
+<div class="bench" id="pg">
+  <header><h3>The cost of page N</h3><span class="eyebrow">Recorded: two runs</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Run</span><div class="seg" id="pgR"><button type="button" data-v="0">Run 1</button><button type="button" data-v="1">Run 2</button></div></div>
+    </div>
+    <div class="ap-rows" id="pgRows"></div>
+    <p class="figcap">One shard, one million products, <code>match description "comfortable"</code> sorted by price then id, pages of 20. <code>search_after</code> ran with a point in time; to reach each depth the client walked there in pages of up to 1,000, then timed a 20-hit page. Median of 15 runs. Elasticsearch 9.6.0, 2026-12-22.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> <code>from</code>/<code>size</code> grew from 16 to 17 ms on page 1 to 38 to 39 ms at hit 9,980, and hit 10,000 was refused (in 2 ms). <code>search_after</code> stayed at 16 to 22 ms all the way to hit 100,000. With 64 shards, <code>from 9980</code> took 93 ms (the shard-count widget above): the coordinator merges 640,000 candidates for 20 results.</div>
+</div>
+<div class="prose"><p>The product answer is often The product answer is often &ldquo;don't offer page 500&rdquo;: Google stops after a few hundred results. For exportsldquo;don't offer page 500The product answer is often &ldquo;don't offer page 500&rdquo;: Google stops after a few hundred results. For exportsrdquo;: cap the page number in the interface and let filters narrow the results. For exports and reindexing, use <code>search_after</code> with a point in time, sorted by <code>_shard_doc</code>, the cheapest order.</p></div>
+</div>
+</section>
+<section class="sec se-lesson" id="sync" data-title="Keeping it in sync">
+<div class="slide">
+<h2 id="h-sync">Keeping Elasticsearch in sync with PostgreSQL</h2>
+<div class="prose">
+        <p>This is the question interviewers care about most, because every naive answer loses data in a way that's easy to show. There are four common designs:</p>
+      </div>
+<div class="tbl-wrap"><table class="cmp">
+  <thead><tr><th>Design</th><th>How it works</th><th>What goes wrong</th></tr></thead>
+  <tbody>
+    <tr><th>Dual write</th><td>The request handler commits to PostgreSQL, then calls Elasticsearch.</td><td>Two systems, no shared transaction. If the second call fails, times out or the process dies in between, the copies differ and nothing remembers it. Concurrent updates can reach Elasticsearch in a different order than they committed.</td></tr>
+    <tr><th>Periodic batch</th><td>A job selects rows with <code>updated_at &gt; last_run</code> and bulk-indexes them.</td><td>Misses deletes (unless soft-deleted), misses rows whose transaction committed after the job read past their timestamp, and lags by the job interval. Fine for a nightly rebuild.</td></tr>
+    <tr><th>Transactional outbox</th><td>In the same transaction as the change, insert a row into an <code>outbox</code> table. A relay reads the outbox, indexes, and deletes the rows it sent.</td><td>Only changes made through the application's code path are captured. The relay must delete exactly what it sent, and must cope with duplicates and order (use versions).</td></tr>
+    <tr><th>Change data capture</th><td>Read committed changes from PostgreSQL's write-ahead log through a logical replication slot (Debezium, or <code>pgoutput</code> directly), turn them into index requests.</td><td>One more system to run. A stopped consumer makes the slot hold WAL on the primary until the disk fills, unless <code>max_slot_wal_keep_size</code> caps it. Schema changes and initial snapshots need care.</td></tr>
+  </tbody>
+</table></div>
+<div class="prose">
+        <p>We ran each against the same setup: 100,000 products in PostgreSQL and in an Elasticsearch index, four or eight writer threads updating products for 25 to 60 s, then a comparison of every product's version in both systems. The outbox and CDC runs also restarted Elasticsearch in the middle of the load, and a probe measured how long a committed change took to become searchable.</p>
+      </div>
+<div class="bench" id="sy">
+  <header><h3>Five ways to keep the copy in step, under failure</h3><span class="eyebrow">Recorded: two runs each</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Design and failure</span><div class="seg" id="syM"><button type="button" data-v="outage">Dual write, Elasticsearch restarted</button><button type="button" data-v="pause">Dual write, Elasticsearch frozen 10 s</button><button type="button" data-v="race">Dual write, concurrent updates</button><button type="button" data-v="racev">Dual write with external versions</button><button type="button" data-v="outbox">Outbox relay</button><button type="button" data-v="cdc">CDC from the WAL</button></div></div>
+      <div class="ctl"><span>Run</span><div class="seg" id="syR"><button type="button" data-v="1">Run 1</button><button type="button" data-v="2">Run 2</button></div></div>
+    </div>
+    <div class="kpis" id="syKpi"></div>
+    <div class="se-chart" id="syChart"></div>
+    <div class="readout" id="syOut"></div>
+    <p class="figcap">PostgreSQL 18.7 and Elasticsearch 9.6.0 (one shard, refresh 1 s) on one VM. Writers: <code>UPDATE products SET stock = stock + 1, version = version + 1</code> on random products (outage, outbox, CDC: 100,000 products, 4 threads) or on 50 hot products with a random 0 to 20 ms delay between commit and index call (race: 8 threads). Dual-write calls had a 2 s timeout and no retry. The relay and the CDC reader polled every 100 ms, read current rows from PostgreSQL, and sent bulk requests with <code>version_type=external</code>; CDC used a logical slot with <code>test_decoding</code>. &ldquo;Stale&rdquo; counts products whose version in Elasticsearch is below PostgreSQL's after everything settled. 2026-12-22.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> A 30 s restart left about 10,000 products stale under dual writes, permanently. Freezing Elasticsearch instead (connections open, process paused) made 18 to 20 calls time out, yet none of those writes was lost: they sat in the socket and were applied when it resumed, so a timeout means &ldquo;unknown&rdquo;, not &ldquo;failed&rdquo;. Concurrent updates arrived out of order a few hundred times (the versioned runs refused 278 and 285 older writes) and left 1 or 2 hot products stale; external versions made it 0. The outbox and CDC rode through the same restart with 0 stale products: the backlog grew to about 15,000 rows (or 7.6 to 7.8 MB of WAL) and drained within seconds of Elasticsearch coming back.</div>
+</div>
+</div>
+<div class="slide">
+<h3 id="h-version">Order and duplicates: let PostgreSQL's version decide</h3>
+<div class="prose">
+        <p>Any asynchronous pipeline delivers some changes twice (a relay that crashed after indexing but before deleting its outbox rows) and some out of order (two relay workers, a retry, a slow request). Make every index request idempotent and order-proof by sending a number that only grows with each committed change, and let Elasticsearch reject older ones:</p>
+        <pre class="se-code"><code>PUT products/_doc/7?version=42&amp;version_type=external
+{ "title": "…", "price": 19.99, "version": 42 }
+# a later request with version=41 gets 409 version_conflict_engine_exception</code></pre>
+        <p>The number can be a <code>version</code> column incremented by each update (as here), a timestamp with enough precision and a tie-breaker, or the change's LSN from CDC. Two more habits: have the relay read the <em>current</em> row instead of trusting the payload captured at the time of the change, so a burst of ten updates becomes one index request; and send deletes as deletes (an outbox row with <code>op = 'delete'</code>, or the WAL's DELETE record), because a query for changed rows never returns a row that no longer exists.</p>
+      </div>
+</div>
+<div class="slide">
+<h3 id="h-outboxbug">The outbox bug we wrote ourselves</h3>
+<div class="prose">
+        <p>Our first relay deleted processed rows with <code>DELETE FROM outbox WHERE seq &lt;= max_seq_sent</code>. After the restart run it reported an empty outbox, yet <b>8 products were stale</b>. The reason: a <code>bigserial</code> value is taken when the row is inserted, not when the transaction commits. Transaction A takes seq 1001, transaction B takes 1002 and commits first; the relay reads up to 1002, and its delete then removes 1001 when A commits a moment later, unsent. Sequence order isn't commit order, in PostgreSQL or in any database with concurrent transactions. The fix is to delete exactly the ids you read (<code>WHERE seq = ANY(…)</code>), which is what the recorded outbox runs above and the lab do; with it, both runs ended with 0 stale products.</p>
+        <p>The same fact breaks &ldquo;poll by <code>updated_at</code>&rdquo; and &ldquo;poll by id greater than the last one&rdquo;: a row can become visible with a value lower than one you've already passed. CDC doesn't have this problem, because the WAL is read in commit order.</p>
+      </div>
+</div>
+<div class="slide">
+<h3 id="h-cdc">Outbox or CDC?</h3>
+<div class="prose">
+        <p>After the runs above we changed the data behind the application's back, the way a migration script or a support engineer would: <code>UPDATE … SET price = price * 0.9 WHERE category = 'toys'</code> (238 rows) and <code>DELETE</code> of 100 products. The outbox relay saw neither: 238 stale products and 100 products still searchable after they were deleted. The CDC reader saw both, because it reads the log every committed change goes through: 0 stale, 0 extra.</p>
+        <p>CDC's price is operational. A logical replication slot keeps every WAL segment its consumer hasn't confirmed. During the 30 s restart our slot's unconfirmed WAL grew by 280 to 300 KB a second at roughly 600 updates a second, to 7.6 to 7.8 MB; at that rate a consumer that's down for a day holds about 25 GB on the primary's disk. Cap it with <code>max_slot_wal_keep_size</code> (PostgreSQL 13 and later; the slot is invalidated past the cap and the pipeline needs a resnapshot) and alert on <code>pg_replication_slots</code> lag. The outbox's price is in the application: every write path must remember the outbox insert, and the table needs its own cleanup.</p>
+        <p>A reasonable interview answer: CDC (Debezium on <code>pgoutput</code>) when several systems consume the changes or writes come from many places; an outbox when the team can't run CDC infrastructure and all writes go through one service; never dual writes as the only mechanism. Either way, add a <b>reconciliation job</b> that compares versions (or checksums) for a sample or all ids and re-indexes the differences, and a full <b>rebuild path</b>: you will need it the day the mapping changes.</p>
+      </div>
+</div>
+</section>
+<section class="sec se-lesson" id="reindex" data-title="Reindexing">
+<div class="slide">
+<h2 id="h-reindex">Zero-downtime reindexing with aliases</h2>
+<div class="prose">
+        <p>Most mapping changes can't be made in place: a new analyzer, <code>text</code> to <code>keyword</code>, a new shard count. You build a new index. The application must never name the physical index; it names an <b>alias</b>, and you move the alias in one atomic <code>_aliases</code> call. We compared that with the obvious alternative on one million products, with searches every 20 ms and (for the alias run) updates every 5 ms:</p>
+      </div>
+<div class="bench" id="ri">
+  <header><h3>Drop and rebuild vs build beside and swap the alias</h3><span class="eyebrow">Recorded: two runs</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Approach</span><div class="seg" id="riA"><button type="button" data-v="drop_and_rebuild">Delete the index and rebuild it</button><button type="button" data-v="alias_swap">New index, _reindex, atomic alias swap</button></div></div>
+      <div class="ctl"><span>Run</span><div class="seg" id="riR"><button type="button" data-v="0">Run 1</button><button type="button" data-v="1">Run 2</button></div></div>
+    </div>
+    <div class="kpis" id="riKpi"></div>
+    <div class="readout" id="riOut"></div>
+    <p class="figcap">One node, one million products. A search for <code>wireless headphones</code> with <code>track_total_hits: true</code> every 20 ms (a full result has 89,835 hits). Rebuild: bulk load from the source file. Alias swap: <code>_reindex</code> from v1 to v2 (a new mapping with a <code>search_as_you_type</code> sub-field) while a writer updated random products through the alias, then one <code>_aliases</code> call with remove and add. Elasticsearch 9.6.0, 2026-12-22.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Rebuilding in place gave users 67 to 69 s of partial results (2,663 to 2,686 searches saw fewer than 89,835 hits), plus empty results and errors in the moment between delete and create. The alias swap served every one of 3,220 to 3,295 searches in full and switched with no error. But every one of the 7,975 to 8,216 products updated <em>during</em> the 72 to 74 s reindex was stale in v2: <code>_reindex</code> copies a snapshot taken when it starts, and the writes kept going to v1.</div>
+</div>
+<div class="prose">
+        <p>So the full procedure has a catch-up step, which is where the sync pipeline pays off again:</p>
+        <ol>
+          <li>Create <code>products_v2</code> with the new mapping, <code>refresh_interval: -1</code> and 0 replicas.</li>
+          <li>Note the pipeline's position (outbox id, or the slot's LSN), then copy: <code>_reindex</code> from v1 (fast, but only works if every field you need is in <code>_source</code>) or a fresh export from PostgreSQL (slower, but also fixes any drift).</li>
+          <li>Catch up: replay every change since the noted position into v2, with external versions so replays and the reindex can't overwrite newer data. Or point the relay at both indexes for the duration.</li>
+          <li>Restore refresh and replicas, compare counts and a sample of versions, then swap the alias atomically. Keep v1 for a while as the rollback.</li>
+        </ol>
+      </div>
+</div>
+</section>
+<section class="sec se-lesson" id="sor" data-title="Not the system of record">
+<div class="slide">
+<h2 id="h-sor">Why the search index must not be the system of record</h2>
+<div class="prose">
+        <p>&ldquo;Can we drop PostgreSQL and keep everything in Elasticsearch?&rdquo; is a common follow-up. Each reason below came up in this lesson:</p>
+        <ul>
+          <li><b>No multi-document transactions.</b> Each document is written atomically and that's all; an order and its stock change can't commit together. Optimistic concurrency exists per document (<code>if_seq_no</code> and <code>if_primary_term</code>), not across documents.</li>
+          <li><b>Durability you can turn down, and a refresh you can't skip.</b> One index setting (<code>translog.durability: async</code>) lost about 1,800 acknowledged writes per kill in our runs. Reads after a write are not guaranteed to see it unless they're GETs by id.</li>
+          <li><b>Schema changes mean rebuilds.</b> A new analyzer or field type needs a new index filled from somewhere. If the index is the only copy, that somewhere is its own <code>_source</code>, which you may have trimmed, and any document a dynamic mapping rejected (the <code>release: "soon"</code> case) was never stored at all.</li>
+          <li><b>Constraints.</b> No foreign keys, no unique constraints beyond the document id, no check constraints.</li>
+          <li><b>Operational history.</b> Before Elasticsearch 7 rewrote cluster coordination, a misconfigured <code>minimum_master_nodes</code> could produce two masters and lost writes; the Jepsen analyses of 2014 and 2015 documented data loss under partitions. Current versions are much better, but databases are built and tested to be the source of truth and search engines aren't.</li>
+        </ul>
+        <p>The right framing: the index is a <b>derived, rebuildable view</b>, like a cache with a query language. Design it so you can delete it and rebuild it from PostgreSQL at any time, and test that you can.</p>
+      </div>
+</div>
+</section>
+<section class="sec se-lesson" id="opensearch" data-title="OpenSearch">
+<div class="slide">
+<h2 id="h-os">The OpenSearch fork</h2>
+<div class="prose">
+        <p>In January 2021 Elastic moved new Elasticsearch versions from the Apache 2.0 license to the Server Side Public License and the Elastic License. AWS forked the last Apache-licensed version, Elasticsearch 7.10.2 (and Kibana 7.10.2), as <b>OpenSearch</b>, announced in April 2021. In September 2024 AWS moved OpenSearch to the new OpenSearch Software Foundation under the Linux Foundation, and Elastic added the AGPLv3 as a third license option for Elasticsearch (<a href="https://www.elastic.co/blog/elasticsearch-is-open-source-again" target="_blank" rel="noopener">Elastic's announcement</a>; history summarized on <a href="https://en.wikipedia.org/wiki/OpenSearch_(software)" target="_blank" rel="noopener">Wikipedia</a>). Amazon's managed service is Amazon OpenSearch Service.</p>
+        <p>Both are still Lucene underneath, and most of this lesson applies to both. We ran the same eight titles and checks on Elasticsearch 9.6.0 (Lucene 10.5.2) and OpenSearch 3.10.0 (Lucene 10.6.0):</p>
+      </div>
+<div class="tbl-wrap"><table class="cmp">
+  <thead><tr><th>Check</th><th>Elasticsearch 9.6.0</th><th>OpenSearch 3.10.0</th></tr></thead>
+  <tbody id="osRows"></tbody>
+</table></div>
+<div class="prose"><p>The APIs have drifted since 2021: client libraries, security plugins, vector search, the point-in-time endpoint and some field types differ, and an index can't move between them without a reindex across major versions. In an interview, say which one you'd run and why (managed service on AWS, license terms, features you need), and don't claim they're interchangeable.</p></div>
+</div>
+</section>
+<section class="sec se-lesson" id="production" data-title="Production signals">
+<div class="slide">
+<h2 id="h-production">Trade-offs and production signals</h2>
+<div class="tbl-wrap"><table class="cmp">
+  <thead><tr><th>Symptom</th><th>Likely cause</th><th>How you confirm it</th><th>Fix</th></tr></thead>
+  <tbody>
+    <tr><th>Search shows an old price or a deleted product for hours</th><td>A sync path lost changes: dual write failed, outbox rows deleted unsent, a delete never sent</td><td>Compare versions between PostgreSQL and the index for a sample; count relay errors and 409s</td><td>Outbox or CDC with external versions, deletes as deletes, a reconciliation job</td></tr>
+    <tr><th>PostgreSQL disk filling, WAL directory growing</th><td>A logical replication slot whose consumer stopped</td><td><code>pg_replication_slots</code>: <code>active = f</code>, large <code>pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)</code></td><td>Restart the consumer; set <code>max_slot_wal_keep_size</code>; alert on slot lag; drop slots nobody reads</td></tr>
+    <tr><th>Cluster yellow</th><td>Replicas unassigned: a node left, or too few nodes for the replica count</td><td><code>GET _cluster/health</code>, <code>GET _cluster/allocation/explain</code></td><td>Wait out the 1 min delay, add a node, or lower replicas; yellow keeps serving</td></tr>
+    <tr><th>Cluster red</th><td>A primary and all its copies are unavailable</td><td>Same APIs; which index and shard</td><td>Bring the node back or restore from snapshot; rebuild from PostgreSQL if it's derived data</td></tr>
+    <tr><th>All searches slow, CPU high, many small queries</th><td>Too many shards (fan-out), or deep <code>from</code> pages</td><td><code>_cat/shards</code> count and sizes, slow log, <code>profile: true</code></td><td>Fewer, bigger shards (reindex or shrink); <code>search_after</code>; cap page depth</td></tr>
+    <tr><th>Indexing rejected: <code>Limit of total fields [1000] has been exceeded</code></th><td>Mapping explosion from dynamic keys</td><td><code>GET index/_mapping</code> size, field count</td><td><code>flattened</code> or nested name/value, <code>dynamic: strict</code></td></tr>
+    <tr><th>Heap pressure, circuit breaker errors on aggregations</th><td><code>fielddata</code> on text fields, high-cardinality terms aggregations</td><td><code>_nodes/stats/breaker</code>, <code>_cat/fielddata</code></td><td>Aggregate on <code>keyword</code> fields; lower size; composite aggregation for paging</td></tr>
+    <tr><th>Relevance changes when you add shards or after routing by tenant</th><td>Shard-local term statistics</td><td>Compare scores with <code>search_type=dfs_query_then_fetch</code></td><td>Fewer shards, <code>dfs_query_then_fetch</code> for small indexes, or accept it at scale</td></tr>
+  </tbody>
+</table></div>
+</div>
+</section>
+<section class="sec se-lesson" id="lab" data-title="Lab: Elasticsearch and PostgreSQL">
+<div class="slide">
+<h2 id="h-lab">Lab: analyzers, shards, refresh, an outbox, CDC and an alias swap on your laptop</h2>
+<div class="prose"><p>You need Docker, about 3 GB of free memory, <code>curl</code> and a bash-like shell. Elasticsearch runs as one node with security off (fine on a laptop, never on a network); PostgreSQL is the source of truth from Part 4 on. Every step was run twice as written on fresh containers. Commands talk to Elasticsearch on <code>localhost:9200</code>, so stop anything else using that port first.</p></div>
+<h3>Part 1. Analyzers, the inverted index and a score</h3>
+<ol class="lab-steps" id="se-lab-1" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Start Elasticsearch and PostgreSQL</h3>
+    <p class="lab-where">Terminal</p>
+    <pre class="lab-cmd"><code>docker network create selab
+docker run -d --name es --network selab -p 9200:9200 -e discovery.type=single-node -e xpack.security.enabled=false -e ES_JAVA_OPTS="-Xms1g -Xmx1g" elasticsearch:9.6.0
+docker run -d --name pg --network selab -e POSTGRES_PASSWORD=pg postgres:18.7 -c wal_level=logical
+until curl -s localhost:9200 &gt;/dev/null; do sleep 2; done; curl -s 'localhost:9200/?filter_path=version.number,version.lucene_version'</code></pre>
+    <p class="lab-look">a network id and two container ids, then, after about 20 seconds, <code>"number" : "9.6.0"</code> and <code>"lucene_version" : "10.5.2"</code>. PostgreSQL runs with <code>wal_level=logical</code> so Part 5 can read changes from the WAL.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Run one sentence through three analyzers</h3>
+    <p class="lab-where">Terminal</p>
+    <pre class="lab-cmd"><code>for a in standard english keyword; do
+  echo "$a:"; curl -s -H 'Content-Type: application/json' 'localhost:9200/_analyze?filter_path=tokens.token' -d "{\"analyzer\":\"$a\",\"text\":\"Running shoes for women, size 38 (EU)\"}"; echo
+done</code></pre>
+    <p class="lab-look"><code>standard</code> keeps seven lowercased tokens, <code>for</code> and <code>38</code> included; <code>english</code> drops the stop word <code>for</code> and stems <code>run</code> and <code>shoe</code>; <code>keyword</code> returns the whole string as one token. The same analyzer runs at index time and at query time, which is why a query for &ldquo;shoe&rdquo; finds &ldquo;shoes&rdquo; only in a field analyzed with <code>english</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Index eight short product titles</h3>
+    <p class="lab-where">Terminal</p>
+    <pre class="lab-cmd"><code>curl -s -X PUT -H 'Content-Type: application/json' localhost:9200/shop1 -d '{"settings":{"number_of_shards":1,"number_of_replicas":0,"refresh_interval":"1s"},"mappings":{"properties":{"t":{"type":"text","fields":{"raw":{"type":"keyword"}}}}}}'; echo
+curl -s -H 'Content-Type: application/x-ndjson' 'localhost:9200/_bulk?refresh=true&amp;filter_path=errors' --data-binary @- &lt;&lt;'EOF'
+{"index":{"_index":"shop1","_id":"1"}}
+{"t":"wireless headphones with noise cancelling"}
+{"index":{"_index":"shop1","_id":"2"}}
+{"t":"wireless earbuds"}
+{"index":{"_index":"shop1","_id":"3"}}
+{"t":"noise cancelling headphones for travel and office, wireless, long battery"}
+{"index":{"_index":"shop1","_id":"4"}}
+{"t":"wired headphones"}
+{"index":{"_index":"shop1","_id":"5"}}
+{"t":"wireless mouse and wireless keyboard"}
+{"index":{"_index":"shop1","_id":"6"}}
+{"t":"portable speaker, wireless"}
+{"index":{"_index":"shop1","_id":"7"}}
+{"t":"headphones stand"}
+{"index":{"_index":"shop1","_id":"8"}}
+{"t":"noise machine for sleep"}
+EOF</code></pre>
+    <p class="lab-look"><code>"acknowledged":true</code> for the index and <code>{"errors":false}</code> for the bulk request. <code>t</code> is a <code>text</code> field (analyzed with <code>standard</code>) and <code>t.raw</code> a <code>keyword</code> copy of the same string.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Search the text field and the keyword field</h3>
+    <p class="lab-where">Terminal</p>
+    <pre class="lab-cmd"><code>curl -s -H 'Content-Type: application/json' 'localhost:9200/shop1/_search?filter_path=hits.hits._id,hits.hits._score' -d '{"query":{"match":{"t":"wireless headphones"}}}'; echo
+curl -s -H 'Content-Type: application/json' 'localhost:9200/shop1/_search?filter_path=hits.total.value' -d '{"query":{"term":{"t":"Wired Headphones"}}}'; echo
+curl -s -H 'Content-Type: application/json' 'localhost:9200/shop1/_search?filter_path=hits.total.value' -d '{"query":{"term":{"t.raw":"wired headphones"}}}'; echo</code></pre>
+    <p class="lab-look">seven hits, <code>1</code> first with <code>1.0909541</code>, then <code>4</code> and <code>7</code> tied at <code>0.87822837</code>; then <code>0</code> hits for <code>term</code> on the text field (the index holds <code>wired</code> and <code>headphones</code>, not the capitalized phrase) and <code>1</code> hit for the exact string on the keyword field.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Ask Elasticsearch to explain one score</h3>
+    <p class="lab-where">Terminal</p>
+    <pre class="lab-cmd"><code>curl -s -H 'Content-Type: application/json' 'localhost:9200/shop1/_explain/1?filter_path=explanation.value,explanation.details.description,explanation.details.value' -d '{"query":{"match":{"t":"wireless headphones"}}}'; echo</code></pre>
+    <p class="lab-look"><code>1.0909541</code> as the sum of <code>0.45315325</code> for <code>wireless</code> and <code>0.6378008</code> for <code>headphones</code>. Five of eight titles contain &ldquo;wireless&rdquo; and four contain &ldquo;headphones&rdquo;, so &ldquo;headphones&rdquo; is the rarer term and weighs more. Add <code>explanation.details.details.details</code> to the filter to see idf, tf, <code>dl</code> and <code>avgdl</code>.</p>
+  </li>
+</ol>
+<h3>Part 2. Shards change the score, and their number is fixed</h3>
+<ol class="lab-steps" id="se-lab-2" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">The same eight titles in five shards</h3>
+    <p class="lab-where">Terminal</p>
+    <pre class="lab-cmd"><code>curl -s -X PUT -H 'Content-Type: application/json' localhost:9200/shop5 -d '{"settings":{"number_of_shards":5,"number_of_replicas":0},"mappings":{"properties":{"t":{"type":"text"}}}}'; echo
+curl -s -H 'Content-Type: application/x-ndjson' 'localhost:9200/_bulk?refresh=true&amp;filter_path=errors' --data-binary @- &lt;&lt;'EOF'
+{"index":{"_index":"shop5","_id":"1"}}
+{"t":"wireless headphones with noise cancelling"}
+{"index":{"_index":"shop5","_id":"2"}}
+{"t":"wireless earbuds"}
+{"index":{"_index":"shop5","_id":"3"}}
+{"t":"noise cancelling headphones for travel and office, wireless, long battery"}
+{"index":{"_index":"shop5","_id":"4"}}
+{"t":"wired headphones"}
+{"index":{"_index":"shop5","_id":"5"}}
+{"t":"wireless mouse and wireless keyboard"}
+{"index":{"_index":"shop5","_id":"6"}}
+{"t":"portable speaker, wireless"}
+{"index":{"_index":"shop5","_id":"7"}}
+{"t":"headphones stand"}
+{"index":{"_index":"shop5","_id":"8"}}
+{"t":"noise machine for sleep"}
+EOF
+curl -s -H 'Content-Type: application/json' 'localhost:9200/shop5/_search?filter_path=hits.hits._id,hits.hits._score' -d '{"query":{"match":{"t":"wireless headphones"}},"size":3}'; echo
+curl -s -H 'Content-Type: application/json' 'localhost:9200/shop5/_search?search_type=dfs_query_then_fetch&amp;filter_path=hits.hits._id,hits.hits._score' -d '{"query":{"match":{"t":"wireless headphones"}},"size":3}'; echo</code></pre>
+    <p class="lab-look">with five shards, <code>4</code> (&ldquo;wired headphones&rdquo;) ranks first with <code>1.0417082</code> and the best match, <code>1</code>, drops to third: each shard computed idf from its own few documents. With <code>dfs_query_then_fetch</code> the order and the scores are exactly the one-shard ones again (<code>1.0909541</code>, <code>0.87822837</code>).</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Try to change the number of shards</h3>
+    <p class="lab-where">Terminal</p>
+    <pre class="lab-cmd"><code>curl -s -X PUT -H 'Content-Type: application/json' localhost:9200/shop5/_settings -d '{"index":{"number_of_shards":10}}' | grep -o '"reason":"[^.]*' | head -1
+curl -s 'localhost:9200/shop5/_search_shards?routing=42&amp;filter_path=shards.shard'; echo</code></pre>
+    <p class="lab-look"><code>"reason":"Can't update non dynamic setting(s) [[index</code>: the primary shard count is fixed when the index is created. The second line shows where routing value 42 goes (<code>shard 1</code> here); that mapping, <code>hash(routing) % shards</code>, is why the count can't change in place.</p>
+  </li>
+</ol>
+<h3>Part 3. Refresh, and durability you can switch off</h3>
+<ol class="lab-steps" id="se-lab-3" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Write a document and search for it at once</h3>
+    <p class="lab-where">Terminal</p>
+    <pre class="lab-cmd"><code>curl -s -X PUT -H 'Content-Type: application/json' 'localhost:9200/shop1/_doc/9?filter_path=result' -d '{"t":"bluetooth turntable"}'; echo
+curl -s -H 'Content-Type: application/json' 'localhost:9200/shop1/_search?filter_path=hits.total.value' -d '{"query":{"match":{"t":"turntable"}}}'; echo
+curl -s 'localhost:9200/shop1/_doc/9?filter_path=found'; echo
+sleep 1.2
+curl -s -H 'Content-Type: application/json' 'localhost:9200/shop1/_search?filter_path=hits.total.value' -d '{"query":{"match":{"t":"turntable"}}}'; echo</code></pre>
+    <p class="lab-look"><code>created</code>, then <code>0</code> hits from the search a few milliseconds later, <code>"found":true</code> from the GET by id (it reads the translog/in-memory version), and <code>1</code> hit after the next refresh.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Compare refresh=wait_for with refresh=true</h3>
+    <p class="lab-where">Terminal</p>
+    <pre class="lab-cmd"><code>for m in false wait_for true; do
+  curl -s -o /dev/null -w "refresh=$m: %{time_total}s\n" -X PUT -H 'Content-Type: application/json' "localhost:9200/shop1/_doc/r-$m?refresh=$m" -d '{"t":"refresh test"}'
+done
+curl -s 'localhost:9200/_cat/segments/shop1?h=segment,docs.count,committed,searchable'</code></pre>
+    <p class="lab-look">about 0.01 s for <code>refresh=false</code>, up to a second for <code>wait_for</code> (0.75 s and 0.99 s in our two runs: it waits for the next scheduled refresh), about 0.02 s for <code>true</code>, which forced a refresh and so a new segment. The segment list shows several small segments, all <code>searchable</code>, none <code>committed</code> yet.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Lose acknowledged writes with an async translog</h3>
+    <p class="lab-where">Terminal</p>
+    <pre class="lab-cmd"><code>for d in request async; do
+  curl -s -X PUT -H 'Content-Type: application/json' "localhost:9200/tl_$d?filter_path=acknowledged" -d "{\"settings\":{\"number_of_shards\":1,\"number_of_replicas\":0,\"translog.durability\":\"$d\",\"translog.sync_interval\":\"30s\",\"refresh_interval\":\"-1\"}}"; echo
+done
+sleep 2
+for d in request async; do
+  for i in $(seq 1 1000); do printf '{"index":{"_id":"%s"}}\n{"n":%s}\n' $i $i; done | curl -s -H 'Content-Type: application/x-ndjson' "localhost:9200/tl_$d/_bulk?filter_path=errors" --data-binary @-; echo
+done
+docker kill es; docker start es
+until curl -s 'localhost:9200/_cluster/health?wait_for_status=yellow&amp;timeout=1s' &gt;/dev/null; do sleep 2; done; sleep 3
+for d in request async; do echo "tl_$d: $(curl -s "localhost:9200/tl_$d/_count?filter_path=count")"; done</code></pre>
+    <p class="lab-look">two acknowledgements, <code>{"errors":false}</code> twice (both bulk requests of 1,000 documents succeeded), <code>es</code> twice (killed and started), then <code>tl_request: {"count":1000}</code> and <code>tl_async: {"count":0}</code>. Both indexes acknowledged all 1,000 writes; the one that fsyncs its translog only every 30 s lost all of them when the process was killed.</p>
+  </li>
+</ol>
+<h3>Part 4. PostgreSQL as the source, an alias, deep pages</h3>
+<ol class="lab-steps" id="se-lab-4" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Create 50,000 products in PostgreSQL</h3>
+    <p class="lab-where">Terminal</p>
+    <pre class="lab-cmd"><code>docker exec -i pg psql -U postgres -q &lt;&lt;'EOF'
+CREATE TABLE products (id int PRIMARY KEY, title text NOT NULL, category text NOT NULL, price numeric(10,2) NOT NULL,
+                       version bigint NOT NULL DEFAULT 1);
+SELECT setseed(0.42);
+INSERT INTO products (id, title, category, price)
+SELECT g,
+       (ARRAY['Acme','Northwind','Globex','Initech','Umbrella'])[1 + floor(random() * 5)::int] || ' ' ||
+       (ARRAY['wireless','compact','waterproof','classic','smart'])[1 + floor(random() * 5)::int] || ' ' ||
+       (ARRAY['headphones','speaker','kettle','backpack','lamp','router'])[1 + floor(random() * 6)::int],
+       (ARRAY['audio','kitchen','outdoor','home','computers'])[1 + floor(random() * 5)::int],
+       round((5 + random() * 195)::numeric, 2)
+FROM generate_series(1, 50000) AS g;
+SELECT count(*), min(title), max(price) FROM products;
+EOF</code></pre>
+    <p class="lab-look">a blank <code>setseed</code> row, then <code>50000 | Acme classic backpack | 200.00</code>. <code>version</code> starts at 1 and every update in this lab adds 1: Elasticsearch will use it as an external version.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Load them into a new index behind an alias</h3>
+    <p class="lab-where">Terminal</p>
+    <pre class="lab-cmd"><code>curl -s -X PUT -H 'Content-Type: application/json' 'localhost:9200/products_v1?filter_path=acknowledged' -d '{"settings":{"number_of_shards":1,"number_of_replicas":0,"refresh_interval":"1s"},"aliases":{"products":{"is_write_index":true}},"mappings":{"properties":{"id":{"type":"integer"},"title":{"type":"text","analyzer":"english"},"category":{"type":"keyword"},"price":{"type":"scaled_float","scaling_factor":100},"version":{"type":"long"}}}}'; echo
+docker exec pg psql -U postgres -At -c "SELECT json_build_object('index', json_build_object('_index','products','_id',id,'version',version,'version_type','external'))::text || chr(10) || json_build_object('id',id,'title',title,'category',category,'price',price,'version',version)::text FROM products" \
+  | curl -s -H 'Content-Type: application/x-ndjson' 'localhost:9200/_bulk?refresh=true&amp;filter_path=errors' --data-binary @-; echo
+curl -s 'localhost:9200/_cat/aliases/products?h=alias,index,is_write_index'; curl -s 'localhost:9200/products/_count?filter_path=count'; echo</code></pre>
+    <p class="lab-look"><code>{"acknowledged":true}</code>, <code>{"errors":false}</code>, <code>products products_v1 true</code> and <code>{"count":50000}</code>. The application only ever names <code>products</code>; the alias points at <code>products_v1</code> and marks it as the index that receives writes.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Page past 10,000 hits: from + size, then search_after</h3>
+    <p class="lab-where">Terminal</p>
+    <pre class="lab-cmd"><code>curl -s -H 'Content-Type: application/json' 'localhost:9200/products/_search?filter_path=hits.hits._id' -d '{"sort":[{"price":"asc"},{"id":"asc"}],"from":9990,"size":3}'; echo
+curl -s -H 'Content-Type: application/json' localhost:9200/products/_search -d '{"sort":[{"price":"asc"},{"id":"asc"}],"from":10000,"size":3}' | grep -o '"reason":"Result window is too large[^.]*' | head -1
+curl -s -H 'Content-Type: application/json' 'localhost:9200/products/_search?filter_path=hits.hits._id,hits.hits.sort' -d '{"sort":[{"price":"asc"},{"id":"asc"}],"size":3,"search_after":[100.00,0]}'; echo</code></pre>
+    <p class="lab-look">three ids (<code>18881</code>, <code>28402</code>, <code>16012</code> in our runs), then <code>Result window is too large, from + size must be less than or equal to: [10000] but was [10003]</code>, then three hits that start at price 100.00, each with its <code>sort</code> values: you pass the last one as <code>search_after</code> to get the next page, at any depth.</p>
+  </li>
+</ol>
+<h3>Part 5. Keeping the copy in step: outbox, versions, CDC</h3>
+<ol class="lab-steps" id="se-lab-5" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Update a product the outbox way</h3>
+    <p class="lab-where">Terminal</p>
+    <pre class="lab-cmd"><code>docker exec -i pg psql -U postgres -q &lt;&lt;'EOF'
+CREATE TABLE outbox (seq bigserial PRIMARY KEY, product_id int NOT NULL, created_at timestamptz DEFAULT now());
+BEGIN;
+UPDATE products SET title = 'Acme wireless headphones with noise cancelling', version = version + 1 WHERE id = 7;
+INSERT INTO outbox (product_id) VALUES (7);
+COMMIT;
+SELECT o.seq, p.id, p.version, p.title FROM outbox o JOIN products p ON p.id = o.product_id;
+EOF</code></pre>
+    <p class="lab-look"><code>1 |  7 |       2 | Acme wireless headphones with noise cancelling</code>: the product row and its outbox row were committed in one transaction, so either both exist or neither does.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Run the relay while Elasticsearch is down, then again</h3>
+    <p class="lab-where">Terminal</p>
+    <pre class="lab-cmd"><code>cat &gt; /tmp/relay.sh &lt;&lt;'EOF'
+# one relay pass: read up to 1000 outbox rows, index the current rows with their version, delete exactly the rows sent
+ROWS=$(docker exec pg psql -U postgres -At -c "SELECT string_agg(seq::text, ',') FROM (SELECT seq FROM outbox ORDER BY seq LIMIT 1000) s")
+[ -z "$ROWS" ] &amp;&amp; { echo "outbox empty"; exit 0; }
+docker exec pg psql -U postgres -At -c "SELECT json_build_object('index', json_build_object('_index','products','_id',p.id,'version',p.version,'version_type','external'))::text || chr(10) || json_build_object('id',p.id,'title',p.title,'category',p.category,'price',p.price,'version',p.version)::text FROM products p WHERE p.id IN (SELECT product_id FROM outbox WHERE seq IN ($ROWS))" &gt; /tmp/batch.ndjson
+if curl -sf -H 'Content-Type: application/x-ndjson' 'localhost:9200/_bulk?filter_path=errors,items.*.status' --data-binary @/tmp/batch.ndjson; then
+  echo; docker exec pg psql -U postgres -c "DELETE FROM outbox WHERE seq IN ($ROWS)"
+else
+  echo "Elasticsearch unreachable: outbox rows $ROWS kept for the next pass"
+fi
+EOF
+docker stop es &gt;/dev/null; bash /tmp/relay.sh
+docker start es &gt;/dev/null; until curl -s 'localhost:9200/_cluster/health?wait_for_status=yellow&amp;timeout=1s' &gt;/dev/null; do sleep 2; done
+bash /tmp/relay.sh
+sleep 1; curl -s 'localhost:9200/products/_doc/7?filter_path=_version,_source.title'; echo</code></pre>
+    <p class="lab-look"><code>Elasticsearch unreachable: outbox rows 1 kept for the next pass</code>, then, about 20 seconds later after the restart, <code>{"errors":false,"items":[{"index":{"status":200}}]}</code> and <code>DELETE 1</code>, then <code>"_version":2</code> with the new title. The change waited in PostgreSQL while the search index was down; nothing was lost and nothing had to be retried by the application.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Send an older version by hand</h3>
+    <p class="lab-where">Terminal</p>
+    <pre class="lab-cmd"><code>curl -s -X PUT -H 'Content-Type: application/json' 'localhost:9200/products/_doc/7?version=1&amp;version_type=external' -d '{"title":"stale title","version":1}' | grep -o '"type":"version_conflict_engine_exception","reason":"[^"]*'</code></pre>
+    <p class="lab-look"><code>version_conflict_engine_exception</code> with <code>current version [2] is higher or equal to the one provided [1]</code> (twice: <code>grep</code> finds it in the root cause and in the error). A delayed or replayed write can't overwrite a newer one.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Capture changes from the WAL instead (logical decoding)</h3>
+    <p class="lab-where">Terminal</p>
+    <pre class="lab-cmd"><code>docker exec pg psql -U postgres -c "SELECT pg_create_logical_replication_slot('es_sync', 'test_decoding')" -c "UPDATE products SET price = price * 0.9, version = version + 1 WHERE id = 8" -c "DELETE FROM products WHERE id = 9"
+docker exec pg psql -U postgres -At -c "SELECT data FROM pg_logical_slot_peek_changes('es_sync', NULL, NULL)" | cut -c1-110
+docker exec pg psql -U postgres -c "SELECT count(*) AS outbox_rows FROM outbox"
+docker exec pg psql -U postgres -c "SELECT slot_name, active, pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)) AS wal_held FROM pg_replication_slots" </code></pre>
+    <p class="lab-look">the slot's name and LSN, <code>UPDATE 1</code>, <code>DELETE 1</code>, then the decoded changes: <code>table public.products: UPDATE: id[integer]:8 …</code> and <code>table public.products: DELETE: id[integer]:9</code>, each inside its own <code>BEGIN</code>/<code>COMMIT</code>. <code>outbox_rows</code> is <code>0</code>: these two changes bypassed the outbox, yet the slot caught both, the delete included. The last line shows the slot holding WAL (a few hundred bytes here) until a consumer reads it.</p>
+  </li>
+</ol>
+<h3>Part 6. A new mapping without downtime</h3>
+<ol class="lab-steps" id="se-lab-6" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Build a new index while writes continue</h3>
+    <p class="lab-where">Terminal</p>
+    <pre class="lab-cmd"><code>curl -s -X PUT -H 'Content-Type: application/json' 'localhost:9200/products_v2?filter_path=acknowledged' -d '{"settings":{"number_of_shards":1,"number_of_replicas":0,"refresh_interval":"1s"},"mappings":{"properties":{"id":{"type":"integer"},"title":{"type":"text","analyzer":"english","fields":{"prefix":{"type":"search_as_you_type"}}},"category":{"type":"keyword"},"price":{"type":"scaled_float","scaling_factor":100},"version":{"type":"long"}}}}'; echo
+TASK=$(curl -s -X POST -H 'Content-Type: application/json' 'localhost:9200/_reindex?wait_for_completion=false' -d '{"source":{"index":"products_v1"},"dest":{"index":"products_v2","version_type":"external"}}' | grep -o '"task":"[^"]*"' | cut -d'"' -f4)
+docker exec pg psql -U postgres -q -c "BEGIN; UPDATE products SET price = 1.99, version = version + 1 WHERE id = 10; INSERT INTO outbox (product_id) VALUES (10); COMMIT;"
+bash /tmp/relay.sh
+until curl -s "localhost:9200/_tasks/$TASK?filter_path=completed" | grep -q true; do sleep 1; done
+curl -s -X POST 'localhost:9200/products_v1,products_v2/_refresh?filter_path=_shards.failed'; echo
+for ix in products_v1 products_v2; do echo "$ix: $(curl -s "localhost:9200/$ix/_doc/10?filter_path=_source.price,_source.version")"; done</code></pre>
+    <p class="lab-look">the relay's <code>status 200</code> and <code>DELETE 1</code>, then <code>products_v1: …"price":1.99,"version":2</code> but <code>products_v2: …"price":43.3,"version":1</code>. <code>_reindex</code> copies a snapshot taken when it starts, so the write that arrived during the copy went only to the old index.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Catch up from PostgreSQL, then swap the alias atomically</h3>
+    <p class="lab-where">Terminal</p>
+    <pre class="lab-cmd"><code>docker exec pg psql -U postgres -At -c "SELECT json_build_object('index', json_build_object('_index','products_v2','_id',id,'version',version,'version_type','external'))::text || chr(10) || json_build_object('id',id,'title',title,'category',category,'price',price,'version',version)::text FROM products WHERE version &gt; 1" \
+  | curl -s -H 'Content-Type: application/x-ndjson' 'localhost:9200/_bulk?refresh=true&amp;filter_path=errors,items.*.status' --data-binary @-; echo
+curl -s -X POST -H 'Content-Type: application/json' localhost:9200/_aliases -d '{"actions":[{"remove":{"index":"products_v1","alias":"products"}},{"add":{"index":"products_v2","alias":"products","is_write_index":true}}]}'; echo
+curl -s 'localhost:9200/_cat/aliases/products?h=alias,index,is_write_index'
+curl -s 'localhost:9200/products/_doc/10?filter_path=_index,_source.price'; echo
+curl -s -H 'Content-Type: application/json' 'localhost:9200/products/_search?filter_path=hits.total.value,hits.hits._source.title' -d '{"size":1,"query":{"multi_match":{"query":"acme wireless hea","type":"bool_prefix","fields":["title.prefix","title.prefix._2gram","title.prefix._3gram"]}}}'; echo</code></pre>
+    <p class="lab-look"><code>"errors":true</code> with two <code>200</code> items and one <code>409</code>: product 7 already had version 2 in the new index (the reindex copied it with its version), so the replay is refused, which is what external versions are for. Then <code>{"acknowledged":true,"errors":false}</code>, <code>products products_v2 true</code>, <code>"_index":"products_v2"</code> with price <code>1.99</code>, and a hit for the half-typed query <code>acme wireless hea</code> from the new <code>search_as_you_type</code> field. Product 9, deleted in Part 5, is still in both indexes: deletes reach Elasticsearch only through the change stream, never through a <code>version &gt; 1</code> query.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Clean up</h3>
+    <p class="lab-where">Terminal</p>
+    <pre class="lab-cmd"><code>docker rm -f es pg
+docker network rm selab
+rm -f /tmp/relay.sh /tmp/batch.ndjson</code></pre>
+    <p class="lab-look"><code>es</code>, <code>pg</code> and <code>selab</code>.</p>
+  </li>
+</ol>
+</div>
+</section>
+<section class="sec se-lesson" id="cheats" data-title="Flip cards">
+<div class="slide"><h2 id="h-cards">Flip cards</h2><div class="prose"><p>Say the answer out loud before you flip. Click or press Enter on a card.</p></div><div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div><div class="cards" id="cards"></div></div>
+</section>
+<section class="sec se-lesson" id="quiz" data-title="Quiz">
+<div class="slide"><h2 id="h-quiz">Quiz</h2><div class="prose"><p>Ten questions, most built on the latencies, counts and error messages recorded in this lesson. Results are saved in this browser.</p></div><div class="quiz-summary"><div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div><div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div><p class="muted small" style="flex:1 1 240px">Every option has an explanation, shown after you check.</p><button class="btn sm" type="button" id="qsReset">Reset answers</button></div></div><div class="qlist" id="qlist"></div>
+</section>
+<section class="sec se-lesson" id="interview" data-title="Interview answers">
+<div class="slide"><h2 id="h-iv">Interview answers</h2><div class="prose"><p>Answer each question aloud first, then open the model answer. The Middle answer is what passes; the Senior points add the mechanism, the numbers and the failure cases.</p></div></div><div class="qlist" id="oelist"></div>
+</section>
+<section class="sec se-lesson" id="mistakes" data-title="Common wrong answers">
+<div class="slide">
+<h2 id="h-wrong">Common wrong answers</h2>
+<div class="prose"><p>What weak candidates say about search next to a database, and the fact from this lesson that answers each.</p></div>
+<div class="wrong-list" id="wrong"></div>
+</div>
+<div class="slide">
+<h3>Where to go next</h3>
+<div class="bridge">
+        <a href="#m06-l01"><span class="eyebrow">VI.1 &middot; Distributed data</span><b>CAP and PACELC without the clichés</b><span class="muted small">Where each engine in Part V sits, and what the labels hide</span></a>
+        <a href="#m06-l04"><span class="eyebrow">VI.4 &middot; Distributed data</span><b>Distributed transactions and messaging</b><span class="muted small">The outbox and CDC again, as the general tools for keeping systems in step</span></a>
+        <a href="#m06-l05"><span class="eyebrow">VI.5 &middot; Distributed data</span><b>Choosing and combining databases</b><span class="muted small">When a second store is worth its sync pipeline</span></a>
+        <a href="#m02-l01"><span class="eyebrow">II.1 &middot; Indexes</span><b>Index structures</b><span class="muted small">GIN, the inverted index inside PostgreSQL</span></a>
+      </div>
+</div>
+</section>

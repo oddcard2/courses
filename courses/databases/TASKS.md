@@ -176,6 +176,11 @@ Status: todo · Lesson: several (seen in V.11 → m05-l11) · Owner: agent · Fr
 What: most lesson blocks in `assets/databases.css` style `.sv-head` with a font but no `fill`, so SVG headings and box labels with that class keep the SVG default fill (black) and are nearly invisible in dark mode. Seen on V.11's first diagram ("Write at QUORUM", "coordinator", "A", "B", "C") at 1280 px in dark mode. V.12 adds `fill: currentColor` for `.qf-lesson .sv-head`. Add the same to every lesson block whose `.sv-head` has no fill, then look at each lesson's diagrams in dark mode.
 Done when: no diagram heading is black on the dark background in any lesson, checked in a browser at 1280 px in dark mode, catalog version bumped.
 
+## T-047 · Review lesson V.13 (Search next to the primary database)
+Status: todo · Lesson: V.13 → m05-l13 · Owner: you · From: —
+What: the lesson is new. Read it, try the widgets (PostgreSQL full-text search vs Elasticsearch, the inverted index and BM25 in the page, seven analyzers, query vs filter context, 1 to 64 shards, losing a node, refresh visibility, deep pagination, five sync designs under failure, drop-and-rebuild vs alias swap) and, if you like, the Docker lab (Elasticsearch 9.6.0 and PostgreSQL 18.7, 20 steps). Approve it or add entries to `FEEDBACK.md`.
+Done when: V.13 is `done` in `PLAN.md` or has feedback entries.
+
 ## Done
 
 ## T-021 · Review lesson III.1 (ACID, letter by letter)
