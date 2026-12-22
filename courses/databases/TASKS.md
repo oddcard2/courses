@@ -161,6 +161,11 @@ Status: todo · Lesson: V.10 → m05-l10 · Owner: you · From: —
 What: the lesson is new. Read it, try the six widgets (commit log sync cost, read traces, bloom filter size, four compaction strategies, tombstones in a queue, a deleted row four ways) and, if you like, the Docker lab (Cassandra 5.0.9, one node then three, 30 steps). Approve it or add entries to `FEEDBACK.md`.
 Done when: V.10 is `done` in `PLAN.md` or has feedback entries.
 
+## T-044 · Review lesson V.11 (Tunable consistency)
+Status: todo · Lesson: V.11 → m05-l11 · Owner: you · From: —
+What: the lesson is new. Read it, try the eight widgets (read/write overlap, one slow replica, latency by level across two datacenters, reading in the other datacenter, levels with nodes down, three ways a replica catches up, clock skew, lightweight transactions) and, if you like, the Docker lab (Cassandra 5.0.9, three nodes, 23 steps). Approve it or add entries to `FEEDBACK.md`.
+Done when: V.11 is `done` in `PLAN.md` or has feedback entries.
+
 ## Done
 
 ## T-021 · Review lesson III.1 (ACID, letter by letter)
