@@ -168,7 +168,7 @@ Done when: V.11 is `done` in `PLAN.md` or has feedback entries.
 
 ## T-045 · Review lesson V.12 (Query-first modeling and DynamoDB comparison)
 Status: todo · Lesson: V.12 → m05-l12 · Owner: you · From: —
-What: the lesson is new. Read it, try the eight widgets (five primary keys and five queries, one partition from 10,000 to 10 million rows, a hot room on six nodes, the bucket calculator, ways to ask for a user's messages on six nodes, batches, single-table access patterns on DynamoDB Local, the capacity calculator) and, if you like, the Docker lab (one Cassandra 5.0.9 node and DynamoDB Local, 19 steps). Approve it or add entries to `FEEDBACK.md`.
+What: the lesson is new. Read it, try the eight widgets (five primary keys and five queries, one partition from 10,000 to 10 million rows, a hot room on six nodes, the bucket calculator, ways to ask for a user's messages on six nodes, batches, single-table access patterns on DynamoDB Local, the capacity calculator) and, if you like, the Docker lab (one Cassandra 5.0.9 node and DynamoDB Local, 20 steps). Approve it or add entries to `FEEDBACK.md`.
 Done when: V.12 is `done` in `PLAN.md` or has feedback entries.
 
 ## T-046 · Diagram headings are black in dark mode
