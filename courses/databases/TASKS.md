@@ -196,6 +196,11 @@ Status: todo · Lesson: VI.2 → m06-l02 · Owner: you · From: —
 What: the lesson is new. Read it, try the widgets (seven histories against five models, read routing on PostgreSQL standbys in two runs, one client's reads in a row, MongoDB causal sessions within and across clients, the cost of linearizable reads, a Cassandra failed write with read_repair BLOCKING vs NONE, the "where is eventual wrong" guide) and, if you like, the Docker lab (PostgreSQL, MongoDB and Cassandra, 17 steps). Approve it or add entries to `FEEDBACK.md`.
 Done when: VI.2 is `done` in `PLAN.md` or has feedback entries.
 
+## T-051 · Review lesson VI.3 (Consensus and leader election)
+Status: todo · Lesson: VI.3 → m06-l03 · Owner: you · From: —
+What: the lesson is new. Read it, try the widgets (cluster size and zones, Raft step by step in four scenarios, an etcd leader killed / paused / cut off, a Patroni primary cut off with async and synchronous standbys and paused, an etcd lock with and without fencing tokens) and, if you like, the Docker lab (etcd, Patroni and a fencing token, 14 steps). Approve it or add entries to `FEEDBACK.md`.
+Done when: VI.3 is `done` in `PLAN.md` or has feedback entries.
+
 ## Done
 
 ## T-021 · Review lesson III.1 (ACID, letter by letter)
