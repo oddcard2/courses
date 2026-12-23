@@ -211,6 +211,11 @@ Status: todo · Lesson: VI.5 → m06-l05 · Owner: you · From: —
 What: the lesson is new. Read it, try the widgets (the primary-store guide, one PostgreSQL node's capacity on six workloads, the back-of-the-envelope calculator, short-code collisions, a news feed three ways with a celebrity, payments into one hot merchant account, a 5,000-seat flash sale seven ways, 5,000 tenants three ways) and, if you like, the Docker lab (redirect throughput, holds vs locks and SKIP LOCKED, a hot account, 13 steps). Approve it or add entries to `FEEDBACK.md`.
 Done when: VI.5 is `done` in `PLAN.md` or has feedback entries.
 
+## T-054 · Review lesson VII.1 (Rapid-fire fundamentals round)
+Status: todo · Lesson: VII.1 → m07-l01 · Owner: you · From: —
+What: the lesson is new. Read it, run part of the round (60 timed questions from Parts I–VI with Middle answers, Senior layers and checks; filters by part, engine and level; the coverage map), grade the three sample answers against the rubric and, if you like, the Docker lab (16 steps proving answers on PostgreSQL 18 and Redis 8). Check especially that the 60 questions are the ones you'd expect in a rapid-fire round, and whether any should be swapped. Approve it or add entries to `FEEDBACK.md`.
+Done when: VII.1 is `done` in `PLAN.md` or has feedback entries.
+
 ## Done
 
 ## T-021 · Review lesson III.1 (ACID, letter by letter)
