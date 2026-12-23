@@ -206,6 +206,11 @@ Status: todo · Lesson: VI.4 → m06-l04 · Owner: you · From: —
 What: the lesson is new. Read it, try the widgets (a 2PC coordinator crashed at five points and recovered with and without its log, what an in-doubt transaction holds, 2PC latency and a hot row, three ways to publish an event under four faults, the WAL as an outbox, a consumer killed three times with five offset strategies, saga step order and orchestrator crashes) and, if you like, the Docker lab (PostgreSQL 2PC, logical decoding, Kafka redelivery and an inbox, 16 steps). Approve it or add entries to `FEEDBACK.md`.
 Done when: VI.4 is `done` in `PLAN.md` or has feedback entries.
 
+## T-053 · Review lesson VI.5 (Choosing and combining databases)
+Status: todo · Lesson: VI.5 → m06-l05 · Owner: you · From: —
+What: the lesson is new. Read it, try the widgets (the primary-store guide, one PostgreSQL node's capacity on six workloads, the back-of-the-envelope calculator, short-code collisions, a news feed three ways with a celebrity, payments into one hot merchant account, a 5,000-seat flash sale seven ways, 5,000 tenants three ways) and, if you like, the Docker lab (redirect throughput, holds vs locks and SKIP LOCKED, a hot account, 13 steps). Approve it or add entries to `FEEDBACK.md`.
+Done when: VI.5 is `done` in `PLAN.md` or has feedback entries.
+
 ## Done
 
 ## T-021 · Review lesson III.1 (ACID, letter by letter)

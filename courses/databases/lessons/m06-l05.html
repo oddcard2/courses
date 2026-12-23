@@ -1,0 +1,582 @@
+<!-- Lesson VI.5: Choosing and combining databases. Widgets, cards, quiz and interview answers live in m06-l05.js.
+     Recorded numbers come from runs on 2026-12-23 on one 4 vCPU VM with 16 GB of memory, all services in Docker on one bridge network:
+     PostgreSQL 18.7 (postgres:18.7) pinned to 2 CPUs with a 4 GB memory limit and shared_buffers 1 GB, Redis 8.12.2 (redis:8.12.2) pinned to one of them,
+     clients on the other 2 CPUs: pgbench 18.7, redis-benchmark 8.12.2, and Python 3.13 with psycopg 3.3.11 and redis-py 8.2.1. -->
+<section class="sec cd-lesson" id="intro" data-title="Introduction"><div class="slide hero">
+      <div class="eyebrow">Lesson VI.5 &middot; Distributed data and system design</div>
+      <h1>Choosing and combining databases</h1>
+      <p class="lede">&ldquo;Which database would you use, and why?&rdquo; is the question every earlier lesson was preparing you for. A good answer starts from the access patterns and the invariants, puts numbers on the load, picks one primary store, and adds a second store only when a measured need pays for the pipeline that keeps it in step. In this lesson you'll put numbers on how far one PostgreSQL node goes, sell 5,000 seats to 20,000 buyers seven ways, build a news feed three ways with a celebrity in it, push payments into one hot merchant account, and run 5,000 tenants as schemas. Then you'll use those numbers in six reference designs and a structured answer for the ticket booking question.</p>
+      <div class="meta">
+        <span class="pill">About 90 min</span>
+        <span class="pill">PostgreSQL 18</span>
+        <span class="pill">Redis 8</span>
+        <span class="pill">All engines</span>
+        <span class="pill pri-core">Interview weight: very high</span>
+      </div>
+    </div></section>
+<section class="sec cd-lesson" id="hook" data-title="Interview hook">
+<div class="slide">
+<h2 id="h-hook">Interview hook</h2>
+<div class="prose"><p>Every system design round reaches the data layer, and many start there. The interviewer isn't testing whether you know the right brand: most problems have two or three defensible answers. They're testing whether you can derive the choice from the requirements, say what it costs, and say what would make you change it. Weak answers name a fashionable store first and justify it afterwards (&ldquo;Cassandra, because it scales&rdquo;). Strong answers ask about the queries and the invariants, estimate the load, and often end at &ldquo;PostgreSQL, plus one thing, for this measured reason&rdquo;.</p></div>
+<ul class="hook">
+        <li>Which database would you use for a URL shortener, a chat app, a news feed, a payments ledger? Why?</li>
+        <li>Design the data layer for a ticket booking system.</li>
+        <li>When is it worth adding a second database next to the primary one? What does it cost?</li>
+        <li>How would you keep a cache, a search index and an analytics store in step with the primary?</li>
+        <li>Shared tables, schema per tenant or database per tenant for a multi-tenant SaaS?</li>
+      </ul>
+<div class="prose"><p><b>Depth tiers in this lesson.</b> <i>Middle:</i> the six questions that drive a choice, what each store family is good and bad at, a primary store plus derived stores, the classic shape of each reference design. <i>Senior:</i> back-of-the-envelope numbers checked against what one node actually does, hot rows and hot keys, holds instead of locks, fan-out on write vs on read, the cost of every added store (pipeline, lag, backfill, on-call), and the signal that tells you it's time to split. <i>Senior+:</i> the failure modes of each design under load (a celebrity post, a flash sale, a merchant account, 5,000 schemas), and how to verify each claim on a live system before you rely on it.</p></div>
+</div>
+</section>
+<section class="sec cd-lesson" id="framework" data-title="Six questions before a name">
+<div class="slide">
+<h2 id="h-framework">Six questions before you name a database</h2>
+<div class="prose">
+        <p>Lesson I.4 compared the four data models and what each gives up. This lesson uses that comparison to make a decision under constraints. The decision comes from six questions, asked in this order, because the early answers rule out more than the late ones.</p>
+        <ol>
+          <li><b>Access patterns.</b> List the five to ten queries and writes the product needs, with their shape: get by key, range by key and time, join across entities, search by words, aggregate over history. A store is good at some shapes and bad at others, and the shape you can't serve rules a store out faster than any benchmark.</li>
+          <li><b>Invariants and consistency.</b> Which rules must never break, even under concurrency: a balance never negative, a seat sold once, an email unique? Do they span several records? Who must see a write at once (the writer, everybody) and who can see it a few seconds late? Multi-record invariants point to a relational database or a careful single-partition design (V.12); &ldquo;seconds late is fine&rdquo; opens the door to replicas, caches and derived stores (VI.2).</li>
+          <li><b>Read/write ratio and peaks.</b> 100 reads per write is a cache and replica problem; 1 read per write (logging, chat, metrics) is a write-path and storage problem. Peaks matter more than averages: a flash sale or a celebrity post is the load you design for.</li>
+          <li><b>Size and growth.</b> Rows per day, bytes per row with indexes, retention. A few hundred gigabytes and a few thousand writes a second fit on one node with room to spare (you'll measure it below); tens of terabytes or hundreds of thousands of writes a second don't.</li>
+          <li><b>Query flexibility.</b> Are the queries known and stable, or will product managers ask new questions every month? A query-first store (Cassandra, DynamoDB) needs a new table for each new question (V.12); a relational store answers it with a new index.</li>
+          <li><b>Team and operations.</b> What does the team already run well, and what will it be paged for at 3 a.m.? A managed PostgreSQL that everybody understands often beats a better-fitting store that nobody can repair. This question rarely picks the store, but it often breaks a tie.</li>
+        </ol>
+        <p>Then name one <b>primary store</b>: the system of record, where the invariants live and from which everything else can be rebuilt. Anything else you add is <b>derived</b>: a cache, a search index, a feed, an analytics copy, fed from the primary and allowed to lag. Keeping that line sharp is what makes a multi-store design debuggable: when the copies disagree, the primary wins.</p>
+      </div>
+<figure class="diagram">
+  <div class="diagram-scroll" tabindex="0" role="region" aria-label="Decision flow diagram, scrolls sideways on narrow screens">
+  <svg viewBox="0 0 760 330" role="img" aria-label="Decision flow from requirements to stores. Left column: six questions in order: access patterns, invariants and consistency, read/write ratio and peaks, size and growth, query flexibility, team and operations. Middle: they lead to one primary store, the system of record, which holds the invariants. Right: derived stores added only for a measured need, each fed from the primary: a cache for hot reads, a search index for text and facets, a feed or timeline store for fan-out, an analytics copy for aggregations over history. Each derived store is labelled with what it costs: a pipeline, lag, a backfill and on-call.">
+    <defs><marker id="cdArr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs>
+    <text x="20" y="22" class="sv-head">Ask, in this order</text>
+    <rect x="20" y="34" width="210" height="34" rx="8" class="soft-box"/><text x="32" y="56" class="sv-small">1 Access patterns</text>
+    <rect x="20" y="74" width="210" height="34" rx="8" class="soft-box"/><text x="32" y="96" class="sv-small">2 Invariants, consistency</text>
+    <rect x="20" y="114" width="210" height="34" rx="8" class="soft-box"/><text x="32" y="136" class="sv-small">3 Read/write ratio, peaks</text>
+    <rect x="20" y="154" width="210" height="34" rx="8" class="soft-box"/><text x="32" y="176" class="sv-small">4 Size and growth</text>
+    <rect x="20" y="194" width="210" height="34" rx="8" class="soft-box"/><text x="32" y="216" class="sv-small">5 Query flexibility</text>
+    <rect x="20" y="234" width="210" height="34" rx="8" class="soft-box"/><text x="32" y="256" class="sv-small">6 Team and operations</text>
+    <path d="M232 150 L282 150" class="arrow-acc" marker-end="url(#cdArr)"/>
+    <rect x="286" y="104" width="170" height="92" rx="12" class="acc-box"/>
+    <text x="371" y="132" text-anchor="middle" class="sv-head">Primary store</text>
+    <text x="371" y="152" text-anchor="middle" class="sv-small">system of record</text>
+    <text x="371" y="170" text-anchor="middle" class="sv-tiny">invariants live here;</text>
+    <text x="371" y="184" text-anchor="middle" class="sv-tiny">everything else rebuilds from it</text>
+    <text x="500" y="22" class="sv-head">Derived, only for a measured need</text>
+    <rect x="500" y="34" width="240" height="44" rx="8" class="soft-box"/><text x="512" y="52" class="sv-small">Cache</text><text x="512" y="68" class="sv-tiny">hot reads; invalidation, stampedes (V.2)</text>
+    <rect x="500" y="88" width="240" height="44" rx="8" class="soft-box"/><text x="512" y="106" class="sv-small">Search index</text><text x="512" y="122" class="sv-tiny">words, facets, relevance (V.13)</text>
+    <rect x="500" y="142" width="240" height="44" rx="8" class="soft-box"/><text x="512" y="160" class="sv-small">Feed or timeline store</text><text x="512" y="176" class="sv-tiny">fan-out on write (this lesson)</text>
+    <rect x="500" y="196" width="240" height="44" rx="8" class="soft-box"/><text x="512" y="214" class="sv-small">Analytics copy</text><text x="512" y="230" class="sv-tiny">scans over history, columnar</text>
+    <path d="M458 130 L498 58" class="arrow" marker-end="url(#cdArr)"/>
+    <path d="M458 140 L498 110" class="arrow" marker-end="url(#cdArr)"/>
+    <path d="M458 160 L498 164" class="arrow" marker-end="url(#cdArr)"/>
+    <path d="M458 172 L498 216" class="arrow" marker-end="url(#cdArr)"/>
+    <rect x="500" y="256" width="240" height="56" rx="8" class="warn-box"/>
+    <text x="512" y="276" class="sv-small">Each one costs</text>
+    <text x="512" y="294" class="sv-tiny">a pipeline (outbox or CDC), lag, a backfill,</text>
+    <text x="512" y="306" class="sv-tiny">monitoring and someone on call</text>
+  </svg>
+  </div>
+  <figcaption>The order matters: access patterns and invariants pick the primary store; ratio, size and flexibility decide what you add; the team breaks ties. Derived stores are copies, so they may lag and may be rebuilt.</figcaption>
+</figure>
+<div class="bench" id="pk">
+  <header><h3>Pick a primary store, and what to add</h3><span class="eyebrow">Design guide</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Main access pattern</span><div class="seg" id="pkA"><button type="button" data-v="rel">joins across entities</button><button type="button" data-v="kv">get and put by key</button><button type="button" data-v="series">append, read by key and time</button><button type="button" data-v="doc">whole aggregates by id</button></div></div>
+      <div class="ctl"><span>Invariants</span><div class="seg" id="pkI"><button type="button" data-v="multi">span several records</button><button type="button" data-v="single">within one record or key</button><button type="button" data-v="none">none that matter</button></div></div>
+      <div class="ctl"><span>Writes at peak</span><div class="seg" id="pkW"><button type="button" data-v="low">under 5,000/s</button><button type="button" data-v="mid">5,000 to 50,000/s</button><button type="button" data-v="high">over 50,000/s</button></div></div>
+      <div class="ctl"><span>Data in 3 years</span><div class="seg" id="pkS"><button type="button" data-v="small">under 1 TB</button><button type="button" data-v="mid">1 to 10 TB</button><button type="button" data-v="big">over 10 TB</button></div></div>
+      <div class="ctl"><span>Queries</span><div class="seg" id="pkQ"><button type="button" data-v="known">known and stable</button><button type="button" data-v="adhoc">new ones every month</button></div></div>
+      <div class="ctl"><span>Also needs</span><div class="seg" id="pkX"><button type="button" data-v="none">nothing else</button><button type="button" data-v="hot">very hot reads</button><button type="button" data-v="text">text search</button><button type="button" data-v="olap">dashboards over history</button></div></div>
+      <div class="ctl"><span>Team runs</span><div class="seg" id="pkT"><button type="button" data-v="pg">PostgreSQL or MySQL</button><button type="button" data-v="cloud">managed cloud only</button><button type="button" data-v="dist">a distributed store already</button></div></div>
+    </div>
+    <div class="kpis" id="pkK"></div>
+    <div class="ap-rows" id="pkRows"></div>
+    <div class="readout" id="pkOut"></div>
+    <p class="figcap">A rule-based guide, not a measurement: each answer adds or removes points for five families, and the reasons shown are the ones that moved the result. The thresholds come from the one-node numbers measured below and from Parts IV and V. Real designs are argued, not scored; use it to check that you'd reach the same conclusion and for the same reasons.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Leave the defaults and the answer is a relational database with nothing added: joins, multi-record invariants and modest numbers are the common case. Now pick &ldquo;append, read by key and time&rdquo;, over 50,000 writes a second, invariants within one record and known queries: the wide-column family wins by six points. Set the invariants back to &ldquo;span several records&rdquo; and the relational family is ahead again by one point, a close call that you'd argue out loud: a Cassandra or DynamoDB design can't hold that rule without a relational store beside it. &ldquo;Also needs&rdquo; never changes the primary store: it adds a derived one, with its pipeline.</div>
+</div>
+</section>
+<section class="sec cd-lesson" id="capacity" data-title="How far one node goes">
+<div class="slide">
+<h2 id="h-capacity">How far one node goes</h2>
+<div class="prose">
+        <p>&ldquo;It won't scale&rdquo; is the most common reason given for a distributed store, and it's rarely backed by a number. So here is one: the reference workloads of this lesson on one PostgreSQL 18 server with <b>two CPU cores</b> and 4 GB of memory, the data in memory, clients on two other cores. That's a small machine; production primaries often have 16 to 64 cores. Treat these numbers as the floor of what one node does, not the ceiling.</p>
+      </div>
+<div class="bench" id="cap">
+  <header><h3>One PostgreSQL node, two cores, six workloads</h3><span class="eyebrow">Recorded: two runs</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Clients</span><div class="seg" id="capC"><button type="button" data-v="1">1</button><button type="button" data-v="16">16</button><button type="button" data-v="64">64</button></div></div>
+      <div class="ctl"><span>Run</span><div class="seg" id="capR"><button type="button" data-v="1">Run 1</button><button type="button" data-v="2">Run 2</button></div></div>
+    </div>
+    <div class="kpis" id="capK"></div>
+    <div class="ap-rows" id="capRows"></div>
+    <div class="readout" id="capOut"></div>
+    <p class="figcap">PostgreSQL 18.7 in Docker on 2 CPUs (<code>--cpuset-cpus 0,1</code>, 4 GB, <code>shared_buffers</code> 1 GB, <code>synchronous_commit</code> on, local SSD), 10 million links, 5 million messages, 100,000 accounts, 1 million seats; pgbench 18.7 with prepared statements on the other two CPUs, 20 s per point, latency percentiles from a 20% sample of transactions. Redis 8.12.2 on one CPU, redis-benchmark with two threads, 400,000 GETs over 10 million keys. Each run on fresh containers. 2026-12-23.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> At 16 clients, two cores served about 20,000 key lookups or single-row inserts a second with a p99 near 2 ms, and about 7,000 four-statement ledger transfers. Going to 64 clients added no throughput and multiplied the tail by three to five. Size matters as much as speed: a short link cost about 160 bytes with its index, so a billion links is about 160 GB, which still fits one node's disk and, with a bigger machine, most of its memory. Redis did about three to five times the reads on one core and used about the same memory per key as PostgreSQL used on disk.</div>
+</div>
+<div class="prose">
+        <p>Now use the numbers. A back-of-the-envelope estimate in an interview has four lines: writes a second at peak, reads a second at peak, bytes per row with indexes, and growth over the retention period. Each is a multiplication you can do out loud, and each ends in a comparison with what one node does.</p>
+      </div>
+<div class="bench" id="env">
+  <header><h3>Back of the envelope, against the measured node</h3><span class="eyebrow">Computed</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Daily active users</span><div class="seg" id="envU"><button type="button" data-v="100000">100k</button><button type="button" data-v="1000000">1M</button><button type="button" data-v="10000000">10M</button><button type="button" data-v="100000000">100M</button></div></div>
+      <div class="ctl"><span>Writes per user per day</span><div class="seg" id="envW"><button type="button" data-v="1">1</button><button type="button" data-v="10">10</button><button type="button" data-v="100">100</button></div></div>
+      <div class="ctl"><span>Reads per write</span><div class="seg" id="envR"><button type="button" data-v="1">1</button><button type="button" data-v="10">10</button><button type="button" data-v="100">100</button></div></div>
+      <div class="ctl"><span>Peak over average</span><div class="seg" id="envP"><button type="button" data-v="2">2&times;</button><button type="button" data-v="5">5&times;</button><button type="button" data-v="10">10&times;</button></div></div>
+      <div class="ctl"><span>Bytes per row with indexes</span><div class="seg" id="envB"><button type="button" data-v="200">200</button><button type="button" data-v="500">500</button><button type="button" data-v="2000">2,000</button></div></div>
+      <div class="ctl"><span>Kept for</span><div class="seg" id="envY"><button type="button" data-v="1">1 year</button><button type="button" data-v="3">3 years</button><button type="button" data-v="5">5 years</button></div></div>
+    </div>
+    <div class="kpis" id="envK"></div>
+    <div class="ap-rows" id="envRows"></div>
+    <div class="readout" id="envOut"></div>
+    <p class="figcap">Writes a second = users &times; writes per day / 86,400 &times; peak factor; reads = writes &times; reads per write. Capacity lines use the slower of the two recorded runs at 16 clients from the widget above (simple insert: chat message; key lookup: redirect). The verdict thresholds (half the measured node, three times it, 5 and 20 TB) are rules of thumb, not measurements.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> The defaults (a million daily users writing 10 rows a day) come to under 600 writes a second at a 5&times; peak, a few percent of two cores. You need 10 million users writing 100 rows a day before one node's write rate is the problem, and by then the storage line has usually raised its hand first. Try reads per write at 100: the database line falls by 20 times once a 95% cache is in front, which is the whole argument for caching.</div>
+</div>
+</div>
+</section>
+<section class="sec cd-lesson" id="polyglot" data-title="Polyglot persistence and its cost">
+<div class="slide">
+<h2 id="h-polyglot">Polyglot persistence, and what each extra store costs</h2>
+<div class="prose">
+        <p><b>Polyglot persistence</b> means using different stores for different jobs inside one product, the term Martin Fowler popularised in a 2011 post (he credits Scott Leberknight with first using it). Its promise is real: Elasticsearch ranks text in milliseconds where PostgreSQL took 722 ms for a common word (V.13), and a Redis GET answers in a fraction of a millisecond with no query to run. Its cost is less visible in a diagram: every extra store is a copy of data that must be kept in step, and the code that keeps it in step is where the bugs of earlier lessons live.</p>
+        <p>The shape that holds up is <b>one primary store and derived stores</b>. The primary is the system of record; each derived store is a view of it, fed by one change stream and allowed to lag. That gives you a rule for every disagreement (the primary wins), a recovery plan for every derived store (rebuild it from the primary), and one place where writes happen. Kleppmann calls this split <i>systems of record</i> and <i>derived data</i> (<i>Designing Data-Intensive Applications</i>, Part III).</p>
+      </div>
+<figure class="diagram">
+  <div class="diagram-scroll" tabindex="0" role="region" aria-label="Primary plus derived stores diagram, scrolls sideways on narrow screens">
+  <svg viewBox="0 0 760 300" role="img" aria-label="Architecture of a primary store with derived stores. The application writes only to PostgreSQL, the primary. In the same transaction it writes an outbox row, or the change is read from the WAL by change data capture. A connector publishes the changes to a log such as Kafka, ordered by key. Three consumers read the log: one invalidates or refreshes the Redis cache, one indexes documents in Elasticsearch with external versions, one loads a columnar analytics store. The application reads hot keys from the cache, text search from Elasticsearch and everything that must be exact from PostgreSQL. A dashed arrow shows that each derived store can be rebuilt from a snapshot of the primary followed by the stream.">
+    <defs><marker id="cdArr2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs>
+    <rect x="20" y="118" width="110" height="56" rx="10" class="soft-box"/><text x="75" y="142" text-anchor="middle" class="sv-head">App</text><text x="75" y="160" text-anchor="middle" class="sv-tiny">writes once</text>
+    <rect x="170" y="100" width="150" height="92" rx="12" class="acc-box"/><text x="245" y="124" text-anchor="middle" class="sv-head">PostgreSQL</text><text x="245" y="142" text-anchor="middle" class="sv-small">system of record</text><text x="245" y="160" text-anchor="middle" class="sv-tiny">rows + outbox, or the WAL</text><text x="245" y="176" text-anchor="middle" class="sv-tiny">constraints, transactions</text>
+    <path d="M132 146 L168 146" class="arrow-acc" marker-end="url(#cdArr2)"/>
+    <rect x="360" y="118" width="130" height="56" rx="10" class="warn-box"/><text x="425" y="142" text-anchor="middle" class="sv-head">Change log</text><text x="425" y="160" text-anchor="middle" class="sv-tiny">outbox relay or CDC, by key</text>
+    <path d="M322 146 L358 146" class="arrow-acc" marker-end="url(#cdArr2)"/>
+    <rect x="540" y="30" width="200" height="56" rx="10" class="soft-box"/><text x="552" y="52" class="sv-head">Redis cache</text><text x="552" y="70" class="sv-tiny">invalidate or refresh by key</text>
+    <rect x="540" y="118" width="200" height="56" rx="10" class="soft-box"/><text x="552" y="140" class="sv-head">Elasticsearch</text><text x="552" y="158" class="sv-tiny">index with external versions</text>
+    <rect x="540" y="206" width="200" height="56" rx="10" class="soft-box"/><text x="552" y="228" class="sv-head">Analytics store</text><text x="552" y="246" class="sv-tiny">columnar, loaded in batches</text>
+    <path d="M492 136 L538 64" class="arrow" marker-end="url(#cdArr2)"/>
+    <path d="M492 146 L538 146" class="arrow" marker-end="url(#cdArr2)"/>
+    <path d="M492 156 L538 228" class="arrow" marker-end="url(#cdArr2)"/>
+    <path d="M245 194 L245 280 L640 280 L640 264" class="arrow-warn" marker-end="url(#cdArr2)"/><text x="400" y="274" text-anchor="middle" class="sv-tiny">rebuild: snapshot of the primary, then replay the stream from the snapshot's position</text>
+    <text x="20" y="40" class="sv-small">Reads go where they're cheapest:</text>
+    <text x="20" y="58" class="sv-tiny">hot keys from the cache, words from the</text>
+    <text x="20" y="72" class="sv-tiny">index, anything exact from the primary</text>
+  </svg>
+  </div>
+  <figcaption>Write once, derive the rest. The change log is ordered by key and delivered at least once, so every consumer must be idempotent and drop updates older than what it already has (VI.4, V.13).</figcaption>
+</figure>
+<div class="prose">
+        <p>The mechanics of each arrow were measured in earlier lessons, and the numbers are what you quote when someone proposes a second store. Updating two stores from application code (a dual write) left about 10,000 of 100,000 products permanently wrong in Elasticsearch after one 30-second restart, and lost about 1,030 Kafka events in an 8-second broker freeze (V.13, VI.4). An outbox relay delivered every event, some twice, 25 ms after commit at the median and 51 ms at the 99th percentile with a 50 ms poll; CDC from the WAL delivers in commit order but holds WAL on the primary while its reader is down, 280 to 300 KB a second at 600 updates a second in V.13, or about 25 GB a day. A search index adds its own refresh delay: half a second on average with the default 1 s interval. A cache adds invalidation races and stampedes: 200 copies of one 150 ms query at every expiry without a defence (V.2).</p>
+      </div>
+<div class="tbl-wrap"><table class="cmp">
+  <thead><tr><th>Derived store</th><th>Buys you</th><th>Fed by</th><th>When the feed breaks</th><th>Rebuild</th></tr></thead>
+  <tbody>
+    <tr><th>Cache (Redis)</th><td>Sub-millisecond hot reads; the database sees only the misses (5% of reads at a 95% hit ratio)</td><td>Cache-aside on read, delete on write; or a CDC consumer that deletes or refreshes keys</td><td>Stale values until the TTL; a cold cache after a restart sends every read to the database</td><td>Nothing to rebuild: it refills, so warm it before traffic or limit concurrency on misses</td></tr>
+    <tr><th>Search index (Elasticsearch, OpenSearch)</th><td>Relevance, typos, facets, words across fields</td><td>Outbox or CDC, documents with external versions</td><td>Results go stale; deletes don't disappear; slot WAL grows on the primary</td><td>Reindex into a new index from a snapshot, catch up from the stream, swap an alias (V.13)</td></tr>
+    <tr><th>Feed or timeline store</th><td>A user's home feed in one key read instead of a merge across hundreds of authors</td><td>A fan-out worker per new post</td><td>Feeds miss posts; a celebrity post takes seconds to reach everybody</td><td>Recompute recent timelines from the follow graph and recent posts</td></tr>
+    <tr><th>Analytics copy (warehouse)</th><td>Scans and aggregates over years without slowing OLTP</td><td>CDC into a lake or warehouse, loaded in batches</td><td>Dashboards fall behind; schema changes break the load</td><td>Re-snapshot tables; keep the change history if you need to replay</td></tr>
+    <tr><th>Second system of record (for example messages in Cassandra)</th><td>A write rate or size one relational node can't take</td><td>The application writes there directly; it isn't derived</td><td>Cross-store invariants are gone; you need sagas or outboxes between them (VI.4)</td><td>No rebuild: it is a primary, with its own backups</td></tr>
+  </tbody>
+</table></div>
+<div class="prose">
+        <p>Before you add a store, exhaust the primary's own tools for the same need, because each costs an index or a setting rather than a pipeline: a covering or partial index (II.2), a materialized view refreshed on a schedule, a read replica for reports (IV.1), partitioning for retention (IV.3), PostgreSQL full-text search for modest search needs (V.13 measured where it stops), a <code>SKIP LOCKED</code> queue instead of a broker for moderate job rates (the same pattern sold over 2,000 seats a second below, limited by our client). The question to ask is not &ldquo;which store is best at X&rdquo; but &ldquo;is X failing on what we have, by how much, and is the fix worth a pipeline, a lag and an on-call rotation&rdquo;.</p>
+      </div>
+<div class="callout"><b>When a second store is worth its pipeline</b>All four are true: the need is measured (a p99, a query, a cost), not anticipated; the primary's own tools were tried or clearly can't reach it; the data there may lag and users won't be hurt by that, or you route their reads around it right after they write (VI.2); and it can be rebuilt from the primary, by a team that owns the pipeline and its alerts. If the copy can't lag, it isn't a derived store: it's a second system of record, and you're back to VI.4.</div>
+</div>
+</section>
+<section class="sec cd-lesson" id="designs" data-title="Reference designs">
+<div class="slide">
+<h2 id="h-designs">Six reference designs</h2>
+<div class="prose">
+        <p>Each design below follows the same five lines: the access patterns, the invariant that matters, the numbers, the primary store and what's added, and the trap that sinks weak answers. Four of the traps were measured for this lesson. Lesson VII.3 takes several of these problems further as full design rounds; here the goal is to see how the six questions produce a choice.</p>
+      </div>
+<div class="tbl-wrap"><table class="cmp">
+  <thead><tr><th>Design</th><th>Shape</th><th>Invariant</th><th>Primary store</th><th>Added</th><th>The trap</th></tr></thead>
+  <tbody>
+    <tr><th>URL shortener</th><td>Get by key, 100+ reads per write</td><td>A code maps to one URL</td><td>Any key-value-capable store; PostgreSQL is enough for a billion links</td><td>Cache or CDN for hot codes; click events to an analytics store</td><td>A click counter on the link row (a hot row for every viral link)</td></tr>
+    <tr><th>Chat storage</th><td>Append per conversation, read the latest page, scroll back</td><td>Order within a conversation</td><td>PostgreSQL until one node's write rate or size runs out; then Cassandra or ScyllaDB by (conversation, time bucket)</td><td>Search index; unread counters</td><td>A partition per conversation with no time bucket (V.12)</td></tr>
+    <tr><th>News feed</th><td>Read a merged, recent feed; write a post</td><td>None strict: a feed may lag</td><td>The posts and follows in a relational or wide-column store</td><td>Precomputed timelines (Redis lists or a table), fan-out on write</td><td>Fanning out a celebrity's post to every follower</td></tr>
+    <tr><th>Payments ledger</th><td>Append entries; read balances; audit</td><td>Debits equal credits; no overdraft; every movement once</td><td>Relational, append-only entries</td><td>Analytics copy for reporting; nothing in the write path</td><td>One balance row for a busy merchant account</td></tr>
+    <tr><th>Ticket booking</th><td>Seat map reads; holds and purchases in bursts</td><td>A seat is sold once</td><td>Relational, invariant enforced by a conditional write or a unique key</td><td>Cache for seat maps; a queue or gate for on-sale spikes</td><td>Holding a lock while the payment provider thinks</td></tr>
+    <tr><th>Multi-tenant SaaS</th><td>Every query scoped to one tenant</td><td>A tenant never sees another's rows</td><td>Relational, shared tables with tenant_id leading every key</td><td>Dedicated databases for the few biggest or regulated tenants</td><td>A schema per tenant at thousands of tenants</td></tr>
+  </tbody>
+</table></div>
+</div>
+<div class="slide">
+<h3 id="h-short">URL shortener</h3>
+<div class="prose">
+        <p><b>Access patterns.</b> Redirect by code (the hot path, often 100 or more per created link), create a link, optionally a custom alias, expiry, and click statistics. <b>Invariant:</b> one code, one URL. <b>Numbers:</b> two PostgreSQL cores did 22,000 to 26,000 redirects a second with a p99 of 1.6 to 2.1 ms, and a link cost about 160 bytes with its index: a billion links is about 160 GB. This is a key-value problem that every family solves; pick by operations, not by fit. A single PostgreSQL primary with a replica, or DynamoDB if the team is AWS-only, are both defensible answers.</p>
+        <p><b>Generating codes</b> is where the design is. A <i>counter in base 62</i> gives the shortest codes and no collisions, but sequential codes let anyone enumerate your links; scramble the number with a bijection (the lab multiplies by a prime modulo 62<sup>7</sup>) or hand out blocks of ids to each app server. A <i>random code</i> needs a unique key and a retry, because the birthday bound makes collisions certain long before the space fills (try it below). A <i>hash of the URL</i> deduplicates identical URLs but truncation collides like random codes, so it also needs the unique key.</p>
+        <p><b>Added stores.</b> Redirects are cacheable: a CDN or Redis in front takes the hot codes. A 301 is cached by browsers and you stop seeing clicks; a 302 hits you every time. <b>The trap</b> is counting clicks with <code>UPDATE links SET clicks = clicks + 1</code>: a viral link becomes the hot-row problem measured in the ledger design below. Append click events to a log and aggregate them in an analytics store, or count in Redis and flush (V.2's write-behind).</p>
+      </div>
+<div class="bench" id="sc">
+  <header><h3>How often random codes collide</h3><span class="eyebrow">Computed</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Code length (62 symbols)</span><div class="seg" id="scL"><button type="button" data-v="6">6</button><button type="button" data-v="7">7</button><button type="button" data-v="8">8</button></div></div>
+      <div class="ctl"><span>Links stored</span><div class="seg" id="scN"><button type="button" data-v="1e6">1 million</button><button type="button" data-v="1e8">100 million</button><button type="button" data-v="1e9">1 billion</button><button type="button" data-v="1e10">10 billion</button></div></div>
+    </div>
+    <div class="kpis" id="scK"></div>
+    <div class="readout" id="scOut"></div>
+    <p class="figcap">Chance that a new random code is taken = links / 62<sup>length</sup>; expected tries = 1 / (1 &minus; that). Chance that some pair collides among n random codes &asymp; 1 &minus; e<sup>&minus;n(n&minus;1)/(2&middot;62<sup>length</sup>)</sup> (the birthday bound).</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Seven characters give 3.5 trillion codes, and 100 million random links already make a collision somewhere a near certainty, while any one new code is taken only 1 time in 35,000. That's why the unique key is not optional and the retry is cheap. Six characters stop being enough at about a billion links: one new code in 57 is taken.</div>
+</div>
+</div>
+<div class="slide">
+<h3 id="h-chat">Chat storage</h3>
+<div class="prose">
+        <p><b>Access patterns.</b> Append a message to a conversation; read its latest page; scroll back by cursor; unread counts per member; search. Writes are about as frequent as reads, messages are never updated in bulk, and the data only grows. <b>Invariant:</b> order within a conversation, and a retried send must not appear twice (a client-generated message id, checked on insert). <b>Numbers:</b> two cores took about 19,000 message inserts and 10,600 to 13,200 latest-page reads a second, at about 175 bytes per message with its key. A product with 10 million messages a day is 1.7 GB a day: years on one node. A billion a day is 175 GB a day, about 64 TB a year, which is a distributed problem.</p>
+        <p><b>The choice.</b> Start with PostgreSQL and a <code>(conversation_id, message_id)</code> primary key with time-ordered ids, partitioned by month so old months can be moved or dropped (IV.3). Move to a wide-column store when write rate or size leaves one node behind: partition by conversation and a time bucket so no partition grows without bound (V.12). Discord's message store is the public example: 12 Cassandra nodes in 2017, 177 by early 2022, then 72 ScyllaDB nodes, partitioned by channel and a static time window (Discord engineering blog, March 2023). <b>Added stores:</b> unread counts as one row per member with the last read message id (unread = messages after it, capped at &ldquo;99+&rdquo;), a search index fed by CDC. <b>The trap</b> is a partition per conversation with no bucket: a busy channel becomes one unbounded partition that every read and compaction must walk (V.12 measured the guardrails).</p>
+      </div>
+</div>
+<div class="slide">
+<h3 id="h-feed">News feed</h3>
+<div class="prose">
+        <p><b>Access patterns.</b> Open the app: the 50 newest posts from the accounts you follow. Post something: it appears in your followers' feeds. Feeds are read far more often than posts are written, and a feed may be a few seconds late. <b>Invariant:</b> none strict, which is exactly why a derived store is acceptable here. <b>The design question</b> is where the merge happens. <i>Fan-out on read</i> stores posts once and merges the followed accounts' recent posts at read time. <i>Fan-out on write</i> pushes each new post id into every follower's timeline when it's posted, so a read is one key. <i>Hybrid</i> fans out for ordinary accounts and merges the few huge accounts in at read time.</p>
+        <p>We built all three on one PostgreSQL node with Redis beside it: 100,000 users and about 10 million follow edges (median 74 followed accounts, capped at 1,000), 2 million posts over 30 days, five accounts with over 10,000 followers and one celebrity with about 67,000. Timelines held each reader's recent entries as rows in <code>timeline (owner, created_at, post_id)</code>, and as Redis lists capped at 800 ids.</p>
+      </div>
+<div class="bench" id="fd">
+  <header><h3>One feed, three designs, and a celebrity</h3><span class="eyebrow">Recorded: two runs</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Measure</span><div class="seg" id="fdV"><button type="button" data-v="read">read a feed</button><button type="button" data-v="write">write a post</button><button type="button" data-v="tput">feeds a second</button></div></div>
+      <div class="ctl" id="fdGc"><span>Reader follows</span><div class="seg" id="fdG"><button type="button" data-v="~50">about 50</button><button type="button" data-v="~200">about 200</button><button type="button" data-v="~1000">about 1,000</button></div></div>
+      <div class="ctl" id="fdAc"><span>Author has</span><div class="seg" id="fdA"><button type="button" data-v="90">~100 followers</button><button type="button" data-v="900">~1,000</button><button type="button" data-v="9000">~10,000</button><button type="button" data-v="celebrity">67,000</button></div></div>
+      <div class="ctl"><span>Run</span><div class="seg" id="fdR"><button type="button" data-v="1">Run 1</button><button type="button" data-v="2">Run 2</button></div></div>
+    </div>
+    <div class="kpis" id="fdK"></div>
+    <div class="ap-rows" id="fdRows"></div>
+    <div class="readout" id="fdOut"></div>
+    <p class="figcap">PostgreSQL 18.7 on 2 CPUs and Redis 8.12.2 on one, client on the other two (Python 3.13, psycopg 3.3.11, redis-py 8.2.1). Reads: 200 random readers per group (77 users followed 900 to 1,000 accounts), one at a time, warm; throughput: 16 connections for 15 s over the same readers. Writes: one post each from three authors per follower band (two in the 10,000 band, one celebrity), the post and its fan-out in one transaction; WAL from <code>pg_current_wal_lsn()</code>. Redis fan-out: LPUSH and LTRIM per follower, pipelined 1,000 followers at a time from one Python client. Indexes: <code>posts (author_id, created_at DESC) INCLUDE (id)</code>, <code>follows (follower, followee)</code> and <code>(followee, follower)</code>. Fresh containers per run. 2026-12-23.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> One reader at a time, every design looks fine: 7 ms for a merge across 1,000 accounts. Under 16 connections the merge served about 1,000 feeds a second for readers following about 200 accounts and about 300 for readers following 1,000; precomputed timelines served 5,000 to 5,700 and about 2,900. The price moves to the write: one ordinary post is about 100 timeline rows and 3 to 6 ms, but the celebrity's post was 67,000 rows, 140 ms and 12.7 MB of WAL in PostgreSQL, and about a second from our client into Redis. The hybrid read, timeline rows plus the five big accounts merged in, stayed at about 0.6 ms.</div>
+</div>
+<div class="prose">
+        <p><b>The choice.</b> Posts and the follow graph live in the primary store (relational, or wide-column at very large scale). Timelines are derived: a Redis list per active user capped at a few hundred ids, filled by a fan-out worker that reads new posts from the change stream, skipping inactive users (rebuild their timeline on their next login) and skipping authors above a follower threshold, whose recent posts are merged at read time. Twitter described this shape in 2012: home timelines as Redis lists of at most 800 entries filled by fan-out on write, and a move to merging the largest accounts at read time (Raffi Krikorian, &ldquo;Timelines at Scale&rdquo;, QCon San Francisco 2012). <b>The trap</b> is fanning out every post the same way: one celebrity post is 67,000 writes here and tens of millions at real scale, and it lands exactly when everyone is reading.</p>
+      </div>
+</div>
+<div class="slide">
+<h3 id="h-ledger">Payments ledger</h3>
+<div class="prose">
+        <p><b>Access patterns.</b> Record a payment, read a balance, list an account's history, reconcile against the payment provider, report. <b>Invariants:</b> every movement's entries sum to zero (double entry), a payer's balance never goes negative, a retried request moves money once (an idempotency key, III.5), and nothing is ever edited in place: a correction is a new entry. Every one of those is a multi-row, transactional rule, so the primary store is relational and nothing else sits in the write path. Reporting reads a copy fed by CDC.</p>
+        <p><b>The trap</b> is the merchant. A marketplace's payments all credit a handful of accounts, and if each payment updates the merchant's balance row in its transaction, every payment waits for the previous one's commit on that row. We measured it: 100,000 customers paying one merchant, against the same work spread over random accounts, 16 sub-accounts for the merchant, and a merchant side with no balance row at all (the payer's row still carries the funds check; the merchant's balance is the sum of its entries).</p>
+      </div>
+<div class="bench" id="hm">
+  <header><h3>Payments into one merchant account, four designs</h3><span class="eyebrow">Recorded: two runs</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Clients</span><div class="seg" id="hmC"><button type="button" data-v="1">1</button><button type="button" data-v="16">16</button><button type="button" data-v="64">64</button></div></div>
+      <div class="ctl"><span>Run</span><div class="seg" id="hmR"><button type="button" data-v="1">Run 1</button><button type="button" data-v="2">Run 2</button></div></div>
+    </div>
+    <div class="kpis" id="hmK"></div>
+    <div class="ap-rows" id="hmRows"></div>
+    <div class="readout" id="hmOut"></div>
+    <p class="figcap">PostgreSQL 18.7 on 2 CPUs; pgbench 18.7 with prepared statements, 20 s per point, a fresh database for each design and client count. Each payment: a transaction id from a sequence, the balance update(s) with a <code>CHECK (balance &gt;= 0)</code>, two entries; two-row updates lock in id order (<code>WHERE id = ANY(ARRAY[…])</code>) so they can't deadlock. After every point the entries summed to zero and the customers' losses equalled the merchant side. Lock waits: <code>pg_stat_activity</code> sampled 20 times during a separate 64-client hot run. Balance reads: after the 64-client append run, 20 sums of all merchant entries (index-only scan on <code>(account_id, id) INCLUDE (amount)</code>) and 200 reads of a snapshot plus the entries written in the second after it. 2026-12-23.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> With one client all four designs run at about the same speed, 1,400 to 2,000 payments a second: a hot row costs nothing until two transactions want it. At 16 clients the hot row managed 1,200 to 1,500 against 6,400 to 8,300 for the others, and at 64 it fell to 900 to 1,000 with a p99 of about 310 ms, while 31 to 37 of the 64 sessions sat waiting on the row lock at any moment. Sub-accounts recovered most of the throughput; the append-only merchant side was fastest and moved the cost to the read: summing every entry took about 12 ms after one 20-second run and keeps growing, a snapshot plus the newest entries took about 1.5 ms.</div>
+</div>
+<div class="prose">
+        <p><b>The design.</b> Tables for accounts, transactions and append-only entries; a payer's balance updated with its funds check in the same transaction as the entries; receiving accounts that see heavy traffic either split into sub-accounts or kept append-only with a snapshot job (balance up to entry <i>n</i>) that a read tops up. Idempotency keys on every request, a daily reconciliation against the provider's settlement file, and reporting from an analytics copy. This one doesn't move to a wide-column store when it grows: it shards by account with transfers between shards handled as sagas (VI.4), because the invariants are the whole point.</p>
+      </div>
+</div>
+<div class="slide">
+<h3 id="h-booking">Ticket booking</h3>
+<div class="prose">
+        <p><b>Access patterns.</b> Seat maps are read thousands of times per purchase; holds and purchases arrive in bursts when sales open; a hold must survive the minutes a buyer spends at checkout. <b>Invariant:</b> a seat is sold once, and a buyer is charged at most once for it. That's a multi-record invariant with money attached, so the primary store is relational, and the invariant lives in the database: a conditional update on the seat row, or a unique key on <code>(event_id, seat_no)</code> in the tickets table (III.5 showed both hold under any concurrency, and showed the check-then-insert versions selling seats twice).</p>
+        <p>What III.5 didn't cover is the shape of a real sale: a payment step in the middle, buyers who give up, and 20,000 people arriving for 5,000 seats. We sold 5,000 seats to 20,000 buyers, 200 at a time through a pool of 20 database connections, seven ways. Each buyer wanted a seat in the front 1,000 with probability 0.6 and had four fallbacks; where there was a payment step it took 100 ms, 10% of payments were declined and 5% of buyers walked away mid-payment.</p>
+      </div>
+<div class="bench" id="fs">
+  <header><h3>A flash sale: 5,000 seats, 20,000 buyers</h3><span class="eyebrow">Recorded: two runs</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Design</span><div class="seg" id="fsS"><button type="button" data-v="cond">claim</button><button type="button" data-v="lockpay">lock, pay, commit</button><button type="button" data-v="holdpay">hold, pay, confirm</button><button type="button" data-v="bfu">best available</button><button type="button" data-v="skip">SKIP LOCKED</button><button type="button" data-v="counter">counter row</button><button type="button" data-v="redis">Redis gate</button></div></div>
+      <div class="ctl"><span>Run</span><div class="seg" id="fsR"><button type="button" data-v="1">Run 1</button><button type="button" data-v="2">Run 2</button></div></div>
+    </div>
+    <div class="kpis" id="fsK"></div>
+    <div class="ap-rows" id="fsRows"></div>
+    <div class="readout" id="fsOut"></div>
+    <p class="figcap">One Python 3.13 client (asyncio, psycopg 3.3.11 with a pool of 20 autocommit connections, redis-py 8.2.1), 200 buyers in flight, each tried up to five seats; the buyer's time includes waiting for a pool connection. Holds expired after 2 s in this run (a real system uses minutes) so that abandoned holds came back during the sale. &ldquo;Sold out&rdquo; is the time of the last successful purchase. The client process was the limit for the fastest designs, so compare the slow ones, not the fast ones. Fresh PostgreSQL 18.7 and Redis 8.12.2 for each run; run 2 used a different random seed for preferences and payment outcomes. 2026-12-23.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Every design sold exactly 5,000 seats: correctness was never the problem here. Time was. Holding the row lock and the connection through a 100 ms payment stretched the sale from about 10 s to 42 or 43 s, and the slowest buyers waited over 3 s, because 20 connections can't complete more than 200 payments a second and buyers queued behind locked seats. The hold design did the same work with no transaction open during the payment, and resold about 300 seats whose buyers had walked away, without a sweeper. For &ldquo;best available&rdquo;, <code>SKIP LOCKED</code> sold 2.2 to 2.6 times as fast as plain <code>FOR UPDATE</code>, where every buyer queued on the same first free seat.</div>
+</div>
+<div class="prose">
+        <p><b>The design that follows.</b> Seats as rows with a status and a hold expiry; a hold is one conditional update that also accepts an expired hold; the payment runs with no transaction open and an idempotency key (III.5), so a retried charge isn't a second charge; confirmation is a conditional update that succeeds only if the buyer still holds the seat. If the payment succeeded but the hold expired meanwhile, that's VI.4's &ldquo;payment succeeded, the next step failed&rdquo;: refund, or extend holds while a payment is in flight. Seat maps are served from a cache or a replica: a stale map is fine, because the hold re-checks the seat. For on-sale spikes, put admission in front of the database (a waiting room or a Redis counter that lets a few thousand buyers in at a time), keep the invariant in the conditional write, and shard by <code>event_id</code> if many large events sell at once, so each event's seats stay on one node (IV.4).</p>
+      </div>
+</div>
+<div class="slide">
+<h3 id="h-tenants">Multi-tenant SaaS</h3>
+<div class="prose">
+        <p><b>Access patterns.</b> Every request belongs to one tenant: list a tenant's projects, its tasks, its users. A few reports cross tenants (billing, usage). <b>Invariant:</b> a tenant never sees another tenant's rows, and one tenant's load shouldn't sink the others. Lesson I.3 laid out the three layouts (shared tables with <code>tenant_id</code>, schema per tenant, database per tenant) and showed a one-transaction migration of 1,000 tenant schemas failing on <code>max_locks_per_transaction</code>. Here is what each costs when the tenant count grows to 5,000.</p>
+      </div>
+<div class="bench" id="mt">
+  <header><h3>5,000 tenants three ways</h3><span class="eyebrow">Recorded: two runs</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Measure</span><div class="seg" id="mtV"><button type="button" data-v="schemas">catalog and memory</button><button type="button" data-v="migrate">a migration</button><button type="button" data-v="query">query throughput</button></div></div>
+      <div class="ctl"><span>Run</span><div class="seg" id="mtR"><button type="button" data-v="1">Run 1</button><button type="button" data-v="2">Run 2</button></div></div>
+    </div>
+    <div class="kpis" id="mtK"></div>
+    <div class="ap-rows" id="mtRows"></div>
+    <div class="readout" id="mtOut"></div>
+    <p class="figcap">PostgreSQL 18.7 on 2 CPUs (<code>max_locks_per_transaction</code> 256). Each tenant schema: users, projects, tasks, comments, events, each with a primary key and one secondary index, 200 tasks; created 100 at a time up to 100, 1,000 and 5,000 tenants. Cache memory: one session ran a query on every tenant's tasks table, then summed <code>CacheMemoryContext</code> and its children from <code>pg_backend_memory_contexts</code>. Migration: one <code>DO</code> block per step over all schemas. Shared layout: one tasks table with all 5,000 &times; 200 rows keyed by <code>(tenant_id, id)</code>, and a copy with a row-level security policy, queried by a non-owner role. Queries: pgbench, 16 clients, 20 s, one tenant's 20 newest tasks in one project. Database per tenant: 100 databases with the same tables. 2026-12-23.</p>
+  </div>
+  <div class="note" id="mtNote"><b>What to notice.</b> Start with memory: a session that touched each of the 5,000 tenants' tasks table once held 79 MB of catalog cache, against under 1 MB for a fresh session, and that's per connection: a pool of 100 connections that each serve every tenant would hold about 8 GB just for the catalog. The 5,000 schemas made 126,000 relations and a 272 MB catalog. Then queries: the shared table with row-level security ran within 6% of the explicit <code>WHERE</code>, while schema per tenant ran at less than half the speed because every transaction changed <code>search_path</code> and threw its cached plans away. Migrations were seconds at this size; they grow with data and locking, not just tenant count.</div>
+</div>
+<div class="prose">
+        <p><b>The choice.</b> Shared tables, with <code>tenant_id</code> as the first column of every primary key and index and in every foreign key, row-level security as a net for the query that forgot its <code>WHERE</code> (I.3 showed the setup, including <code>SET LOCAL</code> per transaction behind a pooler), and per-tenant limits in the application for noisy neighbours. Sharding by <code>tenant_id</code> later (Citus, IV.4) works precisely because every key already starts with it. Dedicated databases are for the few tenants who need them: a contract that requires separate storage or encryption keys, a region, or a tenant big enough to deserve its own machine. <b>The trap</b> is choosing schema per tenant for &ldquo;isolation&rdquo; and finding at a few thousand tenants that every migration, backup and connection carries all of them.</p>
+      </div>
+</div>
+</section>
+<section class="sec cd-lesson" id="answer" data-title="Answering &ldquo;which database?&rdquo;">
+<div class="slide">
+<h2 id="h-answer">How to answer &ldquo;which database would you use?&rdquo;</h2>
+<div class="prose">
+        <p>The interviewer wants to hear the reasoning, in an order they can follow and interrupt. Six steps, a minute or two each:</p>
+        <ol>
+          <li><b>Restate and ask.</b> Name the main reads and writes and ask for the ones you're unsure of: &ldquo;Is the seat map live, or can it be a few seconds old? Do buyers pick seats or get the best available?&rdquo;</li>
+          <li><b>State the invariant.</b> One sentence: &ldquo;A seat is sold once and a buyer is charged once.&rdquo; It decides more than anything else you say.</li>
+          <li><b>Put numbers on it.</b> Peak writes and reads a second, bytes per row, growth. Compare with what one node does (about 20,000 simple statements a second on two cores here) so the interviewer hears whether you're designing for one node or many.</li>
+          <li><b>Pick the primary store and say what you give up.</b> &ldquo;PostgreSQL: the invariant is a conditional update and a unique key, and a few thousand purchases a second fits one node (a seat claim ran at 18,000 to 21,000 a second on two cores). I give up horizontal write scaling, which I don't need until many large sales overlap.&rdquo;</li>
+          <li><b>Add derived stores, each with its feed.</b> &ldquo;Seat maps from Redis with a 2-second TTL, because 50,000 people refresh the map; a hold re-checks the seat, so staleness is harmless.&rdquo; Name the pipeline (cache-aside, outbox, CDC) and its lag.</li>
+          <li><b>Failure modes and what would change the choice.</b> A slow payment provider, a hold that expires during payment, a cache that goes cold before the sale, a single event that outgrows one node. And the condition under which you'd switch: &ldquo;If we had to accept purchases in several regions with no cross-region round trip, I'd look at partitioning events by region before any multi-leader setup.&rdquo;</li>
+        </ol>
+      </div>
+<div class="callout"><b>A model answer in 60 seconds: &ldquo;which database for a chat app?&rdquo;</b>&ldquo;Messages are appended to a conversation and read as the latest page, then scrolled back; writes and reads are about equal, and the data only grows. The invariant is per conversation: order, and a retried send not appearing twice, so a client message id. For 10 million messages a day that's 2 GB a day, which is PostgreSQL with <code>(conversation_id, message_id)</code> and monthly partitions. At a billion a day it's 175 GB a day and about 12,000 writes a second on average, several times that at peak, which is past one node, so I'd move messages to Cassandra or ScyllaDB partitioned by conversation and a time bucket, keep users, memberships and billing in PostgreSQL, and feed search from CDC. What breaks first is a huge public channel: its buckets get hot, so I'd size buckets by traffic.&rdquo;</div>
+</div>
+</section>
+<section class="sec cd-lesson" id="production" data-title="Production signals">
+<div class="slide">
+<h2 id="h-prod">Production signals: when to split, and when you split too early</h2>
+<div class="tbl-wrap"><table class="cmp">
+  <thead><tr><th>What you see</th><th>What it means</th><th>What to do</th></tr></thead>
+  <tbody>
+    <tr><th>CPU on the primary steady above 70% at peak, p99 rising with connections, more clients adding no throughput</th><td>The node is at its limit (the capacity widget showed it at 64 clients)</td><td>Pool connections (IV.2), fix the top queries (II.4), a bigger machine, replicas for reads; shard only after that</td></tr>
+    <tr><th>Lock waits concentrated on one row; throughput flat no matter how many workers</th><td>A hot row: a merchant balance, a ticket counter, a click count</td><td>Sub-accounts, append-only entries with snapshots, or a counter outside the transaction</td></tr>
+    <tr><th>Sessions <code>idle in transaction</code> during external calls; pool exhausted while the database is idle</th><td>A transaction held open across a network call (payment, HTTP, queue)</td><td>Short transactions around holds; call out with no transaction open; <code>idle_in_transaction_session_timeout</code></td></tr>
+    <tr><th>Per-backend memory growing with tenant count; slow catalog queries; migrations that take hours</th><td>Schema per tenant past a few thousand tenants</td><td>Shared tables with <code>tenant_id</code>; dedicated databases only for the largest tenants</td></tr>
+    <tr><th>A derived store disagrees with the primary; counts drift; deleted rows still show in search</th><td>A dual write, a relay bug, or a consumer that applies old updates</td><td>One change stream, versioned and idempotent consumers, a reconciliation job, a rebuild path you have tested</td></tr>
+    <tr><th>Slot lag or outbox age growing; WAL filling the primary's disk</th><td>A derived pipeline has stopped</td><td>Alert on lag in seconds and bytes; <code>max_slot_wal_keep_size</code>; a runbook to re-snapshot</td></tr>
+    <tr><th>Three stores, three on-call runbooks, and the cache hit ratio is 40%</th><td>You split too early: the extra store isn't paying for itself</td><td>Measure what each one saves; remove the ones that don't</td></tr>
+  </tbody>
+</table></div>
+<div class="prose"><p>Verify a design the way this lesson did: write the workload as a script, run it against the real engine at the concurrency you expect, then at four times that, and look at three numbers: throughput, p99, and what's waiting (locks, connections, a queue). A design that's correct at one client and wrong or slow at 64 is the normal case, not the exception.</p></div>
+</div>
+</section>
+<section class="sec cd-lesson" id="lab" data-title="Lab: one node, a sale, a hot account">
+<div class="slide">
+<h2 id="h-lab">Lab: one node's capacity, a seat sale, a hot account</h2>
+<div class="prose"><p>Part A loads a million short links into a two-core PostgreSQL and measures redirects. Part B sells seats with a lock held through a simulated payment, then with holds, and compares <code>FOR UPDATE</code> with <code>SKIP LOCKED</code> for best-available seats. Part C pays one merchant three ways and checks that every design kept the money exact. Everything runs in one container and one terminal, with pgbench inside the container; about 10 minutes and 1 GB of memory. pgbench shares the server's two cores here, so your numbers will be lower than the recorded ones, but the comparisons hold.</p></div>
+<h3 id="h-labA">Part A: how far one node goes</h3>
+<ol class="lab-steps" id="cd-lab" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Start PostgreSQL on two CPU cores</h3>
+    <p class="lab-where">Terminal (bash or zsh)</p>
+    <pre class="lab-cmd"><code>docker run -d --name cdlab --cpus 2 -e POSTGRES_HOST_AUTH_METHOD=trust postgres:18.7 -c shared_buffers=512MB
+until docker logs cdlab 2&gt;&amp;1 | grep -q "init process complete"; do sleep 1; done; until docker exec cdlab pg_isready -q; do sleep 1; done
+docker exec cdlab psql -U postgres -Atc "SELECT current_setting('server_version')"</code></pre>
+    <p class="lab-look">a container id, then <code>18.7</code> followed by the package version. <code>--cpus 2</code> limits the server to two cores' worth of CPU, like the recordings in this lesson.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Load a million short links</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker exec -i cdlab psql -U postgres -q &lt;&lt;'SQL'
+CREATE FUNCTION b62(n bigint) RETURNS text LANGUAGE sql IMMUTABLE AS $$
+  SELECT string_agg(substr('0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ', ((n / (62::bigint ^ k)::bigint) % 62)::int + 1, 1), '' ORDER BY k DESC)
+  FROM generate_series(0, 6) k $$;
+CREATE TABLE links (code text PRIMARY KEY, long_url text NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
+INSERT INTO links (code, long_url) SELECT b62((g::bigint * 1580030173) % 3521614606208), 'https://example.com/articles/' || g || '/some-readable-slug-of-medium-length?utm=x' FROM generate_series(1, 1000000) g;
+VACUUM ANALYZE links;
+SQL
+docker exec cdlab psql -U postgres -Atc "SELECT count(*), (pg_total_relation_size('links') / count(*)) || ' bytes per link' FROM links"</code></pre>
+    <p class="lab-look">after 15 to 30 seconds, <code>1000000|151 bytes per link</code> (give or take a few; the recordings had 159 bytes at 10 million rows). Multiplying by a prime modulo 62<sup>7</sup> scrambles the numbers 1 to 1,000,000 into unique, non-sequential 7-character codes.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Redirect throughput: 1 client, then 16</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker exec -i cdlab sh -c 'cat &gt; /tmp/redirect.sql' &lt;&lt;'SQL'
+\set g random(1, 1000000)
+SELECT long_url FROM links WHERE code = b62((:g::bigint * 1580030173) % 3521614606208);
+SQL
+for c in 1 16; do docker exec cdlab pgbench -U postgres -n -M prepared -c $c -j 2 -T 10 -f /tmp/redirect.sql postgres | grep -E "^(latency average|tps)"; done</code></pre>
+    <p class="lab-look">two pairs of lines. With 1 client, a latency average well under 0.1 ms and over 10,000 tps; with 16 clients, tens of thousands (we saw about 16,000 and 45,000). That's more than the recorded 22,000 to 26,000 because pgbench talks to the server over a Unix socket inside the container, with no network round trip at all; either way it is one small node, before any cache.</p>
+  </li>
+</ol>
+</div>
+<div class="slide">
+<h3 id="h-labB">Part B: holds, not locks, and SKIP LOCKED</h3>
+<ol class="lab-steps" id="cd-labB" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">A seats table for one event</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker exec cdlab psql -U postgres -qc "CREATE TABLE seats (seat_no int PRIMARY KEY, status text NOT NULL DEFAULT 'free', holder int, held_until timestamptz)" -c "INSERT INTO seats (seat_no) SELECT generate_series(1, 2000)"
+docker exec cdlab psql -U postgres -Atc "SELECT count(*) FROM seats WHERE status = 'free'"</code></pre>
+    <p class="lab-look"><code>2000</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Lock the seat, then &ldquo;pay&rdquo; for 100 ms inside the transaction</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker exec -i cdlab sh -c 'cat &gt; /tmp/lockpay.sql' &lt;&lt;'SQL'
+\set s random(1, 2000)
+\set b random(1, 1000000)
+BEGIN;
+SELECT status FROM seats WHERE seat_no = :s FOR UPDATE;
+\sleep 100 ms
+UPDATE seats SET status = 'sold', holder = :b WHERE seat_no = :s AND status = 'free';
+COMMIT;
+SQL
+docker exec cdlab pgbench -U postgres -n -c 20 -T 8 -f /tmp/lockpay.sql postgres &gt; /tmp/lockpay.out 2&gt;&amp;1 &amp;
+sleep 4; docker exec cdlab psql -U postgres -Atc "SELECT count(*) FROM pg_stat_activity WHERE state = 'idle in transaction'"; wait
+grep -E "^tps" /tmp/lockpay.out</code></pre>
+    <p class="lab-look">a number close to <code>20</code>, then a tps a little under 200. pgbench's <code>\sleep</code> waits on the client side, exactly like an application waiting for a payment provider: the session sits <code>idle in transaction</code> holding its row lock and its connection. Twenty connections, 100 ms each: at most 200 purchases a second, however fast the database is.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Hold, pay with no transaction open, confirm</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker exec cdlab psql -U postgres -qc "UPDATE seats SET status = 'free', holder = NULL"
+docker exec -i cdlab sh -c 'cat &gt; /tmp/holdpay.sql' &lt;&lt;'SQL'
+\set s random(1, 2000)
+\set b random(1, 1000000)
+UPDATE seats SET status = 'held', holder = :b, held_until = now() + interval '10 minutes' WHERE seat_no = :s AND (status = 'free' OR held_until &lt; now());
+\sleep 100 ms
+UPDATE seats SET status = 'sold' WHERE seat_no = :s AND holder = :b AND status = 'held';
+SQL
+docker exec cdlab pgbench -U postgres -n -c 20 -T 8 -f /tmp/holdpay.sql postgres &gt; /tmp/holdpay.out 2&gt;&amp;1 &amp;
+sleep 4; docker exec cdlab psql -U postgres -Atc "SELECT count(*) FROM pg_stat_activity WHERE state = 'idle in transaction'"; wait
+grep -E "^tps" /tmp/holdpay.out</code></pre>
+    <p class="lab-look"><code>0</code>, then about the same tps. Each statement commits on its own, so during the &ldquo;payment&rdquo; nothing is locked and the connection could serve another buyer; behind a transaction-mode pooler (IV.2), 20 connections would carry far more than 20 buyers. The second <code>UPDATE</code> only sells a seat its buyer still holds.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Nobody sold a seat twice, and nothing is stuck</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker exec cdlab psql -U postgres -Atc "SELECT status, count(*) FROM seats GROUP BY status ORDER BY 1"</code></pre>
+    <p class="lab-look">two or three lines such as <code>free|900</code> and <code>sold|1100</code> (your numbers differ). A few holds may remain from buyers whose run ended mid-payment: with the claim's <code>held_until &lt; now()</code> clause they come back by themselves after the expiry, with no sweeper.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Best available: FOR UPDATE vs SKIP LOCKED</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>for lock in "FOR UPDATE" "FOR UPDATE SKIP LOCKED"; do
+  docker exec cdlab psql -U postgres -qc "UPDATE seats SET status = 'free', holder = NULL"
+  docker exec -i cdlab sh -c 'cat &gt; /tmp/best.sql' &lt;&lt;SQL
+BEGIN;
+SELECT coalesce((SELECT seat_no FROM seats WHERE status = 'free' ORDER BY seat_no LIMIT 1 $lock), 0) AS s \\gset
+\\sleep 2 ms
+UPDATE seats SET status = 'sold' WHERE seat_no = :s;
+COMMIT;
+SQL
+  echo "$lock: $(docker exec cdlab pgbench -U postgres -n -c 16 -t 50 -f /tmp/best.sql postgres 2&gt;&amp;1 | grep -E '^tps')"
+  docker exec cdlab psql -U postgres -Atc "SELECT count(*) FROM seats WHERE status = 'sold'"
+done</code></pre>
+    <p class="lab-look">two blocks of two lines. Plain <code>FOR UPDATE</code>: a few hundred tps (we saw about 320) and <code>800</code> sold, because every buyer queues on the same first free seat; when it's sold the waiter moves on to the next one and usually queues again. <code>SKIP LOCKED</code>: about ten times the tps (3,700) and again <code>800</code>: 16 buyers take 16 different seats at once. The 2 ms sleep stands for the work between choosing a seat and recording it; the <code>coalesce</code> turns &ldquo;no free seat&rdquo; into seat 0, which the <code>UPDATE</code> ignores, so pgbench never stops on an empty answer.</p>
+  </li>
+</ol>
+</div>
+<div class="slide">
+<h3 id="h-labC">Part C: a hot merchant account</h3>
+<ol class="lab-steps" id="cd-labC" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Accounts, a merchant and 16 sub-accounts</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker exec -i cdlab psql -U postgres -q &lt;&lt;'SQL'
+CREATE TABLE accounts (id int PRIMARY KEY, balance bigint NOT NULL CHECK (balance &gt;= 0));
+INSERT INTO accounts SELECT g, 1000000000 FROM generate_series(1, 100000) g;
+INSERT INTO accounts VALUES (0, 0);
+INSERT INTO accounts SELECT -g, 0 FROM generate_series(1, 16) g;
+CREATE TABLE entries (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, account_id int NOT NULL, amount bigint NOT NULL);
+CREATE INDEX ON entries (account_id, id) INCLUDE (amount);
+SQL
+docker exec cdlab psql -U postgres -Atc "SELECT count(*) FROM accounts"</code></pre>
+    <p class="lab-look"><code>100017</code>: 100,000 customers, merchant <code>0</code> and sub-accounts <code>-1</code> to <code>-16</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Three ways to pay the merchant</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker exec -i cdlab sh -c 'cat &gt; /tmp/hot.sql' &lt;&lt;'SQL'
+\set a random(1, 100000)
+BEGIN;
+UPDATE accounts SET balance = balance + CASE WHEN id = 0 THEN 5 ELSE -5 END WHERE id = ANY (ARRAY[0, :a]);
+INSERT INTO entries (account_id, amount) VALUES (:a, -5), (0, 5);
+COMMIT;
+SQL
+docker exec -i cdlab sh -c 'cat &gt; /tmp/bucket.sql' &lt;&lt;'SQL'
+\set a random(1, 100000)
+\set k random(1, 16)
+BEGIN;
+UPDATE accounts SET balance = balance + CASE WHEN id &lt; 0 THEN 5 ELSE -5 END WHERE id = ANY (ARRAY[-:k, :a]);
+INSERT INTO entries (account_id, amount) VALUES (:a, -5), (-:k, 5);
+COMMIT;
+SQL
+docker exec -i cdlab sh -c 'cat &gt; /tmp/append.sql' &lt;&lt;'SQL'
+\set a random(1, 100000)
+BEGIN;
+UPDATE accounts SET balance = balance - 5 WHERE id = :a;
+INSERT INTO entries (account_id, amount) VALUES (:a, -5), (0, 5);
+COMMIT;
+SQL
+for d in hot bucket append; do echo "$d: $(docker exec cdlab pgbench -U postgres -n -c 32 -j 2 -T 8 -f /tmp/$d.sql postgres 2&gt;&amp;1 | grep -E '^tps')"; done</code></pre>
+    <p class="lab-look">three lines. <code>hot</code> is the lowest by far (we saw about 1,000 payments a second at 16 to 64 clients); <code>bucket</code> and <code>append</code> are several times higher, because they don't make every payment wait for the previous one's commit on the same row.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Every payment is in the entries, exactly once</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker exec cdlab psql -U postgres -Atc "SELECT sum(amount) AS entries_sum, (SELECT sum(1000000000 - balance) FROM accounts WHERE id &gt; 0) = sum(amount) FILTER (WHERE amount &gt; 0) AS customers_match FROM entries"</code></pre>
+    <p class="lab-look"><code>0|t</code>. Every payment wrote a debit and a credit that cancel out, and what the customers' balances lost equals the credits, whichever of the three designs carried the payment. The designs differ in speed and in where the merchant's balance lives, not in correctness.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Read the merchant's balance from entries</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker exec cdlab psql -U postgres -c "VACUUM ANALYZE entries" -c "\\timing on" -c "SELECT sum(amount) FROM entries WHERE account_id = 0" | grep -E "^Time|^ +[0-9]" </code></pre>
+    <p class="lab-look">the merchant's total and a time of a few milliseconds to a few tens of milliseconds: an index-only scan over every entry it ever received. It grows with history, which is why an append-only ledger keeps periodic snapshots (balance up to entry <i>n</i>) and sums only the entries after them.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Clean up</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker rm -f cdlab</code></pre>
+    <p class="lab-look"><code>cdlab</code>.</p>
+  </li>
+</ol>
+<div class="callout"><b>Things to try next</b>In Part B, change the payment sleep in <code>lockpay.sql</code> to <code>1000 ms</code> and rerun: tps drops to about 20, the ceiling of 20 connections each waiting a second. In Part A, run the redirect script with <code>-c 64</code> and compare the latency average with 16 clients. In Part C, add <code>INSERT INTO accounts SELECT -g, 0 FROM generate_series(17, 64) g</code> and pick <code>k</code> from 1 to 64: more sub-accounts, fewer collisions, a longer sum when you read the balance.</div>
+</div>
+</section>
+<section class="sec cd-lesson" id="cheats" data-title="Flip cards">
+  <div class="slide">
+    <h2>Flip cards</h2>
+    <p class="muted">Click a card to flip it. Try to answer before flipping.</p>
+    <div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div>
+    <div class="cards" id="cards"></div>
+  </div>
+</section>
+<section class="sec cd-lesson" id="quiz" data-title="Quiz">
+  <div class="slide">
+    <h2>Check yourself</h2>
+    <div class="quiz-summary">
+      <div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div>
+      <div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div>
+      <p class="muted small" style="flex:1 1 240px">Every option has an explanation, shown after you check. Results are saved in this browser.</p>
+      <button class="btn sm" type="button" id="qsReset">Reset answers</button>
+    </div>
+  </div>
+  <div class="qlist" id="qlist"></div>
+</section>
+<section class="sec cd-lesson" id="interview" data-title="Interview answers">
+  <div class="slide"><h2>Interview practice</h2><div class="prose"><p>Answer out loud first, then open the model answer. Each one has a Middle and a Senior layer; tick the checklist against what you said.</p></div></div>
+  <div class="qlist" id="oelist"></div>
+</section>
+<section class="sec cd-lesson" id="mistakes" data-title="Common wrong answers">
+<div class="slide">
+<h2>Common wrong answers</h2>
+<div class="prose"><p>What weak candidates say, and why it fails.</p></div>
+<div class="wrong-list" id="wrong"></div>
+<div class="bridge">
+  <a href="#m07-l01"><span class="eyebrow">VII.1 &middot; Next</span><b>Rapid-fire fundamentals round</b><span class="muted small">Sixty short questions across Parts I to VI</span></a>
+  <a href="#m06-l04"><span class="eyebrow">VI.4 &middot; Back</span><b>Distributed transactions and messaging</b><span class="muted small">2PC, the outbox, sagas and idempotent consumers</span></a>
+  <a href="#m01-l04"><span class="eyebrow">I.4</span><b>SQL vs NoSQL: choosing on purpose</b><span class="muted small">The four data models and what each gives up</span></a>
+  <a href="#m05-l13"><span class="eyebrow">V.13</span><b>Search next to the primary database</b><span class="muted small">Keeping a derived store in step</span></a>
+</div>
+</div>
+</section>
