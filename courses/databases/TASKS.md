@@ -178,7 +178,7 @@ Done when: no diagram heading is black on the dark background in any lesson, che
 
 ## T-047 · Review lesson V.13 (Search next to the primary database)
 Status: todo · Lesson: V.13 → m05-l13 · Owner: you · From: —
-What: the lesson is new. Read it, try the widgets (PostgreSQL full-text search vs Elasticsearch, the inverted index and BM25 in the page, seven analyzers, query vs filter context, 1 to 64 shards, losing a node, refresh visibility, deep pagination, five sync designs under failure, drop-and-rebuild vs alias swap) and, if you like, the Docker lab (Elasticsearch 9.6.0 and PostgreSQL 18.7, 20 steps). Approve it or add entries to `FEEDBACK.md`.
+What: the lesson is new. Read it, try the widgets (PostgreSQL full-text search vs Elasticsearch, the inverted index and BM25 in the page, seven analyzers, query vs filter context, 1 to 64 shards, losing a node, refresh visibility, deep pagination, five sync designs under failure, drop-and-rebuild vs alias swap) and, if you like, the Docker lab (Elasticsearch 9.6.0 and PostgreSQL 18.7, 22 steps). Approve it or add entries to `FEEDBACK.md`.
 Done when: V.13 is `done` in `PLAN.md` or has feedback entries.
 
 ## T-048 · Review lesson VI.1 (CAP and PACELC without the clichés)
