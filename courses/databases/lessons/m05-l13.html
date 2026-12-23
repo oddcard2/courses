@@ -339,7 +339,7 @@
   <tbody>
     <tr><th>Dual write</th><td>The request handler commits to PostgreSQL, then calls Elasticsearch.</td><td>Two systems, no shared transaction. If the second call fails, times out or the process dies in between, the copies differ and nothing remembers it. Concurrent updates can reach Elasticsearch in a different order than they committed.</td></tr>
     <tr><th>Periodic batch</th><td>A job selects rows with <code>updated_at &gt; last_run</code> and bulk-indexes them.</td><td>Misses deletes (unless soft-deleted), misses rows whose transaction committed after the job read past their timestamp, and lags by the job interval. Fine for a nightly rebuild.</td></tr>
-    <tr><th>Transactional outbox</th><td>In the same transaction as the change, insert a row into an <code>outbox</code> table. A relay reads the outbox, indexes, and deletes the rows it sent.</td><td>Only changes made through the application's code path are captured. The relay must delete exactly what it sent, and must cope with duplicates and order (use versions).</td></tr>
+    <tr><th>Transactional outbox</th><td>In the same transaction as the change, insert a row into an <code>outbox</code> table. A relay reads the outbox, indexes, and deletes the rows whose documents Elasticsearch accepted.</td><td>Only changes made through the application's code path are captured. The relay must delete exactly the rows it read and Elasticsearch accepted, item by item, and must cope with duplicates and order (use versions).</td></tr>
     <tr><th>Change data capture</th><td>Read committed changes from PostgreSQL's write-ahead log through a logical replication slot (Debezium, or <code>pgoutput</code> directly), turn them into index requests.</td><td>One more system to run. A stopped consumer makes the slot hold WAL on the primary until the disk fills, unless <code>max_slot_wal_keep_size</code> caps it. Schema changes and initial snapshots need care.</td></tr>
   </tbody>
 </table></div>
@@ -376,6 +376,20 @@
 <div class="prose">
         <p>Our first relay deleted processed rows with <code>DELETE FROM outbox WHERE seq &lt;= max_seq_sent</code>. After the restart run it reported an empty outbox, yet <b>8 products were stale</b>. The reason: a <code>bigserial</code> value is taken when the row is inserted, not when the transaction commits. Transaction A takes seq 1001, transaction B takes 1002 and commits first; the relay reads up to 1002, and its delete then removes 1001 when A commits a moment later, unsent. Sequence order isn't commit order, in PostgreSQL or in any database with concurrent transactions. The fix is to delete exactly the ids you read (<code>WHERE seq = ANY(…)</code>), which is what the recorded outbox runs above and the lab do; with it, both runs ended with 0 stale products.</p>
         <p>The same fact breaks &ldquo;poll by <code>updated_at</code>&rdquo; and &ldquo;poll by id greater than the last one&rdquo;: a row can become visible with a value lower than one you've already passed. CDC doesn't have this problem, because the WAL is read in commit order.</p>
+      </div>
+</div>
+<div class="slide">
+<h3 id="h-partial">A bulk request that half fails</h3>
+<div class="prose">
+        <p>A reviewer found the second relay bug, in this lab's first version. The Bulk API answers <b>HTTP 200 even when some items fail</b>: the body says <code>"errors": true</code> and gives each item its own status. The relay deleted every outbox row it had sent whenever <code>curl</code> succeeded. We reproduced it: two products in one bulk request, product 11 indexed (status 200), product 12 rejected (status 500), HTTP 200 overall, and the relay deleted both outbox rows. Product 12 stayed at its old price in search, and nothing was left to retry it.</p>
+        <p>The fix is to acknowledge item by item. Map each item back to its outbox rows (the item's <code>_id</code> is the product id) and delete only the rows whose item succeeded:</p>
+        <ul>
+          <li><b>200 or 201:</b> written. <b>404 on a delete:</b> the document is already gone. Both are done.</li>
+          <li><b>409 <code>version_conflict_engine_exception</code>:</b> with external versions this means Elasticsearch already holds the version you sent or a newer one. Because the relay sends the product's <em>current</em> version, read after the outbox rows, the change is applied; keeping the row would retry it forever. Don't extend this to every 409: a 409 of another type (a <code>create</code> that found an existing document), or a version that doesn't come from one monotonic source per document (versions reset by a rebuild, a second writer with its own numbering), means something else, so keep the row and look.</li>
+          <li><b>429 (<code>es_rejected_execution_exception</code>) or 5xx:</b> transient. Keep the row and retry with backoff.</li>
+          <li><b>400 (a mapping or parsing error):</b> retrying the same row won't help. Count attempts, move the row to a dead-letter table after a few, and alert, so one bad product doesn't block or vanish silently.</li>
+        </ul>
+        <p>The lab's relay now does this in PostgreSQL itself: it passes the bulk response to <code>psql</code>, unpacks the items with <code>json_array_elements</code> and deletes only the acknowledged rows; Part 5 makes one item fail and shows its row surviving and indexing on the next pass. The recorded outbox and CDC runs above weren't affected: their Python relay treated any item status other than 200, 201, 404 or 409 as a failed pass and retried the whole batch.</p>
       </div>
 </div>
 <div class="slide">
@@ -458,6 +472,7 @@
     <tr><th>Cluster yellow</th><td>Replicas unassigned: a node left, or too few nodes for the replica count</td><td><code>GET _cluster/health</code>, <code>GET _cluster/allocation/explain</code></td><td>Wait out the 1 min delay, add a node, or lower replicas; yellow keeps serving</td></tr>
     <tr><th>Cluster red</th><td>A primary and all its copies are unavailable</td><td>Same APIs; which index and shard</td><td>Bring the node back or restore from snapshot; rebuild from PostgreSQL if it's derived data</td></tr>
     <tr><th>All searches slow, CPU high, many small queries</th><td>Too many shards (fan-out), or deep <code>from</code> pages</td><td><code>_cat/shards</code> count and sizes, slow log, <code>profile: true</code></td><td>Fewer, bigger shards (reindex or shrink); <code>search_after</code>; cap page depth</td></tr>
+    <tr><th>The outbox drains, yet some products stay stale</th><td>The relay acknowledges on the HTTP status, but the bulk response had failed items (<code>"errors": true</code>)</td><td>Log each item's status; compare versions for the products the relay reported as sent</td><td>Acknowledge item by item; retry 429 and 5xx; dead-letter 400s after a few attempts</td></tr>
     <tr><th>Indexing rejected: <code>Limit of total fields [1000] has been exceeded</code></th><td>Mapping explosion from dynamic keys</td><td><code>GET index/_mapping</code> size, field count</td><td><code>flattened</code> or nested name/value, <code>dynamic: strict</code></td></tr>
     <tr><th>Heap pressure, circuit breaker errors on aggregations</th><td><code>fielddata</code> on text fields, high-cardinality terms aggregations</td><td><code>_nodes/stats/breaker</code>, <code>_cat/fielddata</code></td><td>Aggregate on <code>keyword</code> fields; lower size; composite aggregation for paging</td></tr>
     <tr><th>Relevance changes when you add shards or after routing by tenant</th><td>Shard-local term statistics</td><td>Compare scores with <code>search_type=dfs_query_then_fetch</code></td><td>Fewer shards, <code>dfs_query_then_fetch</code> for small indexes, or accept it at scale</td></tr>
@@ -658,27 +673,58 @@ EOF</code></pre>
     <h3 class="lab-t">Run the relay while Elasticsearch is down, then again</h3>
     <p class="lab-where">Terminal</p>
     <pre class="lab-cmd"><code>cat &gt; /tmp/relay.sh &lt;&lt;'EOF'
-# one relay pass: read up to 1000 outbox rows, index the current rows with their version, delete exactly the rows sent
+# One relay pass: read up to 1000 outbox rows, send each product's current row (or a delete if it's gone),
+# then delete only the outbox rows whose product Elasticsearch accepted.
 ROWS=$(docker exec pg psql -U postgres -At -c "SELECT string_agg(seq::text, ',') FROM (SELECT seq FROM outbox ORDER BY seq LIMIT 1000) s")
 [ -z "$ROWS" ] &amp;&amp; { echo "outbox empty"; exit 0; }
-docker exec pg psql -U postgres -At -c "SELECT json_build_object('index', json_build_object('_index','products','_id',p.id,'version',p.version,'version_type','external'))::text || chr(10) || json_build_object('id',p.id,'title',p.title,'category',p.category,'price',p.price,'version',p.version)::text FROM products p WHERE p.id IN (SELECT product_id FROM outbox WHERE seq IN ($ROWS))" &gt; /tmp/batch.ndjson
-if curl -sf -H 'Content-Type: application/x-ndjson' 'localhost:9200/_bulk?filter_path=errors,items.*.status' --data-binary @/tmp/batch.ndjson; then
-  echo; docker exec pg psql -U postgres -c "DELETE FROM outbox WHERE seq IN ($ROWS)"
-else
-  echo "Elasticsearch unreachable: outbox rows $ROWS kept for the next pass"
-fi
+docker exec pg psql -U postgres -At -c "SELECT CASE WHEN p.id IS NULL THEN json_build_object('delete', json_build_object('_index','products','_id',o.product_id))::text ELSE json_build_object('index', json_build_object('_index','products','_id',p.id,'version',p.version,'version_type','external'))::text || chr(10) || json_build_object('id',p.id,'title',p.title,'category',p.category,'price',p.price,'version',p.version)::text END FROM (SELECT DISTINCT product_id FROM outbox WHERE seq IN ($ROWS)) o LEFT JOIN products p ON p.id = o.product_id" &gt; /tmp/batch.ndjson
+RESP=$(curl -sf -H 'Content-Type: application/x-ndjson' 'localhost:9200/_bulk?filter_path=errors,items.*._id,items.*.status,items.*.error.type' --data-binary @/tmp/batch.ndjson) \
+  || { echo "Elasticsearch unreachable: outbox rows $ROWS kept for the next pass"; exit 1; }
+echo "$RESP" | grep -o '"errors":[a-z]*'
+docker exec -i pg psql -U postgres -q -v resp="$RESP" &lt;&lt;SQL
+CREATE TEMP TABLE result AS
+  SELECT (i.value-&gt;&gt;'_id')::int AS product_id, (i.value-&gt;&gt;'status')::int AS status, coalesce(i.value-&gt;'error'-&gt;&gt;'type', '') AS error
+  FROM json_array_elements((:'resp')::json-&gt;'items') AS e, json_each(e) AS i;
+-- Acknowledge: written (200, 201), deleted or already gone (404 on a delete), or a version conflict,
+-- which with external versions means Elasticsearch already holds this row's current version or a newer one.
+DELETE FROM outbox WHERE seq IN ($ROWS) AND product_id IN (
+  SELECT product_id FROM result WHERE status IN (200, 201, 404) OR (status = 409 AND error = 'version_conflict_engine_exception'));
+SELECT r.product_id, r.status, r.error, CASE WHEN EXISTS (SELECT 1 FROM outbox o WHERE o.product_id = r.product_id AND o.seq IN ($ROWS)) THEN 'kept for retry' ELSE 'acknowledged' END AS outbox
+FROM result r ORDER BY r.product_id;
+SQL
 EOF
 docker stop es &gt;/dev/null; bash /tmp/relay.sh
 docker start es &gt;/dev/null; until curl -s 'localhost:9200/_cluster/health?wait_for_status=yellow&amp;timeout=1s' &gt;/dev/null; do sleep 2; done
 bash /tmp/relay.sh
 sleep 1; curl -s 'localhost:9200/products/_doc/7?filter_path=_version,_source.title'; echo</code></pre>
-    <p class="lab-look"><code>Elasticsearch unreachable: outbox rows 1 kept for the next pass</code>, then, about 20 seconds later after the restart, <code>{"errors":false,"items":[{"index":{"status":200}}]}</code> and <code>DELETE 1</code>, then <code>"_version":2</code> with the new title. The change waited in PostgreSQL while the search index was down; nothing was lost and nothing had to be retried by the application.</p>
+    <p class="lab-look"><code>Elasticsearch unreachable: outbox rows 1 kept for the next pass</code>, then, about 20 seconds later after the restart, <code>"errors":false</code> and a one-row table: product <code>7</code>, status <code>200</code>, <code>acknowledged</code>; then <code>"_version":2</code> with the new title. The change waited in PostgreSQL while the search index was down. The relay never trusts the HTTP status alone: it reads every item of the bulk response and deletes only the outbox rows whose product Elasticsearch accepted (next two steps).</p>
   </li>
   <li class="lab-step">
     <h3 class="lab-t">Send an older version by hand</h3>
     <p class="lab-where">Terminal</p>
     <pre class="lab-cmd"><code>curl -s -X PUT -H 'Content-Type: application/json' 'localhost:9200/products/_doc/7?version=1&amp;version_type=external' -d '{"title":"stale title","version":1}' | grep -o '"type":"version_conflict_engine_exception","reason":"[^"]*'</code></pre>
     <p class="lab-look"><code>version_conflict_engine_exception</code> with <code>current version [2] is higher or equal to the one provided [1]</code> (twice: <code>grep</code> finds it in the root cause and in the error). A delayed or replayed write can't overwrite a newer one.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Make one item of a bulk request fail</h3>
+    <p class="lab-where">Terminal</p>
+    <pre class="lab-cmd"><code>curl -s -X PUT -H 'Content-Type: application/json' 'localhost:9200/_ingest/pipeline/guard?filter_path=acknowledged' -d '{"processors":[{"fail":{"if":"ctx.id == 12","message":"simulated rejection of product 12"}}]}'; echo
+curl -s -X PUT -H 'Content-Type: application/json' 'localhost:9200/products_v1/_settings?filter_path=acknowledged' -d '{"index":{"default_pipeline":"guard"}}'; echo
+docker exec pg psql -U postgres -q -c "BEGIN; UPDATE products SET price = 11.11, version = version + 1 WHERE id IN (11, 12); INSERT INTO outbox (product_id) VALUES (11), (12); COMMIT;"
+bash /tmp/relay.sh
+for id in 11 12; do echo "$id: $(curl -s "localhost:9200/products/_doc/$id?filter_path=_source.price,_source.version")"; done</code></pre>
+    <p class="lab-look">two acknowledgements, then <code>"errors":true</code> and the table: product <code>11</code> with status <code>200</code>, <code>acknowledged</code>; product <code>12</code> with status <code>500</code>, <code>fail_processor_exception</code>, <code>kept for retry</code>. Then <code>11</code> shows the new price and version 2, <code>12</code> still the old price and version 1. The bulk request as a whole returned HTTP 200: a relay that deleted every row it sent whenever <code>curl</code> succeeded would have lost product 12's change for good (the first version of this lab did exactly that). The ingest pipeline stands in for any per-item failure: a 429 when a node's write queue is full, a 400 mapping error.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Retry the kept row, replay a change Elasticsearch already has, delete a product</h3>
+    <p class="lab-where">Terminal</p>
+    <pre class="lab-cmd"><code>curl -s -X PUT -H 'Content-Type: application/json' 'localhost:9200/products_v1/_settings?filter_path=acknowledged' -d '{"index":{"default_pipeline":null}}'; echo
+bash /tmp/relay.sh
+docker exec pg psql -U postgres -q -c "BEGIN; INSERT INTO outbox (product_id) VALUES (7); DELETE FROM products WHERE id = 13; INSERT INTO outbox (product_id) VALUES (13); COMMIT;"
+bash /tmp/relay.sh
+curl -s 'localhost:9200/products/_doc/13?filter_path=found'; echo
+bash /tmp/relay.sh</code></pre>
+    <p class="lab-look"><code>{"acknowledged":true}</code> (pipeline removed), then product <code>12</code>, <code>200</code>, <code>acknowledged</code>: the kept row went through on the next pass. Then <code>"errors":true</code> with product <code>7</code>, <code>409</code>, <code>version_conflict_engine_exception</code>, <code>acknowledged</code>, and product <code>13</code>, <code>200</code>, <code>acknowledged</code>. The relay sends each product's current version, so a version conflict means Elasticsearch already holds that version or a newer one: the change is applied, and keeping the row would retry it forever. Product 13 no longer exists in PostgreSQL, so the relay sent a delete; <code>{"found":false}</code> confirms it, and the last pass prints <code>outbox empty</code>.</p>
   </li>
   <li class="lab-step">
     <h3 class="lab-t">Capture changes from the WAL instead (logical decoding)</h3>
@@ -702,7 +748,7 @@ bash /tmp/relay.sh
 until curl -s "localhost:9200/_tasks/$TASK?filter_path=completed" | grep -q true; do sleep 1; done
 curl -s -X POST 'localhost:9200/products_v1,products_v2/_refresh?filter_path=_shards.failed'; echo
 for ix in products_v1 products_v2; do echo "$ix: $(curl -s "localhost:9200/$ix/_doc/10?filter_path=_source.price,_source.version")"; done</code></pre>
-    <p class="lab-look">the relay's <code>status 200</code> and <code>DELETE 1</code>, then <code>products_v1: …"price":1.99,"version":2</code> but <code>products_v2: …"price":43.3,"version":1</code>. <code>_reindex</code> copies a snapshot taken when it starts, so the write that arrived during the copy went only to the old index.</p>
+    <p class="lab-look">the relay's table with product <code>10</code>, <code>200</code>, <code>acknowledged</code>, then <code>products_v1: …"price":1.99,"version":2</code> but <code>products_v2: …"price":43.3,"version":1</code>. <code>_reindex</code> copies a snapshot taken when it starts, so the write that arrived during the copy went only to the old index.</p>
   </li>
   <li class="lab-step">
     <h3 class="lab-t">Catch up from PostgreSQL, then swap the alias atomically</h3>
@@ -713,7 +759,7 @@ curl -s -X POST -H 'Content-Type: application/json' localhost:9200/_aliases -d '
 curl -s 'localhost:9200/_cat/aliases/products?h=alias,index,is_write_index'
 curl -s 'localhost:9200/products/_doc/10?filter_path=_index,_source.price'; echo
 curl -s -H 'Content-Type: application/json' 'localhost:9200/products/_search?filter_path=hits.total.value,hits.hits._source.title' -d '{"size":1,"query":{"multi_match":{"query":"acme wireless hea","type":"bool_prefix","fields":["title.prefix","title.prefix._2gram","title.prefix._3gram"]}}}'; echo</code></pre>
-    <p class="lab-look"><code>"errors":true</code> with two <code>200</code> items and one <code>409</code>: product 7 already had version 2 in the new index (the reindex copied it with its version), so the replay is refused, which is what external versions are for. Then <code>{"acknowledged":true,"errors":false}</code>, <code>products products_v2 true</code>, <code>"_index":"products_v2"</code> with price <code>1.99</code>, and a hit for the half-typed query <code>acme wireless hea</code> from the new <code>search_as_you_type</code> field. Product 9, deleted in Part 5, is still in both indexes: deletes reach Elasticsearch only through the change stream, never through a <code>version &gt; 1</code> query.</p>
+    <p class="lab-look"><code>"errors":true</code> with two <code>200</code> items and three <code>409</code>: products 7, 11 and 12 already had version 2 in the new index (the reindex copied them with their versions), so the replay is refused, which is what external versions are for; products 8 and 10 were behind and are updated. Then <code>{"acknowledged":true,"errors":false}</code>, <code>products products_v2 true</code>, <code>"_index":"products_v2"</code> with price <code>1.99</code>, and a hit for the half-typed query <code>acme wireless hea</code> from the new <code>search_as_you_type</code> field. Product 9, deleted in Part 5 without an outbox row, is still in both indexes: deletes reach Elasticsearch only through the change stream, never through a <code>version &gt; 1</code> query.</p>
   </li>
   <li class="lab-step">
     <h3 class="lab-t">Clean up</h3>
