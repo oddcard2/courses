@@ -1,7 +1,7 @@
 /* Lesson VII.4 (m07-l04): Production stories.
  * Widgets: story clinic (sc); requests per second during the migration rehearsal (mg, recorded); one node's capacity against
  * a forecast peak (cp, recorded, the peaks are the reader's); story builder (sb, text checks in the browser, saved in this browser);
- * follow-up drill (fd, saved in this browser). New recordings are from runs on 2026-12-24 (postgres:18.7), two runs each;
+ * follow-up drill (fd, saved in this browser). The example is a read-only preview, and clearing a draft or the tally asks first. New recordings are from runs on 2026-12-24 (postgres:18.7), two runs each;
  * earlier lessons' numbers are named by lesson. The worked stories' situations are invented; their numbers are measured. */
 (function () {
   const { $, escapeHTML, makeStore } = Course.util;
@@ -182,8 +182,9 @@
     f.querySelectorAll("textarea").forEach(t => t.addEventListener("input", () => { sbData[sbType][t.dataset.k] = t.value; sbSave(); renderSbChecks(); }));
     renderSbChecks();
   }
-  function renderSbChecks() {
-    const d = sbData[sbType], g = (k) => d[k] || "";
+  function renderSbChecks() { $("#sbChecks").innerHTML = checksHTML(sbData[sbType], sbType, "Start writing, or open the example, to see the checks", "Your draft: "); }
+  function checksHTML(d, type, emptyMsg, prefix) {
+    const g = (k) => d[k] || "";
     const w = { S: words(g("S")), T: words(g("T")), A: words(g("A")), R: words(g("R")), L: words(g("L")) };
     const total = w.S + w.T + w.A + w.R + w.L, secs = Math.round(total / 150 * 60);
     const iCount = (g("A").match(/\bI\b|\bI'(m|ve|d)\b|\bmy\b/g) || []).length, weCount = (g("A").match(/\b(we|We|our|Our|us)\b/g) || []).length;
@@ -194,15 +195,37 @@
       [total === 0 ? null : w.A >= w.S + w.T && w.A >= 0.35 * total, "Action is the longest part (" + w.A + " of " + total + " words)", "The action should be about half: how you found it, what you chose and why, how you made it safe."],
       [w.A === 0 ? null : iCount >= 2 && iCount >= weCount, "Your part is visible: " + iCount + " &ldquo;I&rdquo; or &ldquo;my&rdquo; and " + weCount + " &ldquo;we&rdquo; or &ldquo;our&rdquo; in the action", "Say what you did, decided or risked in the first person; keep &ldquo;we&rdquo; for the context."],
       [w.R === 0 ? null : nums >= 2, "The result has numbers with units (" + nums + " found)", "Give a before and an after in the same unit, and say how you measured: ms, %, requests, rows, minutes."],
-      [w.A === 0 ? null : MECH[sbType].test(g("A") + " " + g("R")), "A mechanism is named", "Say why the fix worked in database terms: the plan, the lock, the replay, the capacity. That's what rung 3 will probe."],
+      [w.A === 0 ? null : MECH[type].test(g("A") + " " + g("R")), "A mechanism is named", "Say why the fix worked in database terms: the plan, the lock, the replay, the capacity. That's what rung 3 will probe."],
       [w.A === 0 ? null : EVID.test(g("A")), "You say how you knew or verified", "Name the evidence: the view, the plan, the log line, the dashboard, the rehearsal."],
       [w.L === 0 ? null : w.L >= 12, "You close the loop (" + w.L + " words)", "What did you change so it can't recur, or what would you do differently? Be specific."],
       [total === 0 ? null : !blame, "No blame", "Describe what the system allowed, not who was careless."]
     ];
     const ok = C.filter(c => c[0] === true).length, seen = C.filter(c => c[0] !== null).length;
-    $("#sbChecks").innerHTML = '<p class="st-sum"><b>' + (seen ? ok + " of " + C.length + " checks pass" : "Start writing, or load the example, to see the checks") + "</b></p><ul>" +
+    return '<p class="st-sum"><b>' + (seen ? (prefix || "") + ok + " of " + C.length + " checks pass" : emptyMsg) + "</b></p><ul>" +
       C.map(c => '<li class="' + (c[0] === null ? "st-na" : c[0] ? "st-ok" : "st-no") + '"><span class="st-mark" aria-hidden="true">' + (c[0] === null ? "&middot;" : c[0] ? "&#10003;" : "&#10007;") + "</span><span><b>" + c[1] + "</b>" + (c[0] === false ? '<span class="st-hint"> ' + c[2] + "</span>" : "") + "</span></li>").join("") + "</ul>";
   }
+  const hasText = (d) => PARTS.some(p => (d[p.k] || "").trim() !== "");
+  let sbShowEx = false;
+  function renderSbPreview() {
+    const box = $("#sbPreview"), btn = $("#sbEx"); if (!box) return;
+    box.hidden = !sbShowEx; btn.setAttribute("aria-expanded", String(sbShowEx)); btn.textContent = sbShowEx ? "Hide the example" : "Show the example";
+    if (!sbShowEx) { box.innerHTML = ""; return; }
+    const e = EX[sbType];
+    box.innerHTML = '<p class="st-sum"><b>Example: ' + esc(TYPES[sbType].toLowerCase()) + ' story.</b> <span class="muted small">Read-only. Your draft above is unchanged.</span></p>' +
+      PARTS.map(p => '<div class="st-prev-part"><span class="st-lab"><b>' + p.k + "</b> " + p.l + "</span><p>" + esc(e[p.k]) + "</p></div>").join("") +
+      '<div class="st-checks">' + checksHTML(e, sbType, "", "The example: ") + "</div>";
+  }
+  /* Inline confirmation instead of window.confirm: the draft changes only after "Clear it"; "Keep" or any other action leaves it alone. */
+  function askConfirm(boxSel, text, yesLabel, keepLabel, onYes) {
+    const box = $(boxSel); if (!box) return;
+    box.innerHTML = "<p>" + text + '</p><div class="st-actions"><button class="btn sm st-danger" type="button" data-act="clear">' + yesLabel + '</button><button class="btn sm" type="button" data-act="keep">' + keepLabel + "</button></div>";
+    box.hidden = false;
+    const close = () => { box.hidden = true; box.innerHTML = ""; };
+    box.querySelector('[data-act="clear"]').addEventListener("click", () => { close(); onYes(); });
+    box.querySelector('[data-act="keep"]').addEventListener("click", () => { close(); });
+    box.querySelector('[data-act="keep"]').focus();
+  }
+  const closeConfirm = (boxSel) => { const box = $(boxSel); if (box) { box.hidden = true; box.innerHTML = ""; } };
   function sbText() {
     const d = sbData[sbType];
     return TYPES[sbType] + " story\n\n" + PARTS.map(p => p.l + ": " + (d[p.k] || "").trim()).join("\n\n") + "\n";
@@ -313,7 +336,11 @@
       '<div class="kpi tc-ok"><div class="k">Last answer nailed</div><div class="v">' + ok + "</div></div>" +
       '<div class="kpi tc-warn"><div class="k">Shaky or blank</div><div class="v">' + (shaky + blank) + '</div><div class="s">' + (weak.length ? "Rehearse: " + weak.map(w => "&ldquo;" + w + "&rdquo;").join(" ") : "these come back more often") + "</div></div>" +
       '<div class="kpi"><div class="k">Reset</div><div class="v"><button class="btn sm" type="button" id="fdReset">Clear the tally</button></div></div>';
-    $("#fdReset").addEventListener("click", () => { fdTallyData = {}; store.set("fd", fdTallyData); renderFdTally(); });
+    $("#fdReset").addEventListener("click", () => {
+      if (!Object.keys(fdTallyData).length) return;
+      askConfirm("#fdConfirm", "Clear the tally of " + n + " graded answers? It's saved only in this browser, so it can't be brought back.", "Clear it", "Keep the tally",
+        () => { fdTallyData = {}; store.set("fd", fdTallyData); renderFdTally(); const r = $("#fdReset"); if (r) r.focus(); });
+    });
   }
 
   /* ---------- practice data ---------- */
@@ -445,9 +472,13 @@
       const segs = (id, cb, init) => { const btns = Array.from($(id).querySelectorAll("button")); const set = (v) => btns.forEach(b => b.setAttribute("aria-pressed", String(b.dataset.v === String(v)))); btns.forEach(b => b.addEventListener("click", () => { set(b.dataset.v); cb(Number(b.dataset.v)); })); set(init); };
       segs("#mgRun", (v) => { mgRun = v; renderMg(); }, 0); renderMg();
       $("#cpW").addEventListener("input", renderCp); $("#cpR").addEventListener("input", renderCp); renderCp();
-      segs("#sbType", (v) => { sbType = v; renderSbForm(); }, 0); renderSbForm();
-      $("#sbEx").addEventListener("click", () => { sbData[sbType] = Object.assign({}, EX[sbType]); sbSave(); renderSbForm(); $("#sbLive").textContent = "Example loaded."; });
-      $("#sbClear").addEventListener("click", () => { sbData[sbType] = {}; sbSave(); renderSbForm(); $("#sbLive").textContent = "Story cleared."; });
+      segs("#sbType", (v) => { sbType = v; closeConfirm("#sbConfirm"); renderSbForm(); renderSbPreview(); }, 0); renderSbForm(); renderSbPreview();
+      $("#sbEx").addEventListener("click", () => { sbShowEx = !sbShowEx; renderSbPreview(); $("#sbLive").textContent = sbShowEx ? "Example shown below, read-only." : "Example hidden."; });
+      $("#sbClear").addEventListener("click", () => {
+        if (!hasText(sbData[sbType])) { $("#sbLive").textContent = "Nothing to clear."; return; }
+        askConfirm("#sbConfirm", "Clear your " + esc(TYPES[sbType].toLowerCase()) + " draft? It's saved only in this browser, so it can't be brought back.", "Clear it", "Keep my draft",
+          () => { sbData[sbType] = {}; sbSave(); renderSbForm(); $("#sbLive").textContent = "Story cleared."; const c = $("#sbClear"); if (c) c.focus(); });
+      });
       $("#sbCopy").addEventListener("click", () => {
         const t = sbText(), done = () => { $("#sbLive").textContent = "Copied."; $("#sbCopy").textContent = "Copied"; setTimeout(() => { const b = $("#sbCopy"); if (b) b.textContent = "Copy as text"; }, 1500); };
         if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(t).then(done, () => { $("#sbLive").textContent = "Copy isn't allowed here; select the boxes and copy them."; });
