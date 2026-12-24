@@ -226,6 +226,16 @@ Status: todo · Lesson: VII.3 → m07-l03 · Owner: you · From: —
 What: the lesson is new. Read it, try the warm-up (where eight invariants should live) and the design room (booking, payments ledger, chat storage, rate limiter, multi-tenant SaaS; each with ask, size, decide, push back and a one-minute answer), and, if you like, the Docker lab (a double booking, the exclusion constraint and its deadlock, a retry that moves money twice and the key that stops it, a token bucket under ten clients; 14 steps). Check especially that the five problems feel like real design rounds, that the recorded decisions are fair to each option, and that the one-minute answers are something you'd say.
 Done when: VII.3 is `done` in `PLAN.md` or has feedback entries.
 
+## T-057 · Review lesson VII.4 (Production stories)
+Status: todo · Lesson: VII.4 → m07-l04 · Owner: you · From: —
+What: the lesson is new and the last of the course. Read it, try the story clinic, the four worked stories with their follow-up ladders, the story builder with one of your own stories (drafts stay in your browser), the follow-up drill, and, if you like, the Docker lab (find a query by its share of the time and fix it with a before and after; a 1 ms ALTER stopping traffic for 12 s behind an open transaction, its timeline in the log and the lock_timeout version; one node's capacity; 13 steps). Check especially that the worked stories sound like something a candidate would say (their situations are invented, every number is a recording), that the builder's checks are useful rather than annoying, and that the 40 follow-ups match what you hear in real loops.
+Done when: VII.4 is `done` in `PLAN.md` or has feedback entries.
+
+## T-058 · Two lessons share the class prefix dc- (V.5 and VII.3)
+Status: todo · Lesson: m05-l05, m07-l03 · Owner: agent · From: —
+What: VII.3 (m07-l03) reused `.dc-lesson`, which V.5 (m05-l05) already used, so the two lessons' style blocks in `assets/databases.css` apply to each other (580 `.dc-lesson` rules). Found while building VII.4; not changed in that branch. Rename VII.3's class (for example to `.dz-lesson`) in its HTML and its CSS block, then compare both lessons with `tools/screens.py`.
+Done when: each lesson has its own prefix and both look unchanged at 390 and 1280 px, light and dark.
+
 ## Done
 
 ## T-021 · Review lesson III.1 (ACID, letter by letter)
