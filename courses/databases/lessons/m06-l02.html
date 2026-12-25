@@ -1,0 +1,503 @@
+<!-- Lesson VI.2: Consistency models. Widgets, cards, quiz and interview answers live in m06-l02.js.
+     Recorded numbers come from runs on 2026-12-22 on one 4 vCPU VM with 16 GB of memory, all nodes in Docker on one bridge network:
+     PostgreSQL 18.7 (docker postgres:18.7: a primary and two streaming standbys), MongoDB 9.0.9 (mongo:9.0.9: a three-member replica set, one member
+     delayed by 1 s), Cassandra 5.0.9 (cassandra:5.0.9: three nodes, RF 3, 512 MB heaps). Clients: Python 3.13 with psycopg 3.3.10, pymongo 4.20.3 and
+     cassandra-driver 3.30.1 in a container on the same network; Cassandra scenarios driven with cqlsh and docker pause. -->
+<section class="sec cm-lesson" id="intro" data-title="Introduction"><div class="slide hero">
+      <div class="eyebrow">Lesson VI.2 &middot; Distributed data and system design</div>
+      <h1>Consistency models</h1>
+      <p class="lede">&ldquo;Strong&rdquo; and &ldquo;eventual&rdquo; are the two words most candidates know, and the space between them is where real bugs live: the profile page that shows the old name right after a save, the feed where a post appears and disappears, the reply that loads before its question. This lesson gives each of those bugs its proper name (read-your-writes, monotonic reads, causal consistency), places them on the ladder from linearizable down to eventual, and shows them happening on real replicas. Then it measures the fixes the plan names (reading from the leader after a write, version tokens, MongoDB's causal sessions) and records why R + W &gt; N on its own isn't strong consistency. By the end you can answer &ldquo;give a case where eventual is wrong&rdquo; with the exact model the case needs and what it costs.</p>
+      <div class="meta">
+        <span class="pill">About 85 min</span>
+        <span class="pill">PostgreSQL 18</span>
+        <span class="pill">MongoDB 9.0</span>
+        <span class="pill">Cassandra 5.0</span>
+        <span class="pill pri-core">Interview weight: very high</span>
+      </div>
+    </div></section>
+<section class="sec cm-lesson" id="hook" data-title="Interview hook">
+<div class="slide">
+<h2 id="h-hook">Interview hook</h2>
+<div class="prose"><p>This question rarely arrives alone. It follows a design where you put reads on replicas, a cache in front of the database or a second region, and the interviewer wants to know whether you understand what the users of that design will see. &ldquo;It's eventually consistent&rdquo; is where weak answers stop. Strong answers name the anomaly, the guarantee that removes it, and the price.</p></div>
+<ul class="hook">
+        <li>Strong vs eventual consistency: give a case where eventual is wrong.</li>
+        <li>A user saves their profile and the next page shows the old name. Why, and how do you fix it without sending every read to the primary?</li>
+        <li>What's the difference between linearizable, sequential and causal consistency?</li>
+        <li>Is R + W &gt; N strong consistency?</li>
+        <li>How do MongoDB causally consistent sessions work, and what do they cost?</li>
+      </ul>
+<div class="prose"><p><b>Depth tiers in this lesson.</b> <i>Middle:</i> the ladder of models with one example each, the difference between a guarantee about the data and a guarantee about one client's session, read-your-writes and monotonic reads with their standard fixes, and one case each where eventual is fine and where it's wrong. <i>Senior:</i> linearizable vs sequential vs causal on concrete histories, why stronger models can't stay available during a partition, replica lag measured and fixed with leader windows and LSN tokens, causal sessions and the token you must pass between clients, and why quorums aren't linearizable. <i>Senior+:</i> the new-old inversion and the read repair that prevents it, writes that failed and became visible later, why a waiting query on a standby can hold up the replay it waits for, and how to check a guarantee on a live system.</p></div>
+</div>
+</section>
+<section class="sec cm-lesson" id="ladder" data-title="The ladder of models">
+<div class="slide">
+<h2 id="h-ladder">What a consistency model is</h2>
+<div class="prose">
+        <p>A <b>consistency model</b> is a contract between a storage system and its clients: of all the results that concurrent reads and writes could return, which ones are allowed. It says nothing about how the system works inside. That's what makes it useful in an interview: you can judge any design, a replica, a cache, a quorum, a CDN, by asking which histories it can produce.</p>
+        <p>Two families matter. <b>Data-centric</b> models describe what every client agrees on: linearizable, sequential, causal, eventual. <b>Client-centric</b> models, also called <b>session guarantees</b> (Terry et al., 1994), describe what one client sees of its own history: read-your-writes, monotonic reads, monotonic writes and writes-follow-reads. Most production bugs from replication are session-guarantee violations, and most fixes are cheap session-level tricks, not a stronger database.</p>
+      </div>
+<figure class="diagram">
+  <div class="diagram-scroll" tabindex="0" role="region" aria-label="Ladder of consistency models, scrolls sideways on narrow screens">
+  <svg viewBox="0 0 760 430" role="img" aria-label="The ladder of consistency models, stronger at the top. Linearizable implies sequential, which implies causal. Causal implies PRAM and writes-follow-reads. PRAM is read-your-writes, monotonic reads and monotonic writes together. Eventual consistency sits apart at the bottom: it only promises convergence. Colour shows availability during a partition: linearizable and sequential can't stay available; causal, PRAM and read-your-writes are sticky available, meaning a client must keep talking to replicas that have its writes; monotonic reads, monotonic writes, writes-follow-reads and eventual can be served by any replica.">
+    <defs><marker id="cmArr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs>
+    <rect x="270" y="12" width="220" height="46" rx="10" class="cm-bun"/><text x="380" y="34" text-anchor="middle" class="sv-head">Linearizable</text><text x="380" y="50" text-anchor="middle" class="sv-tiny">one copy, real-time order</text>
+    <rect x="270" y="88" width="220" height="46" rx="10" class="cm-bun"/><text x="380" y="110" text-anchor="middle" class="sv-head">Sequential</text><text x="380" y="126" text-anchor="middle" class="sv-tiny">one order for all, no real time</text>
+    <rect x="270" y="164" width="220" height="46" rx="10" class="cm-bst"/><text x="380" y="186" text-anchor="middle" class="sv-head">Causal</text><text x="380" y="202" text-anchor="middle" class="sv-tiny">causes before effects, for everyone</text>
+    <rect x="150" y="240" width="220" height="46" rx="10" class="cm-bst"/><text x="260" y="262" text-anchor="middle" class="sv-head">PRAM</text><text x="260" y="278" text-anchor="middle" class="sv-tiny">each writer's order kept</text>
+    <rect x="410" y="240" width="220" height="46" rx="10" class="cm-bav"/><text x="520" y="262" text-anchor="middle" class="sv-head">Writes follow reads</text><text x="520" y="278" text-anchor="middle" class="sv-tiny">my write lands after what I read</text>
+    <rect x="20" y="316" width="190" height="46" rx="10" class="cm-bst"/><text x="115" y="338" text-anchor="middle" class="sv-head">Read your writes</text><text x="115" y="354" text-anchor="middle" class="sv-tiny">I see my own writes</text>
+    <rect x="225" y="316" width="190" height="46" rx="10" class="cm-bav"/><text x="320" y="338" text-anchor="middle" class="sv-head">Monotonic reads</text><text x="320" y="354" text-anchor="middle" class="sv-tiny">I never go back in time</text>
+    <rect x="430" y="316" width="190" height="46" rx="10" class="cm-bav"/><text x="525" y="338" text-anchor="middle" class="sv-head">Monotonic writes</text><text x="525" y="354" text-anchor="middle" class="sv-tiny">my writes apply in order</text>
+    <path d="M380 58 L380 86" class="arrow" marker-end="url(#cmArr)"/><path d="M380 134 L380 162" class="arrow" marker-end="url(#cmArr)"/>
+    <path d="M350 210 L285 238" class="arrow" marker-end="url(#cmArr)"/><path d="M410 210 L495 238" class="arrow" marker-end="url(#cmArr)"/>
+    <path d="M215 286 L140 314" class="arrow" marker-end="url(#cmArr)"/><path d="M265 286 L310 314" class="arrow" marker-end="url(#cmArr)"/><path d="M330 286 L480 314" class="arrow" marker-end="url(#cmArr)"/>
+    <rect x="270" y="376" width="220" height="40" rx="10" class="soft-box" stroke-dasharray="4 3"/><text x="380" y="395" text-anchor="middle" class="sv-head">Eventual</text><text x="380" y="409" text-anchor="middle" class="sv-tiny">converges once writes stop</text>
+    <text x="512" y="28" class="sv-small">data-centric: what all</text><text x="512" y="44" class="sv-small">clients agree on</text>
+    <text x="650" y="330" class="sv-small">client-centric:</text><text x="650" y="346" class="sv-small">one session</text>
+    <rect x="20" y="20" width="14" height="14" rx="3" class="cm-bun"/><text x="40" y="32" class="sv-tiny">unavailable in a partition</text>
+    <rect x="20" y="42" width="14" height="14" rx="3" class="cm-bst"/><text x="40" y="54" class="sv-tiny">sticky available</text>
+    <rect x="20" y="64" width="14" height="14" rx="3" class="cm-bav"/><text x="40" y="76" class="sv-tiny">available on any replica</text>
+  </svg>
+  </div>
+  <figcaption>An arrow means &ldquo;implies&rdquo;: every linearizable history is sequential, every sequential one is causal, and so on (after Jepsen's map of consistency models). Colours give availability during a partition: <i>sticky available</i> means a side can keep serving a client only if the client keeps talking to replicas that already have its writes. Eventual consistency is drawn apart because it's a promise about the future (replicas converge), not about what a read returns now.</figcaption>
+</figure>
+</div>
+<div class="slide">
+<h3 id="h-defs">The rungs, one sentence each</h3>
+<div class="prose">
+        <ul>
+          <li><b>Linearizable</b> (Herlihy and Wing, 1990): every operation appears to take effect at one instant between its start and its end, so the system behaves like a single copy. A read that starts after a write finished returns that write or something newer, whichever client and node you use. CAP's C (VI.1). Single-object: it says nothing about transactions across keys.</li>
+          <li><b>Sequential</b> (Lamport, 1979): all operations appear in one total order that every client agrees with and that keeps each client's own order, but that order doesn't have to match real time. A client can be &ldquo;behind&rdquo; as long as everyone sees the same sequence.</li>
+          <li><b>Causal</b> (Ahamad et al., 1995): operations that are causally related (I read X, then wrote Y; I wrote X, then Y) are seen in that order by everyone. Concurrent operations, which nobody saw each other, may appear in different orders on different replicas.</li>
+          <li><b>Read-your-writes</b>: a client's read reflects all of its own earlier writes. <b>Monotonic reads</b>: a client never sees an older state after a newer one. <b>Monotonic writes</b>: a client's writes are applied in the order it made them. <b>Writes-follow-reads</b>: a write is ordered after the writes the client had read before making it. The first three together are <b>PRAM</b>; causal consistency includes all four (Viotti and Vukoli&#263;'s survey, citing Brzezinski et al., 2004).</li>
+          <li><b>Eventual</b> (popularised by Vogels, 2008): if no new writes arrive, all replicas eventually return the same value. It promises nothing about what a read returns before then, not even that you see your own write.</li>
+        </ul>
+      </div>
+<div class="callout"><b>Why the ladder has an availability side</b>A replica on the small side of a partition can't know about writes on the big side. To stay linearizable or sequential it must refuse; that's CAP's theorem in action, and it holds for sequential consistency too. Causal and read-your-writes can keep working on the small side, but only for clients whose earlier operations are already there: a client that wrote on the big side and then lands on the small side must wait. Monotonic reads, monotonic writes and writes-follow-reads can be kept on any side by any reachable replica, for example by having the client remember what it has already seen and send it along (Bailis et al., &ldquo;Highly Available Transactions&rdquo;, 2013, and Jepsen's model pages).</div>
+</div>
+<div class="slide">
+<h3 id="h-hx">Seven histories, five models</h3>
+<div class="prose"><p>The fastest way to learn the models is to test histories against them. Each bar below is one operation from its start to its end. Pick a history and see which models allow it.</p></div>
+<div class="bench" id="hx">
+  <header><h3>Which models allow this history?</h3><span class="eyebrow">Computed</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>History</span><div class="seg" id="hxS"><button type="button" data-v="fresh">Fresh read</button><button type="button" data-v="stale">Stale read</button><button type="button" data-v="own">Own write lost</button><button type="button" data-v="back">Time goes back</button><button type="button" data-v="comment">Reply first</button><button type="button" data-v="iriw">Order disagrees</button><button type="button" data-v="inversion">New, then old</button></div></div>
+    </div>
+    <div class="cm-hx" id="hxSvg"></div>
+    <div class="cm-verds" id="hxV"></div>
+    <div class="readout" id="hxOut"></div>
+    <p class="figcap">Every key starts at 0 and every written value is unique. The verdicts come from a small brute-force checker that tries every ordering of the operations against each model's definition: real-time order for linearizable, each client's own order for sequential, own order plus &ldquo;read the value of&rdquo; for causal (checked per client, as in Ahamad et al.), and the session rules for read-your-writes and monotonic reads (per key).</p>
+  </div>
+  <div class="note"><b>What to notice.</b> &ldquo;Stale read&rdquo; is allowed by everything except linearizability: a second user seeing old data is not a bug under causal or sequential consistency. &ldquo;Own write lost&rdquo; and &ldquo;Time goes back&rdquo; break cheap session guarantees, and those are the ones users report. &ldquo;Order disagrees&rdquo; is the line between causal and sequential, &ldquo;New, then old&rdquo; the line between sequential and linearizable.</div>
+</div>
+</div>
+</section>
+<section class="sec cm-lesson" id="strong" data-title="Linearizable and its price">
+<div class="slide">
+<h2 id="h-strong">Linearizable, sequential, causal: where the lines are</h2>
+<div class="prose">
+        <p><b>Linearizable vs sequential.</b> Both promise one order of operations that everyone agrees on. Linearizability adds real time: if operation A finished before operation B started, A comes first, even when A and B came from different clients that never talked. That extra rule is what lets you use the store for coordination: &ldquo;I wrote the lock, then I told you on another channel, so you'll see the lock&rdquo; holds only under linearizability. Sequential consistency allows a client to be behind, as long as it's behind consistently. A cache that every client reads in the same order of updates, possibly late, is sequential at best.</p>
+        <p><b>Sequential vs causal.</b> Sequential needs one order for all operations, including ones that never interacted. Causal needs order only where there's a reason: a write after a read, two writes by one client. Two users updating different profiles at the same moment may be seen in different orders in Frankfurt and in Virginia. Causal is the strongest model that can keep serving on both sides of a partition (with sticky clients), which is why geo-replicated designs aim for it.</p>
+        <p><b>New, then old.</b> Lamport's old register taxonomy (1986) gives the clearest picture of the step to linearizable for a single key with one writer. A <i>regular</i> register returns the last completed write or one that's in progress. An <i>atomic</i> (linearizable) register adds one rule: once a read has returned the new value, no later read returns the old one. The gap between the two is the &ldquo;new-old inversion&rdquo;, and it's exactly what a quorum system produces when two readers hit different replicas while a write is half done.</p>
+      </div>
+<div class="callout"><b>Where real systems sit</b>Single-key linearizability needs every operation to go through one decision point that knows it's still in charge: a leader that confirms its leadership with a majority or holds a lease (etcd, a Raft leader, MongoDB with <code>readConcern: "linearizable"</code> on the primary), or a consensus round per operation (Cassandra lightweight transactions, V.11). A PostgreSQL primary is linearizable for its clients until a failover tool promotes someone else while it's still running, which VI.1 recorded. Read replicas, caches and search indexes give you something between eventual and causal, depending on how you route reads.</div>
+</div>
+<div class="slide">
+<h3 id="h-price">The price of linearizable reads</h3>
+<div class="prose"><p>A leader can't just answer reads from memory: it might have been replaced a second ago without knowing (VI.1's paused-node partition). MongoDB's <code>linearizable</code> read concern makes the primary confirm that it's still primary by getting a no-op write acknowledged by a majority before it returns. We timed it next to ordinary reads and writes on the primary, once with all three members close and once with one secondary 100 ms behind (the setup used for the session tests below).</p></div>
+<div class="bench" id="rc">
+  <header><h3>Reads and writes on the primary, by read and write concern</h3><span class="eyebrow">Recorded: two runs each</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Replica set</span><div class="seg" id="rcD"><button type="button" data-v="D0">All members close</button><button type="button" data-v="D100">m3 100 ms behind</button></div></div>
+      <div class="ctl"><span>Run</span><div class="seg" id="rcR"><button type="button" data-v="1">1</button><button type="button" data-v="2">2</button></div></div>
+    </div>
+    <div class="ap-rows" id="rcRows"></div>
+    <div class="readout" id="rcOut"></div>
+    <p class="figcap">MongoDB 9.0.9, three members on one Docker network; in the second setup m3 reaches the others through a proxy that delays every byte by 100 ms. One pymongo 4.20.3 client on the replica set URI, 20 warm-up operations then 200 timed ones per row, <code>find_one</code> or <code>update_one</code> by <code>_id</code>. 2026-12-22.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> With all members close, a linearizable read cost about a millisecond more than a local one: the round trip that confirms leadership. With one secondary lagging, it jumped to about 100 ms on every read, while <code>w: "majority"</code> writes, which also need only two of three members, stayed around a millisecond or two. A separate check with a 200 ms delay gave the same 100 ms, and the server logged 100 ms for every such read, so it isn't the client. We don't know the cause; MongoDB documents only that linearizable reads confirm with a majority. The lesson: measure the strong path under realistic lag before you rely on it.</div>
+</div>
+</div>
+</section>
+<section class="sec cm-lesson" id="lag" data-title="Replica lag, measured">
+<div class="slide">
+<h2 id="h-lag">Replication lag: the anomalies users actually report</h2>
+<div class="prose">
+        <p>A primary with asynchronous read replicas is the most common way to scale reads, and it's eventually consistent: each standby replays the primary's write-ahead log a little later, in the same order (IV.1). Two things follow. Each standby on its own shows a <b>consistent prefix</b> of the primary's history, never a jumbled one. But a client that writes on the primary and reads on a standby, or reads on two standbys, can see anomalies from the ladder: its own write missing, or time going backwards.</p>
+        <p>We measured both on PostgreSQL 18.7: primary pg1 and two streaming standbys, pg2 and pg3. Four clients each own one row. Each cycle a client updates its row on the primary, reads it back at once (the page you see after pressing Save), then reads it four more times 25 ms apart, then pauses 100 ms; 200 cycles, 4,000 reads per routing strategy. A read &ldquo;missed its own write&rdquo; if it returned a value older than the client's last update, and &ldquo;went back in time&rdquo; if it returned an older value than the client's previous read. We ran it with healthy standbys and with pg3 replaying 100 ms late (<code>recovery_min_apply_delay = 100ms</code>, a stand-in for a standby busy with reports, a long replay conflict or a distant region).</p>
+      </div>
+<figure class="diagram">
+  <div class="diagram-scroll" tabindex="0" role="region" aria-label="Replica lag diagram, scrolls sideways on narrow screens">
+  <svg viewBox="0 0 760 290" role="img" aria-label="A client writes to primary pg1, whose log has reached position 0/3A0. Standby pg2 has replayed up to 0/3A0, standby pg3 only up to 0/380 because it is 100 milliseconds behind. Three ways to route the client's next read: any standby, which may hit pg3 and miss the write; the primary for a short window after the write; or a token: the client remembers 0/3A0 and a standby answers only once its replay position has reached it.">
+    <defs><marker id="cmArr3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs>
+    <rect x="20" y="96" width="130" height="58" rx="10" class="warn-box"/><text x="85" y="120" text-anchor="middle" class="sv-head">client</text><text x="85" y="138" text-anchor="middle" class="sv-small">token 0/3A0</text>
+    <rect x="300" y="18" width="180" height="58" rx="10" class="acc-box"/><text x="390" y="42" text-anchor="middle" class="sv-head">pg1 primary</text><text x="390" y="60" text-anchor="middle" class="sv-small">WAL at 0/3A0</text>
+    <rect x="300" y="174" width="180" height="58" rx="10" class="ok-box"/><text x="390" y="198" text-anchor="middle" class="sv-head">pg2 standby</text><text x="390" y="216" text-anchor="middle" class="sv-small">replayed 0/3A0</text>
+    <rect x="560" y="174" width="180" height="58" rx="10" class="warn-box"/><text x="650" y="198" text-anchor="middle" class="sv-head">pg3 standby</text><text x="650" y="216" text-anchor="middle" class="sv-small">replayed 0/380 (100 ms behind)</text>
+    <path d="M150 112 L298 52" class="arrow" marker-end="url(#cmArr3)"/><text x="200" y="70" class="sv-small">1. write</text>
+    <path d="M390 76 L390 172" class="arrow" marker-end="url(#cmArr3)"/><path d="M470 76 L620 172" class="arrow" marker-end="url(#cmArr3)" stroke-dasharray="5 4"/>
+    <text x="400" y="128" class="sv-tiny">WAL stream</text><text x="560" y="118" class="sv-tiny">same stream, applied late</text>
+    <path d="M150 140 L298 196" class="arrow" marker-end="url(#cmArr3)"/><text x="196" y="150" class="sv-small">2. read: fresh</text>
+    <path d="M110 154 C 150 290, 560 290, 640 234" class="arrow-warn" marker-end="url(#cmArr3)"/><text x="380" y="282" text-anchor="middle" class="sv-small">2. read: own write missing until 0/380 reaches 0/3A0</text>
+  </svg>
+  </div>
+  <figcaption>Every standby replays the same log in the same order, so each one alone is a consistent prefix. The anomalies come from routing: a read that lands on a standby behind the client's own write, or consecutive reads that land on standbys at different positions. The token fix works because log positions (LSNs in PostgreSQL) are comparable across all nodes of one cluster.</figcaption>
+</figure>
+</div>
+<div class="slide">
+<div class="bench" id="ry">
+  <header><h3>Seven ways to route reads, measured</h3><span class="eyebrow">Recorded: two runs each</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Standbys</span><div class="seg" id="ryL"><button type="button" data-v="0">Both healthy</button><button type="button" data-v="100ms">pg3 100 ms behind</button></div></div>
+      <div class="ctl"><span>Run</span><div class="seg" id="ryR"><button type="button" data-v="1">1</button><button type="button" data-v="2">2</button></div></div>
+    </div>
+    <div class="kpis" id="ryK"></div>
+    <div class="ap-rows" id="ryRows"></div>
+    <div class="readout" id="ryOut"></div>
+    <p class="figcap">PostgreSQL 18.7, primary pg1 with standbys pg2 and pg3 streaming asynchronously; 4 client threads (psycopg 3.3.10, autocommit), 200 cycles each, 4,000 reads per strategy; bars show reads that missed the client's own write. Latency is the read as the client saw it, including any token wait. &ldquo;Shows a write after&rdquo;: 60 probes, each an update on pg1 followed by polling the standby until the new value appears. Token: <code>pg_current_wal_lsn()</code> on the primary after the update; the client polls <code>pg_last_wal_replay_lsn() &gt;= token</code> on the chosen standby every millisecond with short queries, falling back to the primary after 1 s (never needed). 2026-12-22.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> With healthy standbys only the read made right after the write is at risk, but it's the one the user looks at. Sticking each client to one standby doesn't help read-your-writes at all; it only stops time going backwards. A leader window works only if it's longer than the worst lag, and a too-short one creates a new anomaly. Tokens fix both, keep reads on the standbys, and turn lag into waiting instead of wrong answers.</div>
+</div>
+</div>
+<div class="slide">
+<h3 id="h-back">What &ldquo;time goes backwards&rdquo; looks like</h3>
+<div class="prose"><p>One client's first 60 reads with pg3 100 ms behind. Each dot is a read, placed by how many of the client's own writes it was missing and coloured by the standby that answered.</p></div>
+<div class="bench" id="mr">
+  <header><h3>One client, 60 reads in a row</h3><span class="eyebrow">Recorded: run 1</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Routing</span><div class="seg" id="mrS"><button type="button" data-v="random">Any standby</button><button type="button" data-v="sticky">One standby</button><button type="button" data-v="token_full">Token</button></div></div>
+    </div>
+    <p class="cp-legend"><span><i class="cm-li2"></i>pg2 (healthy)</span><span><i class="cm-li3"></i>pg3 (100 ms behind)</span><span><i class="cm-liback"></i>older than the previous read</span></p>
+    <div class="cm-mr" id="mrSvg"></div>
+    <div class="readout" id="mrOut"></div>
+    <p class="figcap">Client 1 of 4 in run 1 of the 100 ms scenario; the same reads as in the widget above. With &ldquo;One standby&rdquo; this client is pinned to pg3.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> With any standby the line jumps up and down: a fresh read from pg2, then a stale one from pg3. A user scrolling a feed sees an item appear, vanish and come back. Pinned to the lagging standby, the client is consistently behind, which users notice less. With a token every read is at zero.</div>
+</div>
+</div>
+<div class="slide">
+<h3 id="h-fixes">The fixes, compared</h3>
+<div class="tbl-wrap"><table class="cmp">
+  <thead><tr><th>Fix</th><th>Gives</th><th>Costs</th><th>Breaks when</th></tr></thead>
+  <tbody>
+    <tr><th>All reads on the primary</th><td>Linearizable reads (until a failover)</td><td>Replicas don't offload anything</td><td>The primary is the bottleneck you added replicas for</td></tr>
+    <tr><th>Primary for a window after the user's write (&ldquo;sticky leader reads&rdquo;)</th><td>Read-your-writes, if the window exceeds the lag</td><td>Recent writers load the primary; the window must be tracked per user (cookie, session)</td><td>Lag exceeds the window: misses, and time goes backwards when the window closes (recorded: 776 / 795 misses, 588 / 597 backward reads)</td></tr>
+    <tr><th>Sticky replica per client</th><td>Monotonic reads</td><td>Uneven load; reroute when the replica dies</td><td>Its replica fails or is replaced; doesn't give read-your-writes</td></tr>
+    <tr><th>Version token (LSN, operation time, version number)</th><td>Read-your-writes; plus monotonic reads if the token also takes the newest position read</td><td>A token to carry (cookie, header) and a wait on lagging replicas (recorded p99 about 101 ms with a 100 ms laggard)</td><td>The token isn't passed across devices or services; replicas of a different cluster have no comparable positions</td></tr>
+    <tr><th>Synchronous <code>remote_apply</code> (VI.1)</th><td>Every standby that's synchronous shows a commit before it returns</td><td>Every commit waits for replay (VI.1 recorded about 23 ms at a 20 ms round trip)</td><td>A synchronous standby is slow or down: commits stall</td></tr>
+    <tr><th>Drop replicas whose lag exceeds a bound</th><td>Bounded staleness (&ldquo;at most N seconds old&rdquo;)</td><td>Monitoring and routing logic; capacity when several lag</td><td>Doesn't give read-your-writes inside the bound</td></tr>
+  </tbody>
+</table></div>
+<details class="deeper"><summary>Senior+: why the token wait polls with short queries</summary>
+<p>The obvious implementation is a function on the standby that loops until <code>pg_last_wal_replay_lsn()</code> reaches the token, in one query. Our first runs did that, and a few waits (2 to 6 per 1,200 to 4,000) hung for the full 1 s timeout although the standby was streaming normally; a later comparison of 3,200 waits each way didn't reproduce it, so we can't show the cause. The documented risk is real, though: a query running on a hot standby holds a snapshot, and replaying a cleanup record that removes rows that snapshot might still see has to wait for the query (a recovery conflict, up to <code>max_standby_streaming_delay</code>, 30 s by default). A query that waits for replay can therefore be the thing replay is waiting for. Polling from the client with short queries holds no snapshot between polls, and that's what the recorded strategies use.</p>
+</details>
+</div>
+</section>
+<section class="sec cm-lesson" id="causal" data-title="Causal sessions">
+<div class="slide">
+<h2 id="h-causal">Causal consistency with a token: MongoDB sessions</h2>
+<div class="prose">
+        <p>MongoDB builds the token fix into the driver. Every reply from a replica set member carries an <code>operationTime</code> and a <code>$clusterTime</code>, positions in the oplog's time order. In a <b>causally consistent session</b> the driver remembers the newest operation time the session has seen and sends it with every read as <code>afterClusterTime</code>. A secondary that hasn't reached that time waits before answering. Reads in the session therefore see the session's own writes and never go back, and a write in the session lands after everything the session has read.</p>
+        <p>MongoDB documents which settings make the four guarantees hold (&ldquo;Causal Consistency and Read and Write Concerns&rdquo;): only <code>readConcern: "majority"</code> with <code>w: "majority"</code> gives all four even while two members briefly both think they're primary. With <code>local</code> reads and <code>w: 1</code>, none of them is guaranteed in that situation: a write acknowledged by an old primary can be rolled back (VI.1 recorded 100 per run).</p>
+      </div>
+<figure class="diagram">
+  <div class="diagram-scroll" tabindex="0" role="region" aria-label="Causal session diagram, scrolls sideways on narrow screens">
+  <svg viewBox="0 0 760 240" role="img" aria-label="Client A's session writes a post on primary m1 with w majority and gets back operation time T. A sends T along with its message to client B. B advances its own session to T, then reads the post on secondary m3 with read concern majority and afterClusterTime T. m3 is 100 milliseconds behind, so it waits until its majority snapshot reaches T, then returns the post. Without the token, m3 answers at once with no post.">
+    <defs><marker id="cmArr4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs>
+    <rect x="20" y="20" width="150" height="56" rx="10" class="warn-box"/><text x="95" y="44" text-anchor="middle" class="sv-head">client A</text><text x="95" y="62" text-anchor="middle" class="sv-small">session: T</text>
+    <rect x="20" y="164" width="150" height="56" rx="10" class="warn-box"/><text x="95" y="188" text-anchor="middle" class="sv-head">client B</text><text x="95" y="206" text-anchor="middle" class="sv-small">advanced to T</text>
+    <rect x="320" y="20" width="160" height="56" rx="10" class="acc-box"/><text x="400" y="44" text-anchor="middle" class="sv-head">m1 primary</text><text x="400" y="62" text-anchor="middle" class="sv-small">post written at T</text>
+    <rect x="580" y="164" width="160" height="56" rx="10" class="warn-box"/><text x="660" y="188" text-anchor="middle" class="sv-head">m3 secondary</text><text x="660" y="206" text-anchor="middle" class="sv-small">100 ms behind</text>
+    <path d="M170 40 L318 40" class="arrow" marker-end="url(#cmArr4)"/><text x="244" y="32" text-anchor="middle" class="sv-tiny">insert, w: majority</text>
+    <path d="M318 58 L172 58" class="arrow" marker-end="url(#cmArr4)"/><text x="244" y="72" text-anchor="middle" class="sv-tiny">ok, operationTime T</text>
+    <path d="M95 76 L95 162" class="arrow" marker-end="url(#cmArr4)" stroke-dasharray="5 4"/><text x="104" y="124" class="sv-small">message + T</text>
+    <path d="M170 184 L578 184" class="arrow" marker-end="url(#cmArr4)"/><text x="374" y="176" text-anchor="middle" class="sv-tiny">find, readConcern majority, afterClusterTime T</text>
+    <path d="M578 204 L172 204" class="arrow" marker-end="url(#cmArr4)"/><text x="374" y="222" text-anchor="middle" class="sv-tiny">waits until its majority snapshot reaches T, then: the post</text>
+    <path d="M480 60 L600 162" class="arrow" marker-end="url(#cmArr4)" stroke-dasharray="5 4"/><text x="560" y="108" class="sv-tiny">oplog, 100 ms late</text>
+  </svg>
+  </div>
+  <figcaption>The token is the operation time. Inside one session the driver carries it for you. Between two clients, two services or two devices, you must carry it yourself (<code>advanceClusterTime</code> and <code>advanceOperationTime</code> in the driver), exactly like the PostgreSQL LSN above.</figcaption>
+</figure>
+</div>
+<div class="slide">
+<h3 id="h-cs">Sessions, measured</h3>
+<div class="prose"><p>A three-member replica set: m1 primary, m2 secondary, and m3 secondary reaching m1 and m2 through a proxy that delays every byte by 100 ms, so it replays about 100 ms late. Part one repeats the PostgreSQL workload with four clients. Part two tests causality across clients: every 200 ms client A writes a post and messages client B; B reads that post on a secondary and writes a reply; client C keeps reading the newest reply and then its post, both on secondaries.</p></div>
+<div class="bench" id="cs">
+  <header><h3>MongoDB reads on secondaries, with and without causal sessions</h3><span class="eyebrow">Recorded: two runs</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Test</span><div class="seg" id="csT"><button type="button" data-v="ryw">One client's own reads</button><button type="button" data-v="causal">Reply before its post</button></div></div>
+      <div class="ctl"><span>Run</span><div class="seg" id="csR"><button type="button" data-v="1">1</button><button type="button" data-v="2">2</button></div></div>
+    </div>
+    <div class="kpis" id="csK"></div>
+    <div class="ap-rows" id="csRows"></div>
+    <div class="readout" id="csOut"></div>
+    <p class="figcap">MongoDB 9.0.9, pymongo 4.20.3, all writes <code>w: "majority"</code>. &ldquo;Any secondary&rdquo;: <code>readPreference: secondary</code>, which lets the driver pick m2 or m3 (both are within its 15 ms latency window). &ldquo;One secondary&rdquo;: a direct connection to m2 (clients 0 and 2) or m3 (clients 1 and 3). &ldquo;Causal session&rdquo;: <code>start_session(causal_consistency=True)</code> with <code>readConcern: "majority"</code> and <code>readPreference: secondary</code>. Part two ran 40 s per mode; in &ldquo;with tokens&rdquo; A passes its session's cluster and operation time to B, and every client uses causal sessions with majority reads. 2026-12-22.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Without a session, reads on the lagging secondary miss the client's own writes and, across clients, show replies whose post can't be found. The causal session removes every one of those anomalies, and the price shows up only on the reads that land on m3: they wait about 100 ms for it to catch up. The guarantee across clients appears only when A hands its token to B; nothing in the database can know that B learned about the post from A.</div>
+</div>
+</div>
+</section>
+<section class="sec cm-lesson" id="quorums" data-title="Quorums and their limits">
+<div class="slide">
+<h2 id="h-quorums">Quorums and their limits</h2>
+<div class="prose">
+        <p>Leaderless stores (Cassandra, DynamoDB internally, Riak) replicate each key to N nodes, wait for W acknowledgements on a write and R answers on a read. If R + W &gt; N, every read set overlaps every write set in at least one replica, so a read that starts after a write <i>succeeded</i> finds at least one copy of it (V.11 has the calculator). That's often called &ldquo;strong consistency&rdquo;. It isn't linearizable, for four reasons:</p>
+        <ol>
+          <li><b>Writes in progress or failed.</b> The overlap argument covers writes that completed. A write that reached one replica and is still going, or that timed out after reaching one replica, is visible to some quorums and not to others. Two readers can see new, then old: the new-old inversion from the histories above.</li>
+          <li><b>No rollback.</b> A failed write isn't undone. The client was told &ldquo;timeout&rdquo;, and the value can still show up later and even win.</li>
+          <li><b>Last write wins.</b> Concurrent writes are ordered by client or coordinator timestamps, not by real time, so a write that happened later can lose to one with a faster clock (V.11 recorded a 2 s skew doing it).</li>
+          <li><b>Sloppy quorums.</b> Dynamo-style stores may count acknowledgements from stand-in nodes during failures (hinted handoff), so W replicas acknowledged but not the N home replicas. Cassandra doesn't count hints toward a consistency level, except <code>ANY</code> for writes.</li>
+        </ol>
+        <p>Cassandra patches the first problem with <b>blocking read repair</b>: when a QUORUM read sees replicas disagree, the coordinator writes the newest value to the stale replicas it read from before answering. The read_repair table option controls it, and Cassandra's documentation states the trade-off plainly: <code>BLOCKING</code> (the default) &ldquo;provides monotonic quorum reads, but not partition level write atomicity&rdquo;; <code>NONE</code> &ldquo;provides partition level write atomicity, but not monotonic quorum reads.&rdquo; We forced both outcomes.</p>
+      </div>
+</div>
+<div class="slide">
+<div class="bench" id="qi">
+  <header><h3>One failed write, two readers, two read_repair settings</h3><span class="eyebrow">Recorded: two runs each</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>read_repair</span><div class="seg" id="qiM"><button type="button" data-v="BLOCKING">BLOCKING (default)</button><button type="button" data-v="NONE">NONE</button></div></div>
+      <div class="ctl"><span>Run</span><div class="seg" id="qiR"><button type="button" data-v="1">1</button><button type="button" data-v="2">2</button></div></div>
+    </div>
+    <ol class="cm-steps" id="qiSteps"></ol>
+    <div class="readout" id="qiOut"></div>
+    <p class="figcap">Cassandra 5.0.9, three nodes, RF 3, table <code>shop.reg (k text PRIMARY KEY, v int)</code>; every statement through cqlsh on the named node, which acts as coordinator; nodes frozen with <code>docker pause</code>. Hinted handoff was turned off on c1 (<code>nodetool disablehandoff</code>) so that only reads could spread the failed write; the gaps between steps are how long the next coordinator took to see the paused node as down and the resumed one as up. The pills show what each replica holds, inferred from the reads and the read_repair setting (a read at ALL with <code>NONE</code> doesn't repair either). 2026-12-22.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> The write that &ldquo;failed&rdquo; with a timeout was stored on c1 and returned by the next QUORUM read. With <code>BLOCKING</code>, that read also copied it to c2, so the second reader, using c2 and c3, saw it too. With <code>NONE</code>, nothing copied it, and the second reader got the old value after the first reader had already seen the new one: a new-old inversion with R + W &gt; N. Both runs of each setting behaved the same way.</div>
+</div>
+</div>
+<div class="slide">
+<h3 id="h-qlin">So how do you get linearizable in a quorum system?</h3>
+<div class="prose"><p>For one key, with a consensus round per operation: Cassandra lightweight transactions (<code>IF</code> / <code>IF NOT EXISTS</code> with <code>SERIAL</code>), which cost two to three round trips (V.11). DynamoDB offers <code>ConsistentRead</code> inside a Region and conditional writes; Riak offered &ldquo;strong&rdquo; buckets built on consensus. Across keys, a quorum system gives you nothing: two reads of two partitions can come from different points in time, so a reply can be visible before its question. That's the same causal anomaly MongoDB showed above, and the usual fix is modeling: put what must be read together in one partition (V.12).</p></div>
+</div>
+</section>
+<section class="sec cm-lesson" id="eventual" data-title="Where eventual is wrong">
+<div class="slide">
+<h2 id="h-eventual">Strong vs eventual: where eventual is wrong</h2>
+<div class="prose">
+        <p>The interview question has a shape. The interviewer isn't asking you to pick a side; they want to see that you can match each piece of data to the weakest model that keeps it correct, because each step up the ladder costs latency, availability or both. A useful test for every read: <b>does someone make a decision from this value that's hard to undo?</b> If yes, it needs to be read where the decision is made, with a linearizable read or inside a transaction on the leader. If it's only shown to a person, the question becomes whose writes they must see: their own (read-your-writes), never older than before (monotonic reads), or everything their view depends on (causal).</p>
+      </div>
+<div class="bench" id="ev">
+  <header><h3>Pick a feature: what does it need?</h3><span class="eyebrow">Design guide</span></header>
+  <div class="bench-body">
+    <div class="controls"><label class="ctl"><span>Feature</span><select id="evS"></select></label></div>
+    <div class="cp-map" id="evOut"></div>
+  </div>
+  <div class="note"><b>What to notice.</b> The cases where eventual is wrong share one trait: a decision is taken from the value (accept the name, sell the seat, approve the payment, allow the request). Cases where eventual is fine only display the value. Most features need something in the middle, and the middle is cheap: a session guarantee implemented with routing or a token.</div>
+</div>
+<div class="callout"><b>A good answer in 30 seconds</b>&ldquo;Eventual is wrong whenever we decide something from a read: a unique username, the last seat, a balance check, whether a token is revoked. Two replicas can each say yes. Those need a linearizable read or a conditional write on the leader. Many user-facing cases only need a session guarantee: after saving a profile you must see your own write, so I'd read from the leader for a short window or pass the write's LSN as a token. Likes and view counts can stay eventual.&rdquo;</div>
+</div>
+</section>
+<section class="sec cm-lesson" id="production" data-title="Production signals">
+<div class="slide">
+<h2 id="h-prod">Production signals</h2>
+<div class="tbl-wrap"><table class="cmp">
+  <thead><tr><th>What you see</th><th>What it means</th><th>What to do</th></tr></thead>
+  <tbody>
+    <tr><th>&ldquo;I saved it and it's not there&rdquo; tickets that fix themselves on refresh</th><td>Read-your-writes broken by reads on lagging replicas</td><td>Leader window longer than the worst lag, or a version token per user; measure lag at p99, not the average</td></tr>
+    <tr><th>Items appear, vanish and reappear in a feed or a list</th><td>Monotonic reads broken: consecutive reads on replicas at different positions</td><td>Sticky replica per user or a &ldquo;newest position seen&rdquo; token</td></tr>
+    <tr><th>Orphans: replies, events or payments that reference something a reader can't find</th><td>Causal anomaly: reads of different keys or services from different points in time</td><td>Pass a token with the message (MongoDB operation time, LSN), retry on not-found, or co-locate the data</td></tr>
+    <tr><th><code>pg_stat_replication.replay_lag</code> or <code>now() - pg_last_xact_replay_timestamp()</code> spikes</th><td>A standby is behind: long queries, replay conflicts, I/O, network</td><td>Take it out of read rotation above a bound; investigate <code>pg_stat_database_conflicts</code></td></tr>
+    <tr><th>MongoDB: secondary reads in a causal session get slow on one member</th><td>Expected: the read waits for that member to reach the session's time</td><td>Route to nearer or healthier members; alert on replication lag, not on these waits alone</td></tr>
+    <tr><th>Duplicate usernames, oversold stock, double spends after a failover or under load</th><td>A decision was made from a replica, a cache or a non-linearizable quorum</td><td>Move the check into a conditional write or transaction on the leader, or use LWT / conditional writes</td></tr>
+    <tr><th>Cassandra: a write reported as a timeout shows up later</th><td>Unknown outcome: it was stored on some replicas, and reads or repair spread it</td><td>Make writes idempotent, retry with the same value; don't treat a timeout as a rollback</td></tr>
+  </tbody>
+</table></div>
+<div class="prose"><p>Verify a guarantee the way this lesson did: write a value, read it from where your application reads, and count the misses under real load, at the moment right after the write. Jepsen's analyses do the same with stronger checkers, and they are the best reading on which databases keep the models they advertise.</p></div>
+</div>
+</section>
+<section class="sec cm-lesson" id="lab" data-title="Lab: see the anomalies">
+<div class="slide">
+<h2 id="h-lab">Lab: break and fix the guarantees yourself</h2>
+<div class="prose"><p>Three small clusters on your laptop. Part A gives a PostgreSQL standby a 2-second replay delay, shows a read that misses your own write, and fixes it with an LSN token. Part B does the same on MongoDB with a causal session and its operation time. Part C freezes Cassandra nodes with <code>docker pause</code> to make a write fail on two replicas, then lets two QUORUM readers disagree. Run the parts in order in one terminal. About 25 minutes and 4 GB of memory.</p></div>
+<h3 id="h-labA">Part A: PostgreSQL, read-your-writes and an LSN token</h3>
+<ol class="lab-steps" id="cm-lab" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Start a PostgreSQL primary</h3>
+    <p class="lab-where">Terminal (bash or zsh)</p>
+    <pre class="lab-cmd"><code>docker network create cmlab
+docker run -d --name pg1 --network cmlab -e POSTGRES_HOST_AUTH_METHOD=trust postgres:18.7 -c wal_keep_size=256MB
+until docker logs pg1 2&gt;&amp;1 | grep -q "init process complete"; do sleep 1; done; until docker exec pg1 pg_isready -h localhost -q; do sleep 1; done
+docker exec pg1 bash -c 'echo "host replication all all trust" &gt;&gt; "$PGDATA/pg_hba.conf"'
+docker exec pg1 psql -U postgres -c "SELECT pg_reload_conf()" -c "CREATE TABLE profile (id int PRIMARY KEY, name text)" -c "INSERT INTO profile VALUES (1, 'Ann')"</code></pre>
+    <p class="lab-look">a network id and a container id, then <code>t</code> from <code>pg_reload_conf</code>, <code>CREATE TABLE</code> and <code>INSERT 0 1</code>. Keep this terminal open: later steps use variables and helpers defined in it.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Start a standby that replays 2 seconds late</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker run -d --name pg2 --network cmlab -e POSTGRES_HOST_AUTH_METHOD=trust --entrypoint bash postgres:18.7 -c 'mkdir -p $PGDATA &amp;&amp; chown postgres $PGDATA &amp;&amp; gosu postgres pg_basebackup -h pg1 -U postgres -D $PGDATA -R -X stream &amp;&amp; chmod 700 $PGDATA &amp;&amp; exec docker-entrypoint.sh postgres -c recovery_min_apply_delay=2s'
+until docker exec pg2 pg_isready -h localhost -q 2&gt;/dev/null; do sleep 1; done
+docker exec pg2 psql -U postgres -Atc "SELECT name FROM profile WHERE id = 1"</code></pre>
+    <p class="lab-look">a container id, then <code>Ann</code>. <code>recovery_min_apply_delay</code> makes pg2 apply each transaction 2 seconds after it committed on pg1: an exaggerated version of normal replica lag, so you can see it by hand.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Save, then read the standby at once</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker exec pg1 psql -U postgres -qc "UPDATE profile SET name = 'Ann Lee' WHERE id = 1"
+docker exec pg2 psql -U postgres -Atc "SELECT name FROM profile WHERE id = 1"
+sleep 3; docker exec pg2 psql -U postgres -Atc "SELECT name FROM profile WHERE id = 1"</code></pre>
+    <p class="lab-look"><code>Ann</code>, then, 3 seconds later, <code>Ann Lee</code>. The first read broke read-your-writes: the write was committed on pg1, and the read went to a standby that hadn't replayed it.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Carry the write's LSN and wait for it</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>LSN=$(docker exec pg1 psql -U postgres -qAt -c "UPDATE profile SET name = 'Ann Park' WHERE id = 1" -c "SELECT pg_current_wal_lsn()"); echo "token $LSN"
+SECONDS=0; until [ "$(docker exec pg2 psql -U postgres -Atc "SELECT pg_last_wal_replay_lsn() &gt;= '$LSN'")" = t ]; do sleep 0.1; done
+echo "waited about ${SECONDS} s"; docker exec pg2 psql -U postgres -Atc "SELECT name FROM profile WHERE id = 1"</code></pre>
+    <p class="lab-look"><code>token 0/3…</code> (your LSN differs), <code>waited about 1 s</code> or <code>2 s</code>, then <code>Ann Park</code>. The standby answered only once its replay position had passed the token. This is the version-token fix: the wait replaces the wrong answer.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Remove the PostgreSQL containers</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker rm -f pg1 pg2</code></pre>
+    <p class="lab-look"><code>pg1</code> and <code>pg2</code>.</p>
+  </li>
+</ol>
+</div>
+<div class="slide">
+<h3 id="h-labB">Part B: MongoDB, a causal read that waits for its token</h3>
+<ol class="lab-steps" id="cm-labB" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Start a MongoDB replica set with a delayed member</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>for n in m1 m2 m3; do docker run -d --name $n --hostname $n --network cmlab mongo:9.0.9 --replSet rs --bind_ip_all; done
+sleep 5
+docker exec m1 mongosh --quiet --eval 'rs.initiate({_id: "rs", members: [{_id: 0, host: "m1:27017", priority: 2}, {_id: 1, host: "m2:27017"}, {_id: 2, host: "m3:27017", priority: 0, secondaryDelaySecs: 2}]}).ok'
+until [ "$(docker exec m1 mongosh --quiet --eval 'db.hello().isWritablePrimary &amp;&amp; rs.status().members.filter(m =&gt; m.stateStr == "SECONDARY").length == 2')" = true ]; do sleep 1; done
+docker exec m1 mongosh --quiet --eval 'db.hello().hosts'</code></pre>
+    <p class="lab-look">three container ids, <code>1</code>, then, once m1 leads and both others are secondaries, <code>[ 'm1:27017', 'm2:27017' ]</code>. m3 applies everything 2 seconds late, and the primary doesn't list it to drivers at all (MongoDB 9.0 leaves delayed members out of <code>hello</code>), so an application would never read from it. To see its lag we connect to it directly.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Write on the primary, read m3 at once</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>M3="mongodb://localhost/shop?directConnection=true&amp;readPreference=secondaryPreferred"
+docker exec m1 mongosh --quiet shop --eval 'db.profile.insertOne({_id: 1, name: "Ann"}).acknowledged'
+docker exec m3 mongosh --quiet "$M3" --eval 'db.profile.findOne({_id: 1})'
+sleep 3; docker exec m3 mongosh --quiet "$M3" --eval 'db.profile.findOne({_id: 1})'</code></pre>
+    <p class="lab-look"><code>true</code>, then <code>null</code>, then <code>{ _id: 1, name: 'Ann' }</code>: without a session, m3 answers at once with whatever it has.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Update in a causal session and print its operation time</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>TOKEN=$(docker exec m1 mongosh --quiet shop --eval 'const s = db.getMongo().startSession({causalConsistency: true}); s.getDatabase("shop").profile.updateOne({_id: 1}, {$set: {name: "Ann Lee"}}); const t = s.getOperationTime(); print(t.t + "," + t.i)'); echo "token $TOKEN"</code></pre>
+    <p class="lab-look"><code>token 1797…,1</code>: the oplog time of the update (seconds and an increment). This is MongoDB's version token.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Read on m3 in a session advanced to the token</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker exec m3 mongosh --quiet "$M3" --eval "const [t, i] = '$TOKEN'.split(',').map(Number); const s = db.getMongo().startSession({causalConsistency: true}); s.advanceOperationTime(Timestamp({t: t, i: i})); const t0 = Date.now(); const d = s.getDatabase('shop').profile.find({_id: 1}).readConcern('majority').toArray()[0]; print(d.name + ' after ' + (Date.now() - t0) + ' ms')"</code></pre>
+    <p class="lab-look"><code>Ann Lee after 1… ms</code>, somewhere under 2,000 ms (the update is already a moment old). The read carried <code>afterClusterTime</code> = the token, and m3 waited until its majority snapshot had reached it. This is exactly how client B in the recording got A's post.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">The same read without the token, then clean up</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker exec m1 mongosh --quiet shop --eval 'db.profile.updateOne({_id: 1}, {$set: {name: "Ann Park"}}).modifiedCount'
+docker exec m3 mongosh --quiet "$M3" --eval "const s = db.getMongo().startSession({causalConsistency: true}); print(s.getDatabase('shop').profile.find({_id: 1}).readConcern('majority').toArray()[0].name)"
+docker rm -f m1 m2 m3</code></pre>
+    <p class="lab-look"><code>1</code>, then <code>Ann Lee</code>: a fresh session knows nothing about the update, so m3 answers at once with its old value. Then the three container names.</p>
+  </li>
+</ol>
+</div>
+<div class="slide">
+<h3 id="h-labC">Part C: Cassandra, a failed write and two readers who disagree</h3>
+<ol class="lab-steps" id="cm-labC" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Start three Cassandra nodes</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>for n in c1 c2 c3; do docker run -d --name $n --hostname $n --network cmlab -e MAX_HEAP_SIZE=512M -e HEAP_NEWSIZE=128M -e CASSANDRA_SEEDS=c1 -e JVM_EXTRA_OPTS="-Dcassandra.ring_delay_ms=5000 -Dcassandra.skip_wait_for_gossip_to_settle=0" cassandra:5.0.9; until [ "$(docker exec c1 nodetool status 2&gt;/dev/null | grep -c '^UN')" = "${n#c}" ]; do sleep 5; done; done
+docker exec c1 nodetool status | grep -c '^UN'</code></pre>
+    <p class="lab-look">three container ids and, after two to four minutes, <code>3</code>: three nodes up and normal.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Create a table without read repair and write v = 1 everywhere</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>ip() { docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' $1; }
+sees() { until docker exec $1 nodetool status 2&gt;/dev/null | grep -q "^$2  $(ip $3)"; do sleep 1; done; echo "$1 sees $3 as $2"; }
+docker exec c1 cqlsh -e "CREATE KEYSPACE shop WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 3}; CREATE TABLE shop.reg (k text PRIMARY KEY, v int) WITH read_repair = 'NONE'; CONSISTENCY ALL; INSERT INTO shop.reg (k, v) VALUES ('x', 1);"</code></pre>
+    <p class="lab-look"><code>Consistency level set to ALL.</code> and no error. <code>sees c1 DN c3</code> will wait until c1 reports c3 as down (DN) or up (UN). <code>read_repair = 'NONE'</code> tells coordinators to return the newest value without copying it to stale replicas.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Freeze c2 and c3, write v = 2 at QUORUM through c1</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker exec c1 nodetool disablehandoff
+docker pause c2 c3
+docker exec c1 cqlsh -e "CONSISTENCY QUORUM; INSERT INTO shop.reg (k, v) VALUES ('x', 2);"</code></pre>
+    <p class="lab-look">after 2 seconds, <code>WriteTimeout</code> with <code>received only 1 responses</code>. The client was told the write failed, yet c1, the coordinator and a replica, applied it. Turning off hinted handoff on c1 makes sure only reads can spread it.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Resume c2; reader 1 asks c1 at QUORUM</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>sleep 5; docker unpause c2
+sees c1 DN c3; sees c1 UN c2
+docker exec c1 cqlsh -e "CONSISTENCY QUORUM; SELECT v FROM shop.reg WHERE k = 'x';"</code></pre>
+    <p class="lab-look">after 15 to 25 seconds, <code>c1 sees c3 as DN</code>, <code>c1 sees c2 as UN</code>, then <code>v</code> = <code>2</code>. The quorum was c1 and c2; c1's copy is newer, so the &ldquo;failed&rdquo; write is now visible. The <code>sleep 5</code> matters: c1 had already sent c2 its copy of the write while c2 was frozen. In one of our runs without the wait, c2 woke up, applied that late copy, and reader 2 below got 2; with the wait, c2 stayed at 1 every time. A late copy is one more way a &ldquo;failed&rdquo; write spreads.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Freeze c1, resume c3; reader 2 asks c2 at QUORUM</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker pause c1; docker unpause c3
+sees c2 DN c1; sees c2 UN c3
+docker exec c2 cqlsh -e "CONSISTENCY QUORUM; SELECT v FROM shop.reg WHERE k = 'x';"</code></pre>
+    <p class="lab-look">after 10 to 20 seconds, the two <code>sees</code> lines, then <code>v</code> = <code>1</code>. Reader 2 started after reader 1 had seen 2, and got the older value: a new-old inversion with R + W &gt; N. Nobody copied v = 2 to c2, because read repair is off.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Bring c1 back and read at ALL</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker unpause c1
+sees c2 UN c1
+docker exec c1 nodetool enablehandoff
+docker exec c2 cqlsh -e "CONSISTENCY ALL; SELECT v FROM shop.reg WHERE k = 'x';"</code></pre>
+    <p class="lab-look"><code>c2 sees c1 as UN</code>, then <code>v</code> = <code>2</code>. The write that failed is the value that survived.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Clean up</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker rm -f c1 c2 c3
+docker network rm cmlab</code></pre>
+    <p class="lab-look">the container names and <code>cmlab</code>.</p>
+  </li>
+</ol>
+<div class="callout"><b>Things to try next</b>Repeat part C with <code>read_repair = 'BLOCKING'</code> (the default): reader 2 gets 2, because reader 1 copied it to c2. In part A, drop <code>recovery_min_apply_delay</code> and read pg2 straight after the update in a loop: how often does it still miss? In part B, run step 9 with <code>readConcern('local')</code> and the token: MongoDB documents that only majority reads and writes keep all four causal guarantees during failovers.</div>
+</div>
+</section>
+<section class="sec cm-lesson" id="cheats" data-title="Flip cards">
+  <div class="slide">
+    <h2>Flip cards</h2>
+    <p class="muted">Click a card to flip it. Try to answer before flipping.</p>
+    <div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div>
+    <div class="cards" id="cards"></div>
+  </div>
+</section>
+<section class="sec cm-lesson" id="quiz" data-title="Quiz">
+  <div class="slide">
+    <h2>Check yourself</h2>
+    <div class="quiz-summary">
+      <div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div>
+      <div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div>
+      <p class="muted small" style="flex:1 1 240px">Every option has an explanation, shown after you check. Results are saved in this browser.</p>
+      <button class="btn sm" type="button" id="qsReset">Reset answers</button>
+    </div>
+  </div>
+  <div class="qlist" id="qlist"></div>
+</section>
+<section class="sec cm-lesson" id="interview" data-title="Interview answers">
+  <div class="slide"><h2>Interview practice</h2><div class="prose"><p>Answer out loud first, then open the model answer. Each one has a Middle and a Senior layer; tick the checklist against what you said.</p></div></div>
+  <div class="qlist" id="oelist"></div>
+</section>
+<section class="sec cm-lesson" id="mistakes" data-title="Common wrong answers">
+<div class="slide">
+<h2>Common wrong answers</h2>
+<div class="prose"><p>What weak candidates say, and why it fails.</p></div>
+<div class="wrong-list" id="wrong"></div>
+<div class="bridge">
+  <a href="#m06-l03"><span class="eyebrow">VI.3 &middot; Next</span><b>Consensus and leader election</b><span class="muted small">Raft, terms, leases, fencing: how one decision point stays one</span></a>
+  <a href="#m06-l01"><span class="eyebrow">VI.1 &middot; Back</span><b>CAP and PACELC without the clichés</b><span class="muted small">What a partition does to each system, and the else branch</span></a>
+  <a href="#m04-l01"><span class="eyebrow">IV.1</span><b>Replication</b><span class="muted small">How standbys stream and replay WAL, and how lag builds</span></a>
+</div>
+</div>
+</section>
