@@ -8,13 +8,22 @@ import subprocess, json, random
 
 js = """
 const fs=require('fs')
-eval(['problems','lessons','traces'].map(n=>fs.readFileSync((n==='lessons'?'lessons/':'assets/')+n+'.js','utf8')).join('\\n')+String.raw`
+const source = ['assets/problems','lessons/lessons','assets/traces','assets/discovery',
+                'lessons/m01-l05','lessons/m04-l03','lessons/m06-l04']
+eval(source.map(n=>fs.readFileSync(n+'.js','utf8')).join('\\n')+String.raw`
 const assert=require('assert/strict')
 for (const [i,l] of lessons.entries()) {
   assert.equal(l.ids.length,6)
+  assert.equal(l.guide.checks.length,3)
+  assert.equal(l.guide.sections.filter(s=>s.widget).length,1)
+  assert(l.guide.sections.every(s=>s.ask && s.answer))
+  for(const [prompt,options,choice,why] of [l.quiz,...l.guide.checks]){
+    assert(prompt && options[choice] && why)
+  }
   for(const n of [...l.ids,...(l.swap||[])]){
     const p=problems[n]
     assert.equal(p.hints.length,3)
+    assert(interviews[n].length===2 && interviews[n].every(Boolean))
     assert(p.code && p.reasoning && p.test && p.cost && p.follow)
   }
   for(const step of [windowSteps,gridSteps,dpSteps][i](l.input))assert(step.line<=l.code.split("\\n").length)
@@ -27,7 +36,10 @@ const bags=strings.map(s=>{
  return [v,a,b]
 })
 const grids=[lessons[1].input,["S#.","..#"],["S.S","..."],["S#S","###"]].map(g=>[g,gridSteps(g).at(-1).d])
-console.log(JSON.stringify({problems,lessons,windows,bags,grids}))
+assert.deepEqual(robotSearch(true).at(-1),[0,4,8,9,10,11,7,3])
+assert.deepEqual(robotSearch(false).at(-1),[0,1,2,3])
+const tables=[equipment(false),equipment(true)]
+console.log(JSON.stringify({problems,lessons,windows,bags,grids,tables}))
 `)
 """
 data=json.loads(subprocess.check_output(['node','-e',js]))
@@ -39,6 +51,11 @@ for pid, p in data['problems'].items():
     methods[int(pid)]=getattr(instance,next(k for k in vars(type(instance)) if not k.startswith('_')))
 for lesson in data['lessons']:
     exec(lesson['code'])
+    for section in lesson['guide']['sections']:
+        for part in ('code','extra'):
+            if part in section:
+                exec(section[part])
+    exec(lesson['guide']['debug'][2])
 assert len(methods)==20
 checks=Counter()
 def check(n, expected, *args):
@@ -64,6 +81,40 @@ for v, a, b in data['bags']:
 for g, d in data['grids']:
     assert distances(g)==d
 
+assert longest_run([2, 1, 3, 2, 1], 5) == 2
+assert at_most('ABAC', 2) - at_most('ABAC', 1) == 4
+for labels, _ in data['windows']:
+    for k in range(4):
+        assert at_most(labels,k) == sum(len(set(part)) <= k for part in blocks(labels))
+warehouse = ["S..G",".##.","...."]
+assert route(warehouse,(0,0),(0,3)) == [(0,i) for i in range(4)]
+assert route(["S#G"],(0,0),(0,2)) == []
+equipment = [(2,4),(3,5),(3,5)]
+for exact in [False, True]:
+    assert pack_table(equipment,6,exact) == data['tables'][int(exact)]
+jobs = [(3,5),(4,6),(6,20)]
+assert chosen_indices(jobs,pack_table(jobs,7,True),7) == [0,1]
+assert chosen_indices(jobs,pack_table(jobs,7),7) == [2]
+random.seed(17)
+for _ in range(100):
+    items = [(random.randint(1,5), random.randint(1,8)) for _ in range(5)]
+    for exact in [False,True]:
+        rows = pack_table(items,10,exact)
+        for cap in range(11):
+            expected = max((sum(v for w,v in group) for group in subsets(items)
+                            if (sum(w for w,v in group)==cap if exact else
+                                sum(w for w,v in group)<=cap)),default=None)
+            assert rows[-1][cap] == expected
+            chosen = chosen_indices(items,rows,cap)
+            if expected is None:
+                assert chosen is None
+                continue
+            assert chosen == sorted(set(chosen))
+            assert sum(items[i][1] for i in chosen) == expected
+            weight = sum(items[i][0] for i in chosen)
+            assert weight == cap if exact else weight <= cap
+            if not exact:
+                assert pack(items,cap) == pack_value(items,cap) == expected
 random.seed(17)
 for _ in range(100):
     a=[random.randrange(4) for _ in range(random.randint(1,8))]
