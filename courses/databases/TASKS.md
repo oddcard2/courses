@@ -216,6 +216,11 @@ Status: todo · Lesson: VII.1 → m07-l01 · Owner: you · From: —
 What: the lesson is new. Read it, run part of the round (60 timed questions from Parts I–VI with Middle answers, Senior layers and checks; filters by part, engine and level; the coverage map), grade the three sample answers against the rubric and, if you like, the Docker lab (16 steps proving answers on PostgreSQL 18 and Redis 8). Check especially that the 60 questions are the ones you'd expect in a rapid-fire round, and whether any should be swapped. Approve it or add entries to `FEEDBACK.md`.
 Done when: VII.1 is `done` in `PLAN.md` or has feedback entries.
 
+## T-055 · Review lesson VII.2 (Debugging scenarios)
+Status: todo · Lesson: VII.2 → m07-l02 · Owner: you · From: —
+What: the lesson is new. Read it, work through the incident room (six recorded incidents: p99 after a deploy, replica lag, a table 3× its size, Redis at maxmemory, MongoDB stepdowns, a Cassandra partition; open checks, commit to a diagnosis, compare with the strong path and the model answer) and, if you like, the Docker lab (cause and diagnose bloat from an idle transaction, a numeric parameter that defeats an index, blocked standby replay, and volatile-lru with keys without a TTL; 16 steps). Check especially that the six incidents feel like real interview prompts and that the traps are fair. Approve it or add entries to `FEEDBACK.md`.
+Done when: VII.2 is `done` in `PLAN.md` or has feedback entries.
+
 ## Done
 
 ## T-021 · Review lesson III.1 (ACID, letter by letter)
