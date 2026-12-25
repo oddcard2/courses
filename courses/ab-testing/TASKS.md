@@ -31,8 +31,8 @@ Done when: 7.2 is `done` in `PLAN.md` or has entries in `FEEDBACK.md`.
 
 ## T-010 · Build the remaining lessons (8.2 … 13.2)
 Status: doing · Lessons: 8.2, 8.3, 9.1, 9.2, 10.1–10.4, 11.1, 12.1, 13.1, 13.2 · Owner: agent · From: chat request 2026-12-25
-What: one lesson per session, in plan order, each as its own unmerged PR, following `AGENTS.md` and the latest style (7.2, 8.1). 8.1 is built (PR #153); next is 8.2 (interleaving and multi-armed bandits). Read the 7.1, 7.2 and 8.1 notes in `PLAN.md` first.
-Progress: 8.1 built 2026-12-25; 12 lessons left.
+What: one lesson per session, in plan order, each as its own unmerged PR, following `AGENTS.md` and the latest style (7.2, 8.1, 8.2). 8.2 is built (PR on top of #153); next is 8.3 (Bayesian A/B testing). Read the 7.1, 7.2, 8.1 and 8.2 notes in `PLAN.md` first.
+Progress: 8.1 built 2026-12-25; 8.2 built 2026-12-26; 11 lessons left.
 Done when: all 28 lessons are published and the hub shows 28/28.
 
 ## T-011 · Review lesson 8.1
@@ -44,6 +44,16 @@ Done when: 8.1 is `done` in `PLAN.md` or has entries in `FEEDBACK.md`.
 Status: todo · Lessons: 1.1, 2.1, 2.2, 3.2, 7.2 · Owner: agent · From: T-010
 What: those lessons mention "Lesson 8.1" as plain text (long-term holdouts, proxy metrics). Now that 8.1 is published, turn the mentions into relative links to `8-1.html`. 7.2's footer already links it.
 Done when: every mention of Lesson 8.1 in earlier lessons is a link, and the overflow check still passes.
+
+## T-013 · Review lesson 8.2
+Status: todo · Lesson: 8.2 · Owner: you · From: T-010
+What: read lesson 8.2 (interleaving and multi-armed bandits), try its seven widgets on a phone, and check the rendered equations. It sits on top of PR #153 (8.1), which sits on #152 (7.2) and #78 (7.1): merge #78, #152, #153, then 8.2.
+Done when: 8.2 is `done` in `PLAN.md` or has entries in `FEEDBACK.md`.
+
+## T-014 · Link earlier lessons' plain-text mentions of Lesson 8.2
+Status: todo · Lessons: 2.1, 2.2, 5.1, 6.2, 7.2 · Owner: agent · From: T-010
+What: those lessons mention "Lesson 8.2" as plain text (bandits, interleaving). Now that 8.2 is published, turn the mentions into relative links to `8-2.html`. 8.1's footer already links it.
+Done when: every mention of Lesson 8.2 in earlier lessons is a link, and the overflow check still passes.
 
 ## Done
 
