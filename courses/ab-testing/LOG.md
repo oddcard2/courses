@@ -2,7 +2,7 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
-## 2026-12-25 · Claude · branch ab-testing/lesson-7-2 · PR #PRNUM
+## 2026-12-25 · Claude · branch ab-testing/lesson-7-2 · PR #152
 Done: lesson 7.2 (marketplaces: switchbacks, budget-split and two-sided designs), all 16 sections, 7 widgets, 14 quiz and 14 interview questions, 12 cards, 3 exercises. Hub entry live, site front page now says 15 of 28 (it still said 13; 7.1 never updated it); 7.1's footer now links to 7.2. Also merged main into PR #78 (7.1) to clear its conflict with PR #84's approvals; #78 is mergeable again. This branch starts from #78, so merge #78 first.
 Review: an independent reviewer recomputed all 15 exercise answers, all 14 quiz keys and every widget number in Node; fixed what it found real: the claim that two-sided randomization beats both one-sided designs in between (Johari et al. only say "relatively low bias"; the lesson's own model shows it doesn't), LinkedIn's overstatement figure (its blog says 30–70%), author order of Li, Zhao, Johari, Weintraub, symbol clashes with earlier lessons (θ, g, h, k, q renamed), missing drawer entries, one sorter item with two defensible answers, and a few roundings.
 Checks: offline render at 390/1280 px, both themes, no console errors or page overflow; `tools/check_ab_overflow.py` passes on all 15 lessons (MathJax and fonts served from npm copies); every widget button, select and slider extreme clicked, progress meter reaches 100%, no NaN in the page; the numpy reference in §8 runs and matches the pasted output.
