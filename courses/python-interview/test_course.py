@@ -8,7 +8,7 @@ import subprocess, json, random
 
 js = """
 const fs=require('fs')
-const source = ['assets/problems','lessons/lessons','assets/traces','assets/discovery',
+const source = ['assets/problems','lessons/lessons','assets/traces','assets/discovery','assets/exits',
                 'lessons/m01-l05','lessons/m04-l03','lessons/m06-l04']
 eval(source.map(n=>fs.readFileSync(n+'.js','utf8')).join('\\n')+String.raw`
 const assert=require('assert/strict')
@@ -56,11 +56,39 @@ const bags=strings.map(s=>{
 const grids=[lessons[1].input,["S#.","..#"],["S.S","..."],["S#S","###"]].map(g=>[g,gridSteps(g).at(-1).d])
 assert.deepEqual(robotSearch(true).at(-1),[0,4,8,9,10,11,7,3])
 assert.deepEqual(robotSearch(false).at(-1),[0,1,2,3])
+assert.deepEqual([true,false].map(x=>{
+ const {cases,invalid,wrongMax,wrongCount}=budgetAudit(x)
+ return [cases,invalid,wrongMax,wrongCount]
+}),[[6825,4226,0,4226],[6825,0,0,0]])
+assert.equal(keyRoute(false)[3].q.length,0)
+assert.deepEqual(keyRoute(true).at(-1).path,["S0","J0","K1","J1","D1","G1"])
+assert.equal(pathOracle(corridor),5)
+for(let c=0;c<=6;c++){
+ const tree=packCalls(c)
+ assert.equal(tree.root.value,equipment(false)[3][c])
+ if(c===6)assert.equal(tree.byKey.get("1,3").length,2)
+}
+for(const x of exits)x.options.forEach((_,i)=>assert(x.test(i)))
 const tables=[equipment(false),equipment(true)]
-console.log(JSON.stringify({problems,lessons,windows,bags,grids,tables}))
+console.log(JSON.stringify({exits,corridor,problems,lessons,windows,bags,grids,tables}))
 `)
 """
 data=json.loads(subprocess.check_output(['node','-e',js]))
+for i,x in enumerate(data["exits"]):
+    for j,option in enumerate(x["options"]):
+        exec(x["code"].replace("@",option))
+        if i==0:
+            try:
+                assert count_runs([1,1,4],3)==3
+                assert j==1
+            except AssertionError:
+                if j!=0:
+                    raise
+        elif i==1:
+            assert moves(data["corridor"])==[-1,5][j]
+        else:
+            assert possible([3],6)==(j==0)
+            assert possible([2],2)==(j!=1)
 methods={}
 for pid, p in data['problems'].items():
     ns={}

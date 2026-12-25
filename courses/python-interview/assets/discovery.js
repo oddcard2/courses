@@ -12,7 +12,7 @@ function matrix(rows) {
 
 function theory() {
   const guide = l.guide
-  const chapters = guide.sections.map(s => s.title).concat("Check your reasoning", "Interview challenge")
+  const chapters = guide.sections.map(s => s.title).concat("Exit exercise", "Check your reasoning", "Interview challenge")
   const questions = [l.quiz, ...guide.checks]
   $("body").innerHTML = `<div class="guide">
     <div class="jump between">
@@ -23,6 +23,8 @@ function theory() {
     ${guide.sections.map((s,i) => `<article class="card reading" id="part-${i}">
       <div class="eyebrow">Part ${i+1} of ${guide.sections.length}</div>
       <h2>${s.title}</h2>
+      ${i===0 && li===1? `<div class="decision"><b>Start without a map</b><p>Open a four-wheel lock from 0000. One turn changes one digit by ±1 with wraparound. Forbidden codes cannot be visited. Reach 0009 in the fewest turns. Now forbid 0009 and aim for 0008. Define one state, generate its successors and bound the work before naming an algorithm.</p>
+      ${reveal("Compare models","0009 takes one turn. When forbidden, go 0000 → 1000 → 1009 → 1008 → 0008. Two turns require the blocked code and three cannot work because every turn flips digit-sum parity. Enumerating turn sequences repeats codes, even 0000 after a turn and its inverse. Merge equal codes because their legal futures coincide. Generate two turns per wheel as needed. This implicit graph has at most 10,000 states and 80,000 candidate moves. Explore in increasing turns, skipping forbidden and already discovered codes.")}</div>`:""}
       <p>${s.text[0]}</p>
       ${i===0 && li!==1?'<div id="trial"></div>':""}
       ${s.text.slice(1).map(p=>"<p>"+p+"</p>").join("")}
@@ -39,24 +41,29 @@ function theory() {
       ${s.deeper ? reveal(...s.deeper) : ""}
       ${s.lab ? `<div class="experiment"><p>${s.lab}</p><a class="border" href="${link(li,0)}">${icon("lab")} Try in the lab</a></div>` : ""}
     </article>`).join("")}
+    <section class="card reading" id="part-${chapters.length-3}">${exitMarkup()}${chooser()}</section>
     <section class="card reading" id="part-${chapters.length-2}">
       <div class="between"><h2>Check your reasoning</h2><span id="result" role="status"></span></div>
       ${questions.map(([prompt,answers],q)=>`<div class="check">
         <h3>${prompt}</h3><div class="choices row">${answers.map((x,j)=>
           `<button class="border" data-question="${q}" data-option="${j}">${x}</button>`).join("")}</div>
         <p id="feedback-${q}" aria-live="polite"></p></div>`).join("")}
-      <button class="border" id="resetQuiz">Retry checks</button>
+      <p id="firstScore"></p><button class="border" id="resetQuiz">Retry checks</button>
     </section>
     <section class="card reading" id="part-${chapters.length-1}">
       <div class="eyebrow">Interview challenge</div><h2>Try a fresh problem aloud</h2>
       <p>${guide.challenge}</p>
       <p>First describe a baseline, its bottleneck and a tempting shortcut that might fail. Give your invariant, cost and a test case. Write your answer in My notes before comparing.</p>
       ${reveal("Compare your approach",guide.solution)}
-      <h3>What to remember</h3><p>${guide.recap}</p>
+      <h3>Recall before looking</h3><p>Without notes, say the signal, the state, the update order and a tiny failing test.</p>
+      ${reveal("Check your summary",guide.recap)}
+      <p><a href="#mix">Try a mixed interview without lesson labels →</a></p>
       <p>If you needed the explanation, revisit the section where your argument broke. Try again tomorrow with a changed input. You are ready to move on when you can explain why the change does or does not affect your proof.</p>
       <div class="foot"><a class="border" href="${link(li,0)}">Interactive lab</a>
       <a class="primary" href="${link(li,2)}">Python tricks</a></div>
     </section></div>`
+  wireExit()
+  wireChoices()
   if ($("trial")) firstAttempt(li===0)
   $("chapter").onchange = e => {
     const target = $(e.target.value)
@@ -69,7 +76,10 @@ function theory() {
   }
   const key = "checks-v2-" + li
   const selected = db[key] ||= {}
+  const history=db["quizLog"+li] ||= []
   function mark() {
+    const first=questions.map((_,i)=>history.find(h=>h.q===i))
+    $("firstScore").textContent="First recorded answers · "+first.filter((h,i)=>h?.choice===questions[i][2]).length+" correct of "+first.filter(Boolean).length+" attempted. "+history.length+" selections recorded. Retry clears current answers only."
     let total = 0
     questions.forEach(([,options,correct,why],i) => {
       const choice = selected[i], ok = choice === correct
@@ -84,6 +94,7 @@ function theory() {
     $("result").textContent = total+" / "+questions.length+" correct"
   }
   document.querySelectorAll("[data-question]").forEach(b => b.onclick = () => {
+    history.push({q:+b.dataset.question,choice:+b.dataset.option,time:Date.now()})
     selected[b.dataset.question] = Number(b.dataset.option)
     persist()
     mark()
