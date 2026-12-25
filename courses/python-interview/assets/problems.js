@@ -396,4 +396,3 @@ problem(2915,"Length of the Longest Subsequence That Sums to Target","length-of-
 "O(nT) time · O(T) space for positive target T",
 "[1, 2, 3, 4] and target 6 gives 3 from [1, 2, 3]. [3] and target 6 gives −1.",
 "What would change if you wanted the fewest elements instead?")
-

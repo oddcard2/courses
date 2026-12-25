@@ -123,4 +123,3 @@ for mask in range(512):
         check(542,[[min(dist((i,j),p) for p in cells-land) for j in range(3)] for i in range(3)],board)
 assert checks.keys()==methods.keys()
 print(f"{sum(checks.values())} solution checks across {len(checks)} problems plus lab comparisons passed")
-

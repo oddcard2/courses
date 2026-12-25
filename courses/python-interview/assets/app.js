@@ -263,4 +263,3 @@ addEventListener("keydown",e=>{
 })
 addEventListener("hashchange",()=>{$("dialog").close();route()})
 route()
-
