@@ -29,10 +29,21 @@ Status: todo · Lesson: 7.2 · Owner: you · From: chat request 2026-12-25 ("cre
 What: read lesson 7.2 (marketplaces: switchbacks, budget-split and two-sided designs), try its seven widgets on a phone, and check the rendered equations. It sits on top of PR #78 (7.1), so merge #78 first.
 Done when: 7.2 is `done` in `PLAN.md` or has entries in `FEEDBACK.md`.
 
-## T-010 · Build the remaining 13 lessons (8.1 … 13.2)
-Status: todo · Lessons: 8.1, 8.2, 8.3, 9.1, 9.2, 10.1–10.4, 11.1, 12.1, 13.1, 13.2 · Owner: agent · From: chat request 2026-12-25
-What: one lesson per session, in plan order, each as its own unmerged PR, following `AGENTS.md` and the latest style (7.2). Start with 8.1 (long-term effects, surrogates and holdouts); read the 7.1 and 7.2 notes in `PLAN.md` first.
+## T-010 · Build the remaining lessons (8.2 … 13.2)
+Status: doing · Lessons: 8.2, 8.3, 9.1, 9.2, 10.1–10.4, 11.1, 12.1, 13.1, 13.2 · Owner: agent · From: chat request 2026-12-25
+What: one lesson per session, in plan order, each as its own unmerged PR, following `AGENTS.md` and the latest style (7.2, 8.1). 8.1 is built (PR for branch `ab-testing/lesson-8-1`); next is 8.2 (interleaving and multi-armed bandits). Read the 7.1, 7.2 and 8.1 notes in `PLAN.md` first.
+Progress: 8.1 built 2026-12-25; 12 lessons left.
 Done when: all 28 lessons are published and the hub shows 28/28.
+
+## T-011 · Review lesson 8.1
+Status: todo · Lesson: 8.1 · Owner: you · From: T-010
+What: read lesson 8.1 (long-term effects, surrogates and holdouts), try its seven widgets on a phone, and check the rendered equations. It sits on top of PR #152 (7.2), which sits on PR #78 (7.1): merge #78, then #152, then 8.1.
+Done when: 8.1 is `done` in `PLAN.md` or has entries in `FEEDBACK.md`.
+
+## T-012 · Link earlier lessons' plain-text mentions of Lesson 8.1
+Status: todo · Lessons: 1.1, 2.1, 2.2, 3.2, 7.2 · Owner: agent · From: T-010
+What: those lessons mention "Lesson 8.1" as plain text (long-term holdouts, proxy metrics). Now that 8.1 is published, turn the mentions into relative links to `8-1.html`. 7.2's footer already links it.
+Done when: every mention of Lesson 8.1 in earlier lessons is a link, and the overflow check still passes.
 
 ## Done
 
