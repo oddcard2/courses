@@ -6,23 +6,23 @@ Advanced A/B testing and causal inference for interviews up to Senior and Staff 
 ## Status
 Statuses: `planned` → `draft` → `review` → `done`; `rework` = published but must be rewritten.
 
-**Totals:** 28 lessons in 14 modules. 14 published (`review`: each passed an independent review before publishing, but none is marked approved in this repo yet), 14 planned.
+**Totals:** 28 lessons in 14 modules. 14 published: 13 approved (`done`), 7.1 in `review`; 14 planned.
 
 | Lesson | Title | Status | File |
 |---|---|---|---|
-| 0.1 | Hypothesis tests, p-values, confidence intervals and power | review | `lessons/0-1.html` |
-| 0.2 | CLT, t vs z, the bootstrap and the delta method | review | `lessons/0-2.html` |
-| 1.1 | Potential outcomes, ATE/ATT/CATE and SUTVA | review | `lessons/1-1.html` |
-| 1.2 | DAGs: confounders, colliders, mediators, backdoor criterion | review | `lessons/1-2.html` |
-| 2.1 | Metrics and the randomization unit | review | `lessons/2-1.html` |
-| 2.2 | MDE, sample size, duration and allocation | review | `lessons/2-2.html` |
-| 3.1 | SRM and A/A tests | review | `lessons/3-1.html` |
-| 3.2 | Novelty and primacy effects, Twyman's law and other validity threats | review | `lessons/3-2.html` |
-| 4.1 | CUPED and its relatives (reference lesson) | review | `lessons/4-1.html` |
-| 5.1 | Peeking and sequential testing | review | `lessons/5-1.html` |
-| 5.2 | Multiple testing: FWER and FDR | review | `lessons/5-2.html` |
-| 6.1 | Segments, Simpson's paradox and subgroup fishing | review | `lessons/6-1.html` |
-| 6.2 | Meta-learners, causal forests and uplift | review | `lessons/6-2.html` |
+| 0.1 | Hypothesis tests, p-values, confidence intervals and power | done | `lessons/0-1.html` |
+| 0.2 | CLT, t vs z, the bootstrap and the delta method | done | `lessons/0-2.html` |
+| 1.1 | Potential outcomes, ATE/ATT/CATE and SUTVA | done | `lessons/1-1.html` |
+| 1.2 | DAGs: confounders, colliders, mediators, backdoor criterion | done | `lessons/1-2.html` |
+| 2.1 | Metrics and the randomization unit | done | `lessons/2-1.html` |
+| 2.2 | MDE, sample size, duration and allocation | done | `lessons/2-2.html` |
+| 3.1 | SRM and A/A tests | done | `lessons/3-1.html` |
+| 3.2 | Novelty and primacy effects, Twyman's law and other validity threats | done | `lessons/3-2.html` |
+| 4.1 | CUPED and its relatives (reference lesson) | done | `lessons/4-1.html` |
+| 5.1 | Peeking and sequential testing | done | `lessons/5-1.html` |
+| 5.2 | Multiple testing: FWER and FDR | done | `lessons/5-2.html` |
+| 6.1 | Segments, Simpson's paradox and subgroup fishing | done | `lessons/6-1.html` |
+| 6.2 | Meta-learners, causal forests and uplift | done | `lessons/6-2.html` |
 | 7.1 | Network effects and cluster randomization | review | `lessons/7-1.html` |
 | 7.2 | Marketplaces: switchbacks, budget-split and two-sided designs | planned | |
 | 8.1 | Long-term effects, surrogates and holdouts | planned | |

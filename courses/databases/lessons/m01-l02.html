@@ -1,0 +1,740 @@
+<!-- Lesson I.2: B-tree vs LSM-tree storage engines. Widgets, cards, quiz and interview answers live in m01-l02.js.
+     Recorded numbers come from PostgreSQL 16.16 (docker postgres:16) and Cassandra 5.0.9 (docker cassandra:5.0) runs on 2026-12-19;
+     the lab at the end repeats them step by step. -->
+<section class="sec lsm-lesson" id="intro" data-title="Introduction"><div class="slide hero">
+      <div class="eyebrow">Lesson I.2 &middot; Foundations</div>
+      <h1>B-tree vs LSM-tree storage engines</h1>
+      <p class="lede">Every database must keep data sorted on disk so it can find a key fast. There are two families of answers. A B+tree keeps one sorted copy and changes pages in place. An LSM-tree never changes a file: it writes new sorted files and merges them later. This lesson builds both, measures them on PostgreSQL and Cassandra, and turns the difference into the three costs interviewers ask about: write, read and space amplification.</p>
+      <div class="meta">
+        <span class="pill">About 65 min</span>
+        <span class="pill">PostgreSQL 16</span>
+        <span class="pill">Cassandra 5.0</span>
+        <span class="pill pri-important">Interview weight: high</span>
+      </div>
+    </div></section>
+<section class="sec lsm-lesson" id="hook" data-title="Interview hook">
+<div class="slide">
+<h2 id="h-hook">Interview hook</h2>
+<div class="prose"><p>These questions test whether you can explain a storage engine by what it does on disk, not by reputation. A good answer names the mechanism, the cost it moves somewhere else, and how you would see that cost on a live system.</p></div>
+<ul class="hook">
+        <li>Why is Cassandra fast at writes but slower at reads?</li>
+        <li>Why does InnoDB use a B+tree rather than a plain B-tree?</li>
+        <li>A service ingests 50,000 sensor readings per second and mostly reads the last hour. B-tree or LSM engine, and what does each choice cost you?</li>
+      </ul>
+<div class="prose"><p><b>Depth tiers in this lesson.</b> <i>Middle:</i> describe both structures and the main trade-off (B+tree: cheap reads, in-place writes; LSM: cheap writes, merged reads). <i>Senior:</i> reason in amplification numbers and production symptoms (page splits and bloat; compaction debt, tombstones, SSTables per read). <i>Senior+:</i> compaction strategies, split policies, and how to measure each claim on a running system.</p></div>
+</div>
+</section>
+<section class="sec lsm-lesson" id="problem" data-title="Two ways to keep data sorted on disk">
+<div class="slide">
+<h2 id="h-problem">Two ways to keep data sorted on disk</h2>
+<div class="prose">
+        <p>A key-value lookup is only fast if the data is <b>sorted</b>: then the engine can jump to the right place instead of scanning everything. Keeping data sorted while new keys arrive in random order is the whole problem. Lesson I.1 showed the other half of the picture: storage moves data in pages of 8 or 16 KB, a random write costs far more than a sequential one, and a write-ahead log makes changes durable before the data files catch up.</p>
+        <p>The two families answer "where does a new key go?" in opposite ways:</p>
+        <ul>
+          <li><b>Update in place (B-tree family).</b> There is one sorted structure on disk. A write finds the page where the key belongs and changes that page. PostgreSQL, InnoDB, MongoDB's WiredTiger and DynamoDB's storage nodes work this way.</li>
+          <li><b>Append, then merge (LSM-tree family).</b> A write goes into a sorted structure in memory. When it fills up, it is written out as a new, never-changed sorted file. Background <b>compaction</b> merges files so reads do not have to look in too many places. Cassandra, ScyllaDB, RocksDB (and the databases built on it) and, in a looser sense, Elasticsearch's Lucene segments work this way.</li>
+        </ul>
+        <p>Neither is better in general. Each moves cost from one operation to another, and the job in an interview is to say which cost your workload can afford.</p>
+      </div>
+</div>
+<div class="slide">
+<figure class="diagram">
+        <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram (scrolls sideways on small screens)"><svg viewBox="0 0 760 326" role="img" aria-label="Left: a B+tree write reads the leaf page that holds the key, changes it in memory, logs the change, and later writes the same page back to the same place on disk. Right: an LSM write appends to a commit log and inserts into a memtable; full memtables are flushed as new immutable sorted files, which compaction later merges into fewer, larger files.">
+          <defs>
+            <marker id="lsm-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:currentColor"/></marker>
+            <marker id="lsm-ar-acc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--accent)"/></marker>
+            <marker id="lsm-ar-warn" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--warn)"/></marker>
+          </defs>
+          <text class="sv-head" x="20" y="24" style="fill:currentColor">Update in place: B+tree</text>
+          <rect class="p1" x="20" y="40" width="150" height="30" rx="6"/><text class="sv-text" x="95" y="60" text-anchor="middle">SET k = v</text>
+          <rect class="soft-box" x="200" y="40" width="150" height="30" rx="6"/><text class="sv-text" x="275" y="60" text-anchor="middle">WAL append</text>
+          <path class="arrow" d="M170,55 L196,55" marker-end="url(#lsm-ar)"/>
+          <text class="sv-small" x="20" y="96">1 find the leaf: root &rarr; internal &rarr; leaf</text>
+          <text class="sv-small" x="20" y="112">(a random read if the leaf is not cached)</text>
+          <text class="sv-head" x="20" y="146" style="fill:currentColor">Memory</text>
+          <rect class="soft-box" x="90" y="130" width="60" height="34" rx="4"/>
+          <rect class="soft-box" x="156" y="130" width="60" height="34" rx="4"/>
+          <rect class="warn-box" x="262" y="130" width="60" height="34" rx="4"/><text class="sv-tiny" x="292" y="151" text-anchor="middle" style="fill:var(--warn)">dirty leaf</text>
+          <text class="sv-small" x="20" y="186">2 change the page where the key belongs</text>
+          <line class="sv-muted-line" x1="20" y1="204" x2="360" y2="204"/>
+          <text class="sv-head" x="20" y="232" style="fill:currentColor">Disk</text>
+          <rect class="soft-box" x="90" y="218" width="60" height="34" rx="4"/>
+          <rect class="soft-box" x="156" y="218" width="60" height="34" rx="4"/>
+          <rect class="ok-box" x="262" y="218" width="60" height="34" rx="4"/><text class="sv-tiny" x="292" y="239" text-anchor="middle">same slot</text>
+          <path class="arrow-warn" d="M292,164 L292,214" marker-end="url(#lsm-ar-warn)"/>
+          <text class="sv-small" x="20" y="280">3 later, write the whole page back in place</text>
+          <text class="sv-small" x="20" y="298">One sorted copy. Reads are cheap; a small change</text>
+          <text class="sv-small" x="20" y="314">rewrites a full 8 or 16 KB page somewhere random.</text>
+
+          <line class="sv-axis" x1="380" y1="20" x2="380" y2="310"/>
+
+          <text class="sv-head" x="400" y="24" style="fill:currentColor">Append, then merge: LSM-tree</text>
+          <rect class="p2" x="400" y="40" width="150" height="30" rx="6"/><text class="sv-text" x="475" y="60" text-anchor="middle">SET k = v</text>
+          <rect class="soft-box" x="580" y="40" width="160" height="30" rx="6"/><text class="sv-text" x="660" y="60" text-anchor="middle">commit log append</text>
+          <path class="arrow" d="M550,55 L576,55" marker-end="url(#lsm-ar)"/>
+          <text class="sv-small" x="400" y="96">1 insert into the memtable (sorted, in RAM)</text>
+          <text class="sv-small" x="400" y="112">No read of old data: the write is blind</text>
+          <text class="sv-head" x="400" y="146" style="fill:currentColor">Memory</text>
+          <rect class="acc-box" x="470" y="130" width="200" height="34" rx="4"/><text class="sv-tiny" x="570" y="151" text-anchor="middle">memtable: k1 k4 k7 k9 (sorted)</text>
+          <text class="sv-small" x="400" y="186">2 when full, flush it as a new sorted file</text>
+          <line class="sv-muted-line" x1="400" y1="204" x2="740" y2="204"/>
+          <text class="sv-head" x="400" y="232" style="fill:currentColor">Disk</text>
+          <rect class="soft-box" x="470" y="218" width="90" height="34" rx="4"/><text class="sv-tiny" x="515" y="239" text-anchor="middle">older, larger</text>
+          <rect class="soft-box" x="566" y="218" width="54" height="34" rx="4"/>
+          <rect class="soft-box" x="626" y="218" width="54" height="34" rx="4"/>
+          <rect class="ok-box" x="686" y="218" width="54" height="34" rx="4"/><text class="sv-tiny" x="713" y="239" text-anchor="middle">new</text>
+          <path class="arrow-acc" d="M660,164 L708,214" marker-end="url(#lsm-ar-acc)"/>
+          <path class="sv-muted-line" d="M520,252 C535,266 640,266 653,252"/>
+          <text class="sv-small" x="400" y="280">3 compaction merges files in the background</text>
+          <text class="sv-small" x="400" y="298">Writes are sequential and never touch old files;</text>
+          <text class="sv-small" x="400" y="314">a read may have to look in several files.</text>
+        </svg></div>
+        <figcaption>The same write, two engines. Both log the change first for durability (lesson I.1). The difference is what happens to the data files: the B+tree rewrites a page where the key lives; the LSM-tree only ever writes new files.</figcaption>
+      </figure>
+</div>
+<div class="slide">
+<div class="callout"><b>Analogy: a filing cabinet and an inbox tray.</b>A filing cabinet (B+tree) keeps every document in its alphabetical place. Filing a new one means walking to the right drawer and squeezing it in; when a drawer is full you split it into two. Finding a document is quick. An inbox tray (LSM) takes every new document on top, instantly. Each evening the tray is sorted into a bundle, and now and then bundles are merged into one. Adding is effortless, but until the merge you may have to check several bundles, newest first, to find the latest version of a document.</div>
+</div>
+</section>
+<section class="sec lsm-lesson" id="bplus" data-title="The B+tree: shallow and wide">
+<div class="slide">
+<h2 id="h-bplus">The B+tree: shallow and wide</h2>
+<div class="prose">
+        <p>A B-tree (Bayer and McCreight, 1972) is a balanced search tree whose nodes are whole disk pages. Each node holds many sorted keys, so one page read narrows the search by a factor of hundreds instead of two. Every path from the root to a leaf has the same length, so every lookup costs the same.</p>
+        <p>Databases use the <b>B+tree</b> variant. It changes two things:</p>
+        <ul>
+          <li><b>All data lives in the leaves.</b> Internal pages (root and the levels below it) hold only separator keys and pointers to child pages. With no row data in them, many more entries fit per page: this number is the <b>fanout</b>.</li>
+          <li><b>Leaves are linked</b> to their neighbors. A range scan descends once, then walks sideways from leaf to leaf in key order without going back up the tree.</li>
+        </ul>
+        <p>InnoDB stores a table <i>as</i> its primary-key B+tree (leaves hold the full rows), and every secondary index is a B+tree whose leaves hold the primary key. PostgreSQL keeps rows in a heap, and every index, including the primary key, is a separate B+tree whose leaves hold row addresses (ctids). Lesson I.1 compared these two layouts.</p>
+      </div>
+</div>
+<div class="slide">
+<figure class="diagram">
+        <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram (scrolls sideways on small screens)"><svg viewBox="0 0 760 330" role="img" aria-label="The primary-key B+tree of a one-million-row PostgreSQL table, as recorded: one root page with 10 downlinks, 10 internal pages with up to 286 downlinks each, and 2,733 leaf pages with about 367 keys each, linked left to right. A lookup reads root, internal page, leaf, then one heap page.">
+          <defs><marker id="lsm-ar2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:currentColor"/></marker></defs>
+          <text class="sv-small" x="20" y="20">recorded: PostgreSQL 16, 1,000,000 bigint keys inserted in order</text>
+          <text class="sv-head" x="20" y="52" style="fill:currentColor">Level 2</text>
+          <text class="sv-small" x="20" y="68">root, 1 page</text>
+          <rect class="acc-box" x="290" y="36" width="200" height="34" rx="6"/>
+          <text class="sv-mono" x="390" y="57" text-anchor="middle">&minus;&infin; | 104,311 | 208,621 | &hellip;</text>
+          <text class="sv-small" x="500" y="57">10 downlinks</text>
+
+          <text class="sv-head" x="20" y="128" style="fill:currentColor">Level 1</text>
+          <text class="sv-small" x="20" y="144">internal, 10 pages</text>
+          <rect class="soft-box" x="140" y="112" width="130" height="34" rx="6"/><text class="sv-mono" x="205" y="133" text-anchor="middle">286 downlinks</text>
+          <rect class="soft-box" x="290" y="112" width="130" height="34" rx="6"/><text class="sv-mono" x="355" y="133" text-anchor="middle">286 downlinks</text>
+          <text class="sv-text" x="450" y="133">&hellip;</text>
+          <rect class="soft-box" x="490" y="112" width="130" height="34" rx="6"/><text class="sv-mono" x="555" y="133" text-anchor="middle">last internal</text>
+          <path class="arrow" d="M340,70 L210,108" marker-end="url(#lsm-ar2)"/>
+          <path class="arrow" d="M380,70 L360,108" marker-end="url(#lsm-ar2)"/>
+          <path class="arrow" d="M440,70 L550,108" marker-end="url(#lsm-ar2)"/>
+
+          <text class="sv-head" x="20" y="208" style="fill:currentColor">Level 0</text>
+          <text class="sv-small" x="20" y="224">leaves, 2,733 pages</text>
+          <rect class="p1" x="140" y="190" width="70" height="40" rx="4"/><text class="sv-tiny" x="175" y="206" text-anchor="middle">367 keys</text><text class="sv-tiny" x="175" y="220" text-anchor="middle">1&hellip;367</text>
+          <rect class="p1" x="226" y="190" width="70" height="40" rx="4"/><text class="sv-tiny" x="261" y="206" text-anchor="middle">367 keys</text><text class="sv-tiny" x="261" y="220" text-anchor="middle">368&hellip;734</text>
+          <rect class="p1" x="312" y="190" width="70" height="40" rx="4"/><text class="sv-tiny" x="347" y="206" text-anchor="middle">367 keys</text>
+          <text class="sv-text" x="400" y="214">&hellip;</text>
+          <rect class="p1" x="430" y="190" width="70" height="40" rx="4"/>
+          <rect class="p1" x="516" y="190" width="70" height="40" rx="4"/><text class="sv-tiny" x="551" y="214" text-anchor="middle">&hellip;1,000,000</text>
+          <path class="arrow" d="M211,210 L224,210" marker-end="url(#lsm-ar2)"/>
+          <path class="arrow" d="M297,210 L310,210" marker-end="url(#lsm-ar2)"/>
+          <path class="arrow" d="M501,210 L514,210" marker-end="url(#lsm-ar2)"/>
+          <path class="arrow" d="M205,146 L178,186" marker-end="url(#lsm-ar2)"/>
+          <path class="arrow" d="M215,146 L258,186" marker-end="url(#lsm-ar2)"/>
+          <path class="arrow" d="M555,146 L551,186" marker-end="url(#lsm-ar2)"/>
+          <text class="sv-small" x="600" y="200">leaves link to their</text>
+          <text class="sv-small" x="600" y="214">right neighbor:</text>
+          <text class="sv-small" x="600" y="228">range scans walk sideways</text>
+
+          <line class="sv-muted-line" x1="20" y1="250" x2="740" y2="250"/>
+          <text class="sv-head" x="20" y="276" style="fill:currentColor">Heap</text>
+          <rect class="soft-box" x="140" y="262" width="400" height="30" rx="4"/><text class="sv-tiny" x="340" y="281" text-anchor="middle">table rows; each leaf entry holds a ctid (page, slot)</text>
+          <text class="sv-small" x="20" y="316">WHERE id = 500001 touched 4 buffers: root, internal page, leaf, heap page. The tree is 3 levels deep for a million keys.</text>
+        </svg></div>
+        <figcaption>Recorded with <code>pageinspect</code> and <code>pgstattuple</code>. The root's first downlink has no key: it means "minus infinity", everything smaller than the next separator. The next separators, 104,311 and 208,621, show that each internal page covers about 104,000 keys.</figcaption>
+      </figure>
+</div>
+<div class="slide">
+<div class="prose">
+        <p><b>Why the shape suits disks.</b> The tree height for \(N\) keys is about \(\lceil \log_f (N / r) \rceil + 1\), where \(f\) is the fanout and \(r\) the number of entries per leaf. With fanout in the hundreds, height grows extremely slowly: our million keys needed 3 levels; a billion keys would need 4 or 5. And the levels above the leaves are tiny. In the recorded tree, only 11 of the index's 2,745 pages sit above the leaves (0.4%; <code>pgstatindex</code> counts the root among its 11 <code>internal_pages</code>); PostgreSQL's documentation says that typically over 99% of B-tree pages are leaves. Those few internal pages stay in the buffer cache, so a point lookup on a large table usually costs <b>one</b> random read for the leaf, plus one for the heap page in PostgreSQL.</p>
+        <p>The recorded entry counts explain the fanout. A bigint index entry is 16 bytes (an 8-byte tuple header and the 8-byte key) plus a 4-byte line pointer, so about 407 fit in an 8 KB page. Leaves held 367 because PostgreSQL fills B-tree leaves to 90% (the default <code>fillfactor</code>) when keys arrive in ascending order, leaving room for later updates. Internal pages held 286, about 70% of what fits, because PostgreSQL uses a fixed, lower fill target for them.</p>
+      </div>
+</div>
+</section>
+<section class="sec lsm-lesson" id="why-bplus" data-title="Why B+tree rather than B-tree">
+<div class="slide">
+<h2 id="h-why-bplus">Why B+tree rather than B-tree</h2>
+<div class="prose"><p>This is a favorite InnoDB question. The tempting answer is "B+trees are faster", which says nothing. Use the calculator to see where the difference comes from, then read the four reasons below it.</p></div>
+</div>
+<div class="slide">
+<div class="bench" id="th">
+  <header><h3>Tree height: B+tree vs B-tree</h3><span class="eyebrow">Model, computed exactly</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <label class="ctl"><span>Rows</span><input type="range" id="thRows" min="3" max="10" step="0.5" value="9"><output id="thRowsO"></output></label>
+      <label class="ctl"><span>Row size, bytes</span><input type="range" id="thRow" min="40" max="2000" step="20" value="200"><output id="thRowO"></output></label>
+      <div class="ctl"><span>Key</span><div class="seg" id="thKey"><button type="button" data-v="8">bigint 8 B</button><button type="button" data-v="16">uuid 16 B</button><button type="button" data-v="40">text 40 B</button></div></div>
+      <div class="ctl"><span>Page</span><div class="seg" id="thPage"><button type="button" data-v="8192">8 KB</button><button type="button" data-v="16384">16 KB</button></div></div>
+    </div>
+    <div class="scroll-x"><svg class="diag" id="thSvg" viewBox="0 0 420 230" role="img" aria-label="Levels of the B+tree and the B-tree for the chosen settings, with the number of pages on each level."></svg></div>
+    <div class="kpis" id="thOut"></div>
+    <p class="figcap">Assumptions: pages filled to 90%; 8 bytes of overhead per entry (pointer and header); a B-tree node entry holds the whole row plus a child pointer (16 bytes overhead). "Cache to keep lookups at one read" is the size of every level above the bottom one: the pages you must keep in memory so that a lookup only misses on the last level.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> With the defaults (a billion 200-byte rows, 16 KB pages) the B+tree is 4 levels deep and everything above its leaves fits in about 243 MB. The B-tree is 5 levels deep, and keeping its upper levels in memory takes about 5.1 GB, about 20 times more, because every internal node also carries rows. Make the rows small (40 bytes) and both trees are 4 levels deep, but the B-tree's upper levels still need about 20 times more memory (about 1.1 GB vs 55 MB). Make them 2,000 bytes and a B-tree node holds only 7 rows, so it is 10 levels deep, while the B+tree stays at 4: its internal fanout depends only on the key.</div>
+</div>
+</div>
+<div class="slide">
+<div class="prose">
+        <ol>
+          <li><b>Higher fanout, so a shallower tree and a smaller cache.</b> Internal pages hold only keys and child pointers, so fanout depends on key size, not row size. Fewer levels means fewer page reads per lookup, and the part you must cache to make lookups cost one read is an order of magnitude smaller.</li>
+          <li><b>Range scans walk the leaves.</b> In a B+tree all rows sit in the leaves in key order and the leaves are linked, so <code>WHERE id BETWEEN a AND b</code> is one descent plus a sequential walk. In a plain B-tree the rows of a range are spread across every level and the scan has to bounce up and down the tree.</li>
+          <li><b>Predictable cost.</b> Every lookup reaches a leaf, so every lookup costs the same number of page reads. In a B-tree some keys are found at the root and some at the bottom, which makes latency harder to reason about and cache behavior less uniform.</li>
+          <li><b>Simpler splits, deletes and concurrency.</b> Internal entries are only routing information, so they can be shortened (PostgreSQL drops trailing columns of a multi-column key from a separator when they are not needed to tell two pages apart) and need not match a live row. PostgreSQL also adds a right-link and a "high key" to every page, from Lehman and Yao's 1981 design, so a reader that races with a page split can follow the right-link instead of locking the path from the root.</li>
+        </ol>
+        <p>In InnoDB the argument is even stronger: the clustered index leaves hold entire rows (often hundreds of bytes), so putting rows into internal nodes would collapse the fanout.</p>
+      </div>
+</div>
+<div class="slide">
+<details class="deeper">
+        <summary>Go deeper (Senior+): is MongoDB a B-tree or a B+tree?</summary>
+        <p>WiredTiger, MongoDB's storage engine, keeps collections and indexes in trees whose internal pages hold keys and child references and whose leaf pages hold the key-value pairs, which is the B+tree shape, though its documentation just says B-tree. Two details differ from InnoDB. In memory, a WiredTiger page keeps changes in separate update lists instead of rewriting the page image, and the on-disk form is rebuilt from it when the page is written ("reconciled"). And durability comes from checkpoints every 60 seconds plus a journal: MongoDB's documentation says the previous checkpoint stays valid while a new one is written, so pages from the old checkpoint are not overwritten in place.</p>
+        <p>In interviews, "B-tree" and "B+tree" are often used loosely. Say "B+tree: data in leaves, linked leaves, internal pages for routing only" once, then use whichever word the interviewer uses.</p>
+      </details>
+</div>
+</section>
+<section class="sec lsm-lesson" id="splits" data-title="Writing into a B+tree: splits and fill">
+<div class="slide">
+<h2 id="h-splits">Writing into a B+tree: splits and fill</h2>
+<div class="prose">
+        <p>An insert descends to the leaf where the key belongs and adds it there. If the leaf is full, the engine performs a <b>page split</b>: it allocates a new page, moves part of the entries into it, and inserts a separator key for the new page into the parent. If the parent is full too, it splits as well. When the root splits, the tree gains a level. That is the only way a B+tree grows taller, which is why every leaf stays at the same depth.</p>
+        <p>Where the engine cuts the page matters:</p>
+        <ul>
+          <li>For keys arriving in <b>random order</b>, a split near the middle is right: both halves have room for future keys. In the long run leaves average about 69% full (ln 2, a classic result for random insertion).</li>
+          <li>For keys arriving in <b>ascending order</b> (bigint identity, timestamps, UUIDv7), a 50/50 split would leave every left half half-empty forever, because no key will ever land there again. So engines detect an insert at the right edge and keep the left page nearly full. PostgreSQL fills it to the leaf <code>fillfactor</code> (90% by default); InnoDB's documentation says sequentially inserted pages end up about 15/16 full and randomly inserted ones from 1/2 to 15/16.</li>
+        </ul>
+      </div>
+</div>
+<div class="slide">
+<div class="bench" id="sp">
+  <header><h3>Page splits in a tiny B+tree</h3><span class="eyebrow">Simulation · 4 keys per page</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Key order</span><div class="seg" id="spOrder"><button type="button" data-v="0">Ascending</button><button type="button" data-v="1">Random</button></div></div>
+      <div class="ctl"><span>Split policy</span><div class="seg" id="spPolicy"><button type="button" data-v="0">Always 50/50</button><button type="button" data-v="1">Right-edge aware</button></div></div>
+      <div class="ctl"><span>Insert</span><div class="sim-buttons"><button class="btn sm" type="button" id="spOne">+1 key</button><button class="btn sm" type="button" id="spTen">+10 keys</button><button class="btn sm primary" type="button" id="spAll">All 40</button><button class="btn sm" type="button" id="spReset">Reset</button></div></div>
+    </div>
+    <div class="scroll-x" tabindex="0" role="region" aria-label="Tree drawing (scrolls sideways on small screens)"><svg class="diag" id="spSvg" viewBox="0 0 760 250" role="img" aria-label="The simulated B+tree: root, internal pages and leaves with their keys; the last inserted key and the pages it split are highlighted."></svg></div>
+    <div class="readout" id="spOut" aria-live="polite"></div>
+  </div>
+  <div class="note"><b>What to notice.</b> Insert all 40 keys in ascending order with "Always 50/50": every leaf ends half full and the tree needs about twice the pages. Switch to "Right-edge aware" and the leaves fill up, like PostgreSQL's 90% and InnoDB's 15/16. Now try random order: leaves end up roughly 70&ndash;77% full with either policy, and splits happen all over the tree instead of only at the right edge.</div>
+</div>
+</div>
+<div class="slide">
+<div class="prose">
+        <p><b>Measured on PostgreSQL.</b> We loaded a million bigint keys twice: once in ascending order, once in random order (<code>ORDER BY random()</code>), then ran <code>VACUUM</code> and read <code>pgstatindex</code>.</p>
+      </div>
+<div class="tbl-wrap scroll-x">
+        <table class="cmp">
+          <thead><tr><th>1,000,000 bigint keys</th><th class="num">Leaf pages</th><th class="num">Avg leaf density</th><th class="num">Index size</th><th class="num">Range scan of 100,000 keys</th></tr></thead>
+          <tbody>
+            <tr><th>Ascending order</th><td class="num">2,733</td><td class="num">90.06%</td><td class="num">21 MB</td><td class="num">277 buffers</td></tr>
+            <tr><th>Random order</th><td class="num">3,698&ndash;3,724</td><td class="num">66.2&ndash;66.6%</td><td class="num">29 MB</td><td class="num">358&ndash;408 buffers</td></tr>
+          </tbody>
+        </table>
+      </div>
+<div class="prose"><p>InnoDB (MySQL 8.4) shows the same effect on a clustered table: 300,000 rows of about 125 bytes (a bigint key and a <code>CHAR(100)</code>) needed 2,543 leaf pages when inserted by ascending primary key and 3,587 when inserted in random order. Its <code>index_page_splits</code> counter rose by about one per new leaf in both cases, because adding a page at the right edge also counts as a split: random keys do not split "more often" per page, they leave every page emptier.</p><p>Same keys, same tree height, but the randomly loaded PostgreSQL index is about 35% larger, and a range scan reads 29&ndash;47% more pages because each leaf holds fewer keys. Random-order ranges come from two runs. This is the mechanism behind "random UUIDv4 primary keys hurt": with a 16-byte random UUID instead, the same million rows gave a 37 MB index at 72% density. Lesson I.3 covers key choice.</p></div>
+</div>
+<div class="slide">
+<div class="prose">
+        <p><b>The write cost of updating in place.</b> To change one 100-byte row, a B+tree must (1) read the leaf if it is not cached, (2) modify it in memory, (3) log the change, and (4) eventually write the whole 8 or 16 KB page back. If many changes hit the same page between two writes of it, they share that page write. If changes are spread thinly over a big table, each one can cost a full page write, plus, in PostgreSQL, a full-page image in the WAL the first time the page changes after a checkpoint (lesson I.1). That ratio, bytes written to storage per byte of data changed, is <b>write amplification</b>, and it is the B+tree's weak spot for write-heavy, randomly spread workloads.</p>
+        <p>Deletes leave the opposite problem. Removing keys does not shrink pages. PostgreSQL deletes an index page only when VACUUM empties it completely; InnoDB tries to merge a page with a neighbor when it falls below <code>MERGE_THRESHOLD</code> (50% by default). Half-empty pages after mass deletes are <b>index bloat</b>; <code>REINDEX</code> (PostgreSQL) or <code>OPTIMIZE TABLE</code> (InnoDB) rebuilds the tree compactly.</p>
+      </div>
+</div>
+</section>
+<section class="sec lsm-lesson" id="lsm" data-title="The LSM-tree: write sequentially, merge later">
+<div class="slide">
+<h2 id="h-lsm">The LSM-tree: write sequentially, merge later</h2>
+<div class="prose">
+        <p>The log-structured merge-tree was described by O'Neil, Cheng, Gawlick and O'Neil in 1996 for workloads with far more inserts than reads. Google's Bigtable paper (2006) gave the parts the names everyone uses today. In Cassandra the write path is:</p>
+        <ol>
+          <li><b>Commit log.</b> Append the mutation to a sequential log for durability. In Cassandra 5.0 the default <code>commitlog_sync: periodic</code> fsyncs the log every 10 seconds; a write is acknowledged before that, and the copies on other replicas are what protect a just-acknowledged write if one node loses power.</li>
+          <li><b>Memtable.</b> Insert the mutation into a sorted in-memory structure. Done: the client gets its acknowledgement. No existing data was read.</li>
+          <li><b>Flush.</b> When the memtable is big enough (or on <code>nodetool flush</code>), write it out in key order as an <b>SSTable</b> (sorted string table) and drop the matching part of the commit log. An SSTable is never modified after it is written.</li>
+          <li><b>Compaction.</b> In the background, merge several SSTables into new ones: keep only the newest version of each key, and drop deleted data once it is safe. Then delete the input files.</li>
+        </ol>
+        <p>Updates and deletes are just more writes. An update writes a newer version of the cells; a delete writes a <b>tombstone</b>, a timestamped marker saying "this is gone". Older versions stay in older SSTables until compaction removes them.</p>
+      </div>
+</div>
+<div class="slide">
+<figure class="diagram">
+        <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram (scrolls sideways on small screens)"><svg viewBox="0 0 760 340" role="img" aria-label="LSM write path: a write appends to the commit log and goes into the memtable; the memtable is flushed into a new SSTable. Each SSTable has a bloom filter, a partition index and sorted data. Read path: check the memtable, then each SSTable from newest to oldest, skipping SSTables whose bloom filter rules the key out, and merge the versions found. Compaction merges SSTables into one.">
+          <defs>
+            <marker id="lsm-ar3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:currentColor"/></marker>
+            <marker id="lsm-ar3-acc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--accent)"/></marker>
+          </defs>
+          <rect class="p2" x="20" y="20" width="110" height="30" rx="6"/><text class="sv-text" x="75" y="40" text-anchor="middle">write k=7</text>
+          <rect class="p1" x="630" y="20" width="110" height="30" rx="6"/><text class="sv-text" x="685" y="40" text-anchor="middle">read k=7</text>
+
+          <text class="sv-head" x="20" y="88" style="fill:currentColor">Memory</text>
+          <rect class="acc-box" x="160" y="70" width="230" height="40" rx="6"/>
+          <text class="sv-text" x="275" y="88" text-anchor="middle">memtable (sorted)</text>
+          <text class="sv-tiny" x="275" y="103" text-anchor="middle">k=2 &middot; k=7 v3 &middot; k=9</text>
+          <path class="arrow" d="M100,50 L190,68" marker-end="url(#lsm-ar3)"/>
+          <text class="sv-small" x="110" y="66">2</text>
+
+          <line class="sv-muted-line" x1="20" y1="128" x2="740" y2="128"/>
+          <text class="sv-head" x="20" y="158" style="fill:currentColor">Disk</text>
+          <rect class="soft-box" x="20" y="170" width="110" height="34" rx="4"/><text class="sv-tiny" x="75" y="191" text-anchor="middle">commit log (append)</text>
+          <path class="arrow" d="M60,50 L60,166" marker-end="url(#lsm-ar3)"/>
+          <text class="sv-small" x="66" y="120">1</text>
+
+          <path class="arrow-acc" d="M275,110 L275,146 L190,146 L190,166" marker-end="url(#lsm-ar3-acc)"/>
+          <text class="sv-small" x="282" y="142" style="fill:var(--accent)">3 flush</text>
+
+          <rect class="ok-box" x="150" y="170" width="120" height="96" rx="6"/>
+          <text class="sv-head" x="160" y="188" style="fill:currentColor">SSTable 3</text>
+          <text class="sv-tiny" x="160" y="204">bloom filter</text>
+          <text class="sv-tiny" x="160" y="218">partition index</text>
+          <text class="sv-tiny" x="160" y="232">sorted data</text>
+          <text class="sv-tiny" x="160" y="254">newest, no k=7</text>
+          <rect class="soft-box" x="290" y="170" width="120" height="96" rx="6"/>
+          <text class="sv-head" x="300" y="188" style="fill:currentColor">SSTable 2</text>
+          <text class="sv-tiny" x="300" y="204">bloom filter</text>
+          <text class="sv-tiny" x="300" y="218">partition index</text>
+          <text class="sv-tiny" x="300" y="232">sorted data</text>
+          <text class="sv-tiny" x="300" y="254">k=7 v2</text>
+          <rect class="soft-box" x="430" y="170" width="160" height="96" rx="6"/>
+          <text class="sv-head" x="440" y="188" style="fill:currentColor">SSTable 1</text>
+          <text class="sv-tiny" x="440" y="204">bloom filter</text>
+          <text class="sv-tiny" x="440" y="218">partition index</text>
+          <text class="sv-tiny" x="440" y="232">sorted data</text>
+          <text class="sv-tiny" x="440" y="254">k=7 v1 (shadowed)</text>
+
+          <path class="arrow" d="M640,50 L390,92" marker-end="url(#lsm-ar3)"/>
+          <text class="sv-small" x="520" y="96">a memtable</text>
+          <path class="sv-muted-line" d="M700,50 L700,158 L215,158 L215,166 M350,158 L350,166 M510,158 L510,166"/>
+          <text class="sv-small" x="600" y="182">b each SSTable,</text>
+          <text class="sv-small" x="600" y="196">newest first; the</text>
+          <text class="sv-small" x="600" y="210">bloom filter skips</text>
+          <text class="sv-small" x="600" y="224">files without k=7</text>
+          <text class="sv-small" x="600" y="238">c merge versions:</text>
+          <text class="sv-small" x="600" y="252">newest timestamp wins</text>
+
+          <path class="sv-muted-line" d="M210,268 C230,284 500,284 520,268"/>
+          <text class="sv-small" x="160" y="304">4 compaction: merge SSTables, keep the newest version, drop expired tombstones</text>
+          <text class="sv-small" x="20" y="332">A write touches only the log and memory. A read may touch the memtable and several SSTables. Compaction is what keeps that number small.</text>
+        </svg></div>
+        <figcaption>Cassandra's version of the LSM design. Each SSTable is a set of files written once: the data, an index of partitions, a bloom filter, compression offsets and statistics. In the lab, one flush of three rows produced eight files.</figcaption>
+      </figure>
+</div>
+<div class="slide">
+<div class="prose">
+        <p><b>Why the writes are fast.</b> Three reasons, in order of importance. The write never reads old data from disk, so there is no random read on the write path. All disk writes are sequential: log appends, and whole SSTables written front to back. And many writes are batched into one flush, so per-write overhead is tiny. That is why a Cassandra node can absorb a high write rate on modest disks, and why LSM engines are kind to SSDs, which wear out faster under small random overwrites.</p>
+        <p><b>Why reads cost more.</b> A key may exist in the memtable and in any number of SSTables, in different versions. A point read must check the memtable and every SSTable that might contain the key, then merge what it finds by timestamp. Three mechanisms keep that bearable:</p>
+        <ul>
+          <li><b>Bloom filters.</b> A small in-memory bit array per SSTable that answers "definitely not here" or "maybe here". Cassandra's default false-positive chance is 1% (<code>bloom_filter_fp_chance = 0.01</code>), so almost every SSTable without the key is skipped without any disk read.</li>
+          <li><b>Partition indexes and key caches</b> find the key's position inside an SSTable in one step.</li>
+          <li><b>Timestamps.</b> SSTables carry min and max timestamps. If the engine has already found a version (or a partition tombstone) newer than everything in an older SSTable, it can skip that SSTable entirely.</li>
+        </ul>
+        <p>Bloom filters do nothing for <b>range scans</b>: a scan has to open every SSTable that overlaps the range and merge them. And they do nothing for keys that truly exist in many SSTables, which is exactly what an update-heavy workload produces.</p>
+      </div>
+</div>
+<div class="slide">
+<div class="bench" id="lsmw">
+  <header><h3>Build an LSM-tree</h3><span class="eyebrow">Simulation · memtable holds 4 keys</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <label class="ctl"><span>Key</span><select id="lsKey" aria-label="Key"></select></label>
+      <div class="ctl"><span>Write</span><div class="sim-buttons"><button class="btn sm" type="button" id="lsPut">Put</button><button class="btn sm" type="button" id="lsDel">Delete</button><button class="btn sm" type="button" id="lsRand">8 random puts</button></div></div>
+      <div class="ctl"><span>Read</span><div class="sim-buttons"><button class="btn sm primary" type="button" id="lsGet">Get</button></div></div>
+      <div class="ctl"><span>Maintenance</span><div class="sim-buttons"><button class="btn sm" type="button" id="lsFlush">Flush</button><button class="btn sm" type="button" id="lsTier">Compact 4 smallest</button><button class="btn sm" type="button" id="lsMajor">Compact all</button><button class="btn sm" type="button" id="lsReset">Reset</button></div></div>
+      <label class="check"><input type="checkbox" id="lsGrace"> gc_grace has passed (compaction may drop tombstones)</label>
+    </div>
+    <div class="lsm-state" id="lsState"></div>
+    <div class="lsm-trace" id="lsTrace" aria-live="polite"></div>
+    <div class="kpis" id="lsOut"></div>
+    <p class="figcap">The memtable flushes by itself when it holds 4 keys. Bloom filters here are exact; real ones give a "maybe" for about 1% of keys they do not contain, which costs one wasted index lookup.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Press "8 random puts" a few times, then Get a key: the trace checks the memtable, skips SSTables whose filter rules the key out, and stops at the newest version. Overwrite one key several times with flushes in between and watch <i>space amplification</i> climb, because every old version still sits on disk. Delete a key, compact without gc_grace, and the tombstone survives the merge. Finally compare write amplification before and after "Compact all": the merge rewrote everything it read.</div>
+</div>
+</div>
+<div class="slide">
+<div class="prose"><p><b>Recorded on Cassandra 5.0.</b> In the lab we wrote three rows, flushed, updated row 1, deleted row 2, and flushed again. The traced reads show the read path directly:</p></div>
+<div class="tbl-wrap scroll-x">
+        <table class="cmp">
+          <colgroup><col style="width:26%"><col style="width:40%"><col style="width:34%"></colgroup>
+          <thead><tr><th>Read</th><th>Trace (excerpt)</th><th>Why</th></tr></thead>
+          <tbody>
+            <tr><th><code>k = 1</code> (written, then updated)</th><td><code>Partition index found for sstable 2</code><br><code>Partition index found for sstable 1</code></td><td>Both SSTables hold a version; the newer value <code>a2</code> wins</td></tr>
+            <tr><th><code>k = 3</code> (written once)</th><td><code>Partition index found for sstable 1</code></td><td>SSTable 2's bloom filter ruled the key out</td></tr>
+            <tr><th><code>k = 2</code> (deleted)</th><td><code>Partition index found for sstable 2</code>, then <code>Read 0 live rows</code></td><td>The tombstone in SSTable 2 is newer than all of SSTable 1, so SSTable 1 is skipped</td></tr>
+          </tbody>
+        </table>
+      </div>
+<div class="prose"><p>After <code>nodetool compact</code> one SSTable was left, and <code>sstabledump</code> showed the tombstone for <code>k = 2</code> still in it. A tombstone must outlive the deleted data on every replica, or a replica that missed the delete could bring the row back ("zombie data"); Cassandra keeps tombstones for at least <code>gc_grace_seconds</code>, 864,000 seconds (10 days) by default.</p></div>
+</div>
+</section>
+<section class="sec lsm-lesson" id="compaction" data-title="Compaction strategies">
+<div class="slide">
+<h2 id="h-compaction">Compaction strategies</h2>
+<div class="prose">
+        <p>Compaction is where an LSM engine chooses its trade-off. Two classic shapes:</p>
+        <ul>
+          <li><b>Size-tiered</b> (Cassandra's STCS, still the default in 5.0): when there are enough SSTables of similar size (<code>min_threshold</code>, 4 by default), merge them into one bigger SSTable. Each byte is rewritten only a few times over its life, so write amplification is low. But a key can live in many SSTables at once, so reads and space suffer, and a big merge needs free disk space for its inputs and output at the same time.</li>
+          <li><b>Leveled</b> (Cassandra's LCS, RocksDB's default): data is organized in levels, each about 10 times larger than the one above, and within a level SSTables do not overlap in key range. A point read touches at most one SSTable per level, and space overhead is small. The price is write amplification: moving data down one level rewrites the overlapping part of the next level, about 10 times its size.</li>
+        </ul>
+        <p>Cassandra also has <b>TWCS</b> (time-window), which only compacts SSTables within the same time window and suits append-only time series with a TTL: whole expired SSTables can be dropped without rewriting anything. Cassandra 5.0 added <b>UCS</b> (unified compaction), which can be tuned anywhere between tiered and leveled behavior; the project's documentation recommends it for new workloads, while STCS remains the default.</p>
+      </div>
+</div>
+<div class="slide">
+<div class="tbl-wrap scroll-x">
+        <table class="cmp">
+          <colgroup><col style="width:22%"><col style="width:26%"><col style="width:26%"><col style="width:26%"></colgroup>
+          <thead><tr><th>Strategy</th><th>Good at</th><th>Costs</th><th>Typical use</th></tr></thead>
+          <tbody>
+            <tr><th>Size-tiered (STCS)</th><td>Lowest write amplification; absorbs bursts</td><td>Many SSTables per read for updated keys; temporary space spikes during big merges</td><td>Write-heavy, mostly-insert data</td></tr>
+            <tr><th>Leveled (LCS)</th><td>Few SSTables per read; low space overhead</td><td>High write amplification; compaction can fall behind under heavy writes</td><td>Read-heavy or update-heavy tables</td></tr>
+            <tr><th>Time-window (TWCS)</th><td>Expires data by dropping whole SSTables</td><td>Bad with out-of-order or updated data</td><td>Time series with TTL</td></tr>
+            <tr><th>Unified (UCS, 5.0)</th><td>One strategy tunable between tiered and leveled; parallel compactions</td><td>Newer; tuning knobs to learn</td><td>Recommended for new tables</td></tr>
+          </tbody>
+        </table>
+      </div>
+</div>
+</section>
+<section class="sec lsm-lesson" id="amplification" data-title="Write, read and space amplification">
+<div class="slide">
+<h2 id="h-amp">Write, read and space amplification</h2>
+<div class="prose">
+        <p>The vocabulary interviewers expect comes from the LSM world (RocksDB's tuning guide uses these definitions):</p>
+        <ul>
+          <li><b>Write amplification</b>: bytes written to storage per byte written to the database. It costs disk bandwidth and SSD lifetime.</li>
+          <li><b>Read amplification</b>: disk reads per query. It costs latency, especially at the tail.</li>
+          <li><b>Space amplification</b>: size of the files on disk divided by the size of the live data. It costs money and headroom.</li>
+        </ul>
+        <p>No design minimizes all three. Athanassoulis and colleagues called this the <b>RUM conjecture</b> (2016): optimizing two of read, update and memory/space overhead makes the third worse. A B+tree spends write amplification (whole-page rewrites) and some space (partly empty pages) to buy minimal read amplification. A leveled LSM spends write amplification on repeated merges to buy low read and space amplification. A tiered LSM keeps write amplification lowest and pays in reads and space.</p>
+      </div>
+</div>
+<div class="slide">
+<div class="prose"><p><b>Measured: the cost of not compacting.</b> We wrote the same 200,000 keys four times with <code>cassandra-stress</code>, flushing after each pass, with automatic compaction switched off. Then we read 50,000 random keys, ran a major compaction, and read again.</p></div>
+<div class="tbl-wrap scroll-x">
+        <table class="cmp">
+          <thead><tr><th>Cassandra 5.0, one node</th><th class="num">SSTables</th><th class="num">Space used</th><th class="num">SSTables per read (median)</th><th class="num">Reads per second</th><th class="num">Median read latency</th></tr></thead>
+          <tbody>
+            <tr><th>Before compaction</th><td class="num">20</td><td class="num">194.7 MB</td><td class="num">4</td><td class="num">5,596</td><td class="num">1.9 ms</td></tr>
+            <tr><th>After compaction</th><td class="num">1</td><td class="num">49.5 MB</td><td class="num">1</td><td class="num">9,162</td><td class="num">1.0 ms</td></tr>
+          </tbody>
+        </table>
+      </div>
+<div class="prose"><p>Space amplification was 3.9 (194.7 / 49.5): four copies of every row. Each read found its key in 4 SSTables (one per pass); bloom filters skipped the other 16. Compaction read 179.9 MB and wrote 45.8 MB, merging every partition from 4 sources (<code>rows_merged {4:200000}</code>). The throughput and latency come from one run on a 4-vCPU cloud VM with the data cached in memory, so treat them as a direction, not a benchmark. On real disks, extra SSTables per read cost real I/O and the gap grows.</p></div>
+</div>
+<div class="slide">
+<div class="bench" id="amp">
+  <header><h3>Amplification explorer</h3><span class="eyebrow">Back-of-envelope model</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Engine</span><div class="seg" id="ampEng"><button type="button" data-v="0">B+tree</button><button type="button" data-v="1">LSM leveled</button><button type="button" data-v="2">LSM size-tiered</button></div></div>
+      <label class="ctl"><span>Data size</span><input type="range" id="ampData" min="1" max="4" step="0.25" value="2.5"><output id="ampDataO"></output></label>
+      <label class="ctl" id="ampRowC"><span>Row size, bytes</span><input type="range" id="ampRow" min="50" max="2000" step="50" value="200"><output id="ampRowO"></output></label>
+      <div class="ctl" id="ampOrdC"><span>Key order</span><div class="seg" id="ampOrd"><button type="button" data-v="0">Ascending</button><button type="button" data-v="1">Random</button></div></div>
+      <label class="ctl" id="ampTC"><span>Size ratio T</span><input type="range" id="ampT" min="4" max="20" step="1" value="10"><output id="ampTO"></output></label>
+    </div>
+    <div class="kpis" id="ampOut"></div>
+    <div class="readout" id="ampWhy"></div>
+    <details class="deeper" style="max-width:none"><summary>How the numbers are computed</summary>
+      <p><b>B+tree</b> (16 KB pages, internal levels cached): worst-case write amplification is one page write plus a WAL record per changed row, \((\text{page} + \text{row})/\text{row}\); it falls toward 1 when many changes to a page share one write. Point read: 1 page from disk. Range scan of 1,000 rows: the leaves holding them. Space: 1 / leaf fill, with 0.9 for ascending keys and 0.69 for random ones.</p>
+      <p><b>LSM</b> (64 MB memtable, 4 SSTables allowed in L0, bloom filters at 1% false positives, indexes cached): number of levels \(L = \lceil \log_T(\text{data} / 64\,\text{MB}) \rceil\). Leveled write amplification follows RocksDB's tuning-guide estimate: 1 for the log, 2 for flush and L0&rarr;L1, then \(T\) for each deeper level. Size-tiered: 1 for the log, 1 for the flush, then 1 per tier. Point read: 1 data block plus 1% of the other sorted runs. Range scan: every sorted run that overlaps the range. Space: leveled \(\approx 1/(1 - 1/T)\); size-tiered between 1 and 2 for insert-only data because a merge needs room for its inputs and output, and more with overwrites (the lab measured 3.9).</p>
+      <p>These are textbook estimates for comparing designs, not predictions for your hardware. Real engines add compression, caches and per-file overheads.</p>
+    </details>
+  </div>
+  <div class="note"><b>What to notice.</b> At the default (about 316 GB), a leveled LSM rewrites each byte about 33 times while a size-tiered one rewrites it about 6 times, yet both read about one data block per point lookup thanks to bloom filters (1.07 and 1.35). The range-scan column is where LSMs pay: every sorted run must be opened. Switch to the B+tree with random keys and small rows: one page read per lookup, but a 200-byte change can cost a full 16 KB page write. Raise T for the leveled LSM: fewer levels, but each level costs more to merge into.</div>
+</div>
+</div>
+</section>
+<section class="sec lsm-lesson" id="engines" data-title="Which engine each course database uses">
+<div class="slide">
+<h2 id="h-engines">Which engine each course database uses</h2>
+<div class="tbl-wrap scroll-x">
+        <table class="cmp">
+          <colgroup><col style="width:18%"><col style="width:30%"><col style="width:52%"></colgroup>
+          <thead><tr><th>Database</th><th>Structure</th><th>What it means in practice</th></tr></thead>
+          <tbody>
+            <tr><th>PostgreSQL</th><td>Heap table; every index a B+tree (Lehman&ndash;Yao variant) on 8 KB pages; WAL</td><td>In-place page updates; new row versions go into the heap (lesson III.3); index bloat and page splits are the B-tree costs you will meet</td></tr>
+            <tr><th>MySQL / InnoDB</th><td>Clustered primary-key B+tree on 16 KB pages; secondary indexes store the PK; redo log</td><td>Primary-key order decides how full pages stay; random PKs split pages all over the table</td></tr>
+            <tr><th>MongoDB</th><td>WiredTiger B-trees (B+tree shape) for collections and indexes; journal plus checkpoints every 60 s</td><td>Behaves like a B-tree engine for reads and writes; compressed on disk (snappy for collections, prefix compression for indexes by default)</td></tr>
+            <tr><th>Redis</th><td>In-memory hash tables and other structures; no on-disk index</td><td>Persistence is a snapshot (RDB) and/or an append-only file (AOF) that is rewritten when it grows: log-structured persistence, but data is never read from disk (lessons V.1&ndash;V.3)</td></tr>
+            <tr><th>Cassandra</th><td>LSM: commit log, memtables, SSTables, compaction (STCS default, UCS recommended)</td><td>Cheap blind writes; reads depend on SSTables per read; tombstones and compaction need care (lessons V.9&ndash;V.12)</td></tr>
+            <tr><th>Elasticsearch</th><td>Lucene segments: an in-memory buffer becomes a new immutable segment at each refresh; segments are merged in the background</td><td>LSM-like: by default an index that was searched in the last 30 seconds refreshes every second, so new documents become searchable after about a second; deletes are markers until a merge (lesson V.13)</td></tr>
+            <tr><th>DynamoDB</th><td>Each storage replica keeps a write-ahead log and a B-tree (2022 USENIX ATC paper)</td><td>Comparison only: Cassandra-like data model, B-tree storage underneath</td></tr>
+          </tbody>
+        </table>
+      </div>
+<div class="prose"><p>Beyond the course: RocksDB is an embedded LSM engine used under MySQL (MyRocks), TiKV and others, and CockroachDB uses Pebble, an LSM engine inspired by RocksDB. In a "choose a database" answer, one sentence is enough: they bring LSM write behavior to a SQL or transactional system.</p></div>
+</div>
+</section>
+<section class="sec lsm-lesson" id="choose" data-title="Choosing: workloads and trade-offs">
+<div class="slide">
+<h2 id="h-choose">Choosing: workloads and trade-offs</h2>
+<div class="prose"><p>Senior answers start from the workload, not from the engine's reputation.</p></div>
+<div class="tbl-wrap scroll-x">
+        <table class="cmp">
+          <colgroup><col style="width:30%"><col style="width:20%"><col style="width:50%"></colgroup>
+          <thead><tr><th>Workload</th><th>Leans toward</th><th>Why</th></tr></thead>
+          <tbody>
+            <tr><th>Read-mostly OLTP with secondary indexes and range queries</th><td>B+tree</td><td>One read per lookup, cheap ranges, no merge work competing with queries</td></tr>
+            <tr><th>Heavy ingest: events, metrics, logs, IoT</th><td>LSM</td><td>Blind sequential writes; the data is mostly read recently or in bulk</td></tr>
+            <tr><th>Time series with TTL</th><td>LSM with time-window compaction</td><td>Expired data disappears by dropping whole SSTables, no rewrite</td></tr>
+            <tr><th>Frequent updates of the same keys, read often</th><td>B+tree, or LSM with leveled compaction</td><td>Tiered LSMs pile up versions: more SSTables per read and more space</td></tr>
+            <tr><th>Many deletes, queue-like tables</th><td>B+tree (with care)</td><td>LSM tombstones are read until they expire; scans over deleted ranges get slow</td></tr>
+            <tr><th>Strict tail latency on reads</th><td>B+tree</td><td>Compaction I/O and SSTable count make LSM latency less predictable</td></tr>
+            <tr><th>Write-limited flash, compressed storage</th><td>LSM</td><td>Large sequential writes, good compression of immutable files</td></tr>
+          </tbody>
+        </table>
+      </div>
+</div>
+<div class="slide">
+<div class="fixes">
+        <div class="card fix">
+          <h3>B+tree: keep inserts at the right edge</h3>
+          <pre><code>CREATE TABLE events (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, ...);
+-- or UUIDv7 (time-ordered) instead of UUIDv4</code></pre>
+          <p class="when">Ascending keys fill pages to 90% (PostgreSQL) or 15/16 (InnoDB) and keep the hot part of the index small. We measured 21 MB vs 29 MB for the same million keys. Cost: every insert lands on the same rightmost leaf, which can become a contention point at very high insert concurrency.</p>
+        </div>
+        <div class="card fix">
+          <h3>B+tree: leave room for updates</h3>
+          <pre><code>CREATE INDEX ... WITH (fillfactor = 70);
+ALTER TABLE t SET (fillfactor = 80);  -- heap, for HOT updates</code></pre>
+          <p class="when">Lower fill on pages that will grow avoids immediate splits after a bulk load. Cost: a bigger index and more pages per range scan. Use only where updates or random inserts are known.</p>
+        </div>
+        <div class="card fix">
+          <h3>B+tree: rebuild a bloated index</h3>
+          <pre><code>SELECT avg_leaf_density FROM pgstatindex('idx');
+REINDEX INDEX CONCURRENTLY idx;</code></pre>
+          <p class="when">After mass deletes or random-key loads, leaf density below about 50&ndash;60% is worth a rebuild. <code>CONCURRENTLY</code> avoids blocking writes but takes longer and needs extra space.</p>
+        </div>
+        <div class="card fix">
+          <h3>LSM: pick compaction for the workload</h3>
+          <pre><code>ALTER TABLE ks.readings WITH compaction =
+  {'class': 'TimeWindowCompactionStrategy',
+   'compaction_window_unit': 'HOURS',
+   'compaction_window_size': 1};</code></pre>
+          <p class="when">Time series with TTL: TWCS. Update-heavy, read-heavy: leveled (or UCS tuned that way). Mostly-insert: size-tiered. Cost: changing strategy triggers a large recompaction.</p>
+        </div>
+        <div class="card fix">
+          <h3>LSM: model data to avoid tombstone scans</h3>
+          <pre><code>-- bad: a queue table where consumers DELETE rows
+-- better: time-bucketed partitions that expire with TTL</code></pre>
+          <p class="when">Reads that scan past thousands of tombstones log warnings and can fail (Cassandra's default thresholds: warn at 1,000, fail at 100,000 tombstones per query). Design so that reads rarely cross deleted data.</p>
+        </div>
+        <div class="card fix">
+          <h3>LSM: leave disk headroom</h3>
+          <pre><code>nodetool compactionstats   # pending tasks
+nodetool tablestats ks.t   # SSTable count, space used</code></pre>
+          <p class="when">Size-tiered compaction of the largest SSTables needs free space for inputs and output at once. Running a node near full disk stops compaction, and then reads degrade. Keep plenty of free space and alert on pending compactions.</p>
+        </div>
+      </div>
+</div>
+</section>
+<section class="sec lsm-lesson" id="production" data-title="Production signals">
+<div class="slide">
+<h2 id="h-prod">Production signals</h2>
+<div class="prose">
+        <ul>
+          <li><b>PostgreSQL index health.</b> <code>pgstatindex()</code>: <code>avg_leaf_density</code> and <code>leaf_fragmentation</code> (ours: 90% and 0 for ascending keys, 66% and about 50 for random ones). Compare index size (<code>pg_relation_size</code>) with what the row count predicts. A point lookup in <code>EXPLAIN (ANALYZE, BUFFERS)</code> should touch tree height + 1 buffers.</li>
+          <li><b>InnoDB page splits.</b> <code>information_schema.INNODB_METRICS</code> has <code>index_page_splits</code> and <code>index_page_merge_attempts</code> (off by default: <code>SET GLOBAL innodb_monitor_enable = 'module_index'</code>). <code>mysql.innodb_index_stats</code> gives <code>n_leaf_pages</code> per index; rows divided by leaf pages shows how full the pages are. More splits per inserted row after a key change is the signal.</li>
+          <li><b>Cassandra SSTables per read.</b> <code>nodetool tablehistograms ks table</code>: the SSTables column. A median above a few for a point-read table means compaction is behind or the strategy fits badly.</li>
+          <li><b>Compaction debt.</b> <code>nodetool compactionstats</code> pending tasks growing during the day, and SSTable count in <code>nodetool tablestats</code>. Writes stay fast while reads and disk usage quietly get worse.</li>
+          <li><b>Tombstones.</b> Server log warnings when a read scans more than <code>tombstone_warn_threshold</code> (1,000) tombstones; <code>TombstoneOverwhelmingException</code> at the failure threshold.</li>
+          <li><b>Disk usage swings.</b> In LSM engines, disk use rises before compaction and drops after it; capacity alerts must account for the peak, not the average.</li>
+          <li><b>Elasticsearch.</b> Segment count per shard (<code>_cat/segments</code>) and merge throttling; very frequent refreshes create many tiny segments.</li>
+        </ul>
+      </div>
+</div>
+</section>
+<section class="sec lsm-lesson" id="lab" data-title="Lab: measure both engines">
+<div class="slide">
+<h2 id="h-lab">Lab: measure both engines</h2>
+<div class="prose"><p>You need Docker. Part A uses PostgreSQL 16 and takes a few minutes; part B uses Cassandra 5.0, which needs about 2 GB of free memory and a minute to start. Numbers from random data differ slightly from run to run.</p></div>
+</div>
+<div class="slide">
+<h3>Part A: a B+tree in PostgreSQL</h3>
+<ol class="lab-steps" id="lsm-lab-a">
+        <li class="lab-step">
+          <h3 class="lab-t">Start PostgreSQL and open psql</h3>
+          <p class="lab-where">Your laptop</p>
+          <pre class="lab-cmd"><code>docker run --name btree-lab -e POSTGRES_PASSWORD=pg -d postgres:16
+docker exec -it btree-lab psql -U postgres</code></pre>
+          <p class="lab-look">a <code>postgres=#</code> prompt. Keep it open for steps 2 to 6.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Load a million keys in order and a million in random order</h3>
+          <p class="lab-where">psql</p>
+          <pre class="lab-cmd"><code>CREATE EXTENSION pageinspect;
+CREATE EXTENSION pgstattuple;
+CREATE TABLE seq_keys(id bigint PRIMARY KEY, note text);
+CREATE TABLE rnd_keys(id bigint PRIMARY KEY, note text);
+INSERT INTO seq_keys SELECT g, 'x' FROM generate_series(1, 1000000) g;
+INSERT INTO rnd_keys SELECT g, 'x' FROM generate_series(1, 1000000) g ORDER BY random();
+VACUUM ANALYZE seq_keys, rnd_keys;</code></pre>
+          <p class="lab-look"><code>INSERT 0 1000000</code> twice, then <code>VACUUM</code>.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Compare the shape of the two primary-key trees</h3>
+          <p class="lab-where">psql</p>
+          <pre class="lab-cmd"><code>SELECT 'seq' AS keys, tree_level, internal_pages, leaf_pages, avg_leaf_density
+FROM pgstatindex('seq_keys_pkey')
+UNION ALL
+SELECT 'rnd', tree_level, internal_pages, leaf_pages, avg_leaf_density
+FROM pgstatindex('rnd_keys_pkey');</code></pre>
+          <p class="lab-look">both trees at <code>tree_level</code> 2 (three levels). <code>seq</code>: 11 internal pages (the root included), 2733 leaf pages, density 90.06. <code>rnd</code>: about 12 internal pages, about 3700 leaf pages, density about 66.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Count the entries on one page of each level</h3>
+          <p class="lab-where">psql</p>
+          <pre class="lab-cmd"><code>SELECT btpo_level, type, live_items, free_size
+FROM bt_page_stats('seq_keys_pkey', (SELECT root FROM bt_metap('seq_keys_pkey')))
+UNION ALL
+SELECT btpo_level, type, live_items, free_size FROM bt_page_stats('seq_keys_pkey', 3)
+UNION ALL
+SELECT btpo_level, type, live_items, free_size FROM bt_page_stats('seq_keys_pkey', 1);</code></pre>
+          <p class="lab-look">level 2, type <code>r</code> (root), 10 items; level 1, type <code>i</code> (internal), 286 items, 2436 bytes free; level 0, type <code>l</code> (leaf), 367 items, 808 bytes free. That 808 is the 10% the leaf fillfactor keeps free.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Count the pages a point lookup reads</h3>
+          <p class="lab-where">psql</p>
+          <pre class="lab-cmd"><code>EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF) SELECT * FROM seq_keys WHERE id = 500000;
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF) SELECT * FROM seq_keys WHERE id = 500001;</code></pre>
+          <p class="lab-look">an <code>Index Scan using seq_keys_pkey</code>. The first query in a session shows a few extra buffers (it also reads the index's metapage); the second shows <code>Buffers: shared hit=4</code>: root, internal page, leaf, heap page.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Scan the same range in both trees</h3>
+          <p class="lab-where">psql</p>
+          <pre class="lab-cmd"><code>EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF)
+SELECT count(*) FROM seq_keys WHERE id BETWEEN 100001 AND 200000;
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF)
+SELECT count(*) FROM rnd_keys WHERE id BETWEEN 100001 AND 200000;</code></pre>
+          <p class="lab-look"><code>Index Only Scan</code> in both. Add up <code>hit</code> and <code>read</code> on the <code>Buffers</code> line: 277 for <code>seq_keys</code>, about 360 to 410 for <code>rnd_keys</code>. Same 100,000 keys, more half-empty leaves to walk.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part B: an LSM-tree in Cassandra</h3>
+<ol class="lab-steps" id="lsm-lab-b">
+        <li class="lab-step">
+          <h3 class="lab-t">Start Cassandra and open cqlsh</h3>
+          <p class="lab-where">Your laptop, terminal A</p>
+          <pre class="lab-cmd"><code>docker run --name lsm-lab -e MAX_HEAP_SIZE=512M -e HEAP_NEWSIZE=128M -d cassandra:5.0
+docker logs -f lsm-lab 2&gt;&amp;1 | grep -m1 "Startup complete"
+docker exec -it lsm-lab cqlsh</code></pre>
+          <p class="lab-look">a line ending in <code>Startup complete</code> after about a minute, then a <code>cqlsh&gt;</code> prompt. Keep it open; it is terminal A from now on.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Create a table and write three rows</h3>
+          <p class="lab-where">Terminal A (cqlsh)</p>
+          <pre class="lab-cmd"><code>CREATE KEYSPACE lab WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1};
+CREATE TABLE lab.kv (k int PRIMARY KEY, v text);
+INSERT INTO lab.kv (k, v) VALUES (1, 'a1');
+INSERT INTO lab.kv (k, v) VALUES (2, 'b1');
+INSERT INTO lab.kv (k, v) VALUES (3, 'c1');</code></pre>
+          <p class="lab-look">no output: the rows are in the commit log and the memtable only.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Flush the memtable and look at the SSTable on disk</h3>
+          <p class="lab-where">Your laptop, terminal B</p>
+          <pre class="lab-cmd"><code>docker exec lsm-lab nodetool flush lab kv
+docker exec lsm-lab nodetool tablestats lab.kv | grep -E '^\s*SSTable count|Space used \(live\)'
+docker exec lsm-lab sh -c 'ls /var/lib/cassandra/data/lab/kv-*/'</code></pre>
+          <p class="lab-look"><code>SSTable count: 1</code>, <code>Space used (live): 5104</code>, and eight files named <code>nb-1-big-*</code>: <code>Data.db</code>, <code>Index.db</code>, <code>Summary.db</code>, <code>Filter.db</code> (the bloom filter), <code>CompressionInfo.db</code>, <code>Statistics.db</code>, <code>Digest.crc32</code> and <code>TOC.txt</code>.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Update one row, delete another</h3>
+          <p class="lab-where">Terminal A (cqlsh)</p>
+          <pre class="lab-cmd"><code>UPDATE lab.kv SET v = 'a2' WHERE k = 1;
+DELETE FROM lab.kv WHERE k = 2;</code></pre>
+          <p class="lab-look">no output. SSTable 1 is untouched: the update and the delete are new entries in the memtable.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Flush again: a second SSTable appears</h3>
+          <p class="lab-where">Terminal B</p>
+          <pre class="lab-cmd"><code>docker exec lsm-lab nodetool flush lab kv
+docker exec lsm-lab nodetool tablestats lab.kv | grep -E '^\s*SSTable count|Space used \(live\)'</code></pre>
+          <p class="lab-look"><code>SSTable count: 2</code> and <code>Space used (live): 10205</code>.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Trace two reads</h3>
+          <p class="lab-where">Terminal A (cqlsh)</p>
+          <pre class="lab-cmd"><code>TRACING ON;
+SELECT * FROM lab.kv WHERE k = 1;
+SELECT * FROM lab.kv WHERE k = 3;
+TRACING OFF;</code></pre>
+          <p class="lab-look">for <code>k = 1</code> (value <code>a2</code>): <code>Partition index found for sstable 2</code> and <code>... for sstable 1</code>. For <code>k = 3</code>: only <code>sstable 1</code>; SSTable 2's bloom filter ruled it out.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Find the tombstone in SSTable 2</h3>
+          <p class="lab-where">Terminal B</p>
+          <pre class="lab-cmd"><code>docker exec lsm-lab sh -c '/opt/cassandra/tools/bin/sstabledump /var/lib/cassandra/data/lab/kv-*/nb-2-big-Data.db'</code></pre>
+          <p class="lab-look">JSON with two partitions: key <code>1</code> with value <code>a2</code>, and key <code>2</code> with <code>"deletion_info" : { "marked_deleted" : ... }</code>, the tombstone.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Compact, and check what survived</h3>
+          <p class="lab-where">Terminal B</p>
+          <pre class="lab-cmd"><code>docker exec lsm-lab nodetool compact lab kv
+docker exec lsm-lab nodetool tablestats lab.kv | grep -E '^\s*SSTable count|Space used \(live\)'
+docker exec lsm-lab sh -c '/opt/cassandra/tools/bin/sstabledump /var/lib/cassandra/data/lab/kv-*/nb-3-big-Data.db'
+docker exec lsm-lab nodetool compactionhistory</code></pre>
+          <p class="lab-look"><code>SSTable count: 1</code>, about 5,148 bytes. The dump of <code>nb-3</code> has keys 1 (<code>a2</code>), 2 (still a tombstone: gc_grace has not passed) and 3 (<code>c1</code>). The history line for <code>lab kv</code> shows <code>bytes_in 111</code>, <code>bytes_out 69</code> and <code>rows_merged {1:1, 2:2}</code>: one partition came from one SSTable, two from both.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Overwrite 200,000 keys four times without compaction</h3>
+          <p class="lab-where">Terminal B</p>
+          <pre class="lab-cmd"><code>docker exec lsm-lab /opt/cassandra/tools/bin/cassandra-stress write n=1 no-warmup -log level=minimal
+docker exec lsm-lab nodetool disableautocompaction keyspace1 standard1
+for i in 1 2 3 4; do
+  docker exec lsm-lab /opt/cassandra/tools/bin/cassandra-stress write n=200000 no-warmup -rate threads=16 -log level=minimal &gt; /dev/null
+  docker exec lsm-lab nodetool flush keyspace1 standard1
+done
+docker exec lsm-lab nodetool tablestats keyspace1.standard1 | grep -E '^\s*SSTable count|Space used \(live\)'</code></pre>
+          <p class="lab-look">after a minute or two: about 20 SSTables (memtables also flush on their own while the tool writes) and about 195 MB used. The first command creates the stress tool's table; ignore its warning about <code>USE &lt;keyspace&gt;</code>.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Measure reads, compact, measure again</h3>
+          <p class="lab-where">Terminal B</p>
+          <pre class="lab-cmd"><code>docker exec lsm-lab /opt/cassandra/tools/bin/cassandra-stress read n=50000 no-warmup -rate threads=16 -log level=minimal | grep -E 'Op rate|Latency median'
+docker exec lsm-lab nodetool tablehistograms keyspace1 standard1
+docker exec lsm-lab nodetool compact keyspace1 standard1
+docker exec lsm-lab nodetool tablestats keyspace1.standard1 | grep -E '^\s*SSTable count|Space used \(live\)'
+docker exec lsm-lab /opt/cassandra/tools/bin/cassandra-stress read n=50000 no-warmup -rate threads=16 -log level=minimal | grep -E 'Op rate|Latency median'</code></pre>
+          <p class="lab-look">the histogram's <code>SSTables</code> column at 4 for the median: every key lives in four SSTables. After compaction, 1 SSTable and about 49.5 MB. We saw reads go from 5,596 to 9,162 per second and the median latency from 1.9 to 1.0 ms; your numbers will differ, the direction should not.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<div class="callout"><b>Things to try next</b>Clean up with <code>docker rm -f btree-lab lsm-lab</code>. In PostgreSQL, add <code>CREATE TABLE u(id uuid PRIMARY KEY)</code> loaded with <code>gen_random_uuid()</code> and compare its <code>pgstatindex</code> with <code>seq_keys</code> (we saw 37 MB and 72% density). In Cassandra, switch the stress table to leveled compaction with <code>ALTER TABLE keyspace1.standard1 WITH compaction = {'class': 'LeveledCompactionStrategy'};</code>, enable autocompaction, repeat the four overwrite passes, and compare SSTables per read and the bytes written in <code>nodetool compactionhistory</code>.</div>
+</div>
+</section>
+<section class="sec lsm-lesson" id="cheats" data-title="Flip cards">
+<div class="slide"><h2 id="h-cards">Flip cards</h2><div class="prose"><p>Say the answer out loud before you flip. Click or press Enter on a card.</p></div><div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div><div class="cards" id="cards"></div></div>
+</section>
+<section class="sec lsm-lesson" id="quiz" data-title="Quiz">
+<div class="slide"><h2 id="h-quiz">Quiz</h2><div class="prose"><p>Ten questions, several built on the numbers recorded in this lesson. Results are saved in this browser.</p></div><div class="quiz-summary"><div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div><div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div><p class="muted small" style="flex:1 1 240px">Every option has an explanation, shown after you check.</p><button class="btn sm" type="button" id="qsReset">Reset answers</button></div></div><div class="qlist" id="qlist"></div>
+</section>
+<section class="sec lsm-lesson" id="interview" data-title="Interview answers">
+<div class="slide"><h2 id="h-iv">Interview answers</h2><div class="prose"><p>Answer each question aloud first, then open the model answer. The Middle answer is what passes; the Senior points add numbers, failure modes and an engine nuance.</p></div></div><div class="qlist" id="oelist"></div>
+</section>
+<section class="sec lsm-lesson" id="mistakes" data-title="Common wrong answers">
+<div class="slide">
+<h2 id="h-wrong">Common wrong answers</h2>
+<div class="wrong-list" id="wrong"></div>
+</div>
+<div class="slide">
+<h3>Where this goes next</h3>
+<div class="bridge">
+  <a href="#m01-l03"><span class="eyebrow">I.3 &middot; Foundations</span><b>Data modeling for backend systems</b><span class="muted small">Keys: bigint vs UUIDv4 vs UUIDv7, and what they do to the B+tree</span></a>
+  <a href="#m02-l01"><span class="eyebrow">II.1 &middot; Indexes</span><b>Index structures</b><span class="muted small">B-tree, hash, GIN, GiST, BRIN and when each fits</span></a>
+  <a href="#m05-l10"><span class="eyebrow">V.10 &middot; Cassandra</span><b>Write and read paths</b><span class="muted small">Commit log, memtables, SSTables and compaction in production</span></a>
+</div>
+<div class="prose small"><p><b>Sources.</b> PostgreSQL 16 documentation, <a href="https://www.postgresql.org/docs/16/btree-implementation.html" target="_blank" rel="noopener">B-Tree implementation</a>; MySQL documentation, <a href="https://dev.mysql.com/doc/refman/8.0/en/innodb-physical-structure.html" target="_blank" rel="noopener">physical structure of an InnoDB index</a>; Cassandra documentation, <a href="https://cassandra.apache.org/doc/stable/cassandra/managing/operating/compaction/overview.html" target="_blank" rel="noopener">compaction overview</a>; RocksDB <a href="https://github.com/facebook/rocksdb/wiki/RocksDB-Tuning-Guide" target="_blank" rel="noopener">tuning guide</a> (amplification definitions and estimates); MongoDB documentation, <a href="https://www.mongodb.com/docs/manual/core/wiredtiger/" target="_blank" rel="noopener">WiredTiger storage engine</a>; Elastic documentation, <a href="https://www.elastic.co/docs/manage-data/data-store/near-real-time-search" target="_blank" rel="noopener">near real-time search</a>; Elhemali et al., <a href="https://www.usenix.org/conference/atc22/presentation/elhemali" target="_blank" rel="noopener">Amazon DynamoDB</a>, USENIX ATC 2022. Papers: Bayer and McCreight, "Organization and maintenance of large ordered indexes" (1972); Lehman and Yao, "Efficient locking for concurrent operations on B-trees" (1981); O'Neil et al., "The log-structured merge-tree" (1996); Chang et al., "Bigtable" (2006); Athanassoulis et al., "Designing access methods: the RUM conjecture" (2016).</p></div>
+</div>
+</section>

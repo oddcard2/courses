@@ -2,6 +2,28 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-12-21 · Claude · branch cv-interview/module-11-wrapup · PR #136
+Done: T-019 done. Five agents wrote the new module 11 lessons, one PR each (#131 11.1, #132 11.2, #133 11.3, #134 11.4, #135 11.5); this wrap-up adds their catalog lines (version 27; module hours 7 → 10 h), `review` rows and decisions in `PLAN.md`, outline corrections, T-047 (your module review, with the agents' open questions), T-048 (4.5's probe-ranking claim) and F-002. Your chat review of 11.3's Barlow Twins preset was confirmed and fixed in #133.
+Checks: all lesson branches and this wrap-up merge without conflicts; `css_ids.py` 0 shared ids; every module 11 lesson loads at 1280 light and 390 dark with no errors and no sideways scroll; `screens.py` against `main` differs only on the course map, the new lessons, pages whose bridges now link to published 11.x lessons, and live-animation noise; spot-checked DINOv3, DINO and BYOL numbers against the papers.
+Merge order: #130 first, then #131–#135 (any order), this PR last.
+Next: T-020 (module 12) or T-047; T-046 and T-048 are small fixes.
+Open questions: see T-047.
+
+## 2026-12-21 · Claude · branch cv-interview/module-11-outlines · PR #130
+Done: you approved the module 11 outlines and three decisions (T-019, now `doing`); recorded in `outlines/module-11.md` with a decision in `PLAN.md` (live labs in 11.2 and 11.3, computed widgets in 11.4; I-JEPA in 11.4, LeJEPA in 11.3; RADIO and Web-SSL in 11.5, image–text objectives left to module 12); added empty `cv.css` groups 11.1–11.5 so parallel lesson branches do not conflict; added T-046 (10.3 points to the wrong module 11 lessons for DINO).
+Next: you merge this PR; five lesson agents, three at a time (branches `cv-interview/rewrite-11-1` … `-11-5`, one pull request each); then the module 11 wrap-up pull request.
+Open questions: none.
+
+## 2026-12-20 · Claude · branch cv-interview/module-05-wrapup · PR #109
+Done: module 5 rewritten by five parallel agents (PRs #98 5.1, #97 5.2, #96 5.3, #108 5.4, #107 5.5), all `review`; catalog lines and version 26, module hours 7 → 10, decisions and outline deviations recorded; T-022 done; review task T-043; follow-ups T-044 (7.4's LR-ASPP numbers) and T-045 (4.7's bridge to 5.5). Tested together: no merge conflicts, 0 shared css ids, every lesson part loads without errors.
+Next: you merge the five lesson PRs (any order), then this wrap-up last; review module 5 (T-043); then T-019 (module 11).
+Open questions: none; your answers in chat on 5.4's length and lab time and 5.5's assumed copy speeds are recorded in T-043 (all kept).
+
+## 2026-12-19 · Claude · branch cv-interview/module-05-outlines · PR #93
+Done: you asked why module 5's lessons are 55–65 min against 115–140 in modules 4 and 6; they are still the old style (`rework`), scheduled after modules 11, 12 and 16. At your request module 5 is brought forward (T-022 before T-019); you approved its outlines and the three decisions, recorded in `outlines/module-05.md` with a decision in `PLAN.md`; T-022 is `doing`; empty `cv.css` groups 5.1–5.5 added so parallel lesson branches do not conflict.
+Next: you merge this PR; lesson agents write 5.1–5.5 (three at a time) on branches `cv-interview/rewrite-5-N`, then the module 5 wrap-up.
+Open questions: none.
+
 ## 2026-12-07 · Claude · branch cv-interview/module-10-wrapup · PR #76
 Done: module 10 rewritten in two parts per lesson by six parallel agents (PRs #70–#75; outlines PR #69); this wrap-up sets catalog lines (version 25), module 10 hours (8 → 12 h), PLAN rows to `review`, the decision with all deviations and your RoPE answer, T-018 done; takes 10.1 and 10.5 off T-039; notes in T-019 and T-020 what module 10 already teaches (registers, NaViT, SoViT, Hiera). The coordinator checked every claim the agents marked unchecked and fixed one sentence in 10.3 (stand-alone self-attention was +0.5 over ResNet-50, not "matched", on PR #73's branch).
 Next: you merge #69, the lesson PRs #70–#75, then this one; then T-042 (review module 10) and T-019 (module 11 outlines).

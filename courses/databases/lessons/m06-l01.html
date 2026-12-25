@@ -1,0 +1,575 @@
+<!-- Lesson VI.1: CAP and PACELC without the clichés. Widgets, cards, quiz and interview answers live in m06-l01.js.
+     Recorded numbers come from runs on 2026-12-22 on one 4 vCPU VM with 16 GB of memory, all nodes in Docker on one bridge network:
+     PostgreSQL 18.7 (docker postgres:18.7), MongoDB 9.0.9 (mongo:9.0.9), Cassandra 5.0.9 (cassandra:5.0.9), Redis 8.12.2 (redis:8.12.2).
+     Partitions: iptables DROP rules inside the cut-off containers' network namespaces (both directions), so every packet between the two sides is lost
+     while each side still reaches its own client. Clients: Python 3.13 with psycopg 3.3.10, pymongo 4.20.3, cassandra-driver 3.30.1 and redis-py 8.2.1,
+     each in its own container on the same network, so a client can be cut off together with its side. -->
+<section class="sec cp-lesson" id="intro" data-title="Introduction"><div class="slide hero">
+      <div class="eyebrow">Lesson VI.1 &middot; Distributed data and system design</div>
+      <h1>CAP and PACELC without the clichés</h1>
+      <p class="lede">&ldquo;Pick two of consistency, availability and partition tolerance&rdquo; is the most quoted sentence in distributed databases, and the least useful one in an interview. This lesson says what the CAP theorem actually proves, what a network partition looks like from inside a node, and why products don't fit into CP and AP boxes. Then it does the thing the slogan skips: it cuts the same network in the same way for PostgreSQL, MongoDB, Cassandra and Redis Cluster and records what every client saw, which writes were acknowledged and later lost, and which reads were stale. The second half covers PACELC, the trade-off you pay every day when nothing is broken: latency against consistency. By the end you can answer &ldquo;Is MongoDB CP or AP?&rdquo; the way a Senior engineer does: per operation, per setting, with numbers.</p>
+      <div class="meta">
+        <span class="pill">About 85 min</span>
+        <span class="pill">PostgreSQL 18</span>
+        <span class="pill">MongoDB 9.0</span>
+        <span class="pill">Cassandra 5.0</span>
+        <span class="pill">Redis Cluster 8</span>
+        <span class="pill">DynamoDB (docs)</span>
+        <span class="pill pri-core">Interview weight: very high</span>
+      </div>
+    </div></section>
+<section class="sec cp-lesson" id="hook" data-title="Interview hook">
+<div class="slide">
+<h2 id="h-hook">Interview hook</h2>
+<div class="prose"><p>CAP comes up in almost every system design round, usually as a label: &ldquo;Cassandra is AP, so we'll use it for availability.&rdquo; Interviewers who know the topic treat that sentence as a warning sign. They want to hear what happens to a specific request on each side of a partition, what you give up when nothing is broken, and which setting moves you between the two.</p></div>
+<ul class="hook">
+        <li>Is MongoDB CP or AP?</li>
+        <li>Where does Cassandra sit on CAP, and can you change that?</li>
+        <li>What does the CAP theorem actually say? What does &ldquo;consistency&rdquo; mean in it?</li>
+        <li>Our PostgreSQL has a primary and two replicas. What happens during a network partition?</li>
+        <li>Explain PACELC with an example. Why isn't CAP enough?</li>
+      </ul>
+<div class="prose"><p><b>Depth tiers in this lesson.</b> <i>Middle:</i> the three properties as CAP defines them, why partition tolerance isn't optional, why the choice exists only during a partition, PACELC's else branch, and one system placed correctly with its setting. <i>Senior:</i> what each side of a partition can do in a leader-based and in a quorum-based system, split brain and fencing, acknowledged writes lost by w:1, async replication and Redis Cluster, stale reads that &ldquo;majority&rdquo; doesn't prevent, synchronous replication's latency cost, and how to answer the CP/AP question per operation. <i>Senior+:</i> why a timeout can't tell you whether a write happened, a canceled synchronous commit that returns success, writes that failed but were stored, partitions that are partial, one-way or just a paused process, and the gap between documented timeouts and what we measured.</p></div>
+</div>
+</section>
+<section class="sec cp-lesson" id="theorem" data-title="What CAP says">
+<div class="slide">
+<h2 id="h-theorem">What the theorem actually says</h2>
+<div class="prose">
+        <p>Eric Brewer stated CAP as a conjecture in a keynote at PODC in 2000. Seth Gilbert and Nancy Lynch proved a precise version in 2002. Their definitions are much narrower than the words suggest, and most confusion comes from reading the everyday meaning into them:</p>
+        <ul>
+          <li><b>C, consistency,</b> means <em>atomic</em> (linearizable) reads and writes: &ldquo;there must exist a total order on all operations such that each operation looks as if it were completed at a single instant.&rdquo; Once a write completes, every later read, on any node, returns it or something newer. It has nothing to do with the C in ACID (constraints, see <a href="#m03-l01">III.1</a>), and it is the strongest of the models in <a href="#m06-l02">VI.2</a>.</li>
+          <li><b>A, availability,</b> means &ldquo;every request received by a non-failing node in the system must result in a response.&rdquo; Every node, not most of them; a real answer, not an error; and with no time limit, so even a reply after an hour counts. It isn't an uptime percentage.</li>
+          <li><b>P, partition tolerance,</b> means the system keeps its promises even though &ldquo;the network will be allowed to lose arbitrarily many messages sent from one node to another.&rdquo;</li>
+        </ul>
+        <p>The theorem: in an asynchronous network (no bound on message delay), no read/write register can guarantee both C and A in every execution, including those where messages are lost. The proof fits on one picture.</p>
+      </div>
+<figure class="diagram">
+  <div class="diagram-scroll" tabindex="0" role="region" aria-label="CAP proof diagram, scrolls sideways on narrow screens">
+  <svg viewBox="0 0 760 300" role="img" aria-label="Two nodes, G1 and G2, both hold x equals 0. A partition drops every message between them. Client A writes x equals 1 to G1 and gets an acknowledgement. Then client B reads x from G2. G2 has two choices: answer x equals 0, which breaks consistency because a completed write is missing, or wait and return nothing or an error, which breaks availability. No third option exists while the messages are lost.">
+    <defs><marker id="cpArr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs>
+    <rect x="200" y="100" width="140" height="80" rx="10" class="acc-box"/><text x="270" y="132" text-anchor="middle" class="sv-head">G1</text><text x="270" y="154" text-anchor="middle" class="sv-small">x = 0 &rarr; 1</text>
+    <rect x="480" y="100" width="140" height="80" rx="10" class="acc-box"/><text x="550" y="132" text-anchor="middle" class="sv-head">G2</text><text x="550" y="154" text-anchor="middle" class="sv-small">x = 0</text>
+    <path d="M410 30 L400 70 L420 110 L398 150 L420 190 L402 230 L412 262" class="arrow-warn"/>
+    <text x="410" y="284" text-anchor="middle" class="sv-small">partition: messages lost</text>
+    <path d="M344 140 L474 140" class="arrow" stroke-dasharray="4 4" marker-end="url(#cpArr)"/><text x="348" y="132" class="sv-tiny">replicate</text><text x="428" y="132" class="sv-tiny">lost</text>
+    <rect x="10" y="112" width="96" height="44" rx="8" class="soft-box"/><text x="58" y="139" text-anchor="middle" class="sv-head">client A</text>
+    <path d="M108 122 L194 122" class="arrow-acc" marker-end="url(#cpArr)"/><text x="112" y="114" class="sv-small">1. write x = 1</text>
+    <path d="M196 150 L110 150" class="arrow" marker-end="url(#cpArr)"/><text x="132" y="168" class="sv-small">2. ack</text>
+    <rect x="650" y="112" width="96" height="44" rx="8" class="soft-box"/><text x="698" y="139" text-anchor="middle" class="sv-head">client B</text>
+    <path d="M648 134 L626 134" class="arrow-acc" marker-end="url(#cpArr)"/><text x="652" y="104" class="sv-small">3. read x</text>
+    <rect x="420" y="210" width="140" height="52" rx="8" class="warn-box"/><text x="490" y="232" text-anchor="middle" class="sv-head">answer x = 0</text><text x="490" y="250" text-anchor="middle" class="sv-tiny">not consistent</text>
+    <rect x="590" y="210" width="140" height="52" rx="8" class="bad-box"/><text x="660" y="232" text-anchor="middle" class="sv-head">wait or error</text><text x="660" y="250" text-anchor="middle" class="sv-tiny">not available</text>
+    <path d="M530 182 L500 206" class="arrow" marker-end="url(#cpArr)"/><path d="M575 182 L645 206" class="arrow" marker-end="url(#cpArr)"/>
+  </svg>
+  </div>
+  <figcaption>The whole proof: G2 can't learn about a write it never received. Every real system is one of the two right-hand boxes for this read, or it routes the read somewhere else. The interesting part is which box, for which request, and for how long.</figcaption>
+</figure>
+</div>
+<div class="slide">
+<h3 id="h-scope">What the theorem doesn't say</h3>
+<div class="prose">
+        <p>Because the definitions are narrow, the theorem's reach is narrow too:</p>
+        <ul>
+          <li>It is about a single register (one key), not transactions, and about the moment of a partition, not normal operation. With no lost messages, a system can be both linearizable and answering on every node. It just pays in latency, which is where PACELC comes in.</li>
+          <li>It says nothing about how long a partition lasts, how often, or how many nodes sit on each side. A 200 ms blip and a 3-hour datacenter split are the same &ldquo;P&rdquo; to the theorem, and very different to your users.</li>
+          <li>&ldquo;Not available&rdquo; in CAP's sense still allows almost-always-up systems: a majority-based cluster that refuses requests only on a minority side, for the length of a partition, is &ldquo;not A&rdquo; and can still meet a 99.99% target.</li>
+          <li>Most real configurations give you neither property in the strict sense. A system with asynchronous replicas can lose acknowledged writes (not C) and refuse writes on the side without the leader (not A). That isn't a third choice the theorem forgot; it's simply weaker than both.</li>
+        </ul>
+      </div>
+<details class="deeper"><summary>Where the &ldquo;pick two&rdquo; wording came from, and who retired it</summary>
+        <p>Brewer's 2000 keynote listed the three properties and said you can have at most two. In 2012 he wrote in IEEE Computer (&ldquo;CAP Twelve Years Later: How the &lsquo;Rules&rsquo; Have Changed&rdquo;) that the &ldquo;2 of 3&rdquo; formulation was always misleading, because partitions are rare, because the choice can be made many times at fine granularity, and because all three properties are continuous rather than yes-or-no. In the same issue Daniel Abadi proposed PACELC. In 2015 Martin Kleppmann's &ldquo;A Critique of the CAP Theorem&rdquo; (arXiv 1509.05393) argued that most systems are neither consistent nor available in the theorem's sense and that the useful question is how a system's latency depends on network delay.</p>
+      </details>
+</div>
+</section>
+<section class="sec cp-lesson" id="partition" data-title="What a partition is">
+<div class="slide">
+<h2 id="h-partition">What a network partition actually is</h2>
+<div class="prose">
+        <p>The picture people draw is a cut cable between two datacenters. Real partitions are messier, and from inside a node they all look the same: messages stop arriving. A node can't tell a dead peer from a slow link, a frozen process or a firewall rule. It only knows that a timeout expired.</p>
+      </div>
+<figure class="diagram">
+  <div class="diagram-scroll" tabindex="0" role="region" aria-label="Partition kinds diagram, scrolls sideways on narrow screens">
+  <svg viewBox="0 0 760 250" role="img" aria-label="Four panels. Full split: nodes A and B on one side, C on the other, every link between the sides cut. Partial: A reaches B and B reaches C, but A and C can't reach each other, so A and C disagree about who is alive. One-way: A's messages reach B but B's replies are lost, so B thinks A is fine while A thinks B is down. Paused node: C is alive and its network works, but a 15-second garbage-collection or VM pause makes it silent; when it resumes it still believes it is the leader.">
+    <defs><marker id="cpArr2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs>
+    <g><rect x="8" y="8" width="178" height="234" rx="10" class="soft-box"/><text x="97" y="32" text-anchor="middle" class="sv-head">Full split</text>
+      <circle cx="50" cy="90" r="18" class="p1"/><text x="50" y="95" text-anchor="middle" class="sv-head">A</text>
+      <circle cx="50" cy="160" r="18" class="p1"/><text x="50" y="165" text-anchor="middle" class="sv-head">B</text>
+      <circle cx="145" cy="125" r="18" class="p2"/><text x="145" y="130" text-anchor="middle" class="sv-head">C</text>
+      <path d="M50 108 L50 142" class="arrow"/><path d="M97 60 L92 100 L102 140 L95 190" class="arrow-warn"/>
+      <text x="97" y="220" text-anchor="middle" class="sv-tiny">majority vs minority</text></g>
+    <g><rect x="198" y="8" width="178" height="234" rx="10" class="soft-box"/><text x="287" y="32" text-anchor="middle" class="sv-head">Partial</text>
+      <circle cx="232" cy="90" r="18" class="p1"/><text x="232" y="95" text-anchor="middle" class="sv-head">A</text>
+      <circle cx="287" cy="170" r="18" class="p1"/><text x="287" y="175" text-anchor="middle" class="sv-head">B</text>
+      <circle cx="342" cy="90" r="18" class="p1"/><text x="342" y="95" text-anchor="middle" class="sv-head">C</text>
+      <path d="M240 106 L278 154" class="arrow"/><path d="M334 106 L296 154" class="arrow"/><path d="M252 90 L322 90" class="arrow-warn"/>
+      <text x="287" y="220" text-anchor="middle" class="sv-tiny">A and C disagree on who's alive</text></g>
+    <g><rect x="388" y="8" width="178" height="234" rx="10" class="soft-box"/><text x="477" y="32" text-anchor="middle" class="sv-head">One-way</text>
+      <circle cx="420" cy="125" r="18" class="p1"/><text x="420" y="130" text-anchor="middle" class="sv-head">A</text>
+      <circle cx="534" cy="125" r="18" class="p1"/><text x="534" y="130" text-anchor="middle" class="sv-head">B</text>
+      <path d="M440 112 L512 112" class="arrow" marker-end="url(#cpArr2)"/><path d="M514 140 L442 140" class="arrow-warn" marker-end="url(#cpArr2)"/>
+      <text x="477" y="104" text-anchor="middle" class="sv-tiny">delivered</text><text x="477" y="158" text-anchor="middle" class="sv-tiny">lost</text>
+      <text x="477" y="220" text-anchor="middle" class="sv-tiny">B sees A, A doesn't see B</text></g>
+    <g><rect x="578" y="8" width="174" height="234" rx="10" class="soft-box"/><text x="665" y="32" text-anchor="middle" class="sv-head">Paused node</text>
+      <circle cx="610" cy="125" r="18" class="p1"/><text x="610" y="130" text-anchor="middle" class="sv-head">A</text>
+      <circle cx="720" cy="125" r="18" class="warn-box"/><text x="720" y="130" text-anchor="middle" class="sv-head">C</text>
+      <path d="M630 125 L700 125" class="arrow" stroke-dasharray="3 3"/>
+      <text x="720" y="160" text-anchor="middle" class="sv-tiny">GC or VM pause</text><text x="720" y="174" text-anchor="middle" class="sv-tiny">15 s of silence</text>
+      <text x="665" y="220" text-anchor="middle" class="sv-tiny">network fine, node silent</text></g>
+  </svg>
+  </div>
+  <figcaption>Four things that all count as &ldquo;P&rdquo;. A partial or one-way partition is harder than a clean split, because nodes disagree about who is up. A paused process is the classic split-brain source: the cluster elects a new leader while the old one is frozen, and the old one wakes up still believing it leads.</figcaption>
+</figure>
+</div>
+<div class="slide">
+<h3 id="h-client">What a client sees</h3>
+<div class="prose"><p>The same confusion reaches the client. We opened a connection to PostgreSQL, then broke the server in five ways and asked <code>SELECT 1</code> ten times on the old connection and ten times on new ones, giving up after 2 seconds, as an application's timeout would.</p></div>
+<div class="bench" id="cv">
+  <header><h3>One server, five failures, what the client sees</h3><span class="eyebrow">Recorded</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Failure</span><div class="seg" id="cvC"><button type="button" data-v="healthy">Healthy</button><button type="button" data-v="process_down">Process down</button><button type="button" data-v="process_frozen">Process frozen</button><button type="button" data-v="packets_dropped">Packets dropped</button><button type="button" data-v="slow_3s">3 s delay</button></div></div>
+    </div>
+    <div class="ap-rows" id="cvRows"></div>
+    <div class="readout" id="cvOut"></div>
+    <p class="figcap">PostgreSQL 18.7 in a container kept alive by <code>sleep</code>, so stopping the server leaves the host up. Process down: <code>pg_ctl stop -m immediate</code>. Frozen: <code>SIGSTOP</code> to every postgres process. Dropped: iptables DROP between client and server. Delay: a TCP proxy that switched from 0 to 3,000 ms each way. Client psycopg 3.3 with <code>connect_timeout=2</code> and a 2 s limit on each call; median of 10 tries, 2026-12-22.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Only a dead process on a live host fails fast and clearly: &ldquo;Connection refused&rdquo; in about a millisecond, because the host's kernel answers for the missing listener. A frozen process, a dropped packet and a slow link all end the same way: no answer after 2 seconds. A frozen server even accepts new TCP connections, because the kernel completes the handshake on its behalf. From the client's side these are indistinguishable, and for a write that was already sent, so is the most important question: did it happen?</div>
+</div>
+</div>
+</section>
+<section class="sec cp-lesson" id="pick-two" data-title="Why pick two misleads">
+<div class="slide">
+<h2 id="h-picktwo">Why &ldquo;pick two of three&rdquo; misleads</h2>
+<div class="prose">
+        <p>The slogan suggests three equal options: CA, CP and AP. Four things are wrong with it.</p>
+        <ol>
+          <li><b>P isn't a choice.</b> Networks lose messages and processes pause whether you chose P or not. A &ldquo;CA&rdquo; system is either a single node (no network to partition) or a distributed system that does something undefined when a partition happens, which in practice means it loses consistency anyway. The real choice is only between C and A, and only while a partition lasts.</li>
+          <li><b>The choice is per operation, not per product.</b> Cassandra's consistency level, MongoDB's write and read concern, DynamoDB's <code>ConsistentRead</code> and PostgreSQL's <code>synchronous_commit</code> are set per request or per session. One application can make both choices against the same cluster in the same second.</li>
+          <li><b>Most configurations are neither.</b> CAP's A requires every non-failing node to answer, so any system that refuses requests on a minority side is not A. CAP's C requires linearizability, so any system that can lose an acknowledged write or serve a stale read from a replica is not C. Asynchronous replication with failover is usually both: not C and not A.</li>
+          <li><b>It hides the everyday cost.</b> Partitions are rare. The trade-off between latency and consistency happens on every request, partition or not. PACELC adds that half.</li>
+        </ol>
+      </div>
+<div class="callout"><b>A better sentence for interviews</b>&ldquo;During a partition, a request that needs nodes on the other side can either wait or fail (consistency) or answer from what this side has (availability). Which one depends on the operation and its settings, not on the product name. When there's no partition, the same settings trade latency for consistency.&rdquo;</div>
+</div>
+<div class="slide">
+<h3 id="h-sides">Who can answer on each side</h3>
+<div class="prose"><p>Whether a side can serve a request is arithmetic. A leader-based system (PostgreSQL with failover, MongoDB, Raft) needs a majority of voters to elect or keep a leader. A quorum system (Cassandra, DynamoDB internally) needs W replicas to acknowledge a write and R to answer a read. Pick a cluster and a split and see what each side can do.</p></div>
+<div class="bench" id="qs">
+  <header><h3>Quorums on both sides of a split</h3><span class="eyebrow">Computed</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Model</span><div class="seg" id="qsM"><button type="button" data-v="leader">Leader + majority</button><button type="button" data-v="quorum">Replica quorums</button><button type="button" data-v="nofence">Leader, no fencing</button></div></div>
+      <label class="ctl"><span>Replicas N</span><input type="range" id="qsN" min="2" max="7" value="3"><output id="qsNo"></output></label>
+      <label class="ctl"><span>On side 1</span><input type="range" id="qsK" min="0" max="7" value="1"><output id="qsKo"></output></label>
+      <label class="ctl" id="qsWc"><span>W</span><input type="range" id="qsW" min="1" max="7" value="2"><output id="qsWo"></output></label>
+      <label class="ctl" id="qsRc"><span>R</span><input type="range" id="qsR" min="1" max="7" value="2"><output id="qsRo"></output></label>
+      <label class="check" id="qsLc"><input type="checkbox" id="qsL" checked> The leader is on side 1</label>
+    </div>
+    <div class="cp-sides" id="qsSides"></div>
+    <div class="readout" id="qsOut"></div>
+  </div>
+  <div class="note"><b>What to notice.</b> With a majority rule, at most one side can write, so the other side must refuse writes: that's the C choice, and it makes the minority side unavailable. With R + W &gt; N, if one side can write then the other can't read at that level, and the reverse. With W = R = 1 both sides answer everything, and their data diverges: the A choice. &ldquo;Leader, no fencing&rdquo; is what an unfenced failover does: two leaders, both writing.</div>
+</div>
+</div>
+</section>
+<section class="sec cp-lesson" id="one-cut" data-title="One cut, four systems">
+<div class="slide">
+<h2 id="h-onecut">One cut, four systems</h2>
+<div class="prose">
+        <p>Labels are cheap, so we measured. Each system ran as three nodes (Redis Cluster as six: three primaries and three replicas). n1 was the leader where there is one. Client m sat next to n1 and used only n1; client M used only the other nodes. Every 100 ms each client sent each of its operations (writes with unique ids, reads of one value that M kept updating), with timeouts of 1 to 2.5 s. At 10 s we dropped every packet between the two sides; at 55 s we let them through again; at 90 s the clients stopped. Afterwards we checked every acknowledged write against the data that survived.</p>
+      </div>
+<figure class="diagram">
+  <div class="diagram-scroll" tabindex="0" role="region" aria-label="Experiment layout diagram, scrolls sideways on narrow screens">
+  <svg viewBox="0 0 760 210" role="img" aria-label="Left side, the minority: node n1, the leader where the system has one, and client m, which talks only to n1. Right side, the majority: nodes n2 and n3 and client M, which talks only to them. A dashed line between the sides is labelled: every packet dropped from 10 to 55 seconds. For Redis Cluster the right side holds five nodes: two other primaries and three replicas, one of them n1's.">
+    <rect x="20" y="20" width="260" height="170" rx="12" class="soft-box"/><text x="150" y="44" text-anchor="middle" class="sv-head">minority side</text>
+    <rect x="60" y="64" width="180" height="50" rx="10" class="acc-box"/><text x="150" y="86" text-anchor="middle" class="sv-head">n1</text><text x="150" y="104" text-anchor="middle" class="sv-small">leader / primary at the start</text>
+    <rect x="90" y="132" width="120" height="40" rx="8" class="warn-box"/><text x="150" y="157" text-anchor="middle" class="sv-head">client m</text>
+    <rect x="460" y="20" width="280" height="170" rx="12" class="soft-box"/><text x="600" y="44" text-anchor="middle" class="sv-head">majority side</text>
+    <rect x="480" y="64" width="110" height="50" rx="10" class="ok-box"/><text x="535" y="94" text-anchor="middle" class="sv-head">n2</text>
+    <rect x="610" y="64" width="110" height="50" rx="10" class="ok-box"/><text x="665" y="94" text-anchor="middle" class="sv-head">n3</text>
+    <rect x="540" y="132" width="120" height="40" rx="8" class="warn-box"/><text x="600" y="157" text-anchor="middle" class="sv-head">client M</text>
+    <path d="M370 20 L362 60 L378 100 L362 140 L372 190" class="arrow-warn"/>
+    <text x="370" y="205" text-anchor="middle" class="sv-tiny">every packet dropped, 10 s &rarr; 55 s</text>
+  </svg>
+  </div>
+  <figcaption>The same cut for every system: the leader and one client on the small side, everything else on the big side. Both clients keep working through the cut, so each one shows what its side can and can't do.</figcaption>
+</figure>
+</div>
+<div class="slide">
+<div class="bench" id="oc">
+  <header><h3>The same partition, second by second</h3><span class="eyebrow">Recorded: two runs each</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>System</span><div class="seg" id="ocS"><button type="button" data-v="pg_async">PostgreSQL async</button><button type="button" data-v="pg_sync">PostgreSQL sync</button><button type="button" data-v="mongo">MongoDB</button><button type="button" data-v="cass">Cassandra</button><button type="button" data-v="redis">Redis Cluster</button></div></div>
+      <div class="ctl"><span>Run</span><div class="seg" id="ocR"><button type="button" data-v="1">1</button><button type="button" data-v="2">2</button></div></div>
+    </div>
+    <p class="cp-legend"><span><i class="cp-ok"></i>every call answered</span><span><i class="cp-err"></i>every call failed</span><span><i class="cp-mix"></i>some failed</span><span><i class="cp-stale"></i>answered, but stale</span><span><i class="cp-band"></i>the cut</span></p>
+    <div class="cp-tl" id="ocTl"></div>
+    <div class="kpis" id="ocK"></div>
+    <ol class="cp-evlist" id="ocEv"></ol>
+    <div class="readout" id="ocOut"></div>
+    <p class="figcap">One row per operation, one cell per second, from 0 to 90 s. PostgreSQL 18.7 (n1 primary, n2 and n3 streaming standbys; n2 promoted by hand 15 s into the cut, n1 not fenced), MongoDB 9.0.9 (three-member replica set, n1 priority 2, default settings), Cassandra 5.0.9 (RF 3, default settings, client pinned to its side's coordinators), Redis 8.12.2 (cluster of 3 primaries and 3 replicas, <code>cluster-node-timeout</code> 15,000 ms). &ldquo;Lost&rdquo; means acknowledged to the client and missing afterwards. A stale read returned a value older than one M had already written. 2026-12-22.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> No system kept every operation working on both sides. PostgreSQL without fencing kept both sides writable and lost every write n1 accepted after the cut. MongoDB's old primary accepted w:1 writes for 10 s and then rolled them back, while w:majority writes failed instead of being lost. Cassandra at ONE answered everything on both sides, stale on the small one; at QUORUM the small side refused. Redis Cluster's cut-off primary kept accepting writes for 18 to 22 s and all of them vanished. Switch between runs: the shapes repeat.</div>
+</div>
+</div>
+<div class="slide">
+<h3 id="h-pg">PostgreSQL: split brain is a configuration, not a bug</h3>
+<div class="prose">
+        <p>PostgreSQL has no built-in failover. Something outside it (Patroni, repmgr, a cloud control plane or an operator) decides when a standby becomes primary, and something must stop the old primary. We promoted n2 by hand 15 s into the cut, the way Patroni would once the old leader's lock expired (Patroni's default <code>ttl</code> is 30 s), and deliberately fenced nothing.</p>
+        <ul>
+          <li><b>Asynchronous replication:</b> n1 never noticed anything. It accepted all 900 of client m's inserts, through the cut and after it. Once n2 was promoted there were two primaries. 797 and 799 acknowledged writes (every one after the cut) are missing from n2, and m's reads of the price stayed at 0 while M moved it to 900. Healing the network fixed nothing: nothing in PostgreSQL tells n1 it was replaced. Bringing it back means <code>pg_rewind</code>, which throws those writes away.</li>
+          <li><b>Synchronous replication</b> (<code>synchronous_standby_names = 'ANY 1 (n2, n3)'</code>): every commit on n1 after the cut waited for a standby that never answered. <code>statement_timeout</code> doesn't end that wait, so the application canceled after 2 s. PostgreSQL then printed a warning and <em>returned success</em>: &ldquo;canceling wait for synchronous replication due to user request&rdquo;, with the detail that the transaction has already committed locally. All 40 such writes, in both runs, were visible on n1 and missing on the new primary.</li>
+        </ul>
+        <p>So synchronous replication makes n1 stop answering writes (the C choice) only until someone cancels. The fix is fencing: Patroni demotes a primary that loses its lock in the consensus store (etcd or similar) and can use a watchdog to reset a node that can't, and <code>synchronous_mode_strict</code> keeps it from falling back to asynchronous. Without that, the &ldquo;CP&rdquo; label for PostgreSQL is a property of your failover tool, not of the database. <a href="#m06-l03">VI.3</a> covers leases and fencing tokens.</p>
+      </div>
+</div>
+<div class="slide">
+<h3 id="h-mongo">MongoDB: the answer depends on two settings</h3>
+<div class="prose">
+        <p>A replica set elects its primary by majority vote. The documentation says that when the primary can see only a minority of voting members, it steps down; we saw it at exactly 10 s after the cut (&ldquo;Stepping down from primary in response to heartbeat&rdquo;), and n2 or n3 won an election within a second. The new primary then spent 10 s in its catch-up phase before &ldquo;Transition to primary complete&rdquo;, so client M couldn't write for about 20 s.</p>
+        <ul>
+          <li><b>w:1</b> (acknowledged by the primary alone): n1 acknowledged 100 inserts in its last 10 s as primary, in both runs, and every one was rolled back when it rejoined. The rollback data sits in <code>rollback/</code> files on disk, which nobody reads unless they know to look.</li>
+          <li><b>w:majority</b> (the default since MongoDB 5.0): those inserts timed out or were refused; none acknowledged was lost. A timed-out majority write is an unknown outcome, not a failure, as the client view above showed.</li>
+          <li><b>Reads:</b> after stepping down, n1 kept serving reads to client m as a secondary, and both <code>local</code> and <code>majority</code> read concern returned stale prices (284 and 240 stale reads; the price was up to 190 and 259 updates behind). Majority read concern means &ldquo;committed by a majority as far as this node knows&rdquo;, not &ldquo;latest&rdquo;. Only <code>linearizable</code> refused, because it must run on a primary that confirms it still is one.</li>
+        </ul>
+        <p>So: writes with w:majority and reads with linearizable read concern behave like CP; w:1 writes and secondary reads don't behave like anything in CAP, because they are neither linearizable nor available on the minority side. Abadi's 2012 paper classed MongoDB's defaults of the time as PA/EC; the defaults have changed since, which is one more reason to name settings, not products.</p>
+      </div>
+</div>
+<div class="slide">
+<h3 id="h-cass">Cassandra: availability is a consistency level</h3>
+<div class="prose">
+        <p>Cassandra has no leader. Every write goes to all replicas, and the consistency level only says how many must answer (see <a href="#m05-l11">V.11</a>).</p>
+        <ul>
+          <li><b>ONE on the small side:</b> every write and read through n1 succeeded for the whole cut, 900 of 900. Reads were stale: 453 and 455 of them returned a price older than M's latest, by up to 455 updates. Nothing acknowledged was lost: n1 stored its writes as hints for n2 and n3 and replayed them within seconds of the heal (&ldquo;Finished hinted handoff&rdquo; in the log).</li>
+          <li><b>QUORUM on the small side:</b> for the first 18 s, until n1's failure detector marked its peers DOWN, requests waited and timed out; after that they failed at once with &ldquo;Cannot achieve consistency level QUORUM&rdquo; (required 2, alive 1). Ten QUORUM writes that timed out in that window were stored anyway, in both runs: a timeout is not a rollback.</li>
+          <li><b>QUORUM on the big side:</b> nothing changed for client M. Two replicas out of three is a quorum.</li>
+        </ul>
+        <p>So the answer to &ldquo;where does Cassandra sit on CAP, and can you change that?&rdquo; is: per request. ONE/ONE answers on any side and can be stale (PA). QUORUM/QUORUM is unavailable on a minority side, but it still isn't linearizable: last-write-wins timestamps, no rollback of partial writes, and read repair rules leave gaps. Only lightweight transactions (<code>SERIAL</code>) give linearizable operations on one partition, at the cost of Paxos round trips.</p>
+      </div>
+</div>
+<div class="slide">
+<h3 id="h-redis">Redis Cluster: neither, by design</h3>
+<div class="prose">
+        <p>The Redis Cluster specification is unusually direct: replication is asynchronous, the &ldquo;last failover wins&rdquo;, &ldquo;there is always a window of time when it is possible to lose writes during partitions&rdquo;, and &ldquo;Redis Cluster is not available in the minority side of the partition&rdquo;. Our run shows both at once.</p>
+        <ul>
+          <li>The cut-off primary r1 kept accepting writes from client m for 18 s in run 1 and 22 s in run 2, longer than the 15 s node timeout, until it declared &ldquo;Cluster state changed: fail&rdquo;. All of those writes were lost: 180 and 225 plain SETs.</li>
+          <li><code>WAIT 1 200</code> after each SET didn't save them (86 and 109 lost), but it did tell the client: every lost write had <code>WAIT</code> return 0 replicas. A client that treats 0 as a failure knows; one that ignores the number doesn't.</li>
+          <li>On the big side, r1's slots were unavailable for the same 18 to 22 s, until r1's replica won the election; then client M wrote normally. After the heal, r1 discovered it had been replaced, became a replica and flushed its data.</li>
+        </ul>
+        <p>Redis Cluster is neither C nor A for keys whose primary is cut off. That's a fair design for a cache, and a poor one for the only copy of an order.</p>
+      </div>
+</div>
+</section>
+<section class="sec cp-lesson" id="pacelc" data-title="PACELC">
+<div class="slide">
+<h2 id="h-pacelc">PACELC: the trade-off when nothing is broken</h2>
+<div class="prose">
+        <p>Daniel Abadi's 2012 article (&ldquo;Consistency Tradeoffs in Modern Distributed Database System Design: CAP is Only Part of the Story&rdquo;) puts it in one sentence: if there is a partition (P), how does the system trade off availability and consistency (A and C); else (E), when the system is running normally, how does it trade off latency (L) and consistency (C)? CAP only constrains behaviour during failures. The latency trade-off exists, in Abadi's words, &ldquo;even when there are no network partitions&rdquo;, because keeping replicas in step means waiting for them.</p>
+      </div>
+<figure class="diagram">
+  <div class="diagram-scroll" tabindex="0" role="region" aria-label="PACELC decision diagram, scrolls sideways on narrow screens">
+  <svg viewBox="0 0 760 250" role="img" aria-label="A request arrives. Is there a partition affecting the nodes it needs? If yes: choose availability, answering from the nodes you can reach and possibly stale or lost later, for example Cassandra at ONE or Redis Cluster's cut-off primary; or choose consistency, waiting or failing, for example MongoDB w:majority or Cassandra QUORUM on a minority side. If no: choose latency, answering after the nearest replica, for example asynchronous replication, Cassandra ONE, DynamoDB eventually consistent reads; or choose consistency, waiting for other replicas, for example synchronous_commit remote_apply, QUORUM, DynamoDB strongly consistent reads or multi-Region strong consistency.">
+    <defs><marker id="cpArr3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs>
+    <rect x="300" y="14" width="160" height="44" rx="10" class="acc-box"/><text x="380" y="41" text-anchor="middle" class="sv-head">Partition?</text>
+    <path d="M330 58 L190 98" class="arrow" marker-end="url(#cpArr3)"/><text x="230" y="72" class="sv-small">yes: P</text>
+    <path d="M430 58 L570 98" class="arrow" marker-end="url(#cpArr3)"/><text x="500" y="72" class="sv-small">no: E</text>
+    <rect x="20" y="102" width="160" height="134" rx="10" class="warn-box"/><text x="100" y="126" text-anchor="middle" class="sv-head">A: answer anyway</text><text x="100" y="148" text-anchor="middle" class="sv-tiny">Cassandra ONE</text><text x="100" y="164" text-anchor="middle" class="sv-tiny">Redis cut-off primary</text><text x="100" y="180" text-anchor="middle" class="sv-tiny">MongoDB w:1, secondary reads</text><text x="100" y="206" text-anchor="middle" class="sv-tiny">stale, or lost later</text>
+    <rect x="200" y="102" width="160" height="134" rx="10" class="acc-box"/><text x="280" y="126" text-anchor="middle" class="sv-head">C: wait or fail</text><text x="280" y="148" text-anchor="middle" class="sv-tiny">MongoDB w:majority</text><text x="280" y="164" text-anchor="middle" class="sv-tiny">linearizable reads</text><text x="280" y="180" text-anchor="middle" class="sv-tiny">QUORUM on a minority</text><text x="280" y="206" text-anchor="middle" class="sv-tiny">errors on one side</text>
+    <rect x="400" y="102" width="160" height="134" rx="10" class="ok-box"/><text x="480" y="126" text-anchor="middle" class="sv-head">L: answer fast</text><text x="480" y="148" text-anchor="middle" class="sv-tiny">async replicas</text><text x="480" y="164" text-anchor="middle" class="sv-tiny">Cassandra ONE / LOCAL_ONE</text><text x="480" y="180" text-anchor="middle" class="sv-tiny">DynamoDB default reads</text><text x="480" y="206" text-anchor="middle" class="sv-tiny">stale reads possible</text>
+    <rect x="580" y="102" width="160" height="134" rx="10" class="acc-box"/><text x="660" y="126" text-anchor="middle" class="sv-head">C: wait for replicas</text><text x="660" y="148" text-anchor="middle" class="sv-tiny">remote_apply, QUORUM</text><text x="660" y="164" text-anchor="middle" class="sv-tiny">ConsistentRead=true</text><text x="660" y="180" text-anchor="middle" class="sv-tiny">DynamoDB MRSC</text><text x="660" y="206" text-anchor="middle" class="sv-tiny">round trips on every call</text>
+  </svg>
+  </div>
+  <figcaption>PACELC as two questions. A system's label is two letters for each half, PA/EL or PC/EC and so on, but as with CAP the honest label is per operation and setting.</figcaption>
+</figure>
+</div>
+<div class="slide">
+<h3 id="h-else">The else branch, measured</h3>
+<div class="prose"><p>We gave a PostgreSQL primary one synchronous standby reached through a proxy that adds a delay, then committed single-row inserts at each <code>synchronous_commit</code> level and read every row back from the standby immediately after the commit returned.</p></div>
+<div class="bench" id="el">
+  <header><h3>Latency vs consistency on a healthy pair</h3><span class="eyebrow">Recorded: two runs</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Round trip to the standby</span><div class="seg" id="elD"><button type="button" data-v="0">0 ms</button><button type="button" data-v="2.5">5 ms</button><button type="button" data-v="10">20 ms</button><button type="button" data-v="lag50">0 ms, replay 50 ms late</button></div></div>
+      <div class="ctl"><span>Run</span><div class="seg" id="elR"><button type="button" data-v="1">1</button><button type="button" data-v="2">2</button></div></div>
+    </div>
+    <div class="ap-rows" id="elRows"></div>
+    <div class="readout" id="elOut"></div>
+    <p class="figcap">PostgreSQL 18.7, primary and standby in Docker, the standby's replication connection through a TCP proxy adding 0, 2.5 or 10 ms each way (last option: no delay, but the standby replays 50 ms late with <code>recovery_min_apply_delay</code>); <code>synchronous_standby_names = 'n2'</code>, level set per session. 300 inserts per level (after 20 warm-up inserts), each followed at once by a <code>SELECT</code> of the same row on the standby; the bar is the median commit time, the right column the share of reads that missed the row and the median time until it appeared. 2026-12-22.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> <code>local</code> commits as fast as a single server, and nearly every read on the standby misses the row. The other three levels pay a round trip, and their price grows with the distance while <code>local</code> stays flat. With no delay, <code>remote_write</code> and <code>on</code> still let a few reads miss: the standby had the WAL but hadn't replayed it. With 5 or 20 ms they showed no misses, only because replay was faster than the acknowledgement's trip back. Choose the last option, a standby that replays late: every read after <code>remote_write</code> and <code>on</code> missed, and only <code>remote_apply</code>, now 52 ms per commit, kept the promise. That is PACELC's E branch in one widget.</div>
+</div>
+</div>
+</section>
+<section class="sec cp-lesson" id="map" data-title="Placing real systems">
+<div class="slide">
+<h2 id="h-map">Placing real systems, setting by setting</h2>
+<div class="prose"><p>Here is the map the plan asked for: each system with its common settings, what happens on each side of a partition, what it costs when nothing is broken, and the PACELC letters that describe that setting. DynamoDB can't be cut in a lab, so its rows come from AWS's documentation.</p></div>
+<div class="bench" id="mp">
+  <header><h3>Pick a system and a setting</h3><span class="eyebrow">Recorded where marked, documented otherwise</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <label class="ctl"><span>System and setting</span><select id="mpS"></select></label>
+    </div>
+    <div class="cp-map" id="mpOut"></div>
+  </div>
+  <div class="note"><b>What to notice.</b> Every system appears more than once, with different letters. The pairs that matter in interviews: Cassandra ONE vs QUORUM vs SERIAL, MongoDB w:1 vs w:majority with linearizable reads, DynamoDB default vs <code>ConsistentRead</code> vs global tables in each mode, and PostgreSQL with and without fencing.</div>
+</div>
+</div>
+<div class="slide">
+<h3 id="h-table">The same map as a table</h3>
+<div class="tbl-wrap"><table class="cmp">
+  <thead><tr><th>System and setting</th><th>Minority side during a partition</th><th>Majority side</th><th>Cost when healthy</th><th>PACELC</th></tr></thead>
+  <tbody>
+    <tr><th>PostgreSQL, async standbys, manual or unfenced failover</th><td>old primary keeps writing (recorded: 797–799 writes lost)</td><td>writes after promotion</td><td>none; replicas lag</td><td>neither in P / EL</td></tr>
+    <tr><th>PostgreSQL, sync standby + Patroni with fencing</th><td>primary demoted; no writes</td><td>writes after election</td><td>one round trip per commit (more for <code>remote_apply</code>)</td><td>PC / EC</td></tr>
+    <tr><th>MongoDB, w:majority, linearizable or primary reads</th><td>no writes after about 10 s; linearizable reads fail</td><td>writes after election (recorded: about 20 s)</td><td>a majority round trip per write</td><td>PC / EC</td></tr>
+    <tr><th>MongoDB, w:1, secondary or local reads</th><td>writes until stepdown, then rolled back (recorded: 100); stale reads</td><td>writes after election</td><td>none</td><td>neither in P / EL</td></tr>
+    <tr><th>Cassandra, ONE / ONE</th><td>reads and writes answered (recorded: 900 of 900), stale</td><td>answered</td><td>one replica's latency</td><td>PA / EL</td></tr>
+    <tr><th>Cassandra, QUORUM / QUORUM</th><td>Unavailable after failure detection</td><td>answered</td><td>a quorum's latency</td><td>PC / EC (not linearizable)</td></tr>
+    <tr><th>Cassandra, LWT (SERIAL)</th><td>fails</td><td>answered, slower</td><td>Paxos: about two round trips (v2) or three (v1) per operation, recorded in V.11</td><td>PC / EC</td></tr>
+    <tr><th>DynamoDB, default reads</th><td colspan="2">managed: AWS handles partitions inside a Region</td><td>half the read cost of strong reads</td><td>EL</td></tr>
+    <tr><th>DynamoDB, <code>ConsistentRead</code> true</th><td colspan="2">latest data; not supported on GSIs or streams</td><td>double the read cost</td><td>EC</td></tr>
+    <tr><th>DynamoDB global tables, MREC (default)</th><td>each Region keeps reading and writing</td><td>same</td><td>replication typically within a second; conflicts resolved by last writer</td><td>PA / EL</td></tr>
+    <tr><th>DynamoDB global tables, MRSC</th><td>an isolated Region serves only eventually consistent reads</td><td>Regions that reach another one keep writing</td><td>cross-Region round trip on writes and strong reads</td><td>PC / EC</td></tr>
+    <tr><th>Redis Cluster</th><td>cut-off primary writes for about node timeout, then refuses; writes lost (recorded: 180–225)</td><td>slots unavailable until failover (recorded: 18–22 s)</td><td>none (async)</td><td>neither in P / EL</td></tr>
+  </tbody>
+</table></div>
+<div class="prose"><p>&ldquo;Neither in P&rdquo; means the setting can lose acknowledged writes or serve stale data <em>and</em> refuses some requests on one side. Abadi's own 2012 labels for comparison: default Dynamo, Cassandra and Riak PA/EL; PNUTS PC/EL; VoltDB/H-Store and Megastore PC/EC; BigTable and HBase PC/EC; MongoDB (then) PA/EC.</p></div>
+</div>
+<div class="slide">
+<h3 id="h-answer">How to answer &ldquo;Is MongoDB CP or AP?&rdquo;</h3>
+<div class="prose">
+        <p>Refuse the binary politely and replace it with what actually happens:</p>
+        <ol>
+          <li><b>Name the operation and its settings.</b> &ldquo;For writes with w:majority and reads from the primary with linearizable read concern&hellip;&rdquo;</li>
+          <li><b>Say what each side of a partition does.</b> &ldquo;&hellip;the primary on the minority side steps down after the election timeout, 10 s by default; the majority elects a new primary and keeps going; minority clients get errors.&rdquo;</li>
+          <li><b>Say what breaks with weaker settings.</b> &ldquo;With w:1, the old primary acknowledges writes until it steps down and they're rolled back later. Reads from secondaries are stale even with majority read concern.&rdquo;</li>
+          <li><b>Add the else branch.</b> &ldquo;When healthy, w:majority costs a round trip to the nearest secondary on every write, and secondary reads trade freshness for latency.&rdquo;</li>
+          <li><b>Close with the design choice.</b> &ldquo;For orders I'd use w:majority and primary reads; for a feed, secondary reads are fine.&rdquo;</li>
+        </ol>
+        <p>The same five steps work for Cassandra (&ldquo;at QUORUM&hellip;, at ONE&hellip;, with LWT&hellip;&rdquo;), DynamoDB (&ldquo;default reads&hellip;, <code>ConsistentRead</code>&hellip;, global tables MREC vs MRSC&hellip;&rdquo;) and PostgreSQL (&ldquo;with async replicas and Patroni&hellip;&rdquo;).</p>
+      </div>
+</div>
+</section>
+<section class="sec cp-lesson" id="production" data-title="Production signals">
+<div class="slide">
+<h2 id="h-prod">Production signals</h2>
+<div class="tbl-wrap"><table class="cmp">
+  <thead><tr><th>What you see</th><th>What it means</th><th>What to do</th></tr></thead>
+  <tbody>
+    <tr><th>Two nodes report themselves primary (<code>pg_is_in_recovery()</code> false on both)</th><td>Split brain after an unfenced failover; writes on the old one will be lost</td><td>Fence the old primary first (stop it, cut its traffic), then rewind; use a failover tool with a consensus store and a watchdog</td></tr>
+    <tr><th>WARNING &ldquo;canceling wait for synchronous replication&rdquo; in logs or drivers</th><td>A commit returned that no standby has; it can vanish on failover</td><td>Treat it as a failed write in the application; alert on it; use <code>synchronous_mode_strict</code></td></tr>
+    <tr><th>Files appear under MongoDB's <code>rollback/</code> directory</th><td>Acknowledged w:1 writes were undone after an election</td><td>Use w:majority for data you care about; alert on rollback files; reconcile them</td></tr>
+    <tr><th>Redis &ldquo;Cluster state changed: fail&rdquo;, a failover in the log, <code>WAIT</code> returning 0</th><td>Writes to the old primary since the cut are gone</td><td>Use Redis Cluster for data you can rebuild; check <code>WAIT</code>'s count if you rely on it</td></tr>
+    <tr><th>Cassandra Unavailable errors from one datacenter or rack only</th><td>That side can't reach a quorum; ONE requests there are answering from stale replicas</td><td>Use LOCAL_QUORUM per datacenter; repair after long outages; watch hints</td></tr>
+    <tr><th>Write timeouts during a network event</th><td>Unknown outcome: the write may be stored</td><td>Make writes idempotent (ids, conditional writes), retry, reconcile</td></tr>
+    <tr><th>Replication lag grows on healthy hardware</th><td>The else branch: async replicas serve older data the further they lag</td><td>Route read-your-own-write requests to the primary or wait for a position (<a href="#m06-l02">VI.2</a>)</td></tr>
+  </tbody>
+</table></div>
+<div class="prose"><p>Test the partition path before production does it for you. Kyle Kingsbury's Jepsen analyses broke many databases' published guarantees by doing what this lesson's experiment does, with better checkers; reading one or two is the fastest way to learn which promises hold.</p></div>
+</div>
+</section>
+<section class="sec cp-lesson" id="lab" data-title="Lab: cut it yourself">
+<div class="slide">
+<h2 id="h-lab">Lab: cut the network yourself</h2>
+<div class="prose"><p>Three small clusters on your laptop, each cut with iptables rules inside the containers' network namespaces. The rules are added by a throwaway <code>nicolaka/netshoot</code> container that joins a node's network namespace, so nothing changes on your host. Part A shows PostgreSQL returning success for a synchronous commit no standby has; part B, MongoDB rolling back an acknowledged w:1 write; part C, Cassandra answering at ONE and refusing at QUORUM on the small side, and last-write-wins after the heal. About 25 minutes and 4 GB of memory.</p></div>
+<h3 id="h-labA">Part A: PostgreSQL, a synchronous commit that returns success</h3>
+<ol class="lab-steps" id="cp-lab" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Create a network and two helpers</h3>
+    <p class="lab-where">Terminal (bash or zsh)</p>
+    <pre class="lab-cmd"><code>docker network create caplab
+netcut() { n=$1; shift; docker run --rm --net container:$n --cap-add NET_ADMIN nicolaka/netshoot:v0.17 sh -c "for h in $*; do iptables -A INPUT -s \$h -j DROP; iptables -A OUTPUT -d \$h -j DROP; done"; }
+netheal() { docker run --rm --net container:$1 --cap-add NET_ADMIN nicolaka/netshoot:v0.17 iptables -F; }</code></pre>
+    <p class="lab-look">a network id. <code>netcut pg1 pg2</code> will drop every packet between pg1 and pg2 (both directions, set in pg1's namespace); <code>netheal pg1</code> removes the rules. Keep this terminal: the helpers live in it.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Start a PostgreSQL primary</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker run -d --name pg1 --network caplab -e POSTGRES_HOST_AUTH_METHOD=trust postgres:18.7 -c wal_level=replica
+until docker exec pg1 pg_isready -h localhost -q; do sleep 1; done
+docker exec pg1 bash -c 'echo "host replication all all trust" &gt;&gt; "$PGDATA/pg_hba.conf"'
+docker exec pg1 psql -U postgres -c "SELECT pg_reload_conf()" -c "CREATE TABLE orders (id int PRIMARY KEY, note text)"</code></pre>
+    <p class="lab-look">a container id, <code>t</code> from <code>pg_reload_conf</code>, then <code>CREATE TABLE</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Start a standby that copies it</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker run -d --name pg2 --network caplab -e POSTGRES_HOST_AUTH_METHOD=trust --entrypoint bash postgres:18.7 -c 'mkdir -p $PGDATA &amp;&amp; chown postgres $PGDATA &amp;&amp; gosu postgres pg_basebackup -h pg1 -U postgres -D $PGDATA -R -X stream &amp;&amp; chmod 700 $PGDATA &amp;&amp; exec docker-entrypoint.sh postgres -c cluster_name=pg2'
+until docker exec pg2 pg_isready -h localhost -q; do sleep 1; done</code></pre>
+    <p class="lab-look lab-note">a container id and the prompt back after a few seconds. <code>pg_basebackup</code> copied pg1, and <code>-R</code> made pg2 a standby that streams from it; <code>cluster_name</code> is the name pg1 will see.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Make the standby synchronous</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker exec pg1 psql -U postgres -c "ALTER SYSTEM SET synchronous_standby_names = 'pg2'" -c "SELECT pg_reload_conf()"
+sleep 2
+docker exec pg1 psql -U postgres -c "SELECT application_name, state, sync_state FROM pg_stat_replication"</code></pre>
+    <p class="lab-look">one row: <code>pg2 | streaming | sync</code>. From now on every commit on pg1 waits until pg2 has flushed its WAL.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Commit while the network is healthy</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker exec pg1 psql -U postgres -c "INSERT INTO orders VALUES (1, 'before the cut')"</code></pre>
+    <p class="lab-look"><code>INSERT 0 1</code> at once.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Cut pg1 off from pg2 and commit again</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>netcut pg1 pg2
+docker exec pg1 timeout -s INT 3 psql -U postgres -c "INSERT INTO orders VALUES (2, 'during the cut')"</code></pre>
+    <p class="lab-look">nothing for 3 seconds (the commit waits for pg2), then <code>timeout</code> interrupts psql as Ctrl+C would: <code>Cancel request sent</code>, and PostgreSQL answers <code>WARNING:  canceling wait for synchronous replication due to user request</code>, <code>DETAIL:  The transaction has already committed locally, but might not have been replicated to the standby.</code> and <code>INSERT 0 1</code>. The client was told the insert worked.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Compare the two servers</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker exec pg1 psql -U postgres -Atc "SELECT id, note FROM orders ORDER BY id"
+docker exec pg2 psql -U postgres -Atc "SELECT id, note FROM orders ORDER BY id"</code></pre>
+    <p class="lab-look">pg1 shows <code>1|before the cut</code> and <code>2|during the cut</code>; pg2 shows only row 1. If a failover tool promoted pg2 now, row 2 would be gone although the client saw success.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Heal the cut</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>netheal pg1
+sleep 5
+docker exec pg2 psql -U postgres -Atc "SELECT id, note FROM orders ORDER BY id"</code></pre>
+    <p class="lab-look">both rows on pg2: with no failover, the standby simply caught up. The danger was the window in between.</p>
+  </li>
+</ol>
+</div>
+<div class="slide">
+<h3 id="h-labB">Part B: MongoDB, an acknowledged write rolled back</h3>
+<ol class="lab-steps" id="cp-labB" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Start a three-member MongoDB replica set</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>for n in m1 m2 m3; do docker run -d --name $n --hostname $n --network caplab mongo:9.0.9 --replSet rs --bind_ip_all; done
+sleep 5
+docker exec m1 mongosh --quiet --eval 'rs.initiate({_id: "rs", members: [{_id: 0, host: "m1:27017", priority: 2}, {_id: 1, host: "m2:27017"}, {_id: 2, host: "m3:27017"}]}).ok'</code></pre>
+    <p class="lab-look">three container ids, then <code>1</code>. m1 has priority 2, so it becomes primary.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Wait for m1 to lead and write one order</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>until [ "$(docker exec m1 mongosh --quiet --eval 'db.hello().isWritablePrimary')" = true ]; do sleep 1; done
+docker exec m1 mongosh --quiet shop --eval 'db.orders.insertOne({_id: 1, note: "before the cut"}, {writeConcern: {w: "majority"}}).acknowledged'</code></pre>
+    <p class="lab-look"><code>true</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Cut m1 off and write to it at once</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>netcut m1 m2 m3 &amp;&amp; docker exec m1 mongosh --quiet shop --eval 'print(db.orders.insertOne({_id: 2, note: "w:1 during the cut"}, {writeConcern: {w: 1}}).acknowledged); try { db.orders.insertOne({_id: 3, note: "majority during the cut"}, {writeConcern: {w: "majority", wtimeout: 3000}}) } catch (e) { print(e.codeName || e.message) }'</code></pre>
+    <p class="lab-look"><code>true</code> for the w:1 insert, then, after 3 seconds, <code>WriteConcernTimeout</code> for the majority insert. Run the line in one go: m1 stays primary for only about 10 seconds after the cut.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Watch the old primary step down and a new one take over</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>sleep 25
+docker exec m1 mongosh --quiet --eval 'db.hello().isWritablePrimary'
+docker exec m2 mongosh --quiet "mongodb://m2:27017,m3:27017/shop?replicaSet=rs&amp;serverSelectionTimeoutMS=20000" --eval 'db.orders.insertOne({_id: 4, note: "new primary"}).acknowledged'</code></pre>
+    <p class="lab-look"><code>false</code> from m1 (it stepped down about 10 s after the cut), then <code>true</code>: m2 or m3 was elected and accepts writes.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Heal and look for the w:1 order</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>netheal m1
+sleep 30
+docker exec m1 mongosh --quiet "mongodb://m1:27017,m2:27017,m3:27017/shop?replicaSet=rs" --eval 'db.orders.find().sort({_id: 1}).toArray().map(d =&gt; d._id + " " + d.note).join(" / ")'
+docker exec m1 find /data/db/rollback -name "*.bson"</code></pre>
+    <p class="lab-look"><code>1 before the cut / 4 new primary</code>, without orders 2 and 3: m1 rolled back the w:1 insert it had acknowledged. The <code>find</code> lists the rollback files that hold it. Order 3 is gone too, but its client got an error.</p>
+  </li>
+</ol>
+</div>
+<div class="slide">
+<h3 id="h-labC">Part C: Cassandra, ONE and QUORUM on the small side</h3>
+<ol class="lab-steps" id="cp-labC" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Start three Cassandra nodes, one at a time</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>for n in c1 c2 c3; do docker run -d --name $n --hostname $n --network caplab -e MAX_HEAP_SIZE=512M -e HEAP_NEWSIZE=128M -e CASSANDRA_SEEDS=c1 -e JVM_EXTRA_OPTS="-Dcassandra.ring_delay_ms=5000 -Dcassandra.skip_wait_for_gossip_to_settle=0" cassandra:5.0.9; until [ "$(docker exec c1 nodetool status 2&gt;/dev/null | grep -c '^UN')" = "${n#c}" ]; do sleep 5; done; done
+docker exec c1 nodetool status | grep '^UN'</code></pre>
+    <p class="lab-look">after two to four minutes, three lines starting with <code>UN</code> (up, normal).</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Create a table with three replicas and a price</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker exec c1 cqlsh -e "CREATE KEYSPACE shop WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 3}; CREATE TABLE shop.prices (sku text PRIMARY KEY, price int); CONSISTENCY ALL; INSERT INTO shop.prices (sku, price) VALUES ('lamp', 100);"</code></pre>
+    <p class="lab-look"><code>Consistency level set to ALL.</code> and no error: all three replicas hold price 100.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Cut c1 off and change the price there at ONE</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>netcut c1 c2 c3 &amp;&amp; docker exec c1 cqlsh -e "CONSISTENCY ONE; UPDATE shop.prices SET price = 90 WHERE sku = 'lamp';"</code></pre>
+    <p class="lab-look"><code>Consistency level set to ONE.</code> and no error. c1 can't reach any other replica, but a write goes to every replica and ONE needs only one acknowledgement, c1's own. (Reading back at once can still time out: c1 doesn't yet know its peers are gone and may ask one of them for the data.)</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Change it on the big side at QUORUM</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker exec c2 cqlsh -e "CONSISTENCY QUORUM; UPDATE shop.prices SET price = 120 WHERE sku = 'lamp'; SELECT price FROM shop.prices WHERE sku = 'lamp';"</code></pre>
+    <p class="lab-look"><code>120</code>. Two acknowledged prices now exist, one on each side.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Read on c1 at ONE and at QUORUM</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>sleep 20
+docker exec c1 cqlsh -e "CONSISTENCY ONE; SELECT price FROM shop.prices WHERE sku = 'lamp';"
+docker exec c1 cqlsh -e "CONSISTENCY QUORUM; SELECT price FROM shop.prices WHERE sku = 'lamp';"</code></pre>
+    <p class="lab-look"><code>90</code> at ONE: c1 answers from its own replica, while the big side already says 120. Then an error with <code>Cannot achieve consistency level QUORUM</code> (<code>required_replicas</code> 2, <code>alive_replicas</code> 1): after 20 s c1's failure detector has marked c2 and c3 down, so it refuses at once instead of timing out.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Heal and see which price survived</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>netheal c1
+sleep 20
+docker exec c1 cqlsh -e "CONSISTENCY ALL; SELECT price, writetime(price) FROM shop.prices WHERE sku = 'lamp';"</code></pre>
+    <p class="lab-look"><code>120</code> with the later write time. The 90 that c1 acknowledged is gone: last write wins, silently, by timestamp.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Clean up</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker rm -f pg1 pg2 m1 m2 m3 c1 c2 c3
+docker network rm caplab</code></pre>
+    <p class="lab-look">the container names, then <code>caplab</code>.</p>
+  </li>
+</ol>
+<div class="callout"><b>Things to try next</b>Repeat part B with only <code>w: "majority"</code> writes and confirm nothing acknowledged is lost. In part C, write at QUORUM on c1 in the first seconds after the cut, before the failure detector decides, and check after the heal whether the timed-out write was stored. In part A, set <code>synchronous_commit = remote_apply</code> in a session and time an insert with <code>\timing</code>.</div>
+</div>
+</section>
+<section class="sec cp-lesson" id="cheats" data-title="Flip cards">
+  <div class="slide">
+    <h2>Flip cards</h2>
+    <p class="muted">Click a card to flip it. Try to answer before flipping.</p>
+    <div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div>
+    <div class="cards" id="cards"></div>
+  </div>
+</section>
+<section class="sec cp-lesson" id="quiz" data-title="Quiz">
+  <div class="slide">
+    <h2>Check yourself</h2>
+    <div class="quiz-summary">
+      <div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div>
+      <div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div>
+      <p class="muted small" style="flex:1 1 240px">Every option has an explanation, shown after you check. Results are saved in this browser.</p>
+      <button class="btn sm" type="button" id="qsReset">Reset answers</button>
+    </div>
+  </div>
+  <div class="qlist" id="qlist"></div>
+</section>
+<section class="sec cp-lesson" id="interview" data-title="Interview answers">
+  <div class="slide"><h2>Interview practice</h2><div class="prose"><p>Answer out loud first, then open the model answer. Each one has a Middle and a Senior layer; tick the checklist against what you said.</p></div></div>
+  <div class="qlist" id="oelist"></div>
+</section>
+<section class="sec cp-lesson" id="mistakes" data-title="Common wrong answers">
+<div class="slide">
+<h2>Common wrong answers</h2>
+<div class="prose"><p>What weak candidates say, and why it fails.</p></div>
+<div class="wrong-list" id="wrong"></div>
+<div class="bridge">
+  <a href="#m06-l02"><span class="eyebrow">VI.2 &middot; Next</span><b>Consistency models</b><span class="muted small">Linearizable, causal, read-your-writes and the fixes for replica lag</span></a>
+  <a href="#m06-l03"><span class="eyebrow">VI.3</span><b>Consensus and leader election</b><span class="muted small">Raft, terms, fencing and why two primaries happen</span></a>
+  <a href="#m05-l11"><span class="eyebrow">V.11 &middot; Back</span><b>Tunable consistency</b><span class="muted small">Cassandra's levels, hints and LWT in detail</span></a>
+</div>
+</div>
+</section>

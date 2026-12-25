@@ -1,0 +1,415 @@
+    <!-- ===================== EXPORT ===================== -->
+    <section class="sec" id="export" data-title="Export and graph optimization">
+      <div class="slide">
+        <h2>Export: from Python to a graph</h2>
+        <div class="prose">
+          <p><b>Why export at all.</b> A PyTorch model is a Python program. Running it needs Python, executes one operator at a time, and decides the next step only when it gets there. A deployment runtime wants the whole computation as a static graph it can analyse ahead of time: fuse neighbours, plan memory, choose kernels, and run without Python on a server, a phone or a microcontroller.</p>
+          <ul>
+            <li><b><code>torch.export</code></b> traces the model ahead of time into an <code>ExportedProgram</code>: one flat graph of ATen operators with no Python left in it. Its documentation calls the result <i>sound</i>: it records the conditions (guards) under which the trace stays valid for other inputs. If it meets code it cannot trace, it stops with an error rather than silently producing a wrong graph. Batch size or resolution can be declared dynamic with <code>torch.export.Dim</code>; otherwise the example input's shapes are baked in.</li>
+            <li><b>ONNX</b> is the exchange format most runtimes read (TensorRT, ONNX Runtime, OpenVINO, many NPU toolchains). Since PyTorch 2.6, <code>torch.onnx.export(..., dynamo=True)</code> builds the ONNX graph from <code>torch.export</code>. The older TorchScript-based exporter traced by running the model once and recording what happened.</li>
+            <li><b><code>torch.compile</code></b> is the just-in-time sibling: it captures graphs while the program runs and, where it cannot, "graph breaks" back to Python. That makes it forgiving for serving inside a Python process, and unsuitable as an artifact for another runtime.</li>
+          </ul>
+        </div>
+        <details class="why"><summary data-k="Why">Why does export fail on code that runs fine in PyTorch, and what was wrong with the old tracer?</summary><div class="why-body">
+          <p><b>The old tracer recorded one execution.</b> TorchScript tracing ran the model on an example input and wrote down the operators that executed. A Python <code>if x.sum() &gt; 0:</code> simply took one branch, and the trace contained only that branch, with no warning. Shapes computed in Python (<code>h // 32</code>) became constants. The exported model then gave wrong answers for inputs that would have taken the other branch or had another size.</p>
+          <p><b><code>torch.export</code> refuses instead.</b> It traces at the level of Python bytecode and keeps track of shapes symbolically. A branch on a shape it can reason about becomes a guard ("valid if height is a multiple of 32"). A branch on tensor <i>values</i> cannot be decided ahead of time, so export stops and asks you to rewrite it with an explicit control-flow operator (<code>torch.cond</code>) or to move it out of the model.</p>
+          <div class="eg"><p><b>Example.</b> A detector's forward pass ends with "keep boxes whose score &gt; 0.25, then run NMS". The number of kept boxes depends on the image: a data-dependent shape. Typical fixes: export the network only and run decoding and NMS in the runtime (TensorRT and ONNX have NMS operators), or use an NMS-free head with a fixed number of outputs (lesson <a href="#m06-l09">6.9</a>).</p></div>
+          <p class="tip"><b>In an interview:</b> "Tracing records one path and silently bakes in branches and shapes; torch.export is sound, so it errors on data-dependent control flow. I keep the exported graph to static tensor computation, declare dynamic dimensions explicitly, and push data-dependent post-processing into runtime operators or out of the model."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <h3>Graph optimization</h3>
+        <div class="prose">
+          <p>Once the graph is static, the runtime rewrites it before running it. ONNX Runtime's documentation groups the rewrites into three levels, all on by default:</p>
+          <ul>
+            <li><b>Basic</b> (for every execution provider): constant folding (precompute everything that depends only on weights), removal of no-op nodes (Identity, Dropout, redundant Slice and Unsqueeze), and semantics-preserving fusions such as Conv + BatchNorm, Conv + Add and Conv + Mul.</li>
+            <li><b>Extended</b> (CPU and CUDA providers): bigger fusions such as GEMM + activation, GELU, LayerNorm and attention patterns.</li>
+            <li><b>Layout</b> (CPU): rewriting NCHW into a blocked NCHWc layout that matches the CPU's vector width.</li>
+          </ul>
+          <p>The optimized graph can be saved ("offline mode") to skip this work at start-up, but only for the same execution providers and hardware. TensorRT goes further in one step: it fuses, chooses precisions per layer, plans memory, and times kernels for every layer on the actual GPU while it builds an "engine".</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== RUNTIMES ===================== -->
+    <section class="sec" id="runtimes" data-title="Runtimes">
+      <div class="slide">
+        <h2>TensorRT on NVIDIA GPUs</h2>
+        <div class="prose">
+          <ul>
+            <li><b>Fusion and autotuning.</b> The builder fuses layers, then times candidate kernels ("tactics") for each layer on the GPU it runs on and keeps the fastest. A timing cache stores the results to make rebuilds faster.</li>
+            <li><b>Precision.</b> Since TensorRT 11 (June 2026) networks are "strongly typed": each tensor's type comes from the model itself, and the builder no longer picks precisions behind your back. FP16 means an FP16 graph (or an autocast step before building).</li>
+            <li><b>INT8 and FP8 through Q/DQ nodes.</b> TensorRT 11 removed "implicit quantization", including the built-in INT8 calibrators (the entropy and min–max calibrators that older guides describe). Calibration now happens before export, for example with NVIDIA's Model Optimizer, and the scales travel inside the ONNX graph as Quantize/DequantizeLinear pairs. TensorRT keeps their semantics and runs the layers between them with low-precision kernels; its documentation warns that results will still not be bitwise identical, because fusion reorders floating-point operations. The methods themselves (PTQ, QAT, per-channel scales) are lesson <a href="#m05-l04">5.4</a>.</li>
+            <li><b>Dynamic shapes.</b> An engine built for 1×3×640×640 handles only that. An <i>optimization profile</i> gives each dynamic input a minimum, an optimum and a maximum shape (for example batch 1, 16 and 32); the engine accepts anything in the range and is tuned for the optimum. Several profiles can coexist, and Triton can steer batches toward the fast ones.</li>
+            <li><b>An engine belongs to one GPU and one version.</b> By default it runs only with the TensorRT version that built it and only on the same kind of GPU: the plan records the compute capability and refuses to load elsewhere. Version- and hardware-compatible modes exist but can be slower.</li>
+          </ul>
+        </div>
+        <details class="why"><summary data-k="Why">Why is an engine tied to one GPU model, and what happens if you ignore it?</summary><div class="why-body">
+          <p>The builder's choices are measurements on the build machine: which tile size fills <i>this</i> GPU's multiprocessors, which kernels use <i>this</i> architecture's instructions, how much on-chip memory a kernel may take. A kernel compiled for one architecture may not exist on another, so TensorRT checks the compute capability and refuses to deserialize a plan built for a different one. It also warns when the memory bus width, L2 cache size or number of multiprocessors differ, because tactics tuned there may be slow here.</p>
+          <div class="eg"><p><b>Example.</b> NVIDIA's documentation describes building one engine on an RTX 4080 and running it on an RTX 4090 (same architecture) with only a small loss, and says an engine can fail to load if it needs more memory than the target GPU has. An engine built on an A100 does not load on a T4 at all: different compute capability.</p></div>
+          <p class="tip"><b>In an interview:</b> "Engines are build artifacts per GPU type and TensorRT version, like compiled binaries. Build them in CI on each target SKU, keep the ONNX file as the portable source, and version the engines with the driver and TensorRT versions."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <h3>ONNX Runtime, LiteRT, Core ML, ExecuTorch, torch.compile</h3>
+        <div class="scroll-x">
+          <table class="wrap">
+            <thead><tr><th>Runtime</th><th>Where it runs</th><th>How it reaches the hardware</th><th>Watch for</th></tr></thead>
+            <tbody>
+              <tr><td>TensorRT</td><td>NVIDIA GPUs, Jetson</td><td>Builds a per-GPU engine from ONNX (or via Torch-TensorRT)</td><td>Engine per GPU type and version; Q/DQ for INT8; optimization profiles</td></tr>
+              <tr><td>ONNX Runtime</td><td>CPUs, NVIDIA and AMD GPUs, DirectML, many NPUs</td><td><i>Execution providers</i> (CUDA, TensorRT, OpenVINO, QNN, CoreML, XNNPACK…), listed by priority</td><td>Nodes no provider claims run on the CPU provider</td></tr>
+              <tr><td>LiteRT (TensorFlow Lite until 2024)</td><td>Android, iOS, embedded, browsers</td><td>CPU via XNNPACK, GPU, vendor NPUs; the newer Compiled Model API picks the accelerator</td><td>Operator coverage of each accelerator; conversion from PyTorch</td></tr>
+              <tr><td>Core ML</td><td>Apple devices</td><td>Converted with coremltools; runs on the Neural Engine, GPU and CPU (all by default)</td><td>Which layers stay on the Neural Engine; first-load compilation can take seconds to minutes for large models</td></tr>
+              <tr><td>ExecuTorch</td><td>Phones, wearables, microcontrollers</td><td>torch.export, then backend partitioners (XNNPACK, Core ML, Qualcomm, Arm Ethos-U, Vulkan…) produce a <code>.pte</code> file</td><td>Unsupported regions run on portable CPU kernels</td></tr>
+              <tr><td>torch.compile</td><td>Servers running PyTorch</td><td>TorchInductor generates fused kernels (Triton on GPUs) just in time</td><td>Compile time on the first call per shape; graph breaks; recompilation when shapes change</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="prose">
+          <p><b>The common pattern: partition, then fall back.</b> ONNX Runtime asks each execution provider, in priority order, which nodes it can run (its <code>GetCapability</code> call). With <code>['CUDAExecutionProvider', 'CPUExecutionProvider']</code> a node runs on CUDA if CUDA can take it, otherwise on the CPU. ExecuTorch delegates supported regions to a backend and keeps portable CPU kernels for the rest; LiteRT and Core ML do the same internally. The model always runs. Whether it runs <i>fast</i> depends on how many pieces it was cut into.</p>
+          <p><b>torch.compile on servers.</b> When the service stays in Python, <code>torch.compile</code> is the low-effort option. PyTorch's 2.0 release reported it working on 93% of 165 open-source models, 20% faster on average in FP32 and 36% with mixed precision. It does less than TensorRT (no build-time tactic search across precisions, no INT8 by itself), but keeps the PyTorch code path.</p>
+        </div>
+      </div>
+      <div class="slide">
+        <h3>NPU operator coverage and CPU fallback</h3>
+        <div class="prose">
+          <p><b>NPUs run a fixed menu.</b> A phone or laptop NPU is fast because it implements a limited set of operators (convolutions, matrix multiplies, common activations, pooling) in fixed-function hardware, usually in INT8. An operator outside that set, or a supported one with an unusual shape or attribute, is handed back to the CPU or GPU. Lesson <a href="#m03-l07">3.7</a> showed one case: MobileNetV3 replaced the sigmoid with a hard sigmoid partly because it maps onto cheap, widely supported operations. Lesson <a href="#m06-l10">6.10</a> showed another: deformable attention's grid sampling runs well in TensorRT and may fall back on mobile NPUs, where a convolutional YOLO is the safer choice.</p>
+          <p><b>Why one unsupported operator can cost more than the whole network.</b> Every fallback splits the graph. At each boundary the runtime must finish the NPU's work, hand the tensor to the CPU (often with a layout or precision conversion, sometimes a copy), run the operator, and hand it back. Repeated in every block, those boundaries can dominate.</p>
+        </div>
+        <details class="why"><summary data-k="Example">A fallback in every block, with numbers</summary><div class="why-body">
+          <p>Take a mobile network with 16 blocks that each contain an SE-style gate whose activation the NPU does not support. Illustrative numbers (not a measurement): the whole network takes 3 ms on the NPU; each hand-over between NPU and CPU costs 0.3 ms (synchronization, INT8 to float conversion, layout change, dispatch); the CPU computes each gate in 0.05 ms.</p>
+          <ul>
+            <li>Fully on the NPU: 3 ms.</li>
+            <li>With fallback: each block adds two hand-overs and one CPU op: \(16 \times (2\cdot0.3 + 0.05) = 10.4\) ms, plus the 3 ms: 13.4 ms, 4.5 times slower, for an operator with almost no FLOPs.</li>
+          </ul>
+          <p><b>What to do.</b> Read the runtime's partitioning report (ONNX Runtime logs which provider got each node; ExecuTorch and LiteRT have equivalents) and count partitions, not only unsupported ops. Replace the operator with a supported equivalent (hard sigmoid, ReLU6, a convolution instead of a reshape trick), move it to the start or end of the graph, or accept running that small piece entirely on the CPU.</p>
+          <p class="tip"><b>In an interview:</b> "I count partitions in the compiled graph. A single unsupported op repeated per block multiplies hand-over costs; I'd swap it for an NPU-friendly equivalent and retrain or fine-tune briefly if needed."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== PIPELINE ===================== -->
+    <section class="sec" id="pipeline" data-title="The whole request">
+      <div class="slide">
+        <h2>The whole request: pre- and post-processing</h2>
+        <div class="prose">
+          <p><b>The model is often the smaller part.</b> A detection request decodes a JPEG, resizes and normalizes it, copies it to the GPU, runs the network, runs NMS, copies boxes back and formats a response. Each stage has its own bottleneck.</p>
+          <ul>
+            <li><b>Decode.</b> Measured for this lesson with Pillow on one core of a 2.3 GHz Xeon: 10 ms for a 1080p JPEG, 42 ms for 4K, 64 ms for a 12-megapixel photo, about 5 ms per megapixel (lesson <a href="#m04-l07">4.7</a> found about 6 on a 2.1 GHz core). A camera stream decoded by a hardware video decoder skips this cost on the CPU.</li>
+            <li><b>Resize and normalize.</b> Resizing a 1080p frame to 640 pixels wide took 2 ms on the same core; converting a 640×640 image to normalized float32 in channel-first order another 2 ms in NumPy.</li>
+            <li><b>Host-to-device copies.</b> A 640×640×3 float32 tensor is 4.9 MB; the same image as uint8 is 1.2 MB. Copying uint8 and normalizing on the GPU moves 4 times fewer bytes over PCIe (theoretical 15.75 GB/s per direction for PCIe 3.0 ×16, which is what a T4 has).</li>
+            <li><b>Post-processing.</b> Lesson <a href="#m06-l09">6.9</a>: YOLOv8-N on a T4 with TensorRT FP16 takes 1.77 ms for the network and 6.16 ms with NMS at mAP-evaluation thresholds. An NMS-free head removes that stage.</li>
+          </ul>
+        </div>
+        <details class="why"><summary data-k="Why">Why pinned memory makes copies faster and lets them overlap compute</summary><div class="why-body">
+          <p>The GPU copies data with its own DMA engine, which reads host memory directly over PCIe. That only works for memory the operating system promises not to move or swap: <i>page-locked</i> (pinned) memory. Ordinary pageable memory could be moved at any time, so the CUDA driver first copies it into a pinned staging buffer and then transfers that: two copies instead of one, and the CPU is busy for the first.</p>
+          <div class="eg"><p><b>Example.</b> NVIDIA's data-transfer post measured 16 MB host-to-device copies: on a laptop, 2.3 GB/s pageable against 5.8 GB/s pinned; on a desktop with a faster CPU, 5.4 against 6.2 GB/s. The gap depends on how fast the CPU does the staging copy.</p></div>
+          <p><b>Overlap.</b> Only a copy from pinned memory can be asynchronous: in PyTorch, <code>x.pin_memory()</code> and then <code>x.to("cuda", non_blocking=True)</code> on a separate CUDA stream lets the copy of frame \(n+1\) run while frame \(n\) computes. PyTorch's documentation also warns that pinning is expensive and that overusing it starves the system of RAM, so pin a pool of reusable buffers rather than every tensor.</p>
+          <p class="tip"><b>In an interview:</b> "Pageable copies go through a staging buffer and block; pinned buffers allow direct DMA and async copies on a side stream, so transfers overlap compute. I keep a small pool of pinned buffers and copy uint8, normalizing on the GPU."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="lbg">
+          <header><h3>End-to-end latency budget</h3><span class="eyebrow">New · measured and published stage costs</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Input</span><div class="seg lbg-wrap" id="lbgSrc"><button type="button" data-v="0">1080p JPEG</button><button type="button" data-v="1">4K JPEG</button><button type="button" data-v="2">12 MP JPEG</button><button type="button" data-v="3">1080p video frame</button></div></div>
+              <div class="ctl"><span>Preprocessing</span><div class="seg lbg-wrap" id="lbgPre"><button type="button" data-v="0">All on CPU</button><button type="button" data-v="1">Resize on CPU, normalize on GPU</button><button type="button" data-v="2">All on GPU</button></div></div>
+              <div class="ctl"><span>Model</span><div class="seg" id="lbgMod"><button type="button" data-v="0">YOLOv8-N</button><button type="button" data-v="1">YOLOv8-X</button></div></div>
+              <div class="ctl"><span>Schedule</span><div class="seg" id="lbgPip"><button type="button" data-v="0">Serial</button><button type="button" data-v="1">Pipelined</button></div></div>
+              <label class="ctl"><span>CPU workers</span><input type="range" id="lbgW" min="1" max="8" step="1" value="1"><output id="lbgWo">1</output></label>
+              <label class="check"><input type="checkbox" id="lbgPin"> Pinned host memory</label>
+              <label class="check"><input type="checkbox" id="lbgNms" checked> NMS (evaluation thresholds); untick for an NMS-free head</label>
+            </div>
+            <div class="scroll-x"><svg class="diag" id="svgLbg" viewBox="0 0 680 300" role="img" aria-label="Stage costs of one request as a bar, and a timeline of several frames on CPU, copy and GPU lanes"></svg></div>
+            <div class="results" id="lbgRes"></div>
+            <p class="figcap">A T4 server running YOLOv8 at 640×640 with TensorRT FP16. Decode, resize and normalize: measured for this lesson (Pillow and NumPy, one core of a 2.3 GHz Xeon, synthetic JPEGs at quality 90). Network and NMS times: YOLOv10's table 1 as quoted in lesson 6.9 (NMS at mAP-evaluation thresholds; deployed thresholds are cheaper). Copies: 12 GB/s pinned and 6 GB/s pageable are our assumptions for a PCIe 3.0 ×16 link (15.75 GB/s theoretical). GPU preprocessing is a roofline estimate (bytes at the T4's 320 GB/s plus 2 µs per kernel). Pipelined: each frame still passes every stage, but stages work on different frames at once; CPU workers decode different frames in parallel; pageable copies cannot overlap GPU work, so they join the GPU stage.</p>
+          </div>
+        </div>
+        <div class="note"><b>What to notice.</b> Defaults (1080p JPEG, all on CPU, YOLOv8-N, serial, pageable): 21 ms per request, 48 requests per second, and the network is 8% of the latency. Tick pinned memory and choose "resize on CPU, normalize on GPU": the copy shrinks from 4.9 to 1.2 MB and latency to 18.3 ms. Switch to pipelined: latency stays 18.3 ms but throughput rises to 83 per second, limited by the CPU stage; with 4 CPU workers it reaches 162, now limited by the GPU stage, which is mostly NMS. Untick NMS: 332 per second. Pick "12 MP JPEG": decoding alone takes 64 ms, and no model change can fix that. Pick YOLOv8-X with the defaults: the network becomes 40% of the time, and model work starts to matter.</div>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Streams and pipelining.</b> A GPU can copy and compute at the same time if the work is on different CUDA streams and the host memory is pinned. A production pipeline therefore overlaps stages across frames: CPU threads decode frame \(n+2\) while frame \(n+1\) is copied and frame \(n\) runs. Pipelining raises throughput to the rate of the slowest stage. It does not shorten any single request, which still visits every stage.</p>
+          <p><b>Where the stages should run.</b> Move work to wherever the bottleneck is not. If the CPU is the bottleneck, decode with a hardware decoder (NVIDIA's NVDEC for video, nvJPEG for JPEGs, DALI for whole pipelines) and resize on the GPU. If PCIe is the bottleneck, copy compact data (uint8, or still-compressed JPEG for GPU decoding) rather than float32. Triton's ensembles express exactly this: a preprocessing model, the network and a postprocessing model in one server-side pipeline, which avoids sending intermediate tensors back to the client.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why pipelining raises throughput but not latency, with the numbers from the widget</summary><div class="why-body">
+          <p>A request's latency is the sum of the stages it passes through. Pipelining changes nothing in that sum; it only lets different requests occupy different stages at the same moment. Throughput becomes one request per period of the slowest stage, because that stage is busy all the time and every other stage waits for it.</p>
+          <div class="eg"><p><b>Example.</b> With resize on CPU and normalize on GPU, pinned memory, YOLOv8-N with NMS: CPU stage 12.1 ms (decode 10.0 + resize 2.05), copy 0.1 ms, GPU stage 6.2 ms. Serial: \(12.1 + 0.1 + 6.2 = 18.3\) ms per request and 55 per second. Pipelined with one CPU worker: still 18.3 ms per request, but one request leaves every 12.1 ms: 83 per second. With 4 workers the CPU stage can start a frame every 3 ms, so the GPU's 6.2 ms is now the slowest: 162 per second.</p></div>
+          <p>Under load, a pipeline at its throughput limit also builds queues in front of the bottleneck stage, and latency grows as in the queueing section. So the throughput the widget reports is a ceiling, to be run at 60 to 80% in production.</p>
+          <p class="tip"><b>In an interview:</b> "Pipelining gives throughput equal to the slowest stage; latency is still the sum. To cut latency I shorten stages or run them in parallel within one request; to raise throughput I balance stages and overlap them."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== SYSTEM ===================== -->
+    <section class="sec" id="system" data-title="Cascades, cost and the edge">
+      <div class="slide">
+        <h2>Cascades and multi-model serving</h2>
+        <div class="prose">
+          <p><b>A cascade runs the cheap model on everything and the expensive one only where needed.</b> A motion detector or tiny classifier screens every frame; a large detector, OCR or a cloud model runs on the few that pass. If the cheap stage costs \(c_1\), the expensive one \(c_2\), and a fraction \(p\) passes, the average cost is \(c_1 + p\,c_2\).</p>
+          <div class="eg"><p><b>Example.</b> A 2 ms screener and a 40 ms model with 10% of frames passing: \(2 + 0.1 \times 40 = 6\) ms on average instead of 40, 6.7 times cheaper. But the frames that pass still take 42 ms, so the p99 latency barely changes, and the screener's misses are misses of the whole system. A cascade is a cost tool, not a latency tool, and its recall must be measured end to end.</p></div>
+          <p><b>Multi-model serving.</b> A real product runs several models: a detector, a classifier per crop, an embedding model. Serving systems handle this with several model instances per GPU (Triton's <code>instance_group</code> count), so small models can run concurrently and fill the GPU, and with ensembles that chain models server-side. Models share GPU memory and compete for the same compute, so their latencies must be load-tested together, not one by one.</p>
+        </div>
+      </div>
+      <div class="slide">
+        <h3>Cost, energy and thermals</h3>
+        <div class="prose">
+          <p><b>Cost per inference in the cloud</b> is the instance price divided by the images it serves. With price \(c\) per hour, sustained throughput \(X\) images per second at the required latency, and average utilization \(u\): \(c / (3600\,X\,u)\) (M5). Utilization matters as much as speed: a service provisioned so that its peak runs at 75% of capacity, whose average traffic is a third of its peak, runs at 25% of capacity on average, so each image costs four times its at-capacity price.</p>
+          <p><b>Energy per inference</b> is power times time: \(E = P\,t\), or \(P/X\) at full throughput. It decides battery life on a phone and the electricity bill in a data centre. Lower precision and fusion cut energy twice, because moving a byte from DRAM costs far more energy than an arithmetic operation on it: fewer bytes means less time and less power.</p>
+          <p><b>Thermals.</b> A phone or a fanless camera can draw its peak power only briefly; sustained performance is what the cooling allows. Design for the sustained number: an INT8 model on the NPU at lower power often beats a faster-on-paper GPU path that throttles after two minutes.</p>
+        </div>
+        <details class="why"><summary data-k="Example">Energy per image on a T4 and on a Jetson, from the roofline model</summary><div class="why-body">
+          <p>Use the roofline explorer's estimates as optimistic throughputs for ResNet-50 in INT8 at batch 64, and the vendors' maximum power figures:</p>
+          <ul>
+            <li>T4 (70 W): about 8,980 images per second in our model, so \(70 / 8{,}980 \approx 7.8\) mJ per image.</li>
+            <li>Jetson Orin Nano Super (25 W mode): about 2,650 images per second in our model, so \(25 / 2{,}650 \approx 9.4\) mJ per image.</li>
+          </ul>
+          <p>These are lower bounds: real kernels do not reach peak, and the boards draw power for memory, CPU and idle time too. Measure with the device's power sensors under sustained load. The method is what matters: energy per image is power divided by sustained throughput at the operating point you ship.</p>
+          <p class="tip"><b>In an interview:</b> "I compare devices in images per joule at the sustained operating point, not in peak TOPS. Power is roughly fixed per device and mode, so anything that raises sustained throughput (fusion, INT8, batching) lowers energy per image."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <h3>Edge or cloud?</h3>
+        <div class="scroll-x">
+          <table class="wrap">
+            <thead><tr><th>Factor</th><th>On the device</th><th>In the cloud</th></tr></thead>
+            <tbody>
+              <tr><td>Latency</td><td>No network round-trip; predictable once thermals are understood</td><td>Network adds tens to hundreds of milliseconds and jitter</td></tr>
+              <tr><td>Privacy and connectivity</td><td>Images stay on the device; works offline</td><td>Images leave the device; needs a connection</td></tr>
+              <tr><td>Model size and accuracy</td><td>Limited by memory, power, heat and operator support</td><td>Large models; quick upgrades</td></tr>
+              <tr><td>Cost</td><td>Hardware paid once (or by the user); marginal cost is energy</td><td>Paid per use: price ÷ (throughput × utilization)</td></tr>
+              <tr><td>Operations</td><td>Fleet updates, many device types, harder monitoring</td><td>Central monitoring, fast rollback</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="prose"><p><b>Hybrids are common.</b> A small on-device model filters or answers easy cases and sends hard ones to the cloud (a cascade across the network), or the device runs the backbone and sends compact features. Production monitoring of such systems is lesson 16.5.</p></div>
+      </div>
+    </section>
+
+    <!-- ===================== VERIFY ===================== -->
+    <section class="sec" id="verify" data-title="Checking the deployed model">
+      <div class="slide">
+        <h2>Did the conversion change the model?</h2>
+        <div class="prose">
+          <p>Every step from PyTorch to the device can change the numbers: export may bake in a shape or a branch, the runtime reorders floating-point operations when it fuses, FP16 rounds every value, INT8 adds quantization error, and an operator may have slightly different semantics in the target runtime (resize modes and padding are classic). TensorRT's own documentation says optimized results will not be bitwise identical. So "identical outputs" is the wrong test; "close enough, for the right definition of enough" is the right one.</p>
+          <ul>
+            <li><b>Compare raw outputs</b> on a fixed set of real inputs: maximum and mean absolute error, relative error, cosine similarity of embeddings, top-1 agreement for classifiers.</li>
+            <li><b>Compare the task metric</b> on a validation set: accuracy, mAP, mIoU. Small output differences near a decision threshold can flip detections; that is what users see.</li>
+            <li><b>Localize when it fails.</b> Compare intermediate tensors layer by layer between the original and the converted model (NVIDIA's Polygraphy does this for ONNX Runtime against TensorRT) and find the first layer where the error jumps.</li>
+            <li><b>Automate it.</b> Keep a golden set of inputs and outputs in the repository and fail the deployment pipeline when a new engine drifts beyond the tolerance.</li>
+          </ul>
+        </div>
+        <details class="why"><summary data-k="Why">What tolerance to expect in FP16, BF16 and INT8, and why an FP16 engine can output NaN</summary><div class="why-body">
+          <p><b>Rounding sets the floor.</b> FP16 keeps 10 explicit mantissa bits, so rounding one value changes it by at most \(2^{-11} \approx 4.9\times10^{-4}\) relative. BF16 keeps 7 bits: \(2^{-8} \approx 3.9\times10^{-3}\). Errors accumulate through a deep network, so a relative output error around \(10^{-3}\) to \(10^{-2}\) after FP16 conversion is normal; an error of 10% is a bug. INT8 errors are larger and depend on calibration (lesson <a href="#m05-l04">5.4</a>), so judge INT8 by the task metric.</p>
+          <p><b>Range sets the ceiling.</b> The largest FP16 number is 65,504. An intermediate value above it becomes infinity, and infinity minus infinity, or zero times infinity, is NaN, which then spreads through the network. Lesson <a href="#m10-l01">10.1</a> showed the case in attention: an unstabilized softmax overflows in FP16 once a logit exceeds about 11.09, because \(e^{11.09} \approx 65{,}504\). Large unnormalized activations, sums of squares in a hand-written normalization, and "−1e9" masks do the same.</p>
+          <div class="eg"><p><b>Example.</b> A model validated in FP32 is exported, built as an FP16 engine, and outputs NaN for some images. Compare layer by layer: the first divergent layer is a custom L2 normalization computing \(\sum x^2\), which exceeds 65,504 as soon as activations average about 8 in magnitude over 1,000 channels (\(8^2 \times 1{,}000 = 64{,}000\)): ordinary values for an unnormalized feature map. Fix: keep that layer in FP32 (strongly typed graphs make this explicit), or rescale before squaring.</p></div>
+          <p class="tip"><b>In an interview:</b> "I test the exported graph in the precision it will run in, with real inputs, compare outputs and the task metric against the original, and bisect layer by layer when they diverge. FP16 problems are usually range, not precision: look for overflow to infinity."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== MATH ===================== -->
+    <section class="sec" id="math" data-title="Math deep-dive">
+      <div class="slide">
+        <h2>Math deep-dive</h2>
+        <div class="prose"><p>The roofline bound, arithmetic intensity and what batching changes, the batching curve, Little's law and queueing, and cost and energy per inference.</p></div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M1</span> The roofline bound</h3>
+          <ol class="steps">
+            <li><div><p>A kernel performs \(W\) FLOPs and moves \(Q\) bytes between main memory and the chip. With peak compute \(\pi\) and bandwidth \(\beta\), the arithmetic needs at least \(W/\pi\) seconds and the traffic at least \(Q/\beta\). Even with perfect overlap,</p>
+            \[ t \ge \max\!\left(\frac{W}{\pi},\; \frac{Q}{\beta}\right). \]</div></li>
+            <li><div><p>The attained rate is \(P = W/t\). Divide both terms by \(W\) and write \(I = W/Q\):</p>
+            \[ P = \frac{W}{t} \le \min\!\left(\pi,\; I\,\beta\right). \]</div></li>
+            <li><div><p>The two roofs meet where \(I\beta = \pi\), at the ridge point</p>
+            \[ I^* = \frac{\pi}{\beta}. \]
+            <p>For \(I \lt I^*\) the bound is \(I\beta\): memory-bound, and halving FLOPs at equal bytes changes nothing. For \(I \gt I^*\) it is \(\pi\): compute-bound.</p></div></li>
+            <li><div><p>With the official figures: A100 FP16 \(312/2.039 = 153\); H100 FP16 \(989/3.35 = 295\); T4 FP16 \(65/0.32 = 203\); Jetson Orin Nano Super INT8 \(33/0.102 = 324\); Snapdragon X Elite NPU INT8 \(45/0.135 = 333\) operations per byte. Newer and smaller chips have higher ridges: they need more reuse per byte to stay busy.</p></div></li>
+            <li><div><p>Add a fixed overhead \(o\) per kernel and sum over the \(n\) kernels of a network: the estimate used in the roofline explorer is</p>
+            \[ T \approx \sum_{j=1}^{n} \max\!\left(\frac{W_j}{\pi}, \frac{Q_j}{\beta}\right) + n\,o. \]
+            <p>Fusion lowers both \(\sum Q_j\) and \(n\); lower precision lowers \(Q_j\) and raises \(\pi\).</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M2</span> Arithmetic intensity, and what batching changes</h3>
+          <ol class="steps">
+            <li><div><p><b>Fully connected</b>, \(n \to m\), batch \(B\), \(b\) bytes per value. Work \(2Bnm\); traffic: inputs \(Bn\), outputs \(Bm\), weights \(nm\):</p>
+            \[ I_{\text{FC}} = \frac{2Bnm}{b\,(Bn + Bm + nm)}. \]</div></li>
+            <li><div><p>At \(B = 1\), \(nm \gg n + m\), so \(I \approx 2/b\): 1 FLOP per byte in FP16, memory-bound on any accelerator. While \(B \ll \min(n, m)\), the weights still dominate and</p>
+            \[ I_{\text{FC}} \approx \frac{2B}{b}. \]
+            <p>Intensity grows linearly with batch. For 2048 → 1000 in FP16: 1.0, 7.9, 58 and 185 at \(B\) = 1, 8, 64, 256.</p></div></li>
+            <li><div><p><b>Convolution</b>, \(k\times k\), stride 1, \(H\times W\) map, \(C_{in} \to C_{out}\). Work \(2BHWk^2C_{in}C_{out}\); traffic \(b\,(BHWC_{in} + BHWC_{out} + k^2C_{in}C_{out})\). When activations dominate (large maps):</p>
+            \[ I_{\text{conv}} \approx \frac{2k^2 C_{in} C_{out}}{b\,(C_{in} + C_{out})}, \]
+            <p>independent of \(B\). For \(k = 3\), \(C_{in} = C_{out} = 64\), FP16: \(2\cdot9\cdot64\cdot64/(2\cdot128) = 288\). Check against NVIDIA's guide: a 3×3 FP16 convolution on a 256×56×56×64 input with 128 output channels has intensity 383.8; the full formula gives 383.8.</p></div></li>
+            <li><div><p><b>Depthwise</b>: each output needs \(k^2\) multiply-adds over one channel, and traffic is one input and one output value per position (weights negligible):</p>
+            \[ I_{\text{dw}} \approx \frac{2k^2}{2b} = \frac{k^2}{b}, \]
+            <p>4.5 FLOPs per byte for \(k = 3\) in FP16.</p>
+            <p><b>Elementwise</b> ops: an add does 1 FLOP per 3 values moved, \(I = 1/(3b)\); ReLU \(1/(2b)\). Both are far left of any ridge.</p></div></li>
+            <li><div><p><b>Fusion as intensity.</b> Fusing an elementwise op into a convolution adds its few FLOPs and removes its \(2\) or \(3\) tensor passes. For the 1×1 expansion with add in the fusion counter: four kernels moving 13.3 MB become one moving 3.7 MB for about the same 105 MFLOPs, so the block's overall intensity rises from 8.0 to 28.6 FLOPs per byte. It is still far below the T4's ridge of 203, so the block stays memory-bound and its time falls roughly in proportion to the bytes: 3.7 times faster.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M3</span> The batching curve</h3>
+          <ol class="steps">
+            <li><div><p>Model a batch's time as fixed plus per-item work: \(t(B) = a + bB\). Throughput is</p>
+            \[ X(B) = \frac{B}{a + bB} \;\xrightarrow{B \to \infty}\; \frac{1}{b}. \]</div></li>
+            <li><div><p>Half the limit: \(B/(a+bB) = 1/(2b)\) gives \(2bB = a + bB\), so</p>
+            \[ B_{1/2} = \frac{a}{b}. \]
+            <p>Batches far above \(a/b\) add little throughput; latency keeps growing linearly.</p></div></li>
+            <li><div><p>With \(a\) = 3 ms, \(b\) = 0.4 ms: batch 1, 3.4 ms and 294 per second; batch 16, 9.4 ms and 1,702 per second; limit 2,500; \(B_{1/2} = 7.5\).</p></div></li>
+            <li><div><p>A request in a dynamically batched server waits for its batch to form (at most the queue delay \(d\)), for any batch already running, and for its own batch. At low load, latency \(\approx d + a + b\,\bar{B}\) with \(\bar{B}\) the average batch formed in time \(d\) (about \(1 + \lambda d\) for arrival rate \(\lambda\)). At high load batches fill without waiting, and the capacity is \(X(B_{\max})\): 1,702 per second for \(B_{\max} = 16\) above.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M4</span> Little's law and why queues explode</h3>
+          <ol class="steps">
+            <li><div><p><b>Little's law.</b> Over a long period \(T\), let \(N\) requests arrive and the area under the "requests inside" curve be \(A\) (request-seconds). The average number inside is \(L = A/T\); the arrival rate is \(\lambda = N/T\); each request contributes its own time inside to \(A\), so the average time is \(W = A/N\). Then</p>
+            \[ L = \frac{A}{T} = \frac{N}{T}\cdot\frac{A}{N} = \lambda W. \]
+            <p>No assumption about arrivals or service order was used. 400 requests per second × 50 ms = 20 in flight.</p></div></li>
+            <li><div><p><b>M/M/1.</b> One server, Poisson arrivals at rate \(\lambda\), exponential service at rate \(\mu\), utilization \(\rho = \lambda/\mu \lt 1\). The number in the system is geometric: \(P(n) = (1-\rho)\rho^n\), so</p>
+            \[ L = \frac{\rho}{1-\rho}, \]
+            \[ W = \frac{L}{\lambda} = \frac{1}{\mu - \lambda} = \frac{1/\mu}{1-\rho}. \]</div></li>
+            <li><div><p><b>The tail.</b> In M/M/1 with first-come-first-served order, the time in the system is exponential with rate \(\mu - \lambda\). Its 99th percentile solves \(e^{-(\mu-\lambda)t} = 0.01\):</p>
+            \[ t_{99} = \frac{\ln 100}{\mu - \lambda} \approx 4.6\,W. \]
+            <p>Service 5 ms (\(\mu\) = 200/s): at \(\rho\) = 0.5, \(W\) = 10 ms and \(t_{99}\) = 46 ms; at 0.9, 50 and 230 ms; at 0.99, 500 ms and 2.3 s.</p></div></li>
+            <li><div><p><b>Constant service time</b> (closer to a fixed-shape model). The Pollaczek–Khinchine formula gives the mean wait in the queue for any service-time distribution with mean \(S\) and squared coefficient of variation \(c_s^2\):</p>
+            \[ W_q = \frac{1 + c_s^2}{2}\cdot\frac{\rho}{1-\rho}\cdot S. \]
+            <p>Exponential service has \(c_s^2 = 1\); constant service (M/D/1) has \(c_s^2 = 0\), half the waiting. At \(\rho\) = 0.9 and \(S\) = 5 ms: 22.5 ms of queueing plus 5 ms of service. The \(1/(1-\rho)\) factor is unchanged: variability in service halves the wait at most; utilization decides it.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M5</span> Cost and energy per inference</h3>
+          <ol class="steps">
+            <li><div><p><b>Cloud.</b> An instance at price \(c\) per hour serves at most \(3600\,X\) images per hour at sustained throughput \(X\). At average utilization \(u\):</p>
+            \[ \text{cost per image} = \frac{c}{3600\,X\,u}. \]</div></li>
+            <li><div><p>Example with placeholder numbers: \(c\) = \$1 per hour, \(X\) = 4,000 images per second. At \(u = 1\): \(1/(3600 \cdot 4000) = \$6.9\times10^{-8}\), or \$0.069 per million images. At \(u\) = 0.25 (provisioned for peak, average traffic a third of peak at 75%): \$0.28 per million.</p></div></li>
+            <li><div><p><b>Energy.</b> At power \(P\) and throughput \(X\), each image costs</p>
+            \[ E = \frac{P}{X} \quad\text{joules}. \]
+            <p>70 W at 8,980 images per second (T4, the roofline model's optimistic INT8 bound for ResNet-50) is 7.8 mJ per image.</p></div></li>
+            <li><div><p><b>Battery.</b> A battery of capacity \(Q_{\text{Wh}}\) supplies \(3600\,Q_{\text{Wh}}\) joules. A feature drawing an extra \(\Delta P\) watts drains it in \(3600\,Q_{\text{Wh}}/\Delta P\) seconds: a 15 Wh battery and a 2 W vision feature give 7.5 hours of that feature alone. Halving energy per frame doubles that time, which is why mobile teams track joules per frame.</p></div></li>
+            <li><div><p><b>The lever.</b> Both formulas divide by throughput at the operating point. Anything that raises sustained \(X\) at the required latency (fusion, INT8, batching, better utilization) cuts cost and energy proportionally. That is the business case for this whole module.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== DOMAIN ===================== -->
+    <section class="sec" id="domains" data-title="Domain lens">
+      <div class="slide">
+        <h2>Domain lens</h2>
+        <div class="domains">
+          <article class="domain">
+            <span class="code">AV · Latency budgets</span>
+            <h4>Every millisecond is allocated</h4>
+            <p class="small">Perception, prediction and planning share a fixed sensor-to-actuation budget. The batch is the set of cameras of one time step; worst-case latency, not the mean, is the constraint. Engines are built per GPU in the car, CUDA graphs and fixed shapes remove launch jitter, and preprocessing runs on the GPU right after the hardware decoder.</p>
+          </article>
+          <article class="domain">
+            <span class="code">SEC · Video analytics</span>
+            <h4>Throughput per box</h4>
+            <p class="small">An edge server watching dozens of streams is a throughput problem: hardware video decoding, batching frames across streams, skipping frames when nothing moves, and a cheap detector before an expensive one (a cascade). The CPU stage, not the model, is usually the first wall.</p>
+          </article>
+          <article class="domain">
+            <span class="code">AR · Phones</span>
+            <h4>Energy, thermals and the NPU's menu</h4>
+            <p class="small">Sustained 30 frames per second is limited by heat and battery. INT8 on the NPU is the efficient path only if every operator stays on it: one unsupported activation repeated per block can make the model slower than the CPU. Measure joules per frame after minutes of use.</p>
+          </article>
+          <article class="domain">
+            <span class="code">RET · Visual search</span>
+            <h4>Cost per million queries</h4>
+            <p class="small">Embedding every catalogue and query image is a cost-per-inference problem: dynamic batching on server GPUs, INT8 or FP16 engines, caching embeddings of repeated images, and checking after each conversion that cosine similarities and retrieval recall did not move.</p>
+          </article>
+          <article class="domain">
+            <span class="code">MED · Imaging</span>
+            <h4>Large inputs, strict validation</h4>
+            <p class="small">CT volumes and whole-slide images are huge, so decode, tiling and host-device copies dominate. A converted model counts as a changed model: teams re-run the clinical validation set after every export and precision change, and keep the golden outputs under version control.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== SENIOR ===================== -->
+    <section class="sec" id="senior" data-title="Senior discussion">
+      <div class="slide">
+        <h2>Senior discussion points</h2>
+        <div class="senior">
+          <div><h4>Start from the requirement</h4><p>Ask for the latency target and its percentile, the traffic pattern and peak, the device, the power or cost budget, and the accuracy floor before choosing a model. "Fast" means nothing without them.</p></div>
+          <div><h4>Know which wall you are against</h4><p>Compute-bound layers need fewer FLOPs or faster arithmetic; memory-bound layers need fewer bytes (fusion, lower precision); overhead-bound graphs need fewer kernels, CUDA graphs or bigger batches. Applying the wrong fix wastes weeks.</p></div>
+          <div><h4>Profile end to end first</h4><p>The model is often a minority of request time. Decode, resize, copies, NMS and queueing are part of the system, and the cheapest win is often outside the network.</p></div>
+          <div><h4>Batch to a budget, provision for headroom</h4><p>Dynamic batching with a bounded queue delay buys throughput; queueing theory says tails explode near full load, so plan peak utilization around 60–80% and verify with load tests.</p></div>
+          <div><h4>Treat conversion as a risk</h4><p>Export can bake in shapes, runtimes reorder arithmetic, FP16 overflows, NPUs fall back. Keep golden tests and task-metric checks in the deployment pipeline, and build engines per target in CI.</p></div>
+          <div><h4>Choose the architecture with the runtime in mind</h4><p>Dense 3×3 convolutions, standard activations and NMS-free heads deploy well almost everywhere; exotic operators, many reshapes and data-dependent shapes cost speed or portability. That trade-off belongs in the model decision, not after it.</p></div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="optional">
+          <span class="eyebrow">Optional practice</span>
+          <p>Export a torchvision ResNet-50 with <code>torch.onnx.export(..., dynamo=True)</code> and a dynamic batch dimension. Run it with ONNX Runtime on the CPU and, if you have an NVIDIA GPU, with the CUDA and TensorRT execution providers in FP16. Benchmark batch 1, 8 and 64 correctly (warmup, synchronization, 1,000 runs, p50 and p99), fit \(t(B) = a + bB\), and compare the outputs with PyTorch's (maximum absolute error and top-1 agreement on 1,000 validation images). Then check which roofline regime the fitted \(a\) suggests.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== CHEATS ===================== -->
+    <section class="sec" id="cheats" data-title="Cheat sheet">
+      <div class="slide">
+        <h2>Cheat sheet</h2>
+        <p class="muted">Click a card to flip it. Try to answer before flipping.</p>
+        <div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div>
+        <div class="cards" id="cards"></div>
+      </div>
+    </section>
+
+    <!-- ===================== QUIZ ===================== -->
+    <section class="sec" id="quiz" data-title="Check yourself">
+      <div class="slide">
+        <h2>Check yourself</h2>
+        <div class="quiz-summary">
+          <div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div>
+          <div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div>
+          <p class="muted small" style="flex:1 1 240px">Multiple-choice, numeric, code-reading and ordering questions. Every option has an explanation, shown after you check. Results are saved in this browser.</p>
+          <button class="btn sm" type="button" id="qsReset">Reset answers</button>
+        </div>
+      </div>
+      <div class="qlist" id="qlist"></div>
+    </section>
+
+    <!-- ===================== PRACTICE ===================== -->
+    <section class="sec" id="practice" data-title="Interview practice">
+      <div class="slide">
+        <h2>Interview practice</h2>
+        <div class="prose"><p>Answer out loud or in writing before opening the model answer, then tick the checklist items your answer covered. These questions mix mechanism, derivation, debugging, system design and comparison, as a senior inference or deployment interview does.</p></div>
+      </div>
+      <div class="qlist" id="oelist"></div>
+    </section>
+
+    <!-- ===================== NEXT ===================== -->
+    <section class="sec" id="next" data-title="What comes next">
+      <div class="slide">
+        <h2>What comes next</h2>
+        <div class="prose"><p>Module 5 ends here: you can now carry a model from multiply-adds to bytes, to milliseconds on a device, to joules and dollars. Module 6 applies all of it to detection, where NMS, many output scales and real-time benchmarks make deployment part of the architecture. Lesson 6.9 reads YOLO speed claims with the tools of this lesson; lesson 16.5 returns to serving and monitoring in production.</p></div>
+        <div class="bridge">
+          <a href="#m06-l01"><span class="eyebrow">6.1</span><b>Detection fundamentals and metrics</b><span class="muted small">Boxes, IoU, NMS and AP</span></a>
+          <a href="#m06-l09"><span class="eyebrow">6.9 · 2016–2025</span><b>The YOLO family and box losses</b><span class="muted small">NMS cost and reading real-time benchmarks</span></a>
+          <a href="#m05-l04"><span class="eyebrow">5.4</span><b>Model compression</b><span class="muted small">Quantization, pruning and distillation</span></a>
+        </div>
+      </div>
+    </section>

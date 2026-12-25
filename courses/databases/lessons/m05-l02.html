@@ -1,0 +1,748 @@
+<!-- Lesson V.2: Caching patterns. Widgets, cards, quiz and interview answers live in m05-l02.js.
+     Recorded numbers come from Redis 8.12.2 (docker redis:8.12.2), Valkey 9.2.2 (docker valkey/valkey:9.2.2) and PostgreSQL 18.7
+     (docker postgres:18.7), default settings unless named, runs on 2026-12-20 on one 4 vCPU VM with 16 GB of memory; clients
+     (Python 3.13, redis-py 6.4, psycopg 3.3) ran on the same VM. Data: 1,000,000 products and 5,000,000 reviews in PostgreSQL.
+     The lab at the end repeats the key behaviour on one PostgreSQL and one Redis container. -->
+<section class="sec cs-lesson" id="intro" data-title="Introduction"><div class="slide hero">
+      <div class="eyebrow">Lesson V.2 &middot; NoSQL engines</div>
+      <h1>Caching patterns</h1>
+      <p class="lede">A cache in front of a database is the most common use of Redis, and the place where most cache bugs live. This lesson explains what a cache hit is really worth, the four ways to wire a cache to a database, how keys expire and how Redis picks what to evict when memory is full, and the three failure modes every interviewer asks about: the stampede on one hot key, the avalanche of many keys expiring together, and penetration by keys that don't exist. It ends with the question that separates candidates: update the database, then delete the cache, or the other way round, and why neither is enough on its own. Every number was recorded on Redis 8.12, Valkey 9.2 and PostgreSQL 18.7.</p>
+      <div class="meta">
+        <span class="pill">About 80 min</span>
+        <span class="pill">Redis 8.12</span>
+        <span class="pill">Valkey 9.2</span>
+        <span class="pill">PostgreSQL 18.7</span>
+        <span class="pill pri-important">Interview weight: very high</span>
+      </div>
+    </div></section>
+<section class="sec cs-lesson" id="hook" data-title="Interview hook">
+<div class="slide">
+<h2 id="h-hook">Interview hook</h2>
+<div class="prose"><p>Every system design round adds a cache at some point, and the follow-up questions are predictable. Weak answers say "put Redis in front and set a TTL". Strong answers say what the cache is for (latency, or database capacity), which pattern writes it, what happens on the first miss after a popular key expires, what the eviction policy does when memory fills, and in which order the write path touches the database and the cache, with the race each order leaves open.</p></div>
+<ul class="hook">
+        <li>How do you prevent a cache stampede?</li>
+        <li>Update the database, then delete the cache, or the other way round, and why?</li>
+        <li>Cache-aside, read-through, write-through, write-behind: when would you use each?</li>
+        <li>Your Redis cache is full. What happens next, and which eviction policy would you choose?</li>
+        <li>What are cache penetration and cache avalanche, and how do you defend against them?</li>
+      </ul>
+<div class="prose"><p><b>Depth tiers in this lesson.</b> <i>Middle:</i> cache-aside on reads, invalidate on writes, a TTL on every key; what a hit ratio means; LRU vs LFU; the definitions of stampede, avalanche and penetration with one fix each; delete the cache after the database write rather than update it. <i>Senior:</i> what a hit is worth for cheap and expensive queries, database load as the real reason to cache, how expiry and eviction work inside Redis (sampling, the 25 ms expiry budget, the LFU counter, volatile policies with no TTLs), measured behaviour of five stampede defences, jittered TTLs, negative caching vs Bloom filters, and the exact interleavings that leave a stale value in the cache under each write order. <i>Senior+:</i> leases (one filler per key, stale fills refused), invalidation from the commit log, the feedback loop in probabilistic early refresh, write-behind loss windows, and how to measure all of this on a live system.</p></div>
+</div>
+</section>
+<section class="sec cs-lesson" id="worth" data-title="What a hit is worth">
+<div class="slide">
+<h2 id="h-worth">What a cache hit is worth: less than you think for one query, a lot for the database</h2>
+<div class="prose">
+        <p>The usual story is "Redis is in memory, so it's faster than the database". We measured it. One client on the same machine as both servers, 20,000 requests each, the database fully cached in memory:</p>
+        <ul>
+          <li><b>Redis <code>GET</code></b> of a 970-byte JSON value: median 0.12 to 0.13 ms, 99th percentile 0.23 to 0.32 ms.</li>
+          <li><b>PostgreSQL primary-key lookup</b> of the same product: median 0.15 to 0.16 ms, p99 0.44 to 0.45 ms.</li>
+          <li><b>PostgreSQL product page</b> (product plus its five latest reviews in one query): median 0.29 to 0.34 ms, p99 0.58 to 0.86 ms.</li>
+          <li><b>PostgreSQL "top 10 in a category this month"</b>, a join and aggregate over 5 million reviews: median 142 to 158 ms.</li>
+        </ul>
+        <p>So for a lookup by key, a cache hit saves a few hundredths of a millisecond; most of each request is the client and the network, which both paths share. Caching pays off in two other situations. <b>When the query is expensive:</b> the category page drops from about 150 ms to 0.13 ms. <b>When the database is the bottleneck:</b> every hit is a query the database never runs, so a 95% hit ratio means the database sees 5% of the reads, and a 99% hit ratio means 1%, five times less again. In an interview, say which of the two you are caching for: it decides the TTL, the hit ratio you need, and what happens when the cache is cold.</p>
+      </div>
+<div class="bench" id="hr">
+  <header><h3>What the hit ratio does to the database</h3><span class="eyebrow">Arithmetic on recorded latencies</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <label class="ctl"><span>Query behind the cache</span><select id="hrQ"></select></label>
+      <label class="ctl"><span>Hit ratio</span><input type="range" id="hrH" min="0" max="999" step="1"><output id="hrHo"></output></label>
+      <label class="ctl"><span>Requests a second</span><input type="range" id="hrR" min="0" max="4" step="1"><output id="hrRo"></output></label>
+    </div>
+    <div class="kpis" id="hrK"></div>
+    <div class="nf-why" id="hrWhy"></div>
+    <p class="figcap">Latencies are the medians recorded above (one client, warm caches). A miss costs a Redis <code>GET</code>, the query and a Redis <code>SET</code> (cache-aside; <code>SET</code> of the same value measured at a median of 0.13 to 0.14 ms). Database time per second is the sum of query time the database must do each second; one core does at most one second of it, and a busy database does far less, because queries slow each other down (see the stampede and avalanche recordings below).</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Pick the primary-key lookup: mean latency barely changes between 0% and 99% hits, because a hit and a miss cost about the same. Then pick the category page at 1,000 requests a second: at 90% hits the database must do about 15 seconds of query work every second, more than a 4-core server has; at 99% it is 1.5 seconds. The last few percent of hit ratio decide whether the database survives.</div>
+</div>
+</div>
+</section>
+<section class="sec cs-lesson" id="patterns" data-title="Four patterns">
+<div class="slide">
+<h2 id="h-patterns">Four ways to wire a cache to a database</h2>
+<div class="prose">
+        <p>The patterns differ in two things: <b>who loads the cache on a miss</b> (the application or the cache layer), and <b>what a write does</b> (touch only the database, write both, or write the cache and the database later).</p>
+        <ul>
+          <li><b>Cache-aside (lazy loading).</b> The application reads the cache; on a miss it reads the database and puts the result in the cache with a TTL. On a write it updates the database and deletes the cache key. Only data somebody asked for is cached, the cache can be emptied at any time without losing anything, and a cache outage slows reads but doesn't break them. This is what "use Redis as a cache" means in nearly every system, because Redis itself never talks to your database.</li>
+          <li><b>Read-through.</b> Same reads, but a cache layer loads the missing value itself: a library such as a Caffeine or Guava loading cache, Hibernate's second-level cache, or a managed service such as DynamoDB Accelerator (DAX). The application only ever talks to the cache. It is cache-aside moved into one shared component, which is also the natural place for stampede protection.</li>
+          <li><b>Write-through.</b> Every write goes to the cache layer, which writes the database and the cache together before acknowledging. Reads after a write hit the cache with the new value, at the cost of a slower write and of caching data nobody may read. Without a component that owns both writes, "write the database, then set the cache" from the application is not write-through; it is the race shown at the end of this lesson.</li>
+          <li><b>Write-behind (write-back).</b> Writes go to the cache and are acknowledged at once; a background worker writes them to the database later, in batches. Writes become cheap and the database sees a fraction of the statements, but acknowledged writes that haven't been flushed are lost if the cache loses them, and the database is behind by the flush interval. Good for counters, view counts and metrics, where losing a second is acceptable; wrong for money and orders.</li>
+        </ul>
+        <p>A fifth term, <b>write-around</b>, means writes go only to the database and the cache fills on the next read: cache-aside's write path described from the other side.</p>
+      </div>
+<figure class="diagram">
+<div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram of the four caching patterns, scrolls sideways on small screens">
+<svg viewBox="0 0 760 400" role="img" aria-label="Four panels. Cache-aside: the application reads the cache, on a miss reads the database and sets the cache; on a write it updates the database then deletes the key. Read-through: the application asks the cache layer, which loads from the database on a miss. Write-through: the application writes to the cache layer, which writes the database and the cache before acknowledging. Write-behind: the application writes to the cache, which acknowledges at once; a worker flushes batches to the database every second.">
+  <rect x="10" y="10" width="365" height="185" rx="8" class="soft-box"/>
+  <text x="24" y="34" class="sv-head" fill="currentColor">Cache-aside (lazy loading)</text>
+  <rect x="30" y="60" width="80" height="40" rx="6" class="p1"/><text x="70" y="85" text-anchor="middle" class="sv-text">app</text>
+  <rect x="250" y="50" width="100" height="36" rx="6" class="acc-box"/><text x="300" y="73" text-anchor="middle" class="sv-text">cache</text>
+  <rect x="250" y="120" width="100" height="36" rx="6" class="ok-box"/><text x="300" y="143" text-anchor="middle" class="sv-text">database</text>
+  <path d="M110 70 H250" class="arrow-acc"/><text x="180" y="64" text-anchor="middle" class="sv-tiny">1 GET</text>
+  <path d="M110 90 L250 132" class="arrow"/><text x="150" y="128" class="sv-tiny">2 miss: SELECT</text>
+  <path d="M120 100 C 200 110, 230 95, 250 80" class="sv-muted-line"/><text x="160" y="108" class="sv-tiny">3 SET + TTL</text>
+  <text x="24" y="180" class="sv-small">write: UPDATE the database, then DEL the key</text>
+  <rect x="385" y="10" width="365" height="185" rx="8" class="soft-box"/>
+  <text x="399" y="34" class="sv-head" fill="currentColor">Read-through</text>
+  <rect x="405" y="60" width="80" height="40" rx="6" class="p1"/><text x="445" y="85" text-anchor="middle" class="sv-text">app</text>
+  <rect x="540" y="55" width="110" height="50" rx="6" class="acc-box"/><text x="595" y="76" text-anchor="middle" class="sv-text">cache layer</text><text x="595" y="94" text-anchor="middle" class="sv-tiny">loads on a miss</text>
+  <rect x="680" y="60" width="60" height="40" rx="6" class="ok-box"/><text x="710" y="85" text-anchor="middle" class="sv-text">DB</text>
+  <path d="M485 80 H540" class="arrow-acc"/><path d="M650 80 H680" class="arrow"/>
+  <text x="399" y="140" class="sv-small">the app only talks to the cache layer;</text>
+  <text x="399" y="158" class="sv-small">examples: loading caches, Hibernate L2, DAX</text>
+  <text x="399" y="180" class="sv-small">natural place to collapse concurrent misses</text>
+  <rect x="10" y="205" width="365" height="185" rx="8" class="soft-box"/>
+  <text x="24" y="229" class="sv-head" fill="currentColor">Write-through</text>
+  <rect x="30" y="255" width="80" height="40" rx="6" class="p1"/><text x="70" y="280" text-anchor="middle" class="sv-text">app</text>
+  <rect x="150" y="250" width="110" height="50" rx="6" class="acc-box"/><text x="205" y="271" text-anchor="middle" class="sv-text">cache layer</text><text x="205" y="289" text-anchor="middle" class="sv-tiny">writes both</text>
+  <rect x="295" y="255" width="65" height="40" rx="6" class="ok-box"/><text x="327" y="280" text-anchor="middle" class="sv-text">DB</text>
+  <path d="M110 275 H150" class="arrow-acc"/><path d="M260 275 H295" class="arrow"/>
+  <text x="24" y="335" class="sv-small">acknowledged after the database write;</text>
+  <text x="24" y="353" class="sv-small">reads after a write hit the cache</text>
+  <text x="24" y="375" class="sv-small">slower writes, caches data nobody may read</text>
+  <rect x="385" y="205" width="365" height="185" rx="8" class="soft-box"/>
+  <text x="399" y="229" class="sv-head" fill="currentColor">Write-behind (write-back)</text>
+  <rect x="405" y="255" width="80" height="40" rx="6" class="p1"/><text x="445" y="280" text-anchor="middle" class="sv-text">app</text>
+  <rect x="525" y="250" width="100" height="50" rx="6" class="acc-box"/><text x="575" y="271" text-anchor="middle" class="sv-text">cache</text><text x="575" y="289" text-anchor="middle" class="sv-tiny">acks at once</text>
+  <rect x="670" y="255" width="70" height="40" rx="6" class="ok-box"/><text x="705" y="280" text-anchor="middle" class="sv-text">DB</text>
+  <path d="M485 275 H525" class="arrow-acc"/><path d="M625 275 H670" class="arrow-warn"/>
+  <text x="647" y="245" text-anchor="middle" class="sv-tiny">batch / 1 s</text>
+  <text x="399" y="335" class="sv-small">writes are cheap, the database sees a fraction;</text>
+  <text x="399" y="353" class="sv-small">unflushed writes die with the cache</text>
+  <text x="399" y="375" class="sv-small">fine for counters, wrong for orders</text>
+</svg>
+</div>
+<figcaption>Solid arrows run on every request of that kind; the dashed arrow in cache-aside runs only after a miss, and the dashed arrow in write-behind runs on a timer.</figcaption>
+</figure>
+</div>
+<div class="slide">
+<h3>Write-behind, measured: fewer statements, and a loss window</h3>
+<div class="prose">
+        <p>32 client threads incremented page-view counters for 10 seconds. Directly in PostgreSQL, each increment is one <code>UPDATE ... SET views = views + 1</code>: 3,438 a second on one hot row, 3,773 a second spread over 100 rows, and the database ran one statement per increment. With write-behind, each increment was an <code>HINCRBY</code> on a Redis hash, and a worker swapped the hash out once a second (a Lua script that <code>RENAME</code>s it) and applied it in one <code>UPDATE ... FROM unnest(...)</code>: 5,220 increments a second (the Python client was the limit, not Redis), and <b>12 statements in 10 seconds</b> instead of tens of thousands.</p>
+        <p>Then we killed the Redis process with <code>docker kill</code> (SIGKILL) 0.8 s after a flush. With persistence off, <b>4,100 acknowledged increments were gone</b>: everything since the last flush. With <code>appendonly yes</code> and <code>appendfsync everysec</code>, all 4,320 unflushed increments came back from the append-only file after the restart, because a killed process has already handed its writes to the operating system; <code>everysec</code> loses up to a second only when the machine itself loses power or crashes (lesson <a href="#m05-l03">V.3</a>). Two more traps: a worker that crashes between writing the database and deleting its batch will apply that batch twice on restart unless the batch carries an id the database checks, and anything that reads the database sees counts up to one flush interval old.</p>
+      </div>
+<div class="tbl-wrap"><table class="cmp">
+  <thead><tr><th>Pattern</th><th>Who fills on a miss</th><th>What a write does</th><th>Main risk</th><th>Use for</th></tr></thead>
+  <tbody>
+    <tr><th>Cache-aside</th><td>application</td><td>update DB, delete key</td><td>stale value after a race; cold-start load</td><td>almost every read cache</td></tr>
+    <tr><th>Read-through</th><td>cache layer</td><td>(pairs with one of the write patterns)</td><td>the layer becomes a dependency</td><td>shared library, DAX</td></tr>
+    <tr><th>Write-through</th><td>cache layer</td><td>DB and cache before the ack</td><td>slower writes, cold data cached</td><td>read-after-write on hot data</td></tr>
+    <tr><th>Write-behind</th><td>cache layer</td><td>cache now, DB later in batches</td><td>acknowledged writes lost, DB behind</td><td>counters, metrics, view counts</td></tr>
+  </tbody>
+</table></div>
+</div>
+</section>
+<section class="sec cs-lesson" id="ttl" data-title="TTL and expiry">
+<div class="slide">
+<h2 id="h-ttl">TTLs: every cache key needs one, and Redis removes expired keys in two ways</h2>
+<div class="prose">
+        <p>A TTL is the safety net under every invalidation bug: whatever goes wrong, a stale value lives at most that long. It also keeps the cache from filling with keys nobody reads. Redis stores an absolute expiry time (milliseconds) for each key that has one, in a separate dictionary of keys with an expiry, and removes expired keys in two ways:</p>
+        <ul>
+          <li><b>Passive (lazy) expiry:</b> any command that touches a key first checks its expiry time; if it has passed, the key is deleted and the command sees no key. A client can never read an expired value.</li>
+          <li><b>Active expiry:</b> a background cycle samples keys from the expiry dictionary (20 per database per loop at the default <code>active-expire-effort 1</code>) and deletes the expired ones, repeating while more than about 10% of a sample was expired, within a time budget. The slow cycle runs <code>hz</code> times a second (10 by default) and may use up to 25% of each 100 ms period, which is <b>25 ms in which no command runs</b>.</li>
+        </ul>
+        <p>We set one million keys to expire at the same millisecond and, without any client reading them, watched <code>INFO keyspace</code> twice a second while a second client sent a <code>GET</code> every millisecond.</p>
+      </div>
+<div class="bench" id="ex">
+  <header><h3>One million keys expire at once, and nobody reads them</h3><span class="eyebrow">Recorded on Redis 8.12.2 and Valkey 9.2.2</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Keyspace</span><div class="seg" id="exC"><button type="button" data-v="0">1M keys, all expiring</button><button type="button" data-v="1">plus 1M keys with a long TTL</button></div></div>
+    </div>
+    <div class="scroll-x"><svg class="diag" id="exSvg" viewBox="0 0 680 260" role="img" aria-label="Line chart of keys remaining over time for Redis and Valkey after one million keys expire at 15 seconds"></svg></div>
+    <div class="kpis" id="exK"></div>
+    <p class="figcap">1,000,000 string keys of 32 bytes, all with <code>PXAT</code> set to the same millisecond, 15 s after loading began (the second case first loads 1,000,000 keys with <code>EX 3600</code>). Keys counted with <code>INFO keyspace</code> every 0.5 s; "slowest GET" is the slowest round trip of a <code>GET</code> loop (1 ms pause) on a second connection, per second. Default settings: <code>hz 10</code>, <code>active-expire-effort 1</code>; <code>lazyfree-lazy-expire</code> is <code>no</code> on Redis and <code>yes</code> on Valkey. One run each.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Nobody read the expired keys, yet active expiry removed a million of them in about 3 s on Redis and 2 s on Valkey, and memory dropped from 110 MB to 1.6 MB on Redis. While it worked, the other client's slowest <code>GET</code> took 26 to 28 ms, against 2 to 5 ms before and after: that is the 25 ms budget of one expiry cycle, during which nothing else runs. Mass expiry is a small latency event on the cache and, as the avalanche section shows, a much bigger one on the database.</div>
+</div>
+</div>
+<div class="slide">
+<h3>TTL traps people hit in production</h3>
+<div class="prose">
+        <ul>
+          <li><b>A plain <code>SET</code> removes the TTL.</b> <code>SET k v EX 300</code> followed by <code>SET k v2</code> leaves a key that never expires (<code>TTL</code> returns -1). Pass the TTL on every write, or <code>KEEPTTL</code> to keep the old one. <code>INCR</code>, <code>HSET</code>, <code>LPUSH</code> and other in-place changes keep it.</li>
+          <li><b>Absent vs no expiry.</b> <code>TTL</code> returns -2 for a missing key and -1 for a key without an expiry. A cache key at -1 is a leak.</li>
+          <li><b>Conditional expiry.</b> <code>EXPIRE k 50 GT</code> only extends, <code>LT</code> only shortens, <code>NX</code> sets only if none, <code>XX</code> only if one exists (Redis 7.0+).</li>
+          <li><b>One field, not the whole hash.</b> Since Redis 7.4 (and Valkey 9.0) a hash field can have its own TTL: <code>HEXPIRE session:1 30 FIELDS 1 otp</code>. Before that, the whole hash expired together.</li>
+          <li><b>Expiry of big values is a delete.</b> When a key holding a million-member set expires, Redis frees it on the main thread unless <code>lazyfree-lazy-expire yes</code> (the default in Valkey, not in Redis 8.12); see the <code>DEL</code> numbers in lesson <a href="#m05-l01">V.1</a>.</li>
+          <li><b><code>DBSIZE</code> counts expired keys that haven't been removed yet.</b> A key past its expiry still occupies memory until active expiry samples it or a client touches it. With a few expired keys among many, that can take a while.</li>
+          <li><b>Replicas don't expire keys themselves.</b> A replica waits for the primary's <code>DEL</code>, but answers reads of logically expired keys as missing (lesson <a href="#m05-l03">V.3</a>).</li>
+        </ul>
+      </div>
+</div>
+</section>
+<section class="sec cs-lesson" id="eviction" data-title="Eviction policies">
+<div class="slide">
+<h2 id="h-eviction">When memory is full: eviction policies and what they really do</h2>
+<div class="prose">
+        <p>A TTL removes keys by time. Eviction removes keys by memory: with <code>maxmemory</code> set, before running a command that may add data, Redis checks used memory and, if it's above the limit, evicts keys according to <code>maxmemory-policy</code> until it's back under it. Redis 8.12 has ten policies; Valkey 9.2 has the first eight of them:</p>
+        <ul>
+          <li><b><code>noeviction</code></b> (the default): evict nothing; writes that would add memory fail with <code>OOM command not allowed when used memory &gt; 'maxmemory'</code>. Reads still work. Right for Redis used as a primary store or a queue, wrong for a cache.</li>
+          <li><b><code>allkeys-lru</code> / <code>volatile-lru</code>:</b> least recently used, among all keys or only among keys with a TTL.</li>
+          <li><b><code>allkeys-lfu</code> / <code>volatile-lfu</code>:</b> least frequently used (Redis 4.0+).</li>
+          <li><b><code>allkeys-random</code> / <code>volatile-random</code></b>, and <b><code>volatile-ttl</code></b> (shortest remaining TTL first).</li>
+          <li><b><code>allkeys-lrm</code> / <code>volatile-lrm</code></b> (Redis 8.6+): least recently <i>modified</i>; only writes refresh a key, reads don't.</li>
+        </ul>
+        <p>None of them is exact. <b>LRU is approximated by sampling:</b> each key stores a 24-bit clock of its last access; to evict, Redis samples <code>maxmemory-samples</code> keys (5 by default), keeps the best candidates in a 16-entry pool, and evicts the oldest. No linked list, no extra memory per key. <b>LFU reuses the same 24 bits</b> as an 8-bit logarithmic counter (a Morris counter: each access increments it with probability 1/((counter &minus; 5) &times; <code>lfu-log-factor</code> + 1)) and a 16-bit time of the last decay; a new key starts at 5, and the counter loses one point per <code>lfu-decay-time</code> minute without access. In our runs, <code>OBJECT FREQ</code> read 5 for a new key, 8 to 10 after 100 reads, 48 to 60 after 10,000 and 255 (the maximum) after a million; the increments are random, so the exact values vary.</p>
+        <p>We drove each policy with a cache-aside workload: 1,000,000 possible keys of 200 bytes, requests drawn from a Zipf distribution (s = 0.99: a few keys are very popular, most are rare), a miss sets the key, and <code>maxmemory</code> sized to hold 2%, 10% or 30% of the keys. Two harder workloads at 10%: a one-time scan of 300,000 cold keys in the middle of the traffic (a batch job reading through the cache), and a complete change of which keys are popular.</p>
+      </div>
+<div class="bench" id="ev">
+  <header><h3>Hit ratio by eviction policy</h3><span class="eyebrow">Recorded on Redis 8.12.2 and Valkey 9.2.2</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Workload</span><div class="seg" id="evW"><button type="button" data-v="0">steady</button><button type="button" data-v="1">one-time scan</button><button type="button" data-v="2">popularity shift</button></div></div>
+      <div class="ctl" id="evSz"><span>Cache holds</span><div class="seg" id="evS"><button type="button" data-v="0">2% of keys</button><button type="button" data-v="1">10%</button><button type="button" data-v="2">30%</button></div></div>
+      <div class="ctl"><span>Server</span><div class="seg" id="evE"><button type="button" data-v="0">Redis 8.12</button><button type="button" data-v="1">Valkey 9.2</button></div></div>
+    </div>
+    <div class="ap-rows" id="evRows"></div>
+    <div class="nf-why" id="evWhy"></div>
+    <p class="figcap">Cache-aside through redis-py, pipelined in batches of 500 requests. Steady: 2,000,000 requests to warm up, hit ratio of the next 1,000,000. Scan: after the warm-up, 300,000 keys of rank 500,000 to 800,000 read once each; hit ratio of the next 200,000 requests and of the 800,000 after them. Shift: a new random mapping from popularity rank to key after the warm-up; hit ratio of the first 500,000 and the next 1,500,000 requests. <code>volatile-lru</code> runs gave a 1-hour TTL to half the keys. "Exact LRU" is a Python simulation of a true LRU of the same size on the same request sequence. One run per bar; Valkey ran the steady and scan workloads at 10%.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> At every size, LFU beats LRU on a steady skewed workload (68% vs 60% at 2%), and Redis's sampled LRU is within one to two points of an exact LRU. Switch to the one-time scan: LRU drops from 76% to 66% right after the batch job, because the scan's keys look "recently used"; LFU stays at 79%. Then the popularity shift: now LFU is the one that suffers (80% to 69%) because the old favourites keep high counters. Finally <code>volatile-lru</code> at 2%: keys without a TTL can't be evicted, they fill memory, and 1.7 million writes failed with OOM.</div>
+</div>
+</div>
+<div class="slide">
+<h3>Choosing a policy</h3>
+<div class="prose">
+        <ul>
+          <li><b>A pure cache:</b> <code>allkeys-lfu</code> when popularity is skewed and stable (product pages, user profiles), <code>allkeys-lru</code> when recency matters more than history (sessions, feeds) or popularity changes fast. The difference is a few points of hit ratio; measure with <code>keyspace_hits</code> and <code>keyspace_misses</code> before and after.</li>
+          <li><b>Cache and persistent data in one instance:</b> <code>volatile-*</code> evicts only keys with a TTL, which protects the rest, but if the keys without a TTL grow, the instance turns into <code>noeviction</code> and writes fail. Better: two instances, or a cache-only database.</li>
+          <li><b><code>allkeys-random</code></b> was only 2 to 3 points behind LRU on the skewed workload and costs nothing per access; on uniform access it is as good as anything.</li>
+          <li><b><code>allkeys-lrm</code></b> is not a read-cache policy: a cache-aside key is written once on a miss and then only read, so "least recently modified" means "oldest fill", and it scored like random (73.5% vs 76.5% for LRU at 10%). It's meant for data where reads shouldn't keep a key alive.</li>
+          <li><b>Leave headroom.</b> <code>maxmemory</code> doesn't count replication and persistence buffers (<code>mem_not_counted_for_evict</code>), and a Lua script is checked only when it starts: in our lab a script that wrote 300,000 keys took a 20 MB instance to 50 MB without one OOM error. Set <code>maxmemory</code> to about 70 to 80% of the machine's memory when snapshots fork (lesson <a href="#m05-l03">V.3</a>).</li>
+          <li><b>Watch <code>evicted_keys</code>.</b> A steady stream means the cache is too small for the working set; a hit ratio that falls while <code>evicted_keys</code> climbs is the sign.</li>
+        </ul>
+      </div>
+</div>
+</section>
+<section class="sec cs-lesson" id="stampede" data-title="Stampede">
+<div class="slide">
+<h2 id="h-stampede">Cache stampede: one hot key expires, and every client recomputes it</h2>
+<div class="prose">
+        <p>A stampede (also called dogpile or thundering herd) needs three things: a key read by many clients at once, a value that is expensive to compute, and a moment when the key is missing, usually its expiry. Every client that misses in the time it takes to recompute the value runs the same expensive query. The queries slow each other down, so the window gets longer and more clients join it.</p>
+        <p>We made one: 200 clients (4 processes of 50) read one key in a loop with a 50 ms pause, about 3,500 reads a second. The key held the "top 10 in a category this month" result, a query that took 70 to 160 ms on an idle database, with a 5-second TTL. Each process had a pool of 10 database connections, 40 in total. Then we tried five defences.</p>
+        <ul>
+          <li><b>Lock and wait:</b> the first client to miss takes a lock with <code>SET lock:key token NX PX 10000</code>, rechecks the cache, computes and fills; the others sleep 50 ms and read again. The lock is released only by its owner: <code>DELEX lock:key IFEQ token</code> in Redis 8.4+ (<code>DELIFEQ</code> in Valkey 9.0+, a small Lua script before that), so a client whose lock expired can't delete someone else's.</li>
+          <li><b>Request collapsing (singleflight)</b> inside each process: concurrent misses in one process share one in-flight computation. No Redis lock, but one query per process.</li>
+          <li><b>Stale-while-revalidate:</b> the value carries a soft expiry ("fresh until") and the Redis key lives much longer. A reader that finds it stale returns it at once and starts one background refresh, guarded by the same lock.</li>
+          <li><b>Probabilistic early refresh (XFetch, Vattani et al., VLDB 2015):</b> each reader recomputes early with a probability that rises as expiry approaches: recompute if <code>now &minus; &Delta; &times; &beta; &times; ln(random()) &ge; expiry</code>, where &Delta; is how long the last recomputation took and &beta; = 1. No lock and no coordination.</li>
+        </ul>
+      </div>
+<div class="bench" id="st">
+  <header><h3>Five ways to survive the expiry of a hot key</h3><span class="eyebrow">Recorded on Redis 8.12.2 and PostgreSQL 18.7</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Defence</span><div class="seg" id="stS"><button type="button" data-v="0">none</button><button type="button" data-v="1">lock and wait</button><button type="button" data-v="2">singleflight</button><button type="button" data-v="3">stale-while-revalidate</button><button type="button" data-v="4">XFetch</button></div></div>
+      <div class="ctl"><span>Run</span><div class="seg" id="stR"></div></div>
+    </div>
+    <div class="kpis" id="stK"></div>
+    <div class="scroll-x"><svg class="diag" id="stSvg" viewBox="0 0 680 220" role="img" aria-label="Timeline of database queries started and slowest client wait per half second"></svg></div>
+    <div class="nf-why" id="stWhy"></div>
+    <p class="figcap">17-second runs, key warmed before the start with a 5 s TTL (stale-while-revalidate: 5 s soft expiry, 60 s key TTL). Client latency excludes the first second (process start-up). Bars: database queries started per half second; line: the slowest client request in that half second. Two runs per defence; XFetch five runs.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Without a defence, every expiry sent all 200 clients to the database: 200 copies of a 150 ms query, each taking 0.4 to 2.9 s because they fought for 4 cores and 40 connections, and clients waited up to 2.9 s. Lock and wait cut it to one query per expiry and a worst wait of 167 to 189 ms, the time of one computation. Singleflight gave one query per process, four. Stale-while-revalidate never made a client wait for the database at all: the slowest request took 10 to 13 ms. XFetch usually needed one or two early recomputes, but look at run 4: an unlucky round of concurrent recomputes made the database slow, the slow recompute raised &Delta;, a larger &Delta; made early recomputes more likely, and it ran 1,055 queries in 17 s.</div>
+</div>
+</div>
+<div class="slide">
+<h3>What to say about stampedes</h3>
+<div class="prose">
+        <ul>
+          <li><b>Collapse concurrent misses to one computation.</b> A per-key lock in Redis gives one query cluster-wide; in-process singleflight gives one per process and needs no Redis round trip. Large systems do both. Facebook's memcache does it with <b>leases</b>: on a miss, memcached hands out a token for that key at most once every 10 seconds, and other clients wait briefly; for keys prone to stampedes their paper reports the peak database query rate falling from 17,000 to 1,300 a second (Nishtala et al., NSDI 2013).</li>
+          <li><b>Serve stale while one client refreshes.</b> It removes the wait entirely, at the price of serving a value up to one refresh old. It still needs the lock for the very first fill and after the long TTL runs out.</li>
+          <li><b>Refresh before expiry.</b> XFetch, or a scheduled job that recomputes the few known-hot keys before they expire. Cap &Delta; and combine it with the lock: on its own, our run 4 shows how it can feed on its own slowness.</li>
+          <li><b>Lock details that matter:</b> a TTL on the lock longer than the computation (or a crashed holder blocks the key until it expires), a token so only the owner releases it, a bounded wait for the others (then serve stale, or an error, rather than queue forever), and a recheck of the cache after getting the lock. This lock is for efficiency, not correctness: if it fails, you get a few extra queries, not wrong data (lesson <a href="#m05-l04">V.4</a> covers locks that must be correct).</li>
+        </ul>
+      </div>
+</div>
+</section>
+<section class="sec cs-lesson" id="avalanche" data-title="Avalanche">
+<div class="slide">
+<h2 id="h-avalanche">Cache avalanche: many keys miss at the same time</h2>
+<div class="prose">
+        <p>An avalanche is a stampede across many keys: a large part of the cache becomes empty at once, and the database takes the whole read load. Common causes are a warm-up job or a deploy that sets thousands of keys with the same TTL (they all expire together), a cache restart or a failover to an empty replica, and a flush. The fix for the first cause is one line: <b>add random jitter to every TTL</b>, so keys set together expire over a spread of time. The others need capacity planning: warm the cache before sending traffic, keep replicas, and protect the database with a connection pool limit and load shedding rather than letting every request queue.</p>
+        <p>We warmed 8,000 "related products" keys (a query of 2 to 6 ms on an idle database) in one go and then sent 1,500 requests a second, spread evenly over the keys, from 4 processes with 10 database connections each. With a fixed TTL of 20 s every key expired at the same moment; with jitter, each TTL was drawn between 15 and 25 s, on the warm-up and on every refill.</p>
+      </div>
+<div class="bench" id="av">
+  <header><h3>8,000 keys, same TTL vs jittered TTL</h3><span class="eyebrow">Recorded on Redis 8.12.2 and PostgreSQL 18.7</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>TTL</span><div class="seg" id="avM"><button type="button" data-v="0">20 s for every key</button><button type="button" data-v="1">15 to 25 s (jitter)</button></div></div>
+      <div class="ctl"><span>Run</span><div class="seg" id="avR"><button type="button" data-v="0">1</button><button type="button" data-v="1">2</button><button type="button" data-v="2">3</button></div></div>
+      <div class="ctl"><span>Show</span><div class="seg" id="avY"><button type="button" data-v="0">database queries</button><button type="button" data-v="1">request latency (p99)</button></div></div>
+    </div>
+    <div class="scroll-x"><svg class="diag" id="avSvg" viewBox="0 0 680 240" role="img" aria-label="Chart of database queries or request latency per half second over 46 seconds"></svg></div>
+    <div class="kpis" id="avK"></div>
+    <p class="figcap">Open-loop traffic (Poisson arrivals at 1,500 a second, latency measured from the scheduled arrival, so queueing counts), keys chosen uniformly from 8,000, cache-aside with the TTL of each mode on refill. Per half second: database queries (cache misses) and the 99th percentile request latency. Three runs of each.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Before 20 s both modes run almost entirely from the cache. With the fixed TTL, at 20 s every request misses: about 1,500 queries a second hit the database, a query that took 3 ms took 114 ms to 1 s, and request p99 reached 0.23 to 1.2 s for a few seconds. With jitter the misses spread from 15 to 25 s, the peak was about 700 a second, and p99 stayed under 60 ms. Same keys, same traffic, same database; only the TTLs differ.</div>
+</div>
+</div>
+</section>
+<section class="sec cs-lesson" id="penetration" data-title="Penetration">
+<div class="slide">
+<h2 id="h-penetration">Cache penetration: requests for keys that don't exist</h2>
+<div class="prose">
+        <p>Cache-aside caches what the database returns. If the database returns nothing, nothing is cached, so every request for a missing id goes to the database. A buggy client retrying a deleted id, or a scraper walking ids that were never created, passes straight through the cache. Two defences:</p>
+        <ul>
+          <li><b>Negative caching:</b> cache "not found" too, with a short TTL (seconds to a minute, so a newly created row appears soon). It works when the same missing ids repeat; against ids that never repeat it does nothing and fills the cache with tombstones.</li>
+          <li><b>A Bloom filter of the ids that exist:</b> a bit array that answers "definitely not present" or "maybe present". Check it before the cache; "definitely not" returns 404 without touching anything else. It never gives a false "not present", so real rows are never hidden, but a small share of missing ids pass through as "maybe". It must be updated on every insert, and a classic Bloom filter can't delete (a cuckoo filter, <code>CF.*</code>, can). Redis 8 ships it (<code>BF.RESERVE</code>, <code>BF.ADD</code>, <code>BF.EXISTS</code>); Valkey needs the separate valkey-bloom module.</li>
+        </ul>
+        <p>We loaded the ids of 1,000,000 products into a filter with a 1% target error (<code>BF.RESERVE bf:products 0.01 1000000</code>): 1.0 s to load, <b>1.38 MB</b> of memory, and 0.50% false positives measured on a million ids that were never added. Then we sent 50,000 requests for missing ids in two patterns.</p>
+      </div>
+<div class="bench" id="pn">
+  <header><h3>50,000 requests for products that don't exist</h3><span class="eyebrow">Recorded on Redis 8.12.2 and PostgreSQL 18.7</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Traffic</span><div class="seg" id="pnT"><button type="button" data-v="0">every id different (scraper)</button><button type="button" data-v="1">the same 1,000 ids (broken client)</button></div></div>
+    </div>
+    <div class="ap-rows" id="pnRows"></div>
+    <div class="nf-why" id="pnWhy"></div>
+    <p class="figcap">Sequential requests from one client; each request checks the filter (Bloom rows only), then the cache, then PostgreSQL. Negative entries: an empty string with a 60 s TTL. Memory is the change in <code>used_memory</code> during the run; the filter itself (1.38 MB) is not included. One run each.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Against a scraper, negative caching saved nothing (49,986 queries for 49,986 distinct ids) and added 4 MB of tombstones; the Bloom filter let 246 requests through, 0.5%. Against a broken client repeating 1,000 ids, negative caching needs one query per id, 1,000; the filter alone let 390 through, because the few ids that are false positives come back again and again. Use both: the filter for ids that were never created, a short negative TTL for the false positives and for ids deleted since the filter was built.</div>
+</div>
+</div>
+<div class="slide">
+<h3>Stampede, avalanche, penetration: three problems, three causes</h3>
+<figure class="diagram">
+<div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram comparing stampede, avalanche and penetration, scrolls sideways on small screens">
+<svg viewBox="0 0 760 270" role="img" aria-label="Three panels. Stampede: one hot key expires and many clients miss it at once; fix by collapsing misses, serving stale or refreshing early. Avalanche: many keys expire or vanish together; fix with TTL jitter, warm-up and replicas. Penetration: keys that don't exist are never cached; fix with negative caching and a Bloom filter.">
+  <rect x="10" y="10" width="240" height="250" rx="8" class="soft-box"/>
+  <text x="130" y="36" text-anchor="middle" class="sv-head" fill="currentColor">Stampede</text>
+  <text x="130" y="56" text-anchor="middle" class="sv-small">one hot key, many readers</text>
+  <rect x="100" y="70" width="60" height="30" rx="6" class="warn-box"/><text x="130" y="90" text-anchor="middle" class="sv-text">key</text>
+  <path d="M40 125 L120 102 M70 130 L125 103 M100 135 L130 104 M160 135 L135 104 M190 130 L140 103 M220 125 L145 102" class="arrow"/>
+  <rect x="80" y="145" width="100" height="30" rx="6" class="bad-box"/><text x="130" y="165" text-anchor="middle" class="sv-text">200 queries</text>
+  <text x="24" y="200" class="sv-small">cause: expiry of an expensive key</text>
+  <text x="24" y="220" class="sv-small">fix: one filler (lock, lease, singleflight),</text>
+  <text x="24" y="238" class="sv-small">serve stale, refresh early</text>
+  <rect x="260" y="10" width="240" height="250" rx="8" class="soft-box"/>
+  <text x="380" y="36" text-anchor="middle" class="sv-head" fill="currentColor">Avalanche</text>
+  <text x="380" y="56" text-anchor="middle" class="sv-small">many keys gone at once</text>
+  <rect x="285" y="70" width="34" height="24" rx="4" class="warn-box"/><rect x="325" y="70" width="34" height="24" rx="4" class="warn-box"/><rect x="365" y="70" width="34" height="24" rx="4" class="warn-box"/><rect x="405" y="70" width="34" height="24" rx="4" class="warn-box"/><rect x="445" y="70" width="34" height="24" rx="4" class="warn-box"/>
+  <path d="M302 94 L370 145 M342 94 L375 145 M382 94 L380 145 M422 94 L385 145 M462 94 L390 145" class="arrow"/>
+  <rect x="320" y="145" width="120" height="30" rx="6" class="bad-box"/><text x="380" y="165" text-anchor="middle" class="sv-text">all reads to DB</text>
+  <text x="274" y="200" class="sv-small">cause: same TTL, restart, flush</text>
+  <text x="274" y="220" class="sv-small">fix: TTL jitter, warm before traffic,</text>
+  <text x="274" y="238" class="sv-small">replicas, pool limits, load shedding</text>
+  <rect x="510" y="10" width="240" height="250" rx="8" class="soft-box"/>
+  <text x="630" y="36" text-anchor="middle" class="sv-head" fill="currentColor">Penetration</text>
+  <text x="630" y="56" text-anchor="middle" class="sv-small">keys that don't exist</text>
+  <rect x="560" y="70" width="140" height="30" rx="6" class="acc-box"/><text x="630" y="90" text-anchor="middle" class="sv-text">cache: always miss</text>
+  <path d="M630 100 V145" class="arrow-warn"/>
+  <rect x="570" y="145" width="120" height="30" rx="6" class="bad-box"/><text x="630" y="165" text-anchor="middle" class="sv-text">DB: no row</text>
+  <text x="524" y="200" class="sv-small">cause: "not found" is never cached</text>
+  <text x="524" y="220" class="sv-small">fix: negative cache with short TTL,</text>
+  <text x="524" y="238" class="sv-small">Bloom filter, validate ids early</text>
+</svg>
+</div>
+<figcaption>The terms come from interview question banks rather than from one standard, and some people call the avalanche a stampede; describe the mechanism, not only the name.</figcaption>
+</figure>
+</div>
+</section>
+<section class="sec cs-lesson" id="consistency" data-title="Cache and database consistency">
+<div class="slide">
+<h2 id="h-consistency">Update the database, then delete the cache: why that order, and why it isn't enough</h2>
+<div class="prose">
+        <p>A cache is a copy, and nothing makes the copy change when the database changes. The write path has to do it, and there are four obvious orders. Each one is a sequence of steps by two clients, and the question is which interleaving leaves an old value in the cache with nothing to remove it but the TTL.</p>
+        <ul>
+          <li><b>Update the database, then set the cache to the new value.</b> Two writers can finish in the opposite order to their commits: the database ends with the second writer's value, the cache with the first's. Setting also caches data nobody may read. <b>Delete instead of set:</b> deletes are idempotent, and the next reader loads whatever is current. Facebook's memcache paper gives the same reason.</li>
+          <li><b>Delete the cache, then update the database.</b> Between the delete and the commit, a reader misses, reads the <i>old</i> committed row and puts it back. When the writer commits, the cache holds the old value. The window is the writer's whole transaction, so this happens often.</li>
+          <li><b>Update the database and delete the cache inside the transaction, before <code>COMMIT</code>.</b> The same race: until the commit, every other session still reads the old row. Delete <i>after</i> the commit.</li>
+          <li><b>Update the database, commit, then delete the cache.</b> The right default. One race remains: a reader misses and reads the old row <i>before</i> the commit, then pauses (a garbage-collection pause, a slow network) until after the writer has deleted the key, and then sets its old value. It needs a long pause at exactly the wrong moment, so it's rare, but it's possible, and a failed delete (the cache was unreachable after the commit) leaves the old value too.</li>
+        </ul>
+        <p>The widget replays each interleaving step by step against PostgreSQL and Redis, with the committed database value and the cached value after every step.</p>
+      </div>
+<div class="bench" id="rc">
+  <header><h3>Step through the race</h3><span class="eyebrow">Recorded on Redis 8.12.2 and PostgreSQL 18.7</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <label class="ctl"><span>Write path</span><select id="rcS"></select></label>
+      <div class="ctl"><span>Steps</span><div class="sim-buttons"><button class="btn sm primary" type="button" id="rcNext">Next step</button><button class="btn sm" type="button" id="rcAll">Show all</button><button class="btn sm" type="button" id="rcReset">Reset</button></div></div>
+    </div>
+    <div class="scroll-x"><table class="cmp cs-steps" id="rcT"></table></div>
+    <div class="nf-why" id="rcWhy"></div>
+    <p class="figcap">Each scenario was run as written with two PostgreSQL sessions (<code>psycopg</code>, Read Committed) and redis-py, one step at a time. "Database" is the committed value as a third session sees it; "Cache" is <code>GET product:42:price</code>. Price starts at 10.00.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Delete-then-update and delete-before-commit both end with 12.00 in the database and 10.00 in the cache: the reader saw the old committed row and nothing removed it afterwards. Update-then-delete in normal timing ends consistent, but with the reader paused between its read and its fill it ends stale too. The lease version refuses that stale fill: the writer's delete removed the lease, so the reader's conditional write fails, and the next reader loads 12.00.</div>
+</div>
+</div>
+<div class="slide">
+<h3>How often each order goes wrong under load</h3>
+<div class="prose">
+        <p>Step-by-step replays show that a race exists, not how often it happens. So we ran each write path for 20 seconds: 4 writers updating random rows among 100 (about 3,500 to 4,800 updates per run, each its own transaction) and 16 readers doing cache-aside reads with a 1-hour TTL. At the end we stopped everything and counted the keys whose cached value differed from the database: values that would stay wrong until the TTL. Then we ran it again with readers that pause 5 ms between reading the database and filling the cache, standing in for a garbage-collection pause or a slow serializer.</p>
+      </div>
+<div class="bench" id="sr">
+  <header><h3>Stale keys after 20 seconds of writes, out of 100</h3><span class="eyebrow">Recorded on Redis 8.12.2 and PostgreSQL 18.7</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Readers</span><div class="seg" id="srP"><button type="button" data-v="0">no pause</button><button type="button" data-v="1">5 ms pause before the fill</button></div></div>
+    </div>
+    <div class="ap-rows" id="srRows"></div>
+    <div class="nf-why" id="srWhy"></div>
+    <p class="figcap">Python threads, one PostgreSQL connection each. Writers: <code>UPDATE products SET version = version + 1 WHERE id = $1</code> and the write path's cache step. Readers: <code>GET</code>, and on a miss <code>SELECT version</code> and <code>SET ... EX 3600</code> (lease: take a lease first, fill with a Lua script that writes only while the lease is still held). Double delete: delete, update, commit, and delete again 0.5 s later. Three runs each; the bar is the largest of the three.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Delete-then-update left about a third of the keys stale every time (30 to 36 of 100). Deleting inside the transaction left 2 to 6. Update-then-delete left none in 60 seconds of normal traffic, and 0 to 2 once readers paused for 5 ms: rare, not impossible. The delayed second delete and the lease left none in every run; the double delete paid for it with about 70% more cache misses, the lease refused 63 to 155 stale fills.</div>
+</div>
+</div>
+<div class="slide">
+<h3>Making the remaining race go away</h3>
+<figure class="diagram">
+<div class="diagram-scroll" tabindex="0" role="region" aria-label="Timeline diagram of the update-then-delete race and the lease fix, scrolls sideways on small screens">
+<svg viewBox="0 0 760 300" role="img" aria-label="Two timelines. Top, without a lease: the reader misses and reads price 10 before the writer commits; the writer commits 12 and deletes the key; the reader then sets 10, and the cache stays stale. Bottom, with a lease: the reader takes a lease on the miss and reads 10; the writer commits 12 and deletes both the key and the lease; the reader's fill checks the lease, finds it gone and is refused; the next reader loads 12.">
+  <text x="20" y="26" class="sv-head" fill="currentColor">Update, commit, delete: the remaining race</text>
+  <line x1="120" y1="60" x2="740" y2="60" class="sv-axis"/><text x="20" y="64" class="sv-text">reader</text>
+  <line x1="120" y1="110" x2="740" y2="110" class="sv-axis"/><text x="20" y="114" class="sv-text">writer</text>
+  <circle cx="160" cy="60" r="5" fill="currentColor"/><text x="160" y="46" text-anchor="middle" class="sv-tiny">GET: miss</text>
+  <circle cx="230" cy="60" r="5" fill="currentColor"/><text x="230" y="46" text-anchor="middle" class="sv-tiny">SELECT = 10</text>
+  <rect x="240" y="54" width="340" height="12" rx="3" class="warn-box"/><text x="410" y="80" text-anchor="middle" class="sv-tiny">reader paused (GC, network)</text>
+  <circle cx="330" cy="110" r="5" fill="currentColor"/><text x="330" y="130" text-anchor="middle" class="sv-tiny">UPDATE 12, COMMIT</text>
+  <circle cx="460" cy="110" r="5" fill="currentColor"/><text x="460" y="130" text-anchor="middle" class="sv-tiny">DEL key (nothing there)</text>
+  <circle cx="600" cy="60" r="6" class="bad-box"/><text x="600" y="46" text-anchor="middle" class="sv-tiny">SET 10: stale</text>
+  <text x="20" y="176" class="sv-head" fill="currentColor">With a lease</text>
+  <line x1="120" y1="210" x2="740" y2="210" class="sv-axis"/><text x="20" y="214" class="sv-text">reader</text>
+  <line x1="120" y1="260" x2="740" y2="260" class="sv-axis"/><text x="20" y="264" class="sv-text">writer</text>
+  <circle cx="160" cy="210" r="5" fill="currentColor"/><text x="160" y="196" text-anchor="middle" class="sv-tiny">miss: lease = tokR</text>
+  <circle cx="240" cy="210" r="5" fill="currentColor"/><text x="240" y="196" text-anchor="middle" class="sv-tiny">SELECT = 10</text>
+  <circle cx="330" cy="260" r="5" fill="currentColor"/><text x="330" y="280" text-anchor="middle" class="sv-tiny">UPDATE 12, COMMIT</text>
+  <circle cx="460" cy="260" r="5" fill="currentColor"/><text x="460" y="280" text-anchor="middle" class="sv-tiny">DEL key and lease</text>
+  <circle cx="600" cy="210" r="6" class="ok-box"/><text x="600" y="196" text-anchor="middle" class="sv-tiny">fill if lease = tokR: refused</text>
+  <text x="690" y="236" text-anchor="middle" class="sv-tiny">next reader loads 12</text>
+</svg>
+</div>
+<figcaption>A lease is a token stored next to the key on a miss; the fill is a script that writes the value only if the token is still there, and the writer's invalidation deletes the token along with the value.</figcaption>
+</figure>
+<div class="prose">
+        <ul>
+          <li><b>Always a TTL.</b> It bounds every bug above, including the ones you haven't found. Choose it by how stale the data may be, not by how long you'd like it cached.</li>
+          <li><b>Leases.</b> On a miss, store a token (<code>SET key:lease token NX PX 2000</code>); fill with a script that sets the value only if the lease still holds that token; on a write, delete the key and its lease. A stale fill is refused, and only the lease holder queries the database, so the same mechanism stops stampedes. This is the memcache design from the Facebook paper, built from Redis primitives.</li>
+          <li><b>Delayed double delete.</b> Delete, write, commit, then delete again after a delay longer than a read-and-fill usually takes. Simple and effective in our runs, but the delay is a guess, and every write costs two misses.</li>
+          <li><b>Versioned values.</b> Store the row's version with the value and let a fill or an update replace it only with a higher version (a short Lua script compares). It stops old values overwriting new ones, but not a stale fill into an empty key: combine it with a lease or a short-lived tombstone left by the writer.</li>
+          <li><b>Invalidate from the commit log.</b> Instead of the application deleting keys after its commit, a process reads the database's change stream (PostgreSQL logical decoding through Debezium, MySQL's binlog) and deletes the keys of every committed change. Deletes happen only for committed changes, in commit order, and are retried until they succeed, so a crash between commit and delete can't lose one. Facebook's mcsqueal works this way. It doesn't close the paused-reader race by itself; leases do.</li>
+          <li><b>When none of this is acceptable,</b> don't cache that read: read balances, stock levels at checkout and permission checks from the database, and cache the pages around them.</li>
+        </ul>
+      </div>
+</div>
+</section>
+<section class="sec cs-lesson" id="production" data-title="Production signals">
+<div class="slide">
+<h2 id="h-production">Production signals</h2>
+<div class="prose">
+        <ul>
+          <li><b>Hit ratio falls and <code>evicted_keys</code> climbs.</b> The working set no longer fits: more memory, a smaller value format, or LFU instead of LRU. Measure the ratio per key prefix in the application, not only <code>keyspace_hits / (keyspace_hits + keyspace_misses)</code> for the whole server.</li>
+          <li><b>Database CPU spikes every N seconds or minutes.</b> Keys with the same TTL expiring together, or a hot key expiring: add jitter, find the key in the database's slow-query log, protect it from stampedes.</li>
+          <li><b>Database load jumps after a cache restart, failover or deploy.</b> An avalanche from a cold cache: warm before switching traffic, keep replicas, limit database connections so the database degrades instead of collapsing.</li>
+          <li><b>Lots of misses for ids that return no rows.</b> Penetration: negative caching, a Bloom filter, rate limiting by client.</li>
+          <li><b>Writes failing with <code>OOM command not allowed</code>.</b> <code>noeviction</code> on a cache, or <code>volatile-*</code> with keys that have no TTL. Check <code>INFO keyspace</code>: a cache where <code>expires</code> is much smaller than <code>keys</code> has keys without a TTL.</li>
+          <li><b>Latency spikes of about 25 ms when many keys expire.</b> The active expiry cycle's budget; spread the expiry times. Large values expiring: <code>lazyfree-lazy-expire yes</code>.</li>
+          <li><b>Users see old data after an edit, for exactly the TTL.</b> A stale fill: check the order of commit and delete, deletes inside transactions, failed deletes after the commit, and readers that can pause between read and fill.</li>
+        </ul>
+      </div>
+</div>
+</section>
+<section class="sec cs-lesson" id="lab" data-title="Lab: a cache in front of PostgreSQL">
+<div class="slide">
+<h2 id="h-lab">Lab: cache-aside by hand, TTL traps, expiry and eviction, the delete-first race, a stampede lock and a Bloom filter</h2>
+<div class="prose"><p>You need Docker, about 1 GB of free memory and three terminals: <i>Terminal A</i> for <code>psql</code>, <i>Terminal B</i> for <code>redis-cli</code>, <i>Terminal C</i> for shell commands. Steps marked <i>psql</i> run at the <code>postgres=#</code> prompt from step A2, steps marked <i>redis-cli</i> at the <code>127.0.0.1:6379&gt;</code> prompt from step A4. Paste multi-line blocks as they are: both tools run one command per line. Counts that depend on timing or on memory size are given as ranges.</p></div>
+</div>
+<div class="slide">
+<h3>Part A: start PostgreSQL and Redis</h3>
+<ol class="lab-steps" id="cs-lab-a" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Start both servers on one network</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker network create cs-lab
+docker run --name cs-pg --network cs-lab -e POSTGRES_PASSWORD=pg -d postgres:18.7
+docker run --name cs-redis --network cs-lab -d redis:8.12.2</code></pre>
+    <p class="lab-look">a network id and two container ids.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Open psql</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>docker exec -it cs-pg psql -U postgres</code></pre>
+    <p class="lab-look">a <code>postgres=#</code> prompt. If it says the server is starting up, wait two seconds and run it again.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Create 10,000 products</h3>
+    <p class="lab-where">psql</p>
+    <pre class="lab-cmd"><code>CREATE TABLE products (id int PRIMARY KEY, name text NOT NULL, price numeric(10,2) NOT NULL);
+INSERT INTO products SELECT g, 'Product ' || g, 20 + g % 100 FROM generate_series(1, 10000) g;
+UPDATE products SET price = 10.00 WHERE id = 42;</code></pre>
+    <p class="lab-look"><code>CREATE TABLE</code>, <code>INSERT 0 10000</code>, <code>UPDATE 1</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Open redis-cli</h3>
+    <p class="lab-where">Terminal B</p>
+    <pre class="lab-cmd"><code>docker exec -it cs-redis redis-cli</code></pre>
+    <p class="lab-look">a <code>127.0.0.1:6379&gt;</code> prompt.</p>
+  </li>
+</ol>
+</div>
+<div class="slide">
+<h3>Part B: cache-aside by hand, and the TTL traps</h3>
+<ol class="lab-steps" id="cs-lab-b" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Read the cache: a miss</h3>
+    <p class="lab-where">redis-cli</p>
+    <pre class="lab-cmd"><code>GET product:42</code></pre>
+    <p class="lab-look"><code>(nil)</code>. The application now goes to the database.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Read the database</h3>
+    <p class="lab-where">psql</p>
+    <pre class="lab-cmd"><code>SELECT price FROM products WHERE id = 42;</code></pre>
+    <p class="lab-look"><code>10.00</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Fill the cache with a TTL</h3>
+    <p class="lab-where">redis-cli</p>
+    <pre class="lab-cmd"><code>SET product:42 10.00 EX 300
+GET product:42
+TTL product:42</code></pre>
+    <p class="lab-look"><code>OK</code>, <code>"10.00"</code>, <code>(integer) 300</code> (or 299).</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">A plain SET removes the TTL</h3>
+    <p class="lab-where">redis-cli</p>
+    <pre class="lab-cmd"><code>SET product:42 10.50
+TTL product:42</code></pre>
+    <p class="lab-look"><code>OK</code>, then <code>(integer) -1</code>: the key no longer expires. In a cache this is a leak.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">KEEPTTL, INCR and conditional EXPIRE</h3>
+    <p class="lab-where">redis-cli</p>
+    <pre class="lab-cmd"><code>SET product:42 10.00 EX 300
+SET product:42 10.50 KEEPTTL
+TTL product:42
+SET views:42 0 EX 100
+INCR views:42
+TTL views:42
+EXPIRE views:42 50 GT
+EXPIRE views:42 500 GT
+TTL views:42
+TTL nosuchkey</code></pre>
+    <p class="lab-look"><code>OK</code>, <code>OK</code>, about 300 (the old TTL kept), <code>OK</code>, <code>(integer) 1</code>, about 100 (<code>INCR</code> keeps the TTL), <code>(integer) 0</code> (GT refuses to shorten), <code>(integer) 1</code>, about 500, and <code>(integer) -2</code> for a key that doesn't exist.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">A TTL on one hash field</h3>
+    <p class="lab-where">redis-cli</p>
+    <pre class="lab-cmd"><code>HSET session:1 user ann otp 123456
+HEXPIRE session:1 30 FIELDS 1 otp
+HTTL session:1 FIELDS 2 user otp</code></pre>
+    <p class="lab-look"><code>(integer) 2</code>, <code>1) (integer) 1</code>, then <code>-1</code> for <code>user</code> (no expiry) and <code>30</code> for <code>otp</code>.</p>
+  </li>
+</ol>
+</div>
+<div class="slide">
+<h3>Part C: expired keys disappear without anyone reading them</h3>
+<ol class="lab-steps" id="cs-lab-c" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Create 200,000 keys that expire in 5 seconds</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker exec cs-redis redis-cli EVAL "for i=1,200000 do redis.call('SET','tmp:'..i,'x','PX',5000) end return redis.call('DBSIZE')" 0
+docker exec cs-redis redis-cli INFO keyspace</code></pre>
+    <p class="lab-look">about 200,003 (the new keys plus the ones from Part B), and <code>db0:keys=200003,expires=20000x,...</code>: almost every key has an expiry.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Wait, touch nothing, and count again</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>sleep 8
+docker exec cs-redis redis-cli INFO keyspace
+docker exec cs-redis redis-cli INFO stats | grep expired_keys</code></pre>
+    <p class="lab-look"><code>db0:keys=3,expires=2</code> or similar (the keys from Part B), and <code>expired_keys:200000</code> or a little more: active expiry deleted them although nobody read them.</p>
+  </li>
+</ol>
+</div>
+<div class="slide">
+<h3>Part D: what happens when memory is full</h3>
+<ol class="lab-steps" id="cs-lab-d" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Limit memory to 20 MB</h3>
+    <p class="lab-where">redis-cli</p>
+    <pre class="lab-cmd"><code>CONFIG SET maxmemory 20mb
+CONFIG GET maxmemory-policy</code></pre>
+    <p class="lab-look"><code>OK</code>, then <code>maxmemory-policy</code> <code>noeviction</code>: the default.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Write 300,000 keys of 100 bytes</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>seq 1 300000 | awk '{printf "SET fill:%d %0100d\n", $1, 0}' | docker exec -i cs-redis redis-cli --pipe 2&gt;&amp;1 | grep -v '^OOM'
+docker exec cs-redis redis-cli DBSIZE</code></pre>
+    <p class="lab-look"><code>errors:</code> about 177,000 to 180,000, <code>replies: 300000</code>: well over half the writes failed with <code>OOM command not allowed when used memory &gt; 'maxmemory'</code> (the <code>grep</code> hides one such line per failed write), and <code>DBSIZE</code> about 120,000 to 123,000.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Reads still work, writes don't</h3>
+    <p class="lab-where">redis-cli</p>
+    <pre class="lab-cmd"><code>HGET session:1 user
+SET one more</code></pre>
+    <p class="lab-look"><code>"ann"</code>, then <code>(error) OOM command not allowed when used memory &gt; 'maxmemory'.</code></p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Switch to allkeys-lru and write 300,000 more</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker exec cs-redis redis-cli CONFIG SET maxmemory-policy allkeys-lru
+seq 300001 600000 | awk '{printf "SET fill:%d %0100d\n", $1, 0}' | docker exec -i cs-redis redis-cli --pipe 2&gt;&amp;1 | grep -v '^OOM'
+docker exec cs-redis redis-cli INFO stats | grep evicted_keys
+docker exec cs-redis redis-cli DBSIZE
+docker exec cs-redis redis-cli EXISTS fill:1 fill:599999</code></pre>
+    <p class="lab-look"><code>OK</code>, <code>errors: 0, replies: 300000</code>, <code>evicted_keys</code> about 300,000, <code>DBSIZE</code> about 117,000 to 120,000 (memory stays at 20 MB), and <code>(integer) 1</code>: the oldest key was evicted, the newest kept.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Watch the LFU counter grow</h3>
+    <p class="lab-where">redis-cli</p>
+    <pre class="lab-cmd"><code>CONFIG SET maxmemory-policy allkeys-lfu
+SET hot x
+OBJECT FREQ hot
+EVAL "for i=1,100 do redis.call('GET', KEYS[1]) end return 1" 1 hot
+OBJECT FREQ hot
+EVAL "for i=1,10000 do redis.call('GET', KEYS[1]) end return 1" 1 hot
+OBJECT FREQ hot</code></pre>
+    <p class="lab-look"><code>OK</code>, <code>OK</code>, <code>(integer) 5</code> (a new key's starting value), <code>1</code>, then about 8 to 10 after 100 reads, <code>1</code>, and about 45 to 60 after 10,100: the counter is logarithmic and random, so your numbers will differ a little.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Remove the limit and empty the cache</h3>
+    <p class="lab-where">redis-cli</p>
+    <pre class="lab-cmd"><code>CONFIG SET maxmemory 0
+CONFIG SET maxmemory-policy noeviction
+FLUSHALL</code></pre>
+    <p class="lab-look"><code>OK</code> three times.</p>
+  </li>
+</ol>
+</div>
+<div class="slide">
+<h3>Part E: delete first, and the cache keeps the old price</h3>
+<div class="prose"><p>You play two clients. The writer uses psql in Terminal A and redis-cli in Terminal B. The reader uses one-off commands in Terminal C, which see only committed data.</p></div>
+<ol class="lab-steps" id="cs-lab-e" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">The price is cached</h3>
+    <p class="lab-where">redis-cli</p>
+    <pre class="lab-cmd"><code>SET product:42 10.00 EX 300</code></pre>
+    <p class="lab-look"><code>OK</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Writer: delete the cache first</h3>
+    <p class="lab-where">redis-cli</p>
+    <pre class="lab-cmd"><code>DEL product:42</code></pre>
+    <p class="lab-look"><code>(integer) 1</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Writer: update the price, don't commit yet</h3>
+    <p class="lab-where">psql</p>
+    <pre class="lab-cmd"><code>BEGIN;
+UPDATE products SET price = 12.00 WHERE id = 42;</code></pre>
+    <p class="lab-look"><code>BEGIN</code>, <code>UPDATE 1</code>, and the prompt changes to <code>postgres=*#</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Reader: miss, read the database, fill the cache</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker exec cs-redis redis-cli GET product:42
+docker exec cs-pg psql -U postgres -Atc "SELECT price FROM products WHERE id = 42"
+docker exec cs-redis redis-cli SET product:42 10.00 EX 300</code></pre>
+    <p class="lab-look">an empty line (a miss), <code>10.00</code> (the old committed price), <code>OK</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Writer: commit</h3>
+    <p class="lab-where">psql</p>
+    <pre class="lab-cmd"><code>COMMIT;</code></pre>
+    <p class="lab-look"><code>COMMIT</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Compare the database and the cache</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker exec cs-pg psql -U postgres -Atc "SELECT price FROM products WHERE id = 42"
+docker exec cs-redis redis-cli GET product:42</code></pre>
+    <p class="lab-look"><code>12.00</code> in the database, <code>10.00</code> in the cache, and it will stay that way until the TTL runs out.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">The right order: commit, then delete</h3>
+    <p class="lab-where">psql</p>
+    <pre class="lab-cmd"><code>BEGIN;
+UPDATE products SET price = 14.00 WHERE id = 42;
+COMMIT;</code></pre>
+    <p class="lab-look"><code>BEGIN</code>, <code>UPDATE 1</code>, <code>COMMIT</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Writer deletes after the commit, reader refills</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker exec cs-redis redis-cli DEL product:42
+docker exec cs-pg psql -U postgres -Atc "SELECT price FROM products WHERE id = 42"
+docker exec cs-redis redis-cli SET product:42 14.00 EX 300
+docker exec cs-redis redis-cli GET product:42</code></pre>
+    <p class="lab-look"><code>1</code>, <code>14.00</code>, <code>OK</code>, <code>14.00</code>: a reader that misses after the commit can only load the new price.</p>
+  </li>
+</ol>
+</div>
+<div class="slide">
+<h3>Part F: a stampede lock and a Bloom filter</h3>
+<ol class="lab-steps" id="cs-lab-f" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">First worker takes the lock</h3>
+    <p class="lab-where">redis-cli</p>
+    <pre class="lab-cmd"><code>SET lock:top:17 tok-a NX PX 10000</code></pre>
+    <p class="lab-look"><code>OK</code>: this worker computes the value.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Second worker is refused</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker exec cs-redis redis-cli SET lock:top:17 tok-b NX PX 10000</code></pre>
+    <p class="lab-look">an empty line (nil): it waits and reads the cache again instead of querying.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Only the owner can release it</h3>
+    <p class="lab-where">redis-cli</p>
+    <pre class="lab-cmd"><code>DELEX lock:top:17 IFEQ tok-b
+DELEX lock:top:17 IFEQ tok-a</code></pre>
+    <p class="lab-look"><code>(integer) 0</code> for the wrong token, <code>(integer) 1</code> for the owner's. (<code>DELEX</code> is Redis 8.4+; on Valkey 9 it's <code>DELIFEQ lock:top:17 tok-a</code>.)</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Build a Bloom filter of the product ids</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker exec cs-redis redis-cli BF.RESERVE bf:products 0.01 10000
+seq 1 10000 | awk '{print "BF.ADD bf:products " $1}' | docker exec -i cs-redis redis-cli &gt; /dev/null
+docker exec cs-redis redis-cli BF.CARD bf:products
+docker exec cs-redis redis-cli MEMORY USAGE bf:products</code></pre>
+    <p class="lab-look"><code>OK</code>, then a count of 9,9xx (an id that is already a false positive isn't counted as new), and about 13,000 to 14,000 bytes for 10,000 ids.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Ask about 10,000 ids that don't exist</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>seq 20001 30000 | awk '{print "BF.EXISTS bf:products " $1}' | docker exec -i cs-redis redis-cli | sort | uniq -c</code></pre>
+    <p class="lab-look">about 9,950 lines of <code>0</code> (definitely not present: no database query) and a few dozen of <code>1</code> (false positives, about 0.5%, which would go on to the cache and the database).</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Clean up</h3>
+    <p class="lab-where">Terminal C</p>
+    <pre class="lab-cmd"><code>docker rm -f cs-pg cs-redis
+docker network rm cs-lab</code></pre>
+    <p class="lab-look"><code>cs-pg</code>, <code>cs-redis</code> and <code>cs-lab</code>. Type <code>\q</code> in Terminal A and <code>exit</code> in Terminal B if they are still open.</p>
+  </li>
+</ol>
+<div class="optional"><span class="eyebrow">Things to try next</span><p>Repeat Part E with the writer deleting the key between <code>UPDATE</code> and <code>COMMIT</code>. Write the lease from this lesson as a Lua script and replay Part E's update-then-delete race with it. In Part D, set <code>maxmemory-policy volatile-lru</code> with keys that have no TTL and watch the OOM errors return. Start <code>valkey/valkey:9.2.2</code> and compare <code>CONFIG GET lazyfree-lazy-expire</code>. In Part C, run <code>redis-cli --latency</code> in another terminal while the 200,000 keys expire.</p></div>
+</div>
+</section>
+<section class="sec cs-lesson" id="cheats" data-title="Flip cards">
+<div class="slide"><h2 id="h-cards">Flip cards</h2><div class="prose"><p>Say the answer out loud before you flip. Click or press Enter on a card.</p></div><div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div><div class="cards" id="cards"></div></div>
+</section>
+<section class="sec cs-lesson" id="quiz" data-title="Quiz">
+<div class="slide"><h2 id="h-quiz">Quiz</h2><div class="prose"><p>Ten questions, most built on the behaviour recorded in this lesson. Results are saved in this browser.</p></div><div class="quiz-summary"><div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div><div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div><p class="muted small" style="flex:1 1 240px">Every option has an explanation, shown after you check.</p><button class="btn sm" type="button" id="qsReset">Reset answers</button></div></div><div class="qlist" id="qlist"></div>
+</section>
+<section class="sec cs-lesson" id="interview" data-title="Interview answers">
+<div class="slide"><h2 id="h-iv">Interview answers</h2><div class="prose"><p>Answer each question aloud first, then open the model answer. The Middle answer is what passes; the Senior points add the mechanism, the numbers and the failure cases.</p></div></div><div class="qlist" id="oelist"></div>
+</section>
+<section class="sec cs-lesson" id="mistakes" data-title="Common wrong answers">
+<div class="slide">
+<h2 id="h-wrong">Common wrong answers</h2>
+<div class="prose"><p>What weak candidates say about caching, and the fact from this lesson that answers each.</p></div>
+<div class="wrong-list" id="wrong"></div>
+</div>
+<div class="slide">
+<h3>Where to go next</h3>
+<div class="bridge">
+        <a href="#m05-l03"><span class="eyebrow">V.3 &middot; NoSQL engines</span><b>Redis persistence, replication and cluster</b><span class="muted small">RDB and AOF, what a crash loses, replicas and failover</span></a>
+        <a href="#m05-l04"><span class="eyebrow">V.4 &middot; NoSQL engines</span><b>Atomicity and coordination patterns</b><span class="muted small">Lua, locks that must be correct, rate limiters</span></a>
+        <a href="#m05-l01"><span class="eyebrow">V.1 &middot; NoSQL engines</span><b>Redis architecture and data structures</b><span class="muted small">The single thread, encodings, big and hot keys</span></a>
+        <a href="#m06-l04"><span class="eyebrow">VI.4 &middot; Distributed data</span><b>Distributed transactions and messaging</b><span class="muted small">The outbox and change data capture behind log-based invalidation</span></a>
+      </div>
+</div>
+</section>

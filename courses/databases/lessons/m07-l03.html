@@ -1,0 +1,600 @@
+<!-- Lesson VII.3: Design capstones. Widgets, the five capstones' recorded results, cards, quiz and interview answers live in m07-l03.js.
+     Every new number comes from runs on 2026-12-23 on postgres:18.7, redis:8.12.2 and cassandra:5.0.9 (two runs each, see LOG.md);
+     numbers from earlier lessons are named by lesson. Scripts and raw output are in the project folder's task notes for this lesson's thread. -->
+<section class="sec dc-lesson" id="intro" data-title="Introduction"><div class="slide hero">
+      <div class="eyebrow">Lesson VII.3 &middot; Interview practice</div>
+      <h1>Design capstones</h1>
+      <p class="lede">&ldquo;Design a booking system that never double-books a room.&rdquo; A design round with a database focus isn't a tour of boxes and arrows. The interviewer has built the problem around one hard trade-off and wants to see you find it, price the options and defend a choice under pushback. This lesson gives you a 45-minute method, then the five problems from the course plan: booking, a payments ledger, chat storage, a rate limiter and multi-tenant SaaS. Each one's core decision was measured on real databases, so when you pick an option in the design room you see what it actually did.</p>
+      <div class="meta">
+        <span class="pill">About 100 min</span>
+        <span class="pill">5 full problems</span>
+        <span class="pill">PostgreSQL 18</span>
+        <span class="pill">Redis 8</span>
+        <span class="pill">Cassandra 5</span>
+        <span class="pill pri-practice">Practice round</span>
+      </div>
+    </div></section>
+<section class="sec dc-lesson" id="hook" data-title="Interview hook">
+<div class="slide">
+<h2 id="h-hook">Interview hook</h2>
+<div class="prose"><p>A system design round usually gives you one line and 45 minutes. When the role is backend and the interviewer cares about data, the line hides an invariant that's easy to break under concurrency or at scale, and most of the grade depends on whether you notice it and where you enforce it. These are the five prompts from the course plan, each built around a different trade-off:</p></div>
+<ul class="hook">
+        <li>Design hotel room booking so that a room is never booked twice for the same night. <span class="muted">(locks vs constraints)</span></li>
+        <li>Design the storage for a payments ledger. <span class="muted">(correctness and idempotency)</span></li>
+        <li>Design message storage for a chat app with millions of channels. <span class="muted">(wide-column modeling)</span></li>
+        <li>Design a rate limiter for a public API that runs on 50 servers. <span class="muted">(Redis atomicity)</span></li>
+        <li>Design the data layer of a multi-tenant SaaS product. <span class="muted">(isolation and sharding by tenant)</span></li>
+      </ul>
+<div class="prose"><p><b>Depth tiers in this lesson.</b> <i>Middle:</i> state the invariant, propose a schema that serves the access patterns, and enforce the rule in one correct place. <i>Senior:</i> size it with numbers, compare two or three enforcement options by what they cost under contention, and handle retries, hot keys and failover. <i>Senior+:</i> know how each option fails at the edge (a deadlock pattern, a predicate lock that's too coarse, an empty bucket, a fail-open window, a tenant that outgrows its shard) and how you'd verify the design on a live system.</p>
+<p>This lesson builds on VI.5, which gave each of these problems a short reference design. Here each one is a full round: what to ask, how to size it, the decision it hinges on with measured results, the follow-ups interviewers use, and a one-minute summary. Earlier lessons' recordings are reused and named by lesson; the five core decisions were recorded for this lesson.</p></div>
+</div>
+</section>
+<section class="sec dc-lesson" id="method" data-title="How to run a design round">
+<div class="slide">
+<h2 id="h-method">How to run a design round with a database focus</h2>
+<div class="prose">
+        <p>The rubric from VII.1 still applies (mechanism, trade-off, production signal, verification step), but a design round adds two things the shorter formats don't test: <b>scoping</b> (can you turn a vague prompt into requirements and numbers?) and <b>judgement</b> (when there are three reasonable designs, can you pick one for a stated reason and say what it costs?). The interviewer isn't looking for the design they have in mind; they're looking for a design whose costs you can name.</p>
+        <p>Spend the time in roughly this order. Saying the plan in one sentence at the start (&ldquo;I'll clarify requirements, do quick numbers, model the data around the access patterns, then go deep on the part that's hard here&rdquo;) gives the interviewer a place to steer you.</p>
+      </div>
+<figure class="diagram">
+  <div class="diagram-scroll" tabindex="0" role="region" aria-label="Design round timeline diagram, scrolls sideways on narrow screens">
+  <svg viewBox="0 0 760 300" role="img" aria-label="A 45-minute design round in five phases. Minutes 0 to 5: requirements and the invariant, meaning what must never happen. Minutes 5 to 10: numbers, peak writes and reads per second, bytes and growth, compared with one node. Minutes 10 to 20: access patterns to data model, one table or key per access pattern, and where the invariant is enforced. Minutes 20 to 35: the hard part, two or three options for the core decision, priced, and a choice. Minutes 35 to 45: failure and scale, retries, failover, hot keys, ten times the load, and how you'd verify it. Below the timeline, the five ways an invariant can be enforced, from weakest to strongest: a check in the application, which races; a lock taken before the check; a constraint the database checks on every write; a single-threaded executor such as a Redis script; and ownership, where one partition or shard owns the key.">
+    <text x="20" y="24" class="sv-head">A 45-minute design round</text>
+    <rect x="20" y="40" width="84" height="104" rx="8" class="acc-box"/><text x="30" y="60" class="sv-head">0&ndash;5</text>
+    <text x="30" y="80" class="sv-small">Require-</text><text x="30" y="95" class="sv-small">ments and</text><text x="30" y="110" class="sv-small">the</text><text x="30" y="125" class="sv-small">invariant</text>
+    <rect x="112" y="40" width="84" height="104" rx="8" class="p1"/><text x="122" y="60" class="sv-head">5&ndash;10</text>
+    <text x="122" y="80" class="sv-small">Numbers:</text><text x="122" y="95" class="sv-small">peaks, bytes,</text><text x="122" y="110" class="sv-small">growth vs</text><text x="122" y="125" class="sv-small">one node</text>
+    <rect x="204" y="40" width="168" height="104" rx="8" class="p1"/><text x="214" y="60" class="sv-head">10&ndash;20</text>
+    <text x="214" y="80" class="sv-small">Access patterns &rarr; data</text><text x="214" y="95" class="sv-small">model: one table or key per</text><text x="214" y="110" class="sv-small">pattern; where does the</text><text x="214" y="125" class="sv-small">invariant live?</text>
+    <rect x="380" y="40" width="252" height="104" rx="8" class="p2"/><text x="390" y="60" class="sv-head">20&ndash;35 The hard part</text>
+    <text x="390" y="80" class="sv-small">The decision the problem is built around.</text><text x="390" y="95" class="sv-small">Two or three options, what each costs under</text><text x="390" y="110" class="sv-small">contention or at scale, a choice and the one</text><text x="390" y="125" class="sv-small">reason for it.</text>
+    <rect x="640" y="40" width="100" height="104" rx="8" class="warn-box"/><text x="650" y="60" class="sv-head">35&ndash;45</text>
+    <text x="650" y="80" class="sv-small">Failure and</text><text x="650" y="95" class="sv-small">scale: retries,</text><text x="650" y="110" class="sv-small">failover, &times;10,</text><text x="650" y="125" class="sv-small">verification</text>
+    <text x="20" y="186" class="sv-head">Where an invariant can live, weakest to strongest</text>
+    <rect x="20" y="200" width="134" height="80" rx="8" class="bad-box"/><text x="30" y="220" class="sv-head">App check</text><text x="30" y="240" class="sv-small">read, decide,</text><text x="30" y="255" class="sv-small">write: races</text>
+    <rect x="166" y="200" width="134" height="80" rx="8" class="warn-box"/><text x="176" y="220" class="sv-head">Lock first</text><text x="176" y="240" class="sv-small">FOR UPDATE on a</text><text x="176" y="255" class="sv-small">parent row</text>
+    <rect x="312" y="200" width="134" height="80" rx="8" class="ok-box"/><text x="322" y="220" class="sv-head">Constraint</text><text x="322" y="240" class="sv-small">UNIQUE, EXCLUDE,</text><text x="322" y="255" class="sv-small">CHECK, FK</text>
+    <rect x="458" y="200" width="134" height="80" rx="8" class="ok-box"/><text x="468" y="220" class="sv-head">One executor</text><text x="468" y="240" class="sv-small">a Redis script,</text><text x="468" y="255" class="sv-small">one statement</text>
+    <rect x="604" y="200" width="136" height="80" rx="8" class="soft-box"/><text x="614" y="220" class="sv-head">Ownership</text><text x="614" y="240" class="sv-small">one shard or</text><text x="614" y="255" class="sv-small">partition owns it</text>
+    <path d="M154 240 L162 240" class="arrow"/><path d="M300 240 L308 240" class="arrow"/><path d="M446 240 L454 240" class="arrow"/><path d="M592 240 L600 240" class="arrow"/>
+  </svg>
+  </div>
+  <figcaption>Most candidates spend 30 minutes drawing services and 5 on the data. Flip it: the data model and the hard part are where a database-focused round is decided. The bottom row is the question to ask of every invariant: what actually stops two concurrent requests from breaking it?</figcaption>
+</figure>
+</div>
+<div class="slide">
+<h3 id="h-habits">Five habits that change the grade</h3>
+<div class="prose">
+        <p><b>Name the invariant before the schema.</b> &ldquo;A room is never booked twice for a night.&rdquo; &ldquo;Money is never created or lost, and a payment is applied once.&rdquo; &ldquo;A client never gets more than 100 requests a minute.&rdquo; Once the invariant is said out loud, every later choice can be judged by whether it keeps it, and the interviewer knows you've found the point of the problem.</p>
+        <p><b>Enforce it where both requests meet.</b> An application check sees one request; a constraint, a lock on a shared row, a single Redis script or a single owning shard sees both. If you can't point to the place where two concurrent requests are forced to meet, the invariant holds only until traffic is high enough. In our booking runs the application check let through 12 to 15 overlapping pairs out of about 1,450 bookings, and on one popular room 8 to 17 of its 10 to 18 bookings overlapped another.</p>
+        <p><b>Do the numbers in under five minutes, and compare with one node.</b> Peak writes and reads a second, bytes per row with indexes, growth over the retention period. VI.5 measured one PostgreSQL node on two cores at 13,000 to 26,000 simple operations a second; most prompts either fit comfortably on one primary (say so, and avoid distributed designs you don't need) or are 10 to 100 times past it (say so, and partition from the start).</p>
+        <p><b>Price every option, including the one you pick.</b> &ldquo;An exclusion constraint is the simplest correct answer; on a single hot room plain inserts deadlock, so I'd insert with ON CONFLICT DO NOTHING.&rdquo; A choice with its cost is a Senior answer; a choice with no cost reads as the only design you know.</p>
+        <p><b>End with failure and verification.</b> What happens when the client retries, the primary fails over, one key gets 100 times the traffic, or the data grows ten times? And how would you know the invariant still holds in production: a reconciliation query, a constraint that would have rejected the bad row, a metric?</p>
+      </div>
+<div class="eg"><p><b>Example opening.</b> &ldquo;Before I draw anything: the thing that must never happen is two confirmed bookings of the same room overlapping. Can I ask a few questions? Do we sell specific rooms or room types? Do bookings span several nights? Is there a hold while the guest pays? Roughly how many properties and bookings a day? Then I'll size it, model it, and spend most of the time on how we enforce no-overlap under concurrent requests.&rdquo;</p></div>
+<details class="deeper"><summary>What the interviewer is listening for</summary>
+<p>Most design rounds are graded on five things: <b>scoping</b> (did you ask the questions that change the design, and skip the ones that don't?), <b>sizing</b> (do your numbers decide anything, or are they decoration?), <b>modeling</b> (do keys and indexes follow the access patterns?), <b>the core trade-off</b> (did you find it, compare options by what they cost, and choose?) and <b>robustness</b> (retries, failover, hot keys, growth, verification). The design room below has a step for each.</p>
+<p>When the interviewer pushes back (&ldquo;what if two requests arrive at once?&rdquo;, &ldquo;what if this one customer is 30% of traffic?&rdquo;), they usually aren't saying you're wrong. They're testing whether you can follow your design into the failure case and either show that it holds or change it. &ldquo;Then this breaks, and here's how I'd change it&rdquo; is a good answer.</p>
+</details>
+</div>
+</section>
+<section class="sec dc-lesson" id="where" data-title="Where does the invariant live?">
+<div class="slide">
+<h2 id="h-where">Warm-up: where does the invariant live?</h2>
+<div class="prose"><p>Every capstone turns on one question: what actually stops two concurrent requests from breaking the rule? For each invariant below, pick the place you'd enforce it. Some have a strongest answer and a workable runner-up; the application check is never the strongest, because it sees only one request.</p></div>
+<div class="bench" id="wl">
+  <header><h3>Where it lives</h3><span class="eyebrow">8 invariants &middot; 5 places</span></header>
+  <div class="bench-body">
+    <div id="wlBox" class="wl-box"></div>
+    <p id="wlScore" aria-live="polite"></p>
+  </div>
+  <div class="note"><b>What to notice.</b> The strongest place is always one that both conflicting requests must pass through: a constraint or unique index both inserts hit, a row both transactions lock, one statement or script that decides and writes together, or one owner that serializes them. Notice how often &ldquo;a constraint&rdquo; and &ldquo;one atomic statement&rdquo; win, and that the two that need ownership are the ones that span regions.</div>
+</div>
+</div>
+</section>
+<section class="sec dc-lesson" id="room" data-title="The design room">
+<div class="slide">
+<h2 id="h-room">The design room: five problems, five steps each</h2>
+<div class="prose">
+        <p>Pick a problem and work through it the way you would in the round. <b>Ask:</b> choose the three questions whose answers change the design. <b>Size:</b> move the inputs and read what the numbers decide. <b>Decide:</b> pick a design for the hard part and see what it did when we ran it. <b>Push back:</b> answer the interviewer's follow-ups out loud, then compare. <b>One minute:</b> the whiteboard and the summary you'd say at the end.</p>
+        <p>The recorded results in the Decide step come from runs on PostgreSQL 18.7, Redis 8.12.2 and Cassandra 5.0.9 for this lesson, two runs each on fresh containers; options marked &ldquo;not run here&rdquo; quote the earlier lesson that measured them. The sizing step is computed in your browser. Progress is saved in this browser.</p>
+      </div>
+<div class="bench" id="dr">
+  <header><h3>Design room</h3><span class="eyebrow">5 problems &middot; recorded decisions</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Problem</span><div class="seg" id="drPick"><button type="button" data-v="0">Booking</button><button type="button" data-v="1">Ledger</button><button type="button" data-v="2">Chat</button><button type="button" data-v="3">Rate limiter</button><button type="button" data-v="4">Multi-tenant</button></div></div>
+    </div>
+    <div id="drBox" class="dr-box"></div>
+    <p class="sr-only" id="drLive" aria-live="polite"></p>
+  </div>
+  <div class="note"><b>What to notice.</b> In the Decide step, look at the bars before the verdict: in four of the five problems a correct-looking design fails only under contention or skew (a hot room, overlapping retries, a quiet channel, one giant tenant), and the failing option is often the one weak candidates name first. In the Size step, find the input that flips the verdict: that number is the one to ask the interviewer for.</div>
+</div>
+<div class="kpis" id="drSum"></div>
+</div>
+</section>
+<section class="sec dc-lesson" id="capstones" data-title="The five designs">
+<div class="slide">
+<h2 id="h-c1">1. Booking without double booking: locks vs constraints</h2>
+<div class="prose">
+<p><b>The prompt.</b> &ldquo;Design hotel room booking. A room must never be booked twice for the same night.&rdquo; The questions that change the design: do guests book a specific room or a room type (two different invariants, see the follow-ups), can one booking hold several rooms, is there a hold while the guest pays, and do we ever overbook on purpose? Questions about the UI, the price engine or how search ranks hotels don't change the data model; skip them or park them.</p>
+<p><b>Numbers.</b> Take 1 million rooms (50,000 properties of about 20) and 2 million bookings a day with a peak of about 5 times the average: roughly 23 bookings a second on average and about 120 at peak. Each booking row with its indexes is about 200 bytes, so a year is under 150 GB. Availability searches are the heavy part: tens of thousands a second against a few hundred bookings. That split decides the architecture: bookings go to one strongly consistent store, and search reads a derived copy (a cache or a search index fed by CDC, V.2 and V.13) that may lag, because the booking itself re-checks.</p>
+<p><b>The invariant</b> is &ldquo;no two confirmed bookings of the same room overlap&rdquo;. Overlap is a property of <i>ranges</i>, so a plain UNIQUE constraint can't express it: two stays <code>[Mar 3, Mar 6)</code> and <code>[Mar 5, Mar 7)</code> have different keys and still collide on the night of March 5.</p>
+</div>
+<figure class="diagram">
+  <div class="diagram-scroll" tabindex="0" role="region" aria-label="Booking design diagram, scrolls sideways on narrow screens">
+  <svg viewBox="0 0 760 270" role="img" aria-label="Booking design. Search traffic goes to a derived availability index that may lag. A booking request goes to the booking service, which writes to PostgreSQL. In PostgreSQL the table room has id and property id; the table booking has id, room id, a stay as a date range, status, guest and a request key that is unique. On booking, an exclusion constraint forbids two rows with the same room and overlapping stays among rows that are not cancelled; this is where two concurrent requests meet. CDC feeds the availability index from the booking table.">
+    <text x="20" y="24" class="sv-head">Where two booking requests meet</text>
+    <rect x="20" y="44" width="150" height="56" rx="8" class="soft-box"/><text x="32" y="66" class="sv-head">Search</text><text x="32" y="86" class="sv-small">tens of thousands/s</text>
+    <rect x="20" y="150" width="150" height="56" rx="8" class="acc-box"/><text x="32" y="172" class="sv-head">Book</text><text x="32" y="192" class="sv-small">about 120/s at peak</text>
+    <rect x="214" y="44" width="170" height="56" rx="8" class="p1"/><text x="226" y="66" class="sv-head">Availability index</text><text x="226" y="86" class="sv-small">derived, may lag</text>
+    <rect x="214" y="150" width="170" height="56" rx="8" class="p1"/><text x="226" y="172" class="sv-head">Booking service</text><text x="226" y="192" class="sv-small">idempotency key per click</text>
+    <rect x="430" y="40" width="310" height="214" rx="8" class="ok-box"/><text x="442" y="62" class="sv-head">PostgreSQL (shard by property later)</text>
+    <text x="442" y="86" class="sv-code">room (id, property_id, room_type)</text>
+    <text x="442" y="110" class="sv-code">booking (id, room_id, stay daterange,</text>
+    <text x="442" y="126" class="sv-code">  status, guest_id, request_key UNIQUE)</text>
+    <text x="442" y="156" class="sv-code">EXCLUDE USING gist (room_id WITH =,</text>
+    <text x="442" y="172" class="sv-code">  stay WITH &amp;&amp;) WHERE (status &lt;&gt; 'cancelled')</text>
+    <text x="442" y="202" class="sv-small">The constraint sees both concurrent</text><text x="442" y="218" class="sv-small">inserts; insert with ON CONFLICT DO</text><text x="442" y="234" class="sv-small">NOTHING so doomed inserts don't deadlock.</text>
+    <path d="M170 72 L208 72" class="arrow"/><path d="M204 68 L210 72 L204 76" class="arrow"/>
+    <path d="M170 178 L208 178" class="arrow"/><path d="M204 174 L210 178 L204 182" class="arrow"/>
+    <path d="M384 178 L424 178" class="arrow"/><path d="M420 174 L426 178 L420 182" class="arrow"/>
+    <path d="M430 100 L390 80" class="arrow-warn"/><path d="M394 77 L388 79 L392 84" class="arrow-warn"/><text x="394" y="118" class="sv-tiny">CDC</text>
+  </svg>
+  </div>
+  <figcaption>Search reads a copy that may be a few seconds behind; that's fine, because the insert re-checks. The only place that sees two concurrent bookings of one room is the exclusion constraint on the primary.</figcaption>
+</figure>
+<div class="prose">
+<p><b>The hard part: what stops two concurrent requests?</b> We ran six designs on PostgreSQL 18.7 (two cores), 16 clients making 400 booking attempts each with 2 ms of application work between reading and writing, two runs each on fresh containers: once spread over 20 rooms and 180 days, and once all on one popular room over 14 days.</p>
+</div>
+<div class="tbl-wrap"><table class="cmp">
+<thead><tr><th>Design</th><th>20 rooms: overlaps</th><th>20 rooms: time, p99</th><th>1 hot room</th></tr></thead>
+<tbody>
+<tr><td>Check then insert (Read Committed)</td><td class="bad">12 and 12 overlapping pairs</td><td>2.4&ndash;2.8 s, 14&ndash;16 ms</td><td class="bad">12 and 8 of its 13 and 10 bookings overlapped</td></tr>
+<tr><td>Check then insert at Serializable, retried</td><td>0</td><td class="bad">6.3&ndash;7.1 s, 169&ndash;182 ms; 7,553 and 7,597 retries for 6,400 attempts</td><td>0; 21 and 34 retries</td></tr>
+<tr><td>Lock the room row (<code>FOR UPDATE</code>), then check</td><td>0</td><td>3.1&ndash;3.5 s, 19&ndash;22 ms</td><td>0; 2.2&ndash;4.2 s</td></tr>
+<tr><td>Exclusion constraint, plain INSERT</td><td>0</td><td>2.4&ndash;2.7 s, 11&ndash;13 ms</td><td class="bad">0, but 369 deadlocks and 281 s in run 1; run 2 stopped after 22 min with 1,096 deadlocks</td></tr>
+<tr><td>Exclusion constraint, <code>INSERT &hellip; ON CONFLICT DO NOTHING</code></td><td>0</td><td class="good">2.3&ndash;2.4 s, 11&ndash;12 ms</td><td class="good">0; 2.4&ndash;2.9 s, no deadlocks</td></tr>
+<tr><td>One row per room-night, primary key (room, night)</td><td>0</td><td>3.3&ndash;3.6 s, 15&ndash;18 ms</td><td>0; 3.5&ndash;3.7 s</td></tr>
+</tbody></table></div>
+<div class="prose">
+<p><b>Why the check races.</b> Two requests read &ldquo;no overlapping booking&rdquo; before either inserts, and a plain SELECT takes no lock that would block the other's INSERT (III.5's three steps: read, decide, write). With bookings spread out, about one in a hundred collided; on the hot room nearly every booking did, because every attempt targets the same 14 nights.</p>
+<p><b>Why Serializable was slow here.</b> It caught every collision, but it can't know which rows a booking <i>would</i> have conflicted with, so it records what each transaction read as predicate locks and aborts one of two transactions whose reads and writes overlap. On a GiST index those locks cover whole index pages: our check for one room and two nights held SIRead locks on two index pages and one row. With about 1,400 bookings, one index page holds stays of many rooms, so bookings of <i>different</i> rooms looked like conflicts, and there were more retries than attempts. The locks get relatively finer as the index grows, and a sequential scan would lock the whole table (PostgreSQL's concurrency control docs say so), so the retry rate depends on the plan and the data. Every caller also needs a retry loop.</p>
+<p><b>Why the plain exclusion constraint deadlocked on one room.</b> PostgreSQL checks an exclusion constraint <i>after</i> inserting the new index entry. If two transactions insert overlapping ranges at the same moment, each finds the other's uncommitted row and waits for it to finish: a deadlock, found only after <code>deadlock_timeout</code> (1 s), while every other booking for that room queues behind the pair. The source says so in <code>execIndexing.c</code>, and calls it harmless because one of them was going to fail anyway. On a contended room it isn't harmless: most attempts are for nights already taken, so the doomed inserts deadlock with <i>each other</i>. <code>INSERT &hellip; ON CONFLICT DO NOTHING</code> uses speculative insertion, which backs out its own entry before waiting (the same file explains the rule), so it never deadlocks; it returns no row when the stay is taken.</p>
+<p><b>The pick.</b> An exclusion constraint on <code>(room_id WITH =, stay WITH &amp;&amp;)</code> with <code>WHERE (status &lt;&gt; 'cancelled')</code>, written with <code>ON CONFLICT DO NOTHING</code>: the database enforces the rule itself, the fastest design in both shapes, and no retry loop. Locking the room row is the runner-up and the one to use when a booking touches several rooms (lock them in id order, III.4) or when you're on MySQL, which has no exclusion constraints; the room-night table is the MySQL-native answer when you also need per-night prices or inventory.</p>
+<p><b>Failure and scale.</b> Retries: the booking request carries an idempotency key with a unique constraint, so a double click or a timeout retry returns the first booking instead of failing with &ldquo;room taken&rdquo; (III.5). Payment: insert the booking as <code>held</code> with an expiry that the constraint already covers, confirm after payment, and let expired holds stop counting (VI.5 resold about 300 walked-away seats this way; for ranges, make the constraint's <code>WHERE</code> exclude expired holds, or cancel them with a job). Scale: 120 bookings a second fits one primary many times over; shard by property when you must, which keeps every room's invariant on one shard. Verification: a nightly query that self-joins bookings on overlapping stays should always return zero rows; it's the same query we used to count the overlaps above.</p>
+</div>
+<details class="deeper"><summary>Follow-ups interviewers use on this one</summary>
+<p><b>&ldquo;Guests book a room type, not a room.&rdquo;</b> Then the invariant is a count: for each night, confirmed bookings of a type &le; rooms of that type. Keep an inventory row per (property, type, night) and decrement each night with a conditional <code>UPDATE &hellip; SET left = left - 1 WHERE left &gt; 0</code> in one transaction, in night order (III.5's overselling fix, applied per night). Assign the physical room at check-in.</p>
+<p><b>&ldquo;We're on MySQL.&rdquo;</b> No exclusion constraints. Either one row per room-night with a composite primary key (the unique index does the meeting), or <code>SELECT &hellip; FOR UPDATE</code> on the room row before the check. InnoDB's gap locks at Repeatable Read can also serialize the check, but they depend on the index and the plan, so don't rely on them.</p>
+<p><b>&ldquo;Two data centres, both taking bookings.&rdquo;</b> Two writers can't both enforce a constraint without coordination. Give each property one home region that owns its writes (ownership, the last box in the method diagram), and route bookings there; reads can be served anywhere.</p>
+<p><b>&ldquo;Airlines overbook on purpose.&rdquo;</b> Then the invariant is &ldquo;confirmed &le; capacity &times; 1.05&rdquo;, still a count, still a conditional update. The point is to say the rule out loud and enforce it in one place.</p>
+</details>
+</div>
+<div class="slide">
+<h2 id="h-c2">2. A payments ledger: correctness and idempotency</h2>
+<div class="prose">
+<p><b>The prompt.</b> &ldquo;Design the storage for a payments ledger.&rdquo; The questions that change the design: can a balance go negative (wallets no, merchant receivables yes), is money moving between our own accounts or out to a card network, how many currencies, and what must an auditor be able to reconstruct? Questions about fraud models or the checkout UI don't change the storage.</p>
+<p><b>Numbers.</b> Say 20 million payments a day with a peak of 1,200 a second. Each payment is a transfer row, two ledger entries and an idempotency row, about 400 bytes with indexes: about 8 GB a day, 3 TB a year. VI.5 measured 6,400 to 7,200 four-statement transfers a second on two cores, so one primary carries the writes; the risks are correctness and one hot account, not volume. Partition the entries by month (IV.3) so old months can be archived and the hot indexes stay small.</p>
+<p><b>The invariants</b> are three, and it's worth saying all three: money is neither created nor lost (every transfer's entries sum to zero, and each balance equals the sum of its entries); a balance that must not go negative never does; and one payment request is applied once, however many times the client retries.</p>
+</div>
+<figure class="diagram">
+  <div class="diagram-scroll" tabindex="0" role="region" aria-label="Ledger design diagram, scrolls sideways on narrow screens">
+  <svg viewBox="0 0 760 290" role="img" aria-label="One transfer in one transaction, top to bottom. Step 1: insert the idempotency key with ON CONFLICT DO NOTHING; if the key exists, wait for its first attempt and replay the stored response. Step 2: lock both accounts in id order. Step 3: debit with a condition that the balance stays at or above the amount; no row means declined. Step 4: credit the other account. Step 5: insert the transfer and two entries that sum to zero. Step 6: store the response on the key, then commit. To the right: entries are append-only, a refund is a new reversing transfer, balances can be rebuilt from entries, and a reconciliation query checks that each balance equals the sum of its entries.">
+    <text x="20" y="24" class="sv-head">One transfer, one transaction</text>
+    <rect x="20" y="40" width="440" height="34" rx="6" class="acc-box"/><text x="32" y="62" class="sv-small">1 INSERT INTO idem (key) &hellip; ON CONFLICT DO NOTHING; none &rarr; replay</text>
+    <rect x="20" y="80" width="440" height="34" rx="6" class="p1"/><text x="32" y="102" class="sv-small">2 lock both accounts in id order (no deadlocks)</text>
+    <rect x="20" y="120" width="440" height="34" rx="6" class="ok-box"/><text x="32" y="142" class="sv-small">3 UPDATE &hellip; SET balance = balance - $a WHERE id = $src AND balance &gt;= $a</text>
+    <rect x="20" y="160" width="440" height="34" rx="6" class="p1"/><text x="32" y="182" class="sv-small">4 UPDATE &hellip; SET balance = balance + $a WHERE id = $dst</text>
+    <rect x="20" y="200" width="440" height="34" rx="6" class="p1"/><text x="32" y="222" class="sv-small">5 INSERT transfer; INSERT entries (src, -a), (dst, +a)</text>
+    <rect x="20" y="240" width="440" height="34" rx="6" class="acc-box"/><text x="32" y="262" class="sv-small">6 UPDATE idem SET response = &hellip;; COMMIT</text>
+    <rect x="486" y="40" width="254" height="234" rx="8" class="soft-box"/><text x="498" y="62" class="sv-head">Around it</text>
+    <text x="498" y="86" class="sv-small">Entries are append-only: no</text><text x="498" y="102" class="sv-small">UPDATE or DELETE grants.</text>
+    <text x="498" y="128" class="sv-small">A refund is a new transfer</text><text x="498" y="144" class="sv-small">in the other direction.</text>
+    <text x="498" y="170" class="sv-small">Amounts in minor units (bigint),</text><text x="498" y="186" class="sv-small">a currency per account.</text>
+    <text x="498" y="212" class="sv-small">Nightly: each balance = sum of</text><text x="498" y="228" class="sv-small">its entries; all entries sum</text><text x="498" y="244" class="sv-small">to zero per currency.</text>
+  </svg>
+  </div>
+  <figcaption>The key goes in first, in the same transaction as the money. A retry that arrives while the first attempt is still running waits on the key's unique index and then replays its answer instead of moving the money again.</figcaption>
+</figure>
+<div class="prose">
+<p><b>The hard part: retries.</b> We ran five designs on PostgreSQL 18.7 (two cores): 50 accounts with 100.00 each, 16 clients making 300 random transfers each, two runs on fresh containers. To make the network realistic, 10% of transfers stalled for 60 ms inside the transaction while the client gave up after 40 ms and retried on another connection (the first attempt kept running), and 5% of replies were lost after the commit, so the client retried a transfer that had already happened.</p>
+</div>
+<div class="tbl-wrap"><table class="cmp">
+<thead><tr><th>Design (4,800 requests)</th><th>Transfers applied twice</th><th>Money</th><th>Other</th></tr></thead>
+<tbody>
+<tr><td>Read balances, check in the app, write them back; no key</td><td class="bad">564 and 521</td><td class="bad">4,236.02 and 3,712.89 created out of 5,000.00; all 50 balances disagree with their entries</td><td>7 and 0 deadlocks</td></tr>
+<tr><td>Conditional debit, accounts in request order; no key</td><td class="bad">554 and 544</td><td>conserved</td><td class="bad">4 and 2 deadlocks; 15.1 and 15.5 s instead of about 5</td></tr>
+<tr><td>Conditional debit, accounts locked in id order; no key</td><td class="bad">445 and 454</td><td>conserved</td><td>4.7 and 5.1 s</td></tr>
+<tr><td>&hellip; plus a key checked first and recorded after commit</td><td class="bad">297 and 314</td><td>conserved</td><td>every duplicate is a retry that overlapped its first attempt</td></tr>
+<tr><td>&hellip; plus a key inserted first, in the same transaction</td><td class="good">0 and 0</td><td>conserved</td><td>725 and 721 retries answered by replay</td></tr>
+</tbody></table></div>
+<div class="prose">
+<p><b>What each row teaches.</b> Writing back a balance the application computed loses concurrent updates (III.5's lost update): two transfers out of one account both read 100.00 and both write their own result, so one debit vanishes while its credit stays. That's how the naive design <i>created</i> money, and why no balance matched its entries. Updating accounts in request order lets transfer A&rarr;B and transfer B&rarr;A each hold one row and wait for the other: a deadlock, detected after a second, retried, and the run took three times as long (III.4: lock in a fixed order). Once the arithmetic is in the database, money is conserved, but every retry moves it again. A key checked first and written after the commit catches retries of finished transfers but not a retry that arrives while the first attempt is still in flight: both see &ldquo;no key&rdquo;. Only a key inserted first, under a unique index, in the same transaction, makes the second attempt wait for the first and then replay its stored response (III.5 recorded the same failure for card charges: 300 orders, 600 charges).</p>
+<p><b>The pick.</b> Double-entry, append-only entries; a balance column updated in the same transaction with a conditional debit; accounts locked in id order; the idempotency key inserted first with its response stored before commit. Store the request hash with the key and reject a reused key with a different body.</p>
+<p><b>Failure and scale.</b> <i>One hot account.</i> A merchant receiving thousands of payments a second turns its balance row into a queue: VI.5 measured one row at 900 to 1,500 payments a second whatever the hardware. Credits to a merchant don't need a balance check, so don't lock that row: append the entry and compute the balance from a snapshot plus later entries, or spread the merchant over N sub-accounts. <i>Card networks.</i> The charge happens outside our transaction: insert the payment as <code>pending</code> with the key, call the provider with the same key, then record the result and the entries; a job resolves payments left <code>pending</code> by asking the provider (VI.4's outbox and saga patterns). <i>Sharding.</i> If you ever shard, shard by account and treat a transfer between shards as a saga with its own key per step, or keep the ledger unsharded and partitioned by time, which most companies can do far longer than they expect. <i>Verification.</i> The reconciliation queries that produced the &ldquo;money&rdquo; column above: every balance equals its entries, every transfer sums to zero, and duplicates per request key are zero.</p>
+</div>
+<details class="deeper"><summary>Follow-ups interviewers use on this one</summary>
+<p><b>&ldquo;Why not store just the balance?&rdquo;</b> Because you can't audit, rebuild or explain it. Entries are the record; the balance is a cached sum you can verify against them.</p>
+<p><b>&ldquo;Why not floats?&rdquo;</b> Binary floats can't represent 0.10 exactly, and sums drift. Store integer minor units (cents) in bigint, or numeric with a fixed scale, plus a currency; convert currencies with an explicit FX transfer between accounts.</p>
+<p><b>&ldquo;Exactly once?&rdquo;</b> No delivery is exactly once. Requests are delivered at least once, and the key makes their <i>effect</i> happen once. Say it that way.</p>
+<p><b>&ldquo;Serializable instead of locks?&rdquo;</b> It works, and every caller must retry 40001 as a whole transaction with the key; for a debit, the conditional update already closes the race in one statement, which is simpler and doesn't retry.</p>
+</details>
+</div>
+<div class="slide">
+<h2 id="h-c3">3. Chat message storage: wide-column modeling</h2>
+<div class="prose">
+<p><b>The prompt.</b> &ldquo;Design message storage for a chat app with millions of channels.&rdquo; The questions that change the design: how big do channels get (two people or two hundred thousand), what are the reads (the newest page, scrolling back, jumping to a message, unread counts), can messages be edited and deleted, and how long are they kept? Delivery to online devices and push notifications are a separate system; say so and keep the round on storage.</p>
+<p><b>Numbers.</b> 50 million daily users sending 40 messages each is 2 billion messages a day: about 23,000 a second on average and roughly 70,000 at peak. At 200 bytes a message that's 400 GB a day before replication, about 150 TB a year, and about 440 TB with three replicas. This one is past a single primary on both counts, so partition from the start: Cassandra (or ScyllaDB, or DynamoDB) partitioned by channel, as Discord did (VI.5: 12 Cassandra nodes in 2017, 177 by 2022). For a product sending 2,000 messages a second and a few TB, say so too: PostgreSQL with an index on <code>(channel_id, id)</code> and monthly partitions is simpler and fine.</p>
+<p><b>The invariant</b> here is softer: within a channel, every reader sees messages in the same order, and a message is stored once even if the client retries the send. Order comes from the key; once-only comes from a client-generated message id (a nonce) that the server keeps with the message, so a retried send overwrites itself instead of appearing twice.</p>
+</div>
+<figure class="diagram">
+  <div class="diagram-scroll" tabindex="0" role="region" aria-label="Chat storage design diagram, scrolls sideways on narrow screens">
+  <svg viewBox="0 0 760 280" role="img" aria-label="Chat storage tables. messages: partition key channel id and bucket, clustering key message id descending, so one partition holds one channel's messages for one time bucket in newest-first order. channel buckets: partition key channel id, clustering key bucket descending, one small row per non-empty bucket, so the reader finds the newest buckets in one query. read state: partition key user id, clustering key channel id, holding the last read message id per channel. A quiet channel with day buckets and no index needs one query per empty day; with the bucket index it needs one query plus one per bucket read.">
+    <text x="20" y="24" class="sv-head">Three tables, one per access pattern</text>
+    <rect x="20" y="40" width="300" height="104" rx="8" class="ok-box"/><text x="32" y="62" class="sv-head">messages</text>
+    <text x="32" y="84" class="sv-code">PRIMARY KEY ((channel_id, bucket),</text><text x="32" y="100" class="sv-code">  message_id) &hellip; message_id DESC</text>
+    <text x="32" y="124" class="sv-small">newest page of a bucket: one slice</text>
+    <rect x="340" y="40" width="190" height="104" rx="8" class="p1"/><text x="352" y="62" class="sv-head">channel_buckets</text>
+    <text x="352" y="84" class="sv-code">((channel_id), bucket)</text><text x="352" y="100" class="sv-code">  bucket DESC</text>
+    <text x="352" y="124" class="sv-small">which buckets aren't empty</text>
+    <rect x="550" y="40" width="190" height="104" rx="8" class="p1"/><text x="562" y="62" class="sv-head">read_state</text>
+    <text x="562" y="84" class="sv-code">((user_id), channel_id)</text><text x="562" y="100" class="sv-code">  &rarr; last_read_id</text>
+    <text x="562" y="124" class="sv-small">unread = newer than this</text>
+    <text x="20" y="178" class="sv-head">Last 50 messages of a channel quiet for 90 days (recorded)</text>
+    <rect x="20" y="192" width="720" height="22" rx="4" class="bad-box"/><text x="30" y="208" class="sv-small">walk day buckets back from today: 93 queries, 66 to 69 ms median</text>
+    <rect x="20" y="222" width="36" height="22" rx="4" class="ok-box"/><text x="66" y="238" class="sv-small">read channel_buckets, then the buckets it lists: 4 queries, 3 to 5 ms median at any age</text>
+  </svg>
+  </div>
+  <figcaption>The bucket keeps every partition bounded; the small bucket index keeps quiet channels from paying for their silence. Bars are to scale for the median read time.</figcaption>
+</figure>
+<div class="prose">
+<p><b>The hard part: choosing the partition.</b> A channel alone as the partition key grows without bound: a busy channel becomes one huge partition that compaction, repair and streaming handle in one piece (V.12 read every row of a 10-million-row partition in 40.5 s), and all its traffic lands on one replica set (V.12's hot partition took its replica to the CPU cap while three nodes idled). So add a time bucket to the partition key. The trouble is that channels differ by orders of magnitude: a bucket small enough for the busiest channel leaves quiet channels with mostly empty buckets, and &ldquo;the last 50 messages&rdquo; must then walk back bucket by bucket until it has found 50.</p>
+<p>We measured that walk on Cassandra 5.0.9 (one node, two cores): 600 channels with 60 messages each over three days, last active 0 to 365 days ago, day buckets, 100 reads per age, two runs. Walking back from today cost one query per empty day: 3 or 4 queries and about 4 to 7 ms for an active channel, 33 queries and 25 to 28 ms after a month, 93 queries and 66 to 69 ms after three months, 368 queries and 249 to 259 ms after a year. Reading a small <code>channel_buckets</code> table first (one row per non-empty bucket, newest first) took 4 queries and 3.4 to 5.1 ms median at every age, with a p99 of 5 to 12 ms.</p>
+<p><b>The pick.</b> <code>PRIMARY KEY ((channel_id, bucket), message_id)</code> with newest first; a bucket index per channel written with each message (an upsert of the same row, so it's cheap and idempotent); bucket size from the busiest channels you expect. A channel receiving 1,000 messages a minute writes about 290 MB a day, past the 100 MiB per partition that Cassandra 4.1 warned at (V.12), so either buckets of an hour for every channel, or a per-channel bucket size kept in the channel's metadata. Message ids are time-ordered and unique (a <code>timeuuid</code>, or a 64-bit id made of milliseconds, a generator id and a sequence) so the clustering order is the display order.</p>
+<p><b>Failure and scale.</b> <i>Unread counts:</i> keep each user's last-read message id per channel; unread is the count of newer messages, capped at &ldquo;99+&rdquo; so it reads at most one page, and the badge totals for the sidebar live in a small per-user summary that's updated asynchronously. <i>Edits</i> overwrite the same key. <i>Deletes</i> write tombstones; occasional deletes are fine, but a moderation tool deleting a user's thousands of messages in one busy partition recreates VII.2's tombstone incident, so mark messages deleted instead of deleting them, and expire old buckets with a TTL and time-window compaction so whole files drop. <i>Hot channel:</i> more nodes don't help one partition; give that channel smaller buckets. <i>Search</i> is a derived index fed from the message stream (V.13). <i>Verification:</i> track partition size percentiles (<code>nodetool tablehistograms</code>) and the number of queries per page read; both should stay flat as the product grows.</p>
+</div>
+<details class="deeper"><summary>Follow-ups interviewers use on this one</summary>
+<p><b>&ldquo;Why not PostgreSQL?&rdquo;</b> At a few thousand messages a second and a few TB it is the better answer: an index on <code>(channel_id, id)</code> makes the newest page one index range scan, transactions make membership changes simple, and monthly partitions give cheap retention. Move when the write rate or the storage outgrows one primary, which at 70,000 messages a second and 150 TB a year it has.</p>
+<p><b>&ldquo;Two servers write to the same channel at the same millisecond.&rdquo;</b> Ids must be unique as well as ordered: <code>timeuuid</code> adds clock sequence and node bits, a Snowflake-style id adds a generator id and a sequence. Clock skew between servers can reorder messages sent within a few milliseconds of each other; route a channel's writes through one server, or accept that order for near-simultaneous messages.</p>
+<p><b>&ldquo;Jump to a message from a link.&rdquo;</b> The message id carries its time, so the bucket is computable; read that bucket around the id.</p>
+<p><b>&ldquo;DynamoDB instead?&rdquo;</b> Same shape: partition key <code>channel#bucket</code>, sort key the message id (V.12), with the same item-collection discipline.</p>
+</details>
+</div>
+<div class="slide">
+<h2 id="h-c4">4. A rate limiter: Redis atomicity</h2>
+<div class="prose">
+<p><b>The prompt.</b> &ldquo;Design a rate limiter for a public API that runs on 50 servers.&rdquo; The questions that change the design: what is limited (per API key, per user, per IP, per endpoint), is a short burst allowed, how exact must it be, what latency can the check add, and what happens to traffic if the limiter itself is down? Which HTTP status to return and which header carries the retry time are good details, but they don't change storage.</p>
+<p><b>Numbers.</b> 200,000 requests a second at peak, 10 million API keys of which about 1 million are active in any minute, a limit of 100 requests a minute per key, and a budget of about a millisecond for the check. A counter in each API server's memory can't work: with 50 servers each would have to allow the full limit (50 times too much) or a fiftieth of it (wrong for clients that hit one server). So the counters live in one shared store that every server reaches in well under a millisecond, which is Redis.</p>
+<p><b>The invariant</b> is &ldquo;no key gets more than its limit in a window&rdquo;, with a known tolerance. A read-then-write check races exactly like the booking check: V.4 recorded 110 to 124 requests let through per window for a limit of 100 when clients did GET, compare, then INCR.</p>
+</div>
+<figure class="diagram">
+  <div class="diagram-scroll" tabindex="0" role="region" aria-label="Rate limiter design diagram, scrolls sideways on narrow screens">
+  <svg viewBox="0 0 760 250" role="img" aria-label="Rate limiter design. Fifty API servers each call Redis once per request with a short timeout. Redis is a cluster of a few primaries, each owning hash slots; each API key's limiter state lives in one key, so one script decides one request atomically on one shard. If Redis does not answer within the timeout, the server falls back to a local limiter of the global limit divided by the number of servers, which fails open in a bounded way.">
+    <text x="20" y="24" class="sv-head">One script per request, on the shard that owns the key</text>
+    <rect x="20" y="44" width="180" height="150" rx="8" class="p1"/><text x="32" y="66" class="sv-head">50 API servers</text>
+    <text x="32" y="90" class="sv-small">EVALSHA limiter 1</text><text x="32" y="106" class="sv-small">  rl:{api_key} 100 60000</text>
+    <text x="32" y="132" class="sv-small">timeout 5 to 20 ms; on</text><text x="32" y="148" class="sv-small">timeout, a local limiter</text><text x="32" y="164" class="sv-small">of 100 / 50 per server</text>
+    <rect x="260" y="44" width="300" height="150" rx="8" class="ok-box"/><text x="272" y="66" class="sv-head">Redis Cluster, 3 to 4 primaries</text>
+    <text x="272" y="90" class="sv-small">each key hashes to one slot on one primary;</text><text x="272" y="106" class="sv-small">the script reads, decides and writes with no</text><text x="272" y="122" class="sv-small">other command in between</text>
+    <text x="272" y="150" class="sv-code">tokens = min(cap, tokens + dt &times; rate)</text><text x="272" y="166" class="sv-code">if tokens &gt;= 1: tokens -= 1; allow</text>
+    <rect x="600" y="44" width="140" height="150" rx="8" class="soft-box"/><text x="612" y="66" class="sv-head">No persistence</text><text x="612" y="90" class="sv-small">AOF and RDB off;</text><text x="612" y="106" class="sv-small">a failover loses a</text><text x="612" y="122" class="sv-small">few seconds of</text><text x="612" y="138" class="sv-small">counts: a brief</text><text x="612" y="154" class="sv-small">over-allowance,</text><text x="612" y="170" class="sv-small">accepted</text>
+    <path d="M200 118 L254 118" class="arrow"/><path d="M250 114 L256 118 L250 122" class="arrow"/>
+    <text x="20" y="226" class="sv-small">Memory per active key, recorded at about 100 requests in the window: token bucket 135 B, sliding log 3,478 B.</text>
+  </svg>
+  </div>
+  <figcaption>Atomicity comes from Redis running one script at a time on a shard; the key holds one client's state, so a cluster never needs a cross-shard operation for a decision.</figcaption>
+</figure>
+<div class="prose">
+<p><b>The hard part: which algorithm, priced.</b> V.4 compared the algorithms' behaviour (a fixed window allows up to twice the limit across a window boundary; a sliding log is exact; a sliding counter is close to exact with two counters; a token bucket allows bursts up to its capacity, then the rate). A design round also needs their cost at scale, so we measured four Lua scripts on Redis 8.12.2 pinned to one core: 50 clients without pipelining, 1 million decisions over 100,000 keys, then 2 million decisions over 20,000 keys to measure memory with about 100 requests in each key's window, two runs.</p>
+</div>
+<div class="tbl-wrap"><table class="cmp">
+<thead><tr><th>Algorithm (one script per decision)</th><th>Decisions a second, one core</th><th>p99</th><th>Memory per active key</th><th>1 million active keys</th></tr></thead>
+<tbody>
+<tr><td>Plain INCR, for reference</td><td>109,890&ndash;110,047</td><td>0.48&ndash;0.52 ms</td><td>&mdash;</td><td>&mdash;</td></tr>
+<tr><td>Fixed window (INCR, PEXPIRE on first)</td><td>109,421&ndash;111,037</td><td>0.63&ndash;0.65 ms</td><td>82 B</td><td>about 82 MB</td></tr>
+<tr><td>Sliding window counter (two windows)</td><td>69,508&ndash;69,750</td><td>1.05&ndash;1.25 ms</td><td>90 B</td><td>about 90 MB</td></tr>
+<tr><td>Token bucket (hash of tokens and time)</td><td>69,478&ndash;75,233</td><td>1.02&ndash;1.32 ms</td><td>135 B</td><td>about 135 MB</td></tr>
+<tr><td>Sliding log (sorted set, one entry per request)</td><td>64,131&ndash;65,274</td><td>1.10&ndash;1.28 ms</td><td class="bad">3,478&ndash;3,479 B</td><td class="bad">about 3.5 GB</td></tr>
+</tbody></table></div>
+<div class="prose">
+<p><b>Reading the table.</b> The fixed window ran as fast as a bare INCR, so for it the limit was the round trip from 50 clients, not Redis; the others did more work per call and reached about 64,000 to 75,000 decisions a second on one core. At 200,000 decisions a second that's three or four cluster primaries with headroom, plus a replica each. The sliding log's memory is the deciding cost: about 96 entries per key held 3 KB in a compact listpack, and above 128 entries (<code>zset-max-listpack-entries</code>) a sorted set switches to a skiplist and gets several times bigger, so a limit of 1,000 a minute would cost far more again. It's the right choice only when you need exact counting for a few keys.</p>
+<p><b>The pick.</b> A token bucket in one Lua script (or a Redis function, which survives restarts, V.4), keyed by API key, with capacity as the allowed burst and the refill rate as the limit; it costs 135 bytes per active key and needs one round trip. Use the sliding window counter if the product wants &ldquo;100 per rolling minute&rdquo; rather than bursts. Either way, the script reads Redis's own clock with <code>TIME</code>, so 50 servers with drifting clocks agree.</p>
+<p><b>Failure and scale.</b> <i>Redis is slow or down:</i> set a client timeout of a few milliseconds (a client with no timeout waits as long as the connection lives), and when it fires, fall back to a local in-process limiter of limit &divide; servers. That fails open but bounded, which for most APIs beats failing closed and turning a cache outage into a full outage; for an expensive or abusable endpoint (login, SMS sending), fail closed. <i>Failover:</i> counts on a replica lag a little, so a failover can let a client exceed its limit briefly; accept it and say so. <i>Hot key:</i> one abusive client is one key on one shard, and it's being limited, so it can't take more than that shard's share. <i>Two regions:</i> per-region limits with the budget split, or accept approximate global limits. <i>Verification:</i> count allowed and refused per key and compare a sample with the request logs.</p>
+</div>
+<details class="deeper"><summary>Follow-ups interviewers use on this one</summary>
+<p><b>&ldquo;Why not do it in PostgreSQL?&rdquo;</b> 200,000 decisions a second would be 200,000 row updates a second, each a WAL record and a row lock, on hot rows for busy keys (III.5: an atomic counter tops out at a few thousand updates a second per row). The state is cheap to lose, so it belongs in memory.</p>
+<p><b>&ldquo;Why not MULTI/EXEC instead of a script?&rdquo;</b> A transaction can't read a value and decide inside it; you'd need WATCH and retries, and V.4 measured WATCH at 1,200 to 1,300 successful increments a second against 18,000 aborts on one hot key, against about 60,000 for a script.</p>
+<p><b>&ldquo;What about the window boundary?&rdquo;</b> A fixed window lets a client send 100 at 0:59 and 100 at 1:00. If that matters, it's the reason to pick the counter or the bucket.</p>
+<p><b>&ldquo;Long scripts?&rdquo;</b> Nothing else runs on that shard while a script runs (V.4 recorded a 0.23 s script delaying every client by 0.23 s), so keep the script O(1); the sliding log's <code>ZREMRANGEBYSCORE</code> is the one step that grows with traffic.</p>
+</details>
+</div>
+<div class="slide">
+<h2 id="h-c5">5. Multi-tenant SaaS: isolation and sharding by tenant</h2>
+<div class="prose">
+<p><b>The prompt.</b> &ldquo;Design the data layer of a multi-tenant SaaS product.&rdquo; The questions that change the design: how uneven are tenants, do any require their own database, region or keys, and must we restore, export or delete one tenant on its own? SSO providers and pricing pages don't change it.</p>
+<p><b>Numbers.</b> 10,000 tenants with sizes that follow a power law: with a Zipf exponent of 1, the largest tenant carries about 10% of all load and the top ten about 30%. Hashed onto 8 shards, the busiest shard (the one holding the largest tenant) carries about 1.65 times the average; placed through a directory, largest first, the 8 shards come out even. On 32 shards no placement can: the largest tenant alone is 3.3 times a shard's fair share. The design room's sizing step computes these for any inputs.</p>
+<p><b>The invariants</b> are two. <i>Data isolation:</i> no tenant ever sees another's rows. <i>Performance isolation:</i> no tenant's load ruins another's latency. The first is about keys and a safety net; the second is about where tenants run.</p>
+</div>
+<figure class="diagram">
+  <div class="diagram-scroll" tabindex="0" role="region" aria-label="Multi-tenant design diagram, scrolls sideways on narrow screens">
+  <svg viewBox="0 0 760 250" role="img" aria-label="Pool and silo. The application asks a tenant directory where a tenant lives. Small tenants are pooled on shared shards in shared tables, with tenant id leading every key, composite foreign keys and row-level security as a safety net. The few largest or regulated tenants each get their own database, a silo. Moving a tenant is a copy plus a change in the directory.">
+    <text x="20" y="24" class="sv-head">Pool the many, silo the few</text>
+    <rect x="20" y="44" width="150" height="160" rx="8" class="p1"/><text x="32" y="66" class="sv-head">Application</text><text x="32" y="90" class="sv-small">sets app.tenant per</text><text x="32" y="106" class="sv-small">transaction; never</text><text x="32" y="122" class="sv-small">connects as owner</text>
+    <rect x="200" y="44" width="150" height="160" rx="8" class="acc-box"/><text x="212" y="66" class="sv-head">Tenant directory</text><text x="212" y="90" class="sv-small">tenant &rarr; pool shard</text><text x="212" y="106" class="sv-small">or silo database;</text><text x="212" y="122" class="sv-small">a move is a copy</text><text x="212" y="138" class="sv-small">plus one update</text>
+    <rect x="390" y="44" width="200" height="160" rx="8" class="ok-box"/><text x="402" y="66" class="sv-head">Pool shards</text><text x="402" y="90" class="sv-code">PRIMARY KEY (tenant_id, id)</text><text x="402" y="108" class="sv-code">FK (tenant_id, customer_id)</text><text x="402" y="126" class="sv-code">RLS: tenant_id = setting</text><text x="402" y="152" class="sv-small">thousands of small tenants;</text><text x="402" y="168" class="sv-small">per-role limits on the big ones</text>
+    <rect x="620" y="44" width="120" height="70" rx="8" class="soft-box"/><text x="632" y="66" class="sv-head">Silo A</text><text x="632" y="86" class="sv-small">largest tenant</text>
+    <rect x="620" y="134" width="120" height="70" rx="8" class="soft-box"/><text x="632" y="156" class="sv-head">Silo B</text><text x="632" y="176" class="sv-small">regulated tenant</text>
+    <path d="M170 124 L194 124" class="arrow"/><path d="M190 120 L196 124 L190 128" class="arrow"/>
+    <path d="M350 124 L384 124" class="arrow"/><path d="M380 120 L386 124 L380 128" class="arrow"/>
+    <path d="M590 80 L614 80" class="arrow"/><path d="M610 76 L616 80 L610 84" class="arrow"/>
+    <path d="M590 168 L614 168" class="arrow"/><path d="M610 164 L616 168 L610 172" class="arrow"/>
+    <text x="20" y="236" class="sv-small">Recorded: small tenants' p99 about 1.2 ms alone, 9 to 10 ms beside the big tenant's reports, 1.1 to 1.3 ms after it moved out.</text>
+  </svg>
+  </div>
+  <figcaption>Keys and RLS give data isolation in the pool; performance isolation for the few tenants that need it comes from giving them their own hardware, which the directory makes a routing change.</figcaption>
+</figure>
+<div class="prose">
+<p><b>The hard part: noisy neighbours.</b> I.3 and VI.5 covered the three layouts (shared tables, schema per tenant, database per tenant) and their costs, so here we measured what they don't: one large tenant hurting the rest. PostgreSQL 18.7 on two cores held 10 million orders: 6 million for one big tenant and 20,000 each for 199 small ones. Small tenants sent a steady 1,500 read requests a second (a point lookup and a page of their ten latest orders); the big tenant ran four sessions of a monthly sales report, which scans its 6 million rows in about 1.4 s with two parallel workers. Each setup ran for 40 s at a fixed rate (pgbench <code>-R 1500</code>, so the percentiles include any time a request waited to start), two runs on fresh containers.</p>
+</div>
+<div class="tbl-wrap"><table class="cmp">
+<thead><tr><th>Setup</th><th>Small tenants p50 / p99</th><th>Big tenant's reports in 36 s</th></tr></thead>
+<tbody id="e5rows">
+<tr><td>Small tenants alone</td><td>0.48&ndash;0.50 ms / 1.15&ndash;1.17 ms</td><td>&mdash;</td></tr>
+<tr><td>Shared, no limits</td><td class="bad">0.70&ndash;0.74 ms / 9.04&ndash;10.26 ms</td><td>30 and 30</td></tr>
+<tr><td>Shared, big tenant's role limited: 1 connection, no parallel workers, 30 s statement timeout</td><td>0.51&ndash;0.55 ms / 4.32&ndash;4.60 ms</td><td>18 and 18</td></tr>
+<tr><td>Big tenant moved to its own server (one core)</td><td class="good">0.44&ndash;0.50 ms / 1.08&ndash;1.29 ms</td><td>24 and 24</td></tr>
+</tbody></table></div>
+<div class="prose">
+<p><b>Reading it.</b> The median barely moved; the tail grew eight to nine times, because four parallel reports kept both cores busy and a 0.5 ms lookup sometimes waited for a CPU. Limits on the big tenant's role (a connection limit, <code>max_parallel_workers_per_gather = 0</code>, a statement timeout) cut the damage roughly in half and cost the big tenant 40% of its throughput. Moving it out restored the small tenants almost exactly and gave the big tenant more than the limited setup did, on one core of its own.</p>
+<p><b>The pick.</b> Pool and silo. Shared tables for the many small tenants, with <code>tenant_id</code> leading every key and index, composite foreign keys that include <code>tenant_id</code>, and row-level security as a safety net with the application never connecting as the table owner (I.3). The few largest or regulated tenants get their own database. A tenant directory says where each tenant lives, so placement is a decision you can change: start a growing tenant with per-role limits, and move it when limits aren't enough. Shard the pool by tenant when one node isn't enough (Citus with <code>tenant_id</code> as the distribution column keeps every tenant's queries on one shard, IV.4), but place by directory, not a bare hash, because the shard that holds a large tenant is always the hot one and a hash can't move it alone.</p>
+<p><b>Failure and scale.</b> <i>Migrations</i> run once per pool database and once per silo, so keep silos few. <i>Backups and restore:</i> a silo restores alone; a pooled tenant is restored by copying its rows out of a restored copy. <i>Deletion:</i> drop the silo, or delete by <code>tenant_id</code> in batches in the pool, and say what happens to old backups (per-tenant keys you can destroy, or a documented expiry). <i>Cross-tenant analytics</i> go to a warehouse fed by CDC. <i>Verification:</i> a test that runs as tenant A and tries to read tenant B's ids through every endpoint, RLS enabled in staging, and per-tenant p99 dashboards so a neighbour shows up as a pattern, not a mystery.</p>
+</div>
+<details class="deeper"><summary>Follow-ups interviewers use on this one</summary>
+<p><b>&ldquo;Why not a schema per tenant?&rdquo;</b> It reads cleanly and restores easily, but at 10,000 tenants it means tens of thousands of relations (I.3: 1,000 schemas of 10 tables were 60,000 relations and 430 to 450 MB before data), migrations run 10,000 times, and a connection that touches many schemas carries their catalog (VI.5: 79 MB for 5,000). And it isolates nothing on the CPU: all schemas share the same server.</p>
+<p><b>&ldquo;Our largest customer is 40% of the load.&rdquo;</b> No placement makes one shard carry less than that tenant. It gets its own database now, and if it outgrows that, its own shards keyed by something inside the tenant (a project or a workspace).</p>
+<p><b>&ldquo;How does a request know its tenant?&rdquo;</b> From the authenticated session, set once per transaction (<code>SET LOCAL app.tenant</code>), never from a request parameter. With a transaction-mode pooler, the setting must be per transaction, not per session (IV.2).</p>
+</details>
+</div>
+<div class="slide">
+<h3 id="h-sum">The five side by side</h3>
+<div class="tbl-wrap"><table class="cmp">
+<thead><tr><th>Problem</th><th>Invariant</th><th>Where it lives</th><th>The cost that decides it</th></tr></thead>
+<tbody>
+<tr><td>Booking</td><td>No two bookings of a room overlap</td><td>Exclusion constraint, inserted with ON CONFLICT DO NOTHING</td><td>Deadlocks on a hot room with plain inserts; Serializable retries</td></tr>
+<tr><td>Ledger</td><td>Conserved, non-negative, applied once</td><td>Conditional debit; idempotency key first, same transaction</td><td>Duplicates from overlapping retries; one hot account</td></tr>
+<tr><td>Chat</td><td>One order per channel; retried send stored once</td><td>Partition and clustering key; client message id</td><td>Partition size vs empty buckets</td></tr>
+<tr><td>Rate limiter</td><td>At most the limit per window</td><td>One Redis script on the shard that owns the key</td><td>Memory per key; behaviour when the store is down</td></tr>
+<tr><td>Multi-tenant</td><td>No cross-tenant reads; no tenant ruins another's latency</td><td>Keys and RLS; a directory and silos</td><td>Tenant skew and noisy neighbours</td></tr>
+</tbody></table></div>
+<div class="prose"><p>Notice the pattern. Each problem's invariant is enforced in exactly one place that both conflicting requests must pass through, and each problem's interesting cost appears only under contention or skew: a hot room, a hot account, a busy channel, a hot key, a giant tenant. That's the part to spend your fifteen minutes on.</p></div>
+</div>
+</section>
+<section class="sec dc-lesson" id="lab" data-title="Lab: break it, then enforce it">
+<div class="slide">
+<h2 id="h-lab">Lab: break three invariants, then enforce them</h2>
+<div class="prose"><p>Fifteen minutes, one terminal, about 1 GB of free memory. Part A double-books a room with an application check, stops it with an exclusion constraint, reproduces the constraint's deadlock with two sessions and removes it with <code>ON CONFLICT DO NOTHING</code>. Part B moves money twice with a retry and then makes the retry replay instead. Part C runs a token bucket under ten concurrent clients and compares its memory with a sliding log. Run the steps in order in the same terminal: later steps use shell functions and variables that earlier ones define. Each step was run as written on fresh containers.</p></div>
+<h3 id="h-labA">Part A: PostgreSQL, a booking race, the constraint that stops it, and the deadlock</h3>
+<ol class="lab-steps" id="dc-labA" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Start PostgreSQL 18 and create rooms and bookings, with no rule yet</h3>
+    <p class="lab-where">Terminal (bash or zsh)</p>
+    <pre class="lab-cmd"><code>docker network create dclabnet
+docker run -d --name dclab --network dclabnet -e POSTGRES_HOST_AUTH_METHOD=trust postgres:18.7
+until docker logs dclab 2&gt;&amp;1 | grep -q "init process complete"; do sleep 1; done; until docker exec dclab pg_isready -q; do sleep 1; done
+docker exec -i dclab psql -U postgres -q &lt;&lt;'SQL'
+CREATE EXTENSION btree_gist;
+CREATE TABLE room (id int PRIMARY KEY);
+INSERT INTO room VALUES (1), (2);
+CREATE TABLE booking (id bigserial PRIMARY KEY, room_id int NOT NULL REFERENCES room, stay daterange NOT NULL, guest text NOT NULL);
+SQL
+docker exec dclab psql -U postgres -Atc "SELECT current_setting('server_version')"</code></pre>
+    <p class="lab-look">a network id, a container id, then <code>18.7</code> followed by the package version.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Two guests book room 1 at once: check, think for 2 s, insert</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>book() { docker exec dclab psql -U postgres -qAt -c "BEGIN" \
+  -c "SELECT '$1 sees ' || count(*) || ' overlapping' FROM booking WHERE room_id = 1 AND stay &amp;&amp; daterange('2027-03-03', '2027-03-06')" \
+  -c "SELECT pg_sleep(2)" -c "INSERT INTO booking (room_id, stay, guest) VALUES (1, daterange('2027-03-03', '2027-03-06'), '$1')" -c "COMMIT"; }
+book alice &amp; book bob &amp; wait
+docker exec dclab psql -U postgres -c "SELECT id, room_id, stay, guest FROM booking ORDER BY id"</code></pre>
+    <p class="lab-look">after about 2 s, <code>alice sees 0 overlapping</code> and <code>bob sees 0 overlapping</code> (in either order, with a few empty lines from <code>pg_sleep</code>), then two rows for room 1 with the same stay, one for each guest. Both checked before either inserted: a double booking.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Let the database meet both: add the exclusion constraint and race again</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker exec dclab psql -U postgres -c "TRUNCATE booking" -c "ALTER TABLE booking ADD CONSTRAINT no_overlap EXCLUDE USING gist (room_id WITH =, stay WITH &amp;&amp;)"
+book alice &amp; book bob &amp; wait
+docker exec dclab psql -U postgres -c "SELECT id, room_id, stay, guest FROM booking ORDER BY id"</code></pre>
+    <p class="lab-look"><code>TRUNCATE TABLE</code>, <code>ALTER TABLE</code>, both guests again see <code>0 overlapping</code>, and then one of them gets <code>ERROR: conflicting key value violates exclusion constraint "no_overlap"</code>. One row is left. The second insert waited for the first transaction to commit, then failed: the constraint saw both.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Plain inserts can deadlock on the constraint</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker exec dclab psql -U postgres -qc "TRUNCATE booking"
+s1() { docker exec dclab psql -U postgres -qAt -c "BEGIN" -c "INSERT INTO booking (room_id, stay, guest) VALUES (2, daterange('2027-04-10', '2027-04-12'), 's1 first')" \
+  -c "SELECT pg_sleep(2)" -c "INSERT INTO booking (room_id, stay, guest) VALUES (2, daterange('2027-04-14', '2027-04-16'), 's1 second')" -c "COMMIT" 2&gt;&amp;1 | grep -v '^$'; }
+s2() { sleep 1; docker exec dclab psql -U postgres -qAt -c "INSERT INTO booking (room_id, stay, guest) VALUES (2, daterange('2027-04-11', '2027-04-15'), 's2')" 2&gt;&amp;1; }
+time (s1 &amp; s2 &amp; wait)
+docker exec dclab psql -U postgres -Atc "SELECT guest, stay FROM booking ORDER BY id"</code></pre>
+    <p class="lab-look">within about 2 to 3 s, <code>ERROR: deadlock detected</code> with two processes each waiting for the other's transaction and <code>CONTEXT: while checking exclusion constraint</code>. Which side loses varies: either only <code>s2</code>'s booking is left, or both of <code>s1</code>'s. Each inserted its row before checking, found the other's uncommitted row, and waited for it. That's the deadlock our hot-room recording hit hundreds of times.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">The same race with INSERT … ON CONFLICT DO NOTHING</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker exec dclab psql -U postgres -qc "TRUNCATE booking"
+s1() { docker exec dclab psql -U postgres -qAt -c "BEGIN" -c "INSERT INTO booking (room_id, stay, guest) VALUES (2, daterange('2027-04-10', '2027-04-12'), 's1 first') ON CONFLICT DO NOTHING RETURNING 's1 first booked'" \
+  -c "SELECT pg_sleep(2)" -c "INSERT INTO booking (room_id, stay, guest) VALUES (2, daterange('2027-04-14', '2027-04-16'), 's1 second') ON CONFLICT DO NOTHING RETURNING 's1 second booked'" -c "COMMIT" 2&gt;&amp;1 | grep -v '^$'; }
+s2() { sleep 1; docker exec dclab psql -U postgres -qAt -c "INSERT INTO booking (room_id, stay, guest) VALUES (2, daterange('2027-04-11', '2027-04-15'), 's2') ON CONFLICT DO NOTHING RETURNING 's2 booked'" 2&gt;&amp;1; echo "s2 done"; }
+time (s1 &amp; s2 &amp; wait)
+docker exec dclab psql -U postgres -Atc "SELECT guest, stay FROM booking ORDER BY id"</code></pre>
+    <p class="lab-look"><code>s1 first booked</code>, <code>s1 second booked</code> and <code>s2 done</code> (s2's insert returned no row), in about 2 s with no error, and s1's two bookings in the table. With speculative insertion s2 backed out its own row before waiting, so nothing deadlocked; it then found s1's committed booking and did nothing.</p>
+  </li>
+</ol>
+</div>
+<div class="slide">
+<h3 id="h-labB">Part B: a ledger, a retry that moves money twice, and the key that stops it</h3>
+<ol class="lab-steps" id="dc-labB" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Create a small ledger and two transfer functions, with and without an idempotency key</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker exec -i dclab psql -U postgres -q &lt;&lt;'SQL'
+CREATE TABLE account (id int PRIMARY KEY, balance bigint NOT NULL);
+INSERT INTO account VALUES (1, 10000), (2, 10000);
+CREATE TABLE transfer (id bigserial PRIMARY KEY, request uuid NOT NULL, src int NOT NULL, dst int NOT NULL, amount bigint NOT NULL);
+CREATE TABLE entry (transfer_id bigint NOT NULL REFERENCES transfer, account_id int NOT NULL REFERENCES account, amount bigint NOT NULL);
+CREATE TABLE idem (key uuid PRIMARY KEY, response text);
+-- move money: lock both accounts in id order, conditional debit, credit, transfer and two entries
+CREATE FUNCTION move(k uuid, s int, d int, a bigint, stall float8) RETURNS text LANGUAGE plpgsql AS $$
+DECLARE t bigint;
+BEGIN
+  PERFORM 1 FROM account WHERE id IN (s, d) ORDER BY id FOR UPDATE;
+  PERFORM pg_sleep(stall);
+  UPDATE account SET balance = balance - a WHERE id = s AND balance &gt;= a;
+  IF NOT FOUND THEN RETURN 'declined'; END IF;
+  UPDATE account SET balance = balance + a WHERE id = d;
+  INSERT INTO transfer (request, src, dst, amount) VALUES (k, s, d, a) RETURNING id INTO t;
+  INSERT INTO entry VALUES (t, s, -a), (t, d, a);
+  RETURN 'ok, transfer ' || t;
+END $$;
+-- the same, with the key inserted first in the same transaction; a repeat replays the stored response
+CREATE FUNCTION move_once(k uuid, s int, d int, a bigint, stall float8) RETURNS text LANGUAGE plpgsql AS $$
+DECLARE r text;
+BEGIN
+  INSERT INTO idem (key) VALUES (k) ON CONFLICT DO NOTHING;
+  IF NOT FOUND THEN SELECT response INTO r FROM idem WHERE key = k; RETURN 'replayed: ' || r; END IF;
+  r := move(k, s, d, a, stall);
+  UPDATE idem SET response = r WHERE key = k;
+  RETURN r;
+END $$;
+SQL
+docker exec dclab psql -U postgres -Atc "SELECT id, balance FROM account ORDER BY id"</code></pre>
+    <p class="lab-look"><code>1|10000</code> and <code>2|10000</code>: two accounts with 100.00 each, in cents.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">A retry without a key moves the money twice</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>K=11111111-1111-1111-1111-111111111111
+docker exec dclab psql -U postgres -Atc "SELECT move('$K', 1, 2, 3000, 0)"
+docker exec dclab psql -U postgres -Atc "SELECT move('$K', 1, 2, 3000, 0)"
+docker exec dclab psql -U postgres -Atc "SELECT request, count(*) FROM transfer GROUP BY 1" -c "SELECT id, balance FROM account ORDER BY id"</code></pre>
+    <p class="lab-look"><code>ok, transfer 1</code>, <code>ok, transfer 2</code>, then the request id with a count of <code>2</code>, and balances <code>4000</code> and <code>16000</code>. The client meant one transfer of 30.00 and retried; without a key the retry is a new transfer.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">With the key first, a retry that overlaps the first attempt waits and replays</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>K=22222222-2222-2222-2222-222222222222
+( docker exec dclab psql -U postgres -Atc "SELECT 'first attempt: ' || move_once('$K', 1, 2, 1500, 3)" ) &amp;
+sleep 1; SECONDS=0
+docker exec dclab psql -U postgres -Atc "SELECT 'retry: ' || move_once('$K', 1, 2, 1500, 0)"; echo "retry waited about $SECONDS s"; wait
+docker exec dclab psql -U postgres -Atc "SELECT request, count(*) FROM transfer WHERE request = '$K' GROUP BY 1"</code></pre>
+    <p class="lab-look">after about 3 s, <code>retry: replayed: ok, transfer 3</code>, <code>retry waited about 2 s</code> and <code>first attempt: ok, transfer 3</code> (the last two in either order), then one transfer for the key. The retry's insert of the key waited on the unique index until the first attempt committed, then it read the stored response instead of moving the money again.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">An overdraft is declined, and the books still balance</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker exec dclab psql -U postgres -Atc "SELECT move_once(gen_random_uuid(), 1, 2, 999999, 0)"
+docker exec dclab psql -U postgres -c "SELECT a.id, a.balance, 10000 + coalesce(sum(e.amount), 0) AS from_entries FROM account a LEFT JOIN entry e ON e.account_id = a.id GROUP BY a.id ORDER BY a.id" \
+  -c "SELECT sum(amount) AS all_entries FROM entry"</code></pre>
+    <p class="lab-look"><code>declined</code> (the conditional debit matched no row), then balances <code>2500</code> and <code>17500</code> equal to what the entries say, and all entries summing to <code>0</code>. That pair of queries is the nightly reconciliation.</p>
+  </li>
+</ol>
+</div>
+<div class="slide">
+<h3 id="h-labC">Part C: Redis, a token bucket that holds under ten concurrent clients</h3>
+<ol class="lab-steps" id="dc-labC" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Start Redis 8 and load a token-bucket limiter as a script</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker run -d --name dcredis --network dclabnet redis:8.12.2
+until docker exec dcredis redis-cli ping 2&gt;/dev/null | grep -q PONG; do sleep 0.5; done
+cat &gt; bucket.lua &lt;&lt;'LUA'
+-- KEYS[1] bucket, ARGV[1] capacity, ARGV[2] ms to refill the whole bucket
+local t = redis.call('TIME')
+local now = t[1] * 1000 + math.floor(t[2] / 1000)
+local cap, full = tonumber(ARGV[1]), tonumber(ARGV[2])
+local b = redis.call('HMGET', KEYS[1], 'tokens', 'ts')
+local tokens, ts = tonumber(b[1]), tonumber(b[2])
+if tokens == nil then tokens, ts = cap, now end
+tokens = math.min(cap, tokens + (now - ts) * cap / full)
+local ok = 0
+if tokens &gt;= 1 then tokens = tokens - 1; ok = 1 end
+redis.call('HSET', KEYS[1], 'tokens', tokens, 'ts', now)
+redis.call('PEXPIRE', KEYS[1], full)
+return ok
+LUA
+SHA=$(docker exec -i dcredis redis-cli -x SCRIPT LOAD &lt; bucket.lua); echo "$SHA"</code></pre>
+    <p class="lab-look">a container id and a 40-character script hash.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Ten clients send 30 requests each at one key with a limit of 100 a minute</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker exec dcredis sh -c "for c in \$(seq 10); do (for i in \$(seq 30); do redis-cli EVALSHA $SHA 1 rl:alice 100 60000; done) &amp; done; wait" | sort | uniq -c</code></pre>
+    <p class="lab-look"><code>100 1</code> and <code>200 0</code>: exactly 100 of the 300 concurrent requests were allowed. Each decision is one script, and Redis runs one script at a time, so ten clients can't read the same count.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Wait 6 s: a tenth of a minute refills about a tenth of the bucket</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>sleep 6
+docker exec dcredis sh -c "for i in \$(seq 30); do redis-cli EVALSHA $SHA 1 rl:alice 100 60000; done" | sort | uniq -c</code></pre>
+    <p class="lab-look">about <code>10 1</code> and <code>20 0</code> (9 to 11 allowed, depending on timing): 6 s is a tenth of the 60 s refill period, so about 10 tokens came back.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Compare the memory of a token bucket with a sliding log of 100 requests</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker exec dcredis sh -c 'now=$(date +%s%3N); for i in $(seq 100); do echo "ZADD rl:log:alice $now req$i"; done | redis-cli &gt; /dev/null'
+docker exec dcredis redis-cli MEMORY USAGE rl:alice
+docker exec dcredis redis-cli MEMORY USAGE rl:log:alice
+docker exec dcredis redis-cli OBJECT ENCODING rl:log:alice</code></pre>
+    <p class="lab-look">the bucket's hash at under 100 bytes (<code>84</code> here), the sorted set with 100 entries at about <code>1730</code> bytes in a <code>listpack</code>. Longer member names cost more; in the recording, members with microsecond timestamps took about 3,000 bytes for 97 entries, and above 128 entries the set switches from listpack to a skiplist.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Clean up</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker rm -f dclab dcredis
+docker network rm dclabnet
+rm -f bucket.lua</code></pre>
+    <p class="lab-look"><code>dclab</code>, <code>dcredis</code> and <code>dclabnet</code>.</p>
+  </li>
+</ol>
+<div class="optional"><span class="eyebrow">Things to try next</span><p>Run step 4 in a loop with ten sessions instead of two and watch <code>deadlock detected</code> pile up in <code>docker logs dclab</code>; then switch the inserts to <code>ON CONFLICT DO NOTHING</code>. In Part B, call <code>move</code> for A&rarr;B and B&rarr;A from two sessions with a stall, after editing it to lock in request order instead of id order. In Part C, write the naive GET, compare, INCR version as a shell loop and run ten of them at once.</p></div>
+</div>
+</section>
+<section class="sec dc-lesson" id="cheats" data-title="Flip cards">
+  <div class="slide">
+    <h2>Flip cards</h2>
+    <p class="muted">Twenty ideas and recorded numbers a design round with a database focus expects you to know. Click a card to flip it; try to answer before flipping.</p>
+    <div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div>
+    <div class="cards" id="cards"></div>
+  </div>
+</section>
+<section class="sec dc-lesson" id="quiz" data-title="Quiz">
+  <div class="slide">
+    <h2>Check yourself</h2>
+    <div class="quiz-summary">
+      <div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div>
+      <div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div>
+      <p class="muted small" style="flex:1 1 240px">Every option has an explanation, shown after you check. Results are saved in this browser.</p>
+      <button class="btn sm" type="button" id="qsReset">Reset answers</button>
+    </div>
+  </div>
+  <div class="qlist" id="qlist"></div>
+</section>
+<section class="sec dc-lesson" id="interview" data-title="Interview answers">
+  <div class="slide"><h2>Interview practice</h2><div class="prose"><p>The five capstones as open prompts. Set a timer for 15 minutes each, talk through the round out loud (invariant, questions, numbers, model, the hard part, failure), then open the model answer and tick the checklist against what you said. The follow-ups at the bottom of each are the ones interviewers reach for when the first answer is good.</p></div></div>
+  <div class="qlist" id="oelist"></div>
+</section>
+<section class="sec dc-lesson" id="mistakes" data-title="Common wrong answers">
+<div class="slide">
+<h2>Common wrong answers</h2>
+<div class="prose"><p>What weak candidates say in a design round with a database focus, and why it fails. Most of them are a correct-sounding design that breaks under contention or skew.</p></div>
+<div class="wrong-list" id="wrong"></div>
+<div class="bridge">
+  <a href="#m07-l04"><span class="eyebrow">VII.4 &middot; Next</span><b>Production stories</b><span class="muted small">Your own STAR stories and the follow-ups that test them</span></a>
+  <a href="#m07-l02"><span class="eyebrow">VII.2 &middot; Back</span><b>Debugging scenarios</b><span class="muted small">Six recorded incidents, diagnosed step by step</span></a>
+  <a href="#m06-l05"><span class="eyebrow">VI.5</span><b>Choosing and combining databases</b><span class="muted small">The reference designs these rounds build on</span></a>
+  <a href="#m03-l05"><span class="eyebrow">III.5</span><b>Concurrency bugs in application code</b><span class="muted small">Overselling, upserts and idempotency keys</span></a>
+</div>
+</div>
+</section>

@@ -1,0 +1,946 @@
+<!-- Lesson III.5: Concurrency bugs in application code. Widgets, cards, quiz and interview answers live in m03-l05.js.
+     Recorded numbers come from PostgreSQL 18.7 (docker postgres:18) and MySQL 8.4.13 (docker mysql:8.4) runs on 2026-12-20,
+     on a 4 vCPU VM with default settings; the lab at the end repeats the key ones. -->
+<section class="sec cb-lesson" id="intro" data-title="Introduction"><div class="slide hero">
+      <div class="eyebrow">Lesson III.5 &middot; Transactions and concurrency</div>
+      <h1>Concurrency bugs in application code</h1>
+      <p class="lede">The database did its job and the shop still sold 320 pairs of shoes it had 100 of. Most concurrency bugs in production are not database bugs: the application reads a value, decides in code, and writes back, and another request slips in between. This lesson shows the four shapes these races take (lost counter updates, overselling, check-then-insert, double submits), the fix for each that moves the decision into the database, how upserts really behave under concurrency in PostgreSQL and MySQL, how to design idempotent payment creation, and how to retry a transaction without doing its side effects twice. Every number is recorded on PostgreSQL 18 and MySQL 8.4.</p>
+      <div class="meta">
+        <span class="pill">About 75 min</span>
+        <span class="pill">PostgreSQL 18</span>
+        <span class="pill">MySQL 8.4</span>
+        <span class="pill pri-core">Interview weight: very high</span>
+      </div>
+    </div></section>
+<section class="sec cb-lesson" id="hook" data-title="Interview hook">
+<div class="slide">
+<h2 id="h-hook">Interview hook</h2>
+<div class="prose"><p>These questions look like design questions, and they are, but the interviewer is listening for one thing: do you put the decision where two requests can't both win? "We check the stock first" fails. "One conditional <code>UPDATE</code>, and we look at how many rows it changed" passes. Then the follow-ups test whether you know what the database does when two of those statements meet.</p></div>
+<ul class="hook">
+        <li>Two users buy the last item at the same moment. How do you stop overselling?</li>
+        <li>Design idempotent payment creation. The client times out and retries; what happens?</li>
+        <li>Our get-or-create sometimes throws a duplicate-key error, and sometimes returns nothing at all. Why?</li>
+        <li>We added retries for serialization failures, and now some customers get two confirmation emails. What went wrong?</li>
+      </ul>
+<div class="prose"><p><b>Depth tiers in this lesson.</b> <i>Middle:</i> name the race (read, decide, write), fix a counter and an oversell with an atomic or conditional statement, use a unique constraint and <code>INSERT ... ON CONFLICT</code> for get-or-create, and explain idempotency keys. <i>Senior:</i> what a waiting <code>UPDATE</code> sees when the row changes under it (re-check at Read Committed, serialization error at Repeatable Read in PostgreSQL, latest row in MySQL), upsert results in both engines, an idempotency key table that survives concurrent duplicates and crashes, which errors to retry and from where, and why a unique constraint alone doesn't stop a double charge. <i>Senior+:</i> hot counters and sharded rows, <code>MERGE</code> and <code>INSERT IGNORE</code> traps, MySQL's snapshot after a duplicate-key error, retry storms and jitter, and side effects that escape the transaction.</p></div>
+</div>
+</section>
+<section class="sec cb-lesson" id="shape" data-title="The shape of every race">
+<div class="slide">
+<h2 id="h-shape">The shape of every race: read, decide, write</h2>
+<div class="prose">
+        <p>Almost every concurrency bug in application code has the same three steps. The code <b>reads</b> some state (the stock, a counter, "does this user exist?"), <b>decides</b> in the application based on what it read, and <b>writes</b>. Between the read and the write there is a window: a network round trip at least, often an API call, sometimes a user staring at a form. If another request reads the same state inside that window, both decide on the same stale fact, and both write.</p>
+        <p>Isolation levels don't save you here by default. At Read Committed (the default in PostgreSQL) each statement sees the latest committed data, so the read and the write are two separate views of the world. Even at Repeatable Read the two requests read the same snapshot, and the database only steps in if both write the <i>same row</i> (lesson <a href="#m03-l02">III.2</a> calls the cases lost update and write skew). Plain <code>SELECT</code>s take no locks in either engine (lesson <a href="#m03-l03">III.3</a>), so nothing makes the second request wait.</p>
+      </div>
+<figure class="diagram">
+        <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram (scrolls sideways on small screens)"><svg viewBox="0 0 760 290" role="img" aria-label="Two requests buy the last pair of shoes. Time runs left to right. Request A reads stock 1 at time 1, decides to sell, and writes stock 0 plus an order at time 3. Request B reads stock 1 at time 2, inside A's window between read and write, decides to sell, and writes stock 0 plus an order at time 4. Both writes succeed. Result: stock 0, two orders, one pair. The fix is to move the decision into the write: UPDATE products SET stock = stock - 1 WHERE id = 1 AND stock > 0, and check whether it changed a row.">
+          <text class="sv-head" x="14" y="24" style="fill:currentColor">Two requests, one pair of shoes left</text>
+          <line class="sv-axis" x1="110" y1="214" x2="740" y2="214"/>
+          <text class="sv-small" x="690" y="232">time &#8594;</text>
+          <text class="sv-head" x="14" y="82" style="fill:currentColor">Request A</text>
+          <text class="sv-head" x="14" y="162" style="fill:currentColor">Request B</text>
+          <rect class="warn-box" x="190" y="54" width="250" height="44" rx="6" opacity=".55"/>
+          <rect class="warn-box" x="300" y="134" width="300" height="44" rx="6" opacity=".55"/>
+          <text class="sv-tiny" x="250" y="50">A's window: read to write</text>
+          <text class="sv-tiny" x="390" y="130">B's window</text>
+          <rect class="p1" x="120" y="58" width="130" height="36" rx="6"/>
+          <text class="sv-mono" x="130" y="80">read stock = 1</text>
+          <rect class="p1" x="390" y="58" width="190" height="36" rx="6"/>
+          <text class="sv-mono" x="400" y="74">write stock = 0</text>
+          <text class="sv-mono" x="400" y="88">insert order #1</text>
+          <rect class="p2" x="240" y="138" width="130" height="36" rx="6"/>
+          <text class="sv-mono" x="250" y="160">read stock = 1</text>
+          <rect class="p2" x="550" y="138" width="190" height="36" rx="6"/>
+          <text class="sv-mono" x="560" y="154">write stock = 0</text>
+          <text class="sv-mono" x="560" y="168">insert order #2</text>
+          <text class="sv-small" x="120" y="252">Result: stock 0, two orders, one pair. Every statement succeeded; no error anywhere.</text>
+          <text class="sv-small" x="120" y="272">Fix: make the write carry the decision: UPDATE ... SET stock = stock - 1 WHERE id = 1 AND stock &gt; 0, then check the row count.</text>
+        </svg></div>
+        <figcaption>Each request is correct on its own. The bug is the gap between the read and the write, and it grows with everything the request does in between.</figcaption>
+      </figure>
+</div>
+<div class="slide">
+<div class="prose"><p>The same window shows up in four shapes. Learn to recognise them in code review; each has a standard fix that removes the window instead of trying to make it shorter.</p></div>
+<div class="tbl-wrap"><table class="cmp">
+        <thead><tr><th scope="col">Shape</th><th scope="col">Looks like</th><th scope="col">What goes wrong</th><th scope="col">Standard fix</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Read-modify-write</th><td><code>views = row.views + 1; save()</code></td><td>lost updates: two increments become one</td><td>atomic statement: <code>SET views = views + 1</code>; or a version check</td></tr>
+          <tr><th scope="row">Check-then-act</th><td><code>if stock &gt; 0: sell()</code></td><td>overselling, double booking, negative balances</td><td>conditional write: <code>... WHERE stock &gt; 0</code> and check the row count; a constraint as the safety net</td></tr>
+          <tr><th scope="row">Check-then-insert</th><td><code>if not exists(email): insert()</code></td><td>duplicates, or a duplicate-key error you didn't expect</td><td>unique constraint plus <code>INSERT ... ON CONFLICT</code> / <code>ON DUPLICATE KEY</code></td></tr>
+          <tr><th scope="row">Do it twice</th><td>double click, client retry, queue redelivery</td><td>two payments, two emails</td><td>idempotency key or natural key, stored in the same transaction as the effect</td></tr>
+        </tbody>
+      </table></div>
+<div class="prose"><p>Locks (<code>SELECT ... FOR UPDATE</code>) and Serializable isolation also work; lessons <a href="#m03-l04">III.4</a> and <a href="#m03-l02">III.2</a> cover them. They are the tools for logic that doesn't fit in one statement. When it does fit, one statement is simpler, faster and can't be forgotten in some other code path.</p></div>
+</div>
+<div class="slide">
+<div class="bench" id="rc">
+  <header><h3>Two requests, step by step</h3><span class="eyebrow">Recorded transcripts</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Case</span><div class="seg" id="rcC"><button type="button" data-v="0">Last item: check in the app</button><button type="button" data-v="1">Last item: conditional UPDATE</button><button type="button" data-v="2">Same, Repeatable Read</button><button type="button" data-v="3">Same, MySQL</button><button type="button" data-v="4">ORM saves the whole row</button><button type="button" data-v="5">Version column</button><button type="button" data-v="6">Double submit</button><button type="button" data-v="7">Double submit with a key</button></div></div>
+      <div class="sim-buttons"><button class="btn sm" type="button" id="rcBack">Back</button><button class="btn sm primary" type="button" id="rcNext">Next step</button><button class="btn sm" type="button" id="rcAll">Show all</button><span class="small muted" id="rcPos"></span></div>
+    </div>
+    <div class="cb-tx" id="rcTx"></div>
+    <div class="nf-why" id="rcWhy"></div>
+    <p class="figcap">Each statement was run from a script holding two connections, one per request, on PostgreSQL 18.7 (MySQL 8.4.13 for the MySQL case). Table <code>products(id, name, price, stock, version)</code> with one row; "waits" means the statement had not returned after 0.6 s and finished when the other session committed.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> In the first case nothing fails and nothing waits, yet two orders exist for one pair. In the second, B's <code>UPDATE</code> waits for A's row lock, then re-checks <code>stock &gt; 0</code> on the new row and changes nothing: <code>UPDATE 0</code> is the "sold out" signal. The same statement at Repeatable Read in PostgreSQL ends in a serialization error instead, while MySQL at its default Repeatable Read behaves like PostgreSQL's Read Committed. The ORM case loses A's rename without any concurrency error at all, because the second save writes every column.</div>
+</div>
+</div>
+</section>
+<section class="sec cb-lesson" id="counters" data-title="Lost counter updates">
+<div class="slide">
+<h2 id="h-ctr">Lost counter updates, and the ORM that causes them</h2>
+<div class="prose">
+        <p>The most common version of read-modify-write is hidden by an ORM. This code reads like an increment:</p>
+      </div>
+<pre class="cb-out cb-in">post = Post.objects.get(id=1)      # SELECT ... views = 41
+post.views += 1                     # 42, computed in Python
+post.save()                         # UPDATE posts SET title = ..., body = ..., views = 42 WHERE id = 1</pre>
+<div class="prose">
+        <p>The database receives <code>views = 42</code>, a constant. If another request read 41 too, it also writes 42, and one view is gone. Notice also that <code>save()</code> wrote every column: Django's <code>save()</code> updates all fields unless you pass <code>update_fields</code>, and Hibernate does the same unless the entity is marked <code>@DynamicUpdate</code>. So the same pattern loses <i>other people's edits</i> to unrelated columns, as the "ORM saves the whole row" case above shows (A renamed the product, B changed the price, and the rename vanished).</p>
+        <p>The fix is to let the database do the arithmetic, on the row it is about to change:</p>
+        <ul>
+          <li>SQL: <code>UPDATE posts SET views = views + 1 WHERE id = $1</code>. Each statement reads the newest committed value under the row lock, so increments queue up instead of overwriting each other.</li>
+          <li>Django: <code>Post.objects.filter(id=1).update(views=F("views") + 1)</code>. Rails: <code>Post.update_counters(id, views: 1)</code>. SQLAlchemy: <code>update(Post).values(views=Post.views + 1)</code>. JPA: a JPQL <code>UPDATE ... SET views = views + 1</code>.</li>
+          <li>For edits to several fields, save only the changed columns and add a <b>version column</b> (JPA <code>@Version</code>, Rails <code>lock_version</code>), so a stale save updates 0 rows and becomes a visible conflict instead of a silent overwrite.</li>
+        </ul>
+        <p>We measured it on PostgreSQL 18 with pgbench: one row, 1, 8 or 32 clients incrementing for 5 seconds, three ways. "ORM style" is a <code>SELECT</code> followed by <code>UPDATE ... SET views = :value + 1</code>, which is exactly what the code above sends.</p>
+      </div>
+</div>
+<div class="slide">
+<div class="bench" id="ctr">
+  <header><h3>One counter, many clients</h3><span class="eyebrow">Recorded on PostgreSQL 18</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Clients</span><div class="seg" id="ctrN"><button type="button" data-v="0">1</button><button type="button" data-v="1">8</button><button type="button" data-v="2">32</button></div></div>
+    </div>
+    <div class="ap-rows" id="ctrRows"></div>
+    <div class="kpis" id="ctrKp"></div>
+    <div class="nf-why" id="ctrWhy"></div>
+    <p class="figcap">pgbench, 5 s per run, autocommit. ORM style: <code>SELECT n FROM page_views WHERE page_id = 1 \gset</code>, then <code>UPDATE page_views SET n = :n + 1</code>. Atomic: <code>UPDATE page_views SET n = n + 1 WHERE page_id = 1</code>. 16 slots: the same atomic update on one of 16 rows for the page, picked at random; the count is <code>SUM(n)</code>. "Counted" is the final value; "sent" is the number of increments pgbench completed. First of two runs; the second was within 20%, and the share lost was the same to the percent.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> With one client every method counts correctly, and the ORM style is just slower (two round trips). With 8 clients it loses 86% of the increments and with 32 it loses 96%, while reporting thousands of successful updates a second. The atomic update never loses one, but it can't go faster than one row lock at a time: 4,300 to 6,800 a second here, and more clients don't help. Spreading the counter over 16 rows lifts that to about 19,000 a second, at the cost of a <code>SUM</code> on read.</div>
+</div>
+</div>
+<div class="slide">
+<div class="prose">
+        <p><b>When the counter itself is the bottleneck.</b> An atomic increment is correct, but every increment of one row waits for the previous one's lock to be released at commit. For a counter that thousands of requests hit (likes on a viral post, an API rate counter, a ticket stock during a sale) that queue is the limit. The options, from simplest:</p>
+        <ul>
+          <li><b>Slots.</b> Keep N rows per counter and increment a random one; read with <code>SUM</code>. The recorded 16-slot counter did about 19,000 increments a second against 6,800 for one row.</li>
+          <li><b>Buffer and flush.</b> Append events to a table (inserts don't contend) or count in Redis (<code>INCR</code> is atomic, lesson <a href="#m05-l04">V.4</a>), and fold them into the counter every few seconds. Exact over time, not instantly.</li>
+          <li><b>Accept approximate counts</b> where nobody needs the exact number at every moment, like view counts.</li>
+        </ul>
+        <p>Don't use slots for stock you are selling: "is there one left?" must then look at all slots, and you are back to a race or a lock on all of them. For stock, see the next section.</p>
+      </div>
+</div>
+</section>
+<section class="sec cb-lesson" id="oversell" data-title="Overselling and double booking">
+<div class="slide">
+<h2 id="h-os">The last item: overselling and double booking</h2>
+<div class="prose">
+        <p>A flash sale: 100 pairs, 320 buyers arriving together. Here are five ways to write "sell one if there is one", all of which pass a single-user test:</p>
+        <ol>
+          <li><b>Check, then write the new value:</b> <code>SELECT stock</code>; if positive, <code>UPDATE products SET stock = :stock - 1</code>; insert the order.</li>
+          <li><b>Check, then decrement:</b> the same check, then <code>SET stock = stock - 1</code>. The arithmetic is now atomic, but the decision isn't.</li>
+          <li><b>Conditional update:</b> <code>UPDATE products SET stock = stock - 1 WHERE id = 1 AND stock &gt; 0</code>, and insert the order only if it changed a row. In one statement: <code>WITH sold AS (UPDATE ... RETURNING id) INSERT INTO orders (product_id) SELECT id FROM sold</code>.</li>
+          <li><b>Lock, then check:</b> <code>BEGIN; SELECT stock ... FOR UPDATE;</code> check, update, insert, <code>COMMIT</code>.</li>
+          <li><b>Serializable:</b> the first version inside <code>BEGIN ISOLATION LEVEL SERIALIZABLE</code>, retried on serialization failures.</li>
+        </ol>
+        <p>We ran each with pgbench: 16 clients, 20 attempts each, against one product with stock 100, three times; and again with 2 ms of "work" between the check and the write (a fraud check, a call to another service).</p>
+      </div>
+</div>
+<div class="slide">
+<div class="bench" id="os">
+  <header><h3>320 buyers, 100 pairs</h3><span class="eyebrow">Recorded on PostgreSQL 18</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Code</span><div class="seg" id="osS"><button type="button" data-v="0">1. Check, write value</button><button type="button" data-v="1">2. Check, decrement</button><button type="button" data-v="2">3. Conditional UPDATE</button><button type="button" data-v="3">4. FOR UPDATE</button><button type="button" data-v="4">5. Serializable + retry</button></div></div>
+      <div class="ctl"><span>Between check and write</span><div class="seg" id="osT"><button type="button" data-v="0">nothing</button><button type="button" data-v="1">2 ms of work</button></div></div>
+    </div>
+    <div class="cb-stock" id="osGrid" role="img" aria-label="Orders created compared with stock"></div>
+    <div class="cb-legend"><span>sold from stock</span><span class="cb-l-over">sold that didn't exist</span><span class="cb-l-left">stock the table still shows</span></div>
+    <div class="kpis" id="osKp"></div>
+    <div class="nf-why" id="osWhy"></div>
+    <p class="figcap">pgbench <code>-c16 -j4 -t20</code> against <code>products(id, stock)</code> with stock 100 and an <code>orders</code> table; one square per order, up to 320. Each script is in the lab (Part B). Average time per attempt includes the attempts after the sale ended, which are cheap. Serializable used pgbench's <code>--max-tries=50</code>, which retries the whole transaction on serialization failures and deadlocks. Values from the first of three runs; ranges in the text.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Version 1 created an order for every one of the 320 buyers in all six runs, and the table still showed 60 to 77 pairs in stock: each write set the stock to its own stale value minus one. Version 2 kept the arithmetic honest and still sold 112 to 114 pairs, leaving stock at -12 to -14. Versions 3, 4 and 5 sold exactly 100. With 2 ms of work in the window, the lock in version 4 makes everyone queue behind that work (about 44 ms per attempt), and Serializable retried about 1,460 times; the conditional update has no window at all, so the work doesn't matter.</div>
+</div>
+</div>
+<div class="slide">
+<div class="prose">
+        <p><b>Why the conditional update is safe.</b> Two sessions run <code>UPDATE ... WHERE id = 1 AND stock &gt; 0</code> on stock 1. The first changes the row and holds its lock. The second finds the same row, sees it is locked, and waits. When the first commits, what the second does next depends on the engine and level:</p>
+        <ul>
+          <li><b>PostgreSQL, Read Committed</b> (default): the waiter re-reads the <i>new</i> version of the row and evaluates <code>WHERE</code> again. Stock is now 0, so it updates nothing: <code>UPDATE 0</code>. The documentation describes this re-check in the Read Committed section of "Transaction Isolation".</li>
+          <li><b>PostgreSQL, Repeatable Read or Serializable:</b> the row changed after the waiter's snapshot, so it fails with <code>40001 could not serialize access due to concurrent update</code>. Correct, but you need a retry loop.</li>
+          <li><b>MySQL, Repeatable Read</b> (default): an <code>UPDATE</code> always reads the latest committed row, whatever the snapshot, so it behaves like PostgreSQL's Read Committed: 0 rows affected. The same happened in our MySQL load test: 100 orders, stock 0, while the check-in-the-app version again sold all 320.</li>
+        </ul>
+        <p>That last point cuts both ways in MySQL. Inside a Repeatable Read transaction, a plain <code>SELECT</code> reads the snapshot and an <code>UPDATE</code> reads the latest row. In the recorded MySQL case, B's <code>SELECT stock</code> still returned 1 after A had committed 0, and B's <code>UPDATE ... SET stock = 0</code> then reported 0 rows affected (MySQL counts changed rows, and the row was already 0). Code that checks the snapshot and writes a value sells the item twice without any sign.</p>
+        <p><b>Add a constraint as a safety net.</b> <code>CHECK (stock &gt;= 0)</code> turns version 2's negative stock into an error (lesson <a href="#m03-l01">III.1</a> recorded exactly that), and MySQL 8.0.16 and later enforce <code>CHECK</code> too. It catches the code path somebody writes next year without the <code>WHERE</code>.</p>
+      </div>
+</div>
+<div class="slide">
+<div class="prose">
+        <p><b>Real shops reserve.</b> Selling is usually two steps: put an item in a cart or start checkout (a hold), then pay. A hold is a row in <code>reservations(product_id, qty, expires_at)</code> plus the same conditional update on available stock; a job or the next request releases expired holds. The decision is still one statement; the hold only moves it earlier.</p>
+        <p><b>Double booking is the same race with no counter.</b> "Is room 12 free from the 15th to the 17th?" followed by an insert lets two bookings through. There is no row to update, because the booking doesn't exist yet; this is <i>write skew</i> on rows that are about to be inserted (lesson <a href="#m03-l02">III.2</a>). The fixes:</p>
+        <ul>
+          <li><b>Discrete slots:</b> one row per room per night, with <code>UNIQUE (room_id, night)</code>. Insert all nights in one transaction; the second booking fails on the unique key.</li>
+          <li><b>Ranges in PostgreSQL:</b> an exclusion constraint, <code>EXCLUDE USING gist (room_id WITH =, during WITH &amp;&amp;)</code>, which rejects overlapping ranges even when two transactions insert at once. III.2 has the full example.</li>
+          <li><b>Lock something that exists:</b> <code>SELECT ... FROM rooms WHERE id = 12 FOR UPDATE</code> before checking, so all bookings of one room run one at a time. Works in both engines; every code path that books must do it.</li>
+          <li><b>Not</b> <code>SELECT ... FOR UPDATE</code> on the bookings that don't exist yet: PostgreSQL locks nothing when no row matches, and MySQL takes a gap lock that two sessions can share, which deadlocks when both insert (recorded in <a href="#m03-l04">III.4</a>).</li>
+        </ul>
+      </div>
+</div>
+</section>
+<section class="sec cb-lesson" id="upsert" data-title="Check-then-insert and upserts">
+<div class="slide">
+<h2 id="h-up">Check-then-insert, get-or-create, and what upserts really do</h2>
+<div class="prose">
+        <p>"Find the user by email, or create one" is the check-then-insert race. Without a unique constraint it silently creates duplicates: we ran two sessions that each found no <code>ann@example.com</code> and each inserted her, and the table ended with two rows. With <code>UNIQUE (email)</code> the second insert waits for the first transaction, then fails:</p>
+      </div>
+<pre class="cb-out">B&gt; INSERT INTO users (email, name) VALUES ('ann@example.com', 'Ann') RETURNING id;
+   ... waits for A's transaction, then, when A commits:
+ERROR:  duplicate key value violates unique constraint "users_email_key"
+B&gt; SELECT id FROM users WHERE email = 'ann@example.com';
+ERROR:  current transaction is aborted, commands ignored until end of transaction block</pre>
+<div class="prose">
+        <p>The unique constraint is what makes the result correct; it is the only thing that sees both transactions. But the error is awkward: in PostgreSQL it aborts the whole transaction, so the "then read it" fallback can't even run. Frameworks catch it and read again in a new transaction (Django's <code>get_or_create</code> documents that it relies on a unique constraint for this). The cleaner answer is to make the insert itself say what to do on a conflict:</p>
+        <ul>
+          <li><b>PostgreSQL:</b> <code>INSERT ... ON CONFLICT (email) DO NOTHING RETURNING id</code>, then, if it returned no row, <code>SELECT id ... WHERE email = $1</code>. Or <code>ON CONFLICT (email) DO UPDATE SET name = EXCLUDED.name RETURNING id</code>, which always returns the row. The documentation guarantees that <code>DO UPDATE</code> ends in an insert or an update "even under high concurrency".</li>
+          <li><b>MySQL:</b> <code>INSERT ... AS new ON DUPLICATE KEY UPDATE name = new.name</code> (the alias form; <code>VALUES(name)</code> works but is deprecated and warns in 8.4). The affected-row count says what happened: 1 inserted, 2 updated, 0 found an identical row.</li>
+        </ul>
+        <p>Both wait for a concurrent inserter of the same key to finish, then act on the outcome: if it committed, the conflict branch runs; if it rolled back, the insert goes in. The widget has every combination we recorded, including the ones that surprise people.</p>
+      </div>
+</div>
+<div class="slide">
+<div class="bench" id="up">
+  <header><h3>What does this insert do?</h3><span class="eyebrow">Recorded results</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Engine</span><div class="seg" id="upE"><button type="button" data-v="0">PostgreSQL 18</button><button type="button" data-v="1">MySQL 8.4</button></div></div>
+      <div class="ctl"><span>Statement</span><div class="seg" id="upS"></div></div>
+      <div class="ctl"><span>When it runs</span><div class="seg" id="upW"><button type="button" data-v="0">no such row</button><button type="button" data-v="1">row exists</button><button type="button" data-v="2">another session inserted it, then commits</button><button type="button" data-v="3">another session inserted it, then rolls back</button><button type="button" data-v="4">Repeatable Read, row committed after my snapshot</button></div></div>
+    </div>
+    <div class="cb-res" id="upOut"></div>
+    <div class="nf-why" id="upWhy"></div>
+    <p class="figcap">Table <code>users(id, email UNIQUE, name)</code>; the statement always inserts <code>('ann@example.com', 'Ann 2')</code>, and the existing or concurrent row is <code>'Ann'</code>. "Waited" means it had not returned 0.5 s after the other session's insert and finished when that session ended. Recorded from scripts with two connections, 2026-12-20.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> <code>DO NOTHING</code> returns no row when the row exists, so get-or-create needs a second query. At Repeatable Read, both PostgreSQL forms fail with 40001 if the conflicting row was committed after your snapshot, because they can't return or update a row you aren't allowed to see. <code>MERGE</code> is not an upsert under concurrency: when the other session commits first, it fails with a duplicate-key error. In MySQL, look at the Repeatable Read case of <code>INSERT IGNORE</code> or a plain insert: the duplicate is detected, but a plain <code>SELECT</code> in the same transaction still returns nothing, because it reads the old snapshot.</div>
+</div>
+</div>
+<div class="slide">
+<div class="prose">
+        <p><b>Details that bite.</b></p>
+        <ul>
+          <li><b><code>MERGE</code> races.</b> PostgreSQL's <code>MERGE</code> (15+, with <code>RETURNING</code> since 17) decides matched or not matched with an ordinary snapshot, so two concurrent <code>MERGE</code>s can both take the insert branch. The documentation says the repeated insert "will cause a uniqueness violation" and suggests <code>INSERT ... ON CONFLICT</code> instead. Use <code>MERGE</code> for batch syncs, not for concurrent get-or-create.</li>
+          <li><b>Upserts write.</b> <code>ON CONFLICT DO UPDATE</code> creates a new row version every time, even when nothing changes (dead tuples, WAL, triggers fire). For a get-or-create that usually finds the row, <code>SELECT</code> first and fall back to <code>INSERT ... ON CONFLICT DO NOTHING</code> only when it is missing.</li>
+          <li><b>Sequences and auto-increment move anyway.</b> A conflicting insert has already taken an id. In MySQL every <code>INSERT IGNORE</code> and <code>ON DUPLICATE KEY UPDATE</code> that hit the existing row still used an auto-increment value: after two inserts and five attempts that hit an existing row, the next id was 8. Gaps are normal; don't build logic on consecutive ids.</li>
+          <li><b><code>INSERT IGNORE</code> ignores more than duplicates.</b> It turns errors into warnings. Recorded on MySQL 8.4: a 24-character name for a <code>varchar(20)</code> was stored truncated, and a <code>NULL</code> for a <code>NOT NULL</code> column was stored as an empty string, each with only a warning. Prefer <code>ON DUPLICATE KEY UPDATE id = id</code> (a no-op) when you only want to skip duplicates.</li>
+          <li><b>Getting the id in MySQL.</b> <code>ON DUPLICATE KEY UPDATE id = LAST_INSERT_ID(id)</code> makes <code>LAST_INSERT_ID()</code> return the existing row's id; recorded, it returned 3 for the existing <code>bob@example.com</code>.</li>
+          <li><b>MySQL's snapshot after a duplicate.</b> At Repeatable Read, a get-or-create that catches error 1062 and then runs a plain <code>SELECT</code> in the same transaction finds nothing: the snapshot was taken by the first read, before the other row was committed. Read it with a locking read (<code>SELECT ... FOR SHARE</code> returned the row in our run), in a new transaction, or at Read Committed.</li>
+          <li><b>Serializable reports it as a serialization failure.</b> In PostgreSQL, two Serializable transactions that each checked for the email and then inserted it: the second got <code>40001 could not serialize access due to read/write dependencies</code>, not 23505, so a generic retry loop handles it. Without the check, it got 23505. MySQL's Serializable turns the check into a shared lock, and the two inserts deadlocked (1213).</li>
+        </ul>
+      </div>
+</div>
+</section>
+<section class="sec cb-lesson" id="idem" data-title="Double submits and idempotency">
+<div class="slide">
+<h2 id="h-idem">Double submits and idempotency keys</h2>
+<div class="prose">
+        <p>The fourth shape needs no second user. One request arrives twice: the user double-clicks "Pay", the mobile app retries after a timeout, a load balancer or service mesh retries an upstream that was slow, a message queue redelivers (most deliver "at least once"). Lesson <a href="#m03-l01">III.1</a> adds the worst case: the commit happened, but the reply was lost, so the client can't know whether to retry. Each copy is a valid request on its own. The server must recognise the second one as the same operation.</p>
+        <p>An operation is <b>idempotent</b> when doing it twice has the same effect as doing it once. <code>SET status = 'paid'</code> is idempotent; <code>INSERT INTO payments</code> and <code>balance = balance - 120</code> are not. You make a non-idempotent operation safe to repeat by giving it an identity that the database checks:</p>
+        <ul>
+          <li><b>A natural key</b> when the business has one: one payment per order, <code>UNIQUE (order_id)</code>. Simple, and enough when the whole operation happens inside your database.</li>
+          <li><b>An idempotency key</b> when it doesn't, or when the operation has side effects outside the database: the client generates a random key (a UUIDv4) once per user action and sends it with every retry, for example in an <code>Idempotency-Key</code> header. Stripe's API works this way: it saves the status code and body of the first request and returns them for retries with the same key, rejects a retry whose parameters differ, keeps keys for at least 24 hours, and doesn't save a result when the request conflicts with one still running.</li>
+        </ul>
+      </div>
+</div>
+<div class="slide">
+<figure class="diagram">
+        <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram (scrolls sideways on small screens)"><svg viewBox="0 0 760 344" role="img" aria-label="Idempotent payment creation in three phases. Phase 1, a short transaction: insert the key with status started, the request hash and a lease, using INSERT ON CONFLICT DO NOTHING. If the key already exists: same hash and done, return the saved response; same hash and started, return 409 in progress unless the lease expired; different hash, return 422. Phase 2, no transaction open: call the payment provider, passing the same key so the provider deduplicates too. Phase 3, one transaction: insert the payment row and update the key to done with the response. A crash between phases leaves the key in started; when its lease expires a retry with the same key resumes from phase 2, and the provider returns the original charge.">
+          <text class="sv-head" x="14" y="24" style="fill:currentColor">POST /payments with Idempotency-Key: k</text>
+          <rect class="acc-box" x="14" y="44" width="230" height="150" rx="8"/>
+          <text class="sv-head" x="28" y="66" style="fill:currentColor">1. Claim the key</text>
+          <text class="sv-tiny" x="28" y="84">short transaction</text>
+          <text class="sv-mono" x="28" y="106">INSERT INTO idempotency_keys</text>
+          <text class="sv-mono" x="28" y="122"> (key, request_hash,</text>
+          <text class="sv-mono" x="28" y="138">  status, locked_until)</text>
+          <text class="sv-mono" x="28" y="154">VALUES (k, h, 'started', +30s)</text>
+          <text class="sv-mono" x="28" y="170">ON CONFLICT DO NOTHING</text>
+          <text class="sv-mono" x="28" y="186">RETURNING key</text>
+          <rect class="soft-box" x="265" y="44" width="230" height="150" rx="8"/>
+          <text class="sv-head" x="279" y="66" style="fill:currentColor">2. Do the side effect</text>
+          <text class="sv-tiny" x="279" y="84">no transaction open</text>
+          <text class="sv-small" x="279" y="108">call the payment provider</text>
+          <text class="sv-small" x="279" y="126">with the same key k, so it</text>
+          <text class="sv-small" x="279" y="144">deduplicates too; set a</text>
+          <text class="sv-small" x="279" y="162">timeout shorter than the lease</text>
+          <rect class="ok-box" x="516" y="44" width="230" height="150" rx="8"/>
+          <text class="sv-head" x="530" y="66" style="fill:currentColor">3. Record the result</text>
+          <text class="sv-tiny" x="530" y="84">one transaction</text>
+          <text class="sv-mono" x="530" y="106">INSERT INTO payments ...</text>
+          <text class="sv-mono" x="530" y="126">UPDATE idempotency_keys</text>
+          <text class="sv-mono" x="530" y="142"> SET status = 'done',</text>
+          <text class="sv-mono" x="530" y="158">     response = ...</text>
+          <text class="sv-mono" x="530" y="174"> WHERE key = k</text>
+          <path class="arrow-acc" d="M244 118 L262 118"/>
+          <path class="arrow-acc" d="M495 118 L513 118"/>
+          <rect class="warn-box" x="14" y="214" width="482" height="112" rx="8"/>
+          <text class="sv-head" x="28" y="236" style="fill:currentColor">Key already there (RETURNING gave no row)</text>
+          <text class="sv-small" x="28" y="256">same hash, done &#8594; return the saved response (200, same body)</text>
+          <text class="sv-small" x="28" y="274">same hash, started, lease valid &#8594; 409 "request in progress", retry later</text>
+          <text class="sv-small" x="28" y="292">same hash, started, lease expired &#8594; take over the key, resume at step 2</text>
+          <text class="sv-small" x="28" y="310">different hash &#8594; 422: the client reused a key for another request</text>
+          <rect class="soft-box" x="516" y="214" width="230" height="112" rx="8"/>
+          <text class="sv-head" x="530" y="236" style="fill:currentColor">Crash between steps</text>
+          <text class="sv-small" x="530" y="256">key stays 'started'; after the</text>
+          <text class="sv-small" x="530" y="274">lease a retry resumes, and the</text>
+          <text class="sv-small" x="530" y="292">provider returns the first</text>
+          <text class="sv-small" x="530" y="310">charge instead of a new one</text>
+        </svg></div>
+        <figcaption>Why three phases: an open transaction must not wait on a network call (it holds locks and the horizon, lesson III.3), and if the payment row and the key's "done" were in different transactions, a crash between them would lose one of them.</figcaption>
+      </figure>
+</div>
+<div class="slide">
+<div class="prose">
+        <p>Does all this matter if <code>payments</code> already has <code>UNIQUE (order_id)</code>? We simulated it: 300 orders, each paid by two identical requests (a double click), 5 ms or 100 ms apart, against a fake card provider that takes 30 ms per charge. Three server designs: no protection; check for an existing payment, charge, then insert (relying on the unique index); and the idempotency key flow above.</p>
+      </div>
+<div class="bench" id="idw">
+  <header><h3>300 double clicks</h3><span class="eyebrow">Recorded on PostgreSQL 18</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Second click arrives</span><div class="seg" id="idG"><button type="button" data-v="0">5 ms later (during the charge)</button><button type="button" data-v="1">100 ms later (after it)</button></div></div>
+    </div>
+    <div class="ap-rows" id="idRows"></div>
+    <div class="nf-why" id="idWhy"></div>
+    <p class="figcap">Python, two connections, 300 trials per design; each trial sends the same request from two threads. "Charges" counts calls to the simulated provider, which charged on every call without a key. Responses are what each design returned to the two requests.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Without protection every double click is two payments and two charges. The unique index alone kept the payments table clean (300 rows) but, when the second click arrived during the first charge, both requests passed the check, both charged the card, and one then failed on the index: 600 charges for 300 orders. The table was right and the customer was charged twice. With the key claimed before the side effect, the second request got "409 in progress" and nothing was charged twice.</div>
+</div>
+</div>
+<div class="slide">
+<div class="prose">
+        <p><b>Design details an interviewer will probe.</b></p>
+        <ul>
+          <li><b>Who makes the key:</b> the client, once per user intent (when the checkout page loads, not per HTTP attempt). A key generated by the server can't recognise a retry.</li>
+          <li><b>Scope:</b> the primary key is <code>(account_id, key)</code> or similar, so one client's keys can't collide with another's. Keys are random, never personal data.</li>
+          <li><b>Request hash:</b> store a hash of the parameters that matter; a retry with the same key and a different amount is a client bug and gets 422, not the old response.</li>
+          <li><b>What you save:</b> the final response, including deterministic failures ("card declined"), so a retry returns the same answer. Don't save results of requests that never started (validation errors), so the client can fix and retry.</li>
+          <li><b>Concurrent duplicates:</b> the <code>ON CONFLICT DO NOTHING</code> insert decides who owns the key; the loser returns 409 or waits briefly and polls. In the transcript case "Double submit with a key", B's insert waited for A's transaction and then returned no row.</li>
+          <li><b>Crash recovery:</b> a lease (<code>locked_until</code>) so a stuck <code>started</code> key can be taken over, and a downstream that is idempotent itself (pass your key to the provider). A job can finish or report keys that stay started.</li>
+          <li><b>Expiry:</b> delete keys after a retention window (Stripe: at least 24 hours) with a batch job; a partial index or partitioning by day keeps that cheap.</li>
+          <li><b>Side effects after commit:</b> emails and messages go through an outbox row written in step 3's transaction and sent by a worker (lesson <a href="#m06-l04">VI.4</a>), never directly from the request.</li>
+        </ul>
+        <p>Brandur Leach's <a href="https://brandur.org/idempotency-keys" target="_blank" rel="noopener">"Implementing Stripe-like Idempotency Keys in Postgres"</a> develops this design with recovery points for multi-step operations.</p>
+      </div>
+</div>
+</section>
+<section class="sec cb-lesson" id="retry" data-title="Retrying the whole transaction">
+<div class="slide">
+<h2 id="h-retry">Retrying the whole transaction</h2>
+<div class="prose">
+        <p>Serializable, Repeatable Read in PostgreSQL, upserts at Repeatable Read, deadlocks: several fixes in this part of the course end with "and the database may abort you". That is the contract, not a failure. The application's half of the contract is a retry loop, and it is easy to get wrong in three ways.</p>
+        <ul>
+          <li><b>Retry from <code>BEGIN</code>, not the statement.</b> After a serialization failure or a deadlock the whole transaction was rolled back (in PostgreSQL every later statement fails with 25P02 until you end it). Re-run the whole unit, including its reads: the decision depended on what you read, and that is exactly what changed.</li>
+          <li><b>Keep side effects out of the retried block.</b> A loop that sends an email, publishes a message or calls an API inside the transaction does it again on every attempt, and the database rollback doesn't take it back. This is the "two confirmation emails" question in the hook. Write an outbox row instead, or do the call after commit with an idempotency key.</li>
+          <li><b>Back off with jitter, and cap it.</b> Conflicting transactions that retry immediately tend to collide again. Wait a random time that grows with each attempt, and give up after a few tries with a clear error.</li>
+        </ul>
+      </div>
+<figure class="diagram">
+        <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram (scrolls sideways on small screens)"><svg viewBox="0 0 760 210" role="img" aria-label="A retry loop. The loop wraps the whole transaction: BEGIN, read, decide, write, COMMIT. On SQLSTATE 40001 or 40P01, or MySQL 1213, roll back, sleep a random time between zero and min(cap, base times two to the attempt), and run the whole transaction again, up to a maximum number of attempts. Side effects such as sending an email or calling an API go after the loop, once the commit succeeded, or through an outbox row written inside the transaction.">
+          <text class="sv-head" x="14" y="24" style="fill:currentColor">Retry the unit of work, not the statement</text>
+          <rect class="soft-box" x="14" y="40" width="520" height="150" rx="10"/>
+          <text class="sv-small" x="28" y="60">for attempt in 1..5</text>
+          <rect class="p1" x="40" y="72" width="476" height="56" rx="8"/>
+          <text class="sv-mono" x="54" y="94">BEGIN; read &#8594; decide &#8594; write; COMMIT</text>
+          <text class="sv-tiny" x="54" y="114">writes to an outbox table are fine here: they roll back with everything else</text>
+          <text class="sv-small" x="40" y="150">on 40001 / 40P01 (MySQL 1213): ROLLBACK, sleep random(0, min(cap, base &#183; 2^attempt)), loop</text>
+          <text class="sv-small" x="40" y="172">any other error, or the last attempt: give up with a clear error</text>
+          <rect class="ok-box" x="556" y="72" width="190" height="56" rx="8"/>
+          <text class="sv-head" x="570" y="94" style="fill:currentColor">after COMMIT</text>
+          <text class="sv-small" x="570" y="114">email, API call, publish</text>
+          <path class="arrow-acc" d="M516 100 L552 100"/>
+        </svg></div>
+        <figcaption>"Full jitter" (a random sleep between zero and the exponential bound) spreads retries out so the same transactions don't meet again on the next attempt.</figcaption>
+      </figure>
+</div>
+<div class="slide">
+<div class="bench" id="rt">
+  <header><h3>Three retry policies under contention</h3><span class="eyebrow">Recorded on PostgreSQL 18</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Policy</span><div class="seg" id="rtP"><button type="button" data-v="0">No retry</button><button type="button" data-v="1">Retry at once, up to 10 tries</button><button type="button" data-v="2">Full jitter backoff, up to 10 tries</button></div></div>
+    </div>
+    <div class="kpis" id="rtKp"></div>
+    <div class="nf-why" id="rtWhy"></div>
+    <p class="figcap">16 client processes (Python, psycopg 3) for 10 s, each repeatedly running a Serializable transaction that reads one of 4 hot account rows, waits 1 ms and writes the new balance. Retried on 40001 and 40P01. Backoff: sleep random(0, min(50 ms, 2 ms &#183; 2^attempt)). Latency is per request, from the first attempt to success. First of three runs; ranges in the note. In every run the money withdrawn equalled the successful transactions: no update was lost.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Without retries, 72 to 77% of requests failed: correct, but useless to the user. Immediate retries got 94% through but spent about 3.7 attempts per success. Jittered backoff needed about 2.1 attempts, gave up on 0.4%, and did slightly more useful work a second (1,089 to 1,159 against 1,004 to 1,068); the price is a longer tail (p99 about 140 ms against about 47 ms), because some requests sleep. On a real service the saved attempts are database work that every other request shares.</div>
+</div>
+</div>
+<div class="slide">
+<div class="prose">
+        <p><b>Which errors to retry.</b> Retry only errors that mean "a concurrent transaction got in your way, and the same work may succeed now". Everything else either needs a different decision or would repeat a bug. Pick an error to see what to do with it:</p>
+      </div>
+<div class="bench" id="ec">
+  <header><h3>Retry it, or not?</h3><span class="eyebrow">Messages recorded on PostgreSQL 18 and MySQL 8.4</span></header>
+  <div class="bench-body">
+    <div class="cb-codes" id="ecCodes" role="group" aria-label="Error codes"></div>
+    <div class="cb-res" id="ecOut"></div>
+  </div>
+  <div class="note"><b>What to notice.</b> Two families are safe to retry from <code>BEGIN</code>: serialization failures and deadlocks. Timeouts are judgment calls, and a lost connection during <code>COMMIT</code> is the one case where a blind retry is dangerous: you don't know whether the first attempt committed, so the operation itself must be idempotent.</div>
+</div>
+</div>
+<div class="slide">
+<div class="prose">
+        <p><b>Deadlock vs serialization failure.</b> Interviewers ask this to check that you know both are retryable for different reasons.</p>
+      </div>
+<div class="tbl-wrap"><table class="cmp">
+        <thead><tr><th scope="col"></th><th scope="col">Deadlock</th><th scope="col">Serialization failure</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">What happened</th><td>a cycle of lock waits: each transaction waits for a lock another holds</td><td>committing would produce a result no serial order could, or would overwrite a row changed after your snapshot</td></tr>
+          <tr><th scope="row">Who notices</th><td>the lock manager (PostgreSQL after <code>deadlock_timeout</code>, InnoDB at once)</td><td>the MVCC and SSI checks, at the write or at commit</td></tr>
+          <tr><th scope="row">Codes</th><td>PostgreSQL 40P01; MySQL 1213</td><td>PostgreSQL 40001; MySQL has none (its Serializable uses locks, so you get deadlocks instead)</td></tr>
+          <tr><th scope="row">Happens at</th><td>any isolation level</td><td>PostgreSQL Repeatable Read and Serializable</td></tr>
+          <tr><th scope="row">Reduce it by</th><td>locking in a consistent order (lesson <a href="#m03-l04">III.4</a>)</td><td>shorter transactions, fewer rows read, conditional statements instead of read-then-write</td></tr>
+          <tr><th scope="row">After it</th><td colspan="2">the whole transaction is rolled back; retry from <code>BEGIN</code> with backoff</td></tr>
+        </tbody>
+      </table></div>
+</div>
+</section>
+<section class="sec cb-lesson" id="services" data-title="Races outside the database">
+<div class="slide">
+<h2 id="h-svc">Races that leave the database</h2>
+<div class="prose">
+        <p>The database can only protect what it sees. Three common races span other systems; each gets its own lesson later, but you should recognise them now.</p>
+        <ul>
+          <li><b>Dual writes.</b> Code that commits an order and then publishes "order created" to a broker can crash between the two, or publish and then roll back. Neither order of the two calls is safe. The fix is the <b>transactional outbox</b>: insert the message into an <code>outbox</code> table in the same transaction, and let a relay publish it (lesson <a href="#m06-l04">VI.4</a>). Consumers must still be idempotent, because the relay can publish twice.</li>
+          <li><b>Check in one store, write in another.</b> "Is the username free?" against a cache or a search index, then an insert in the database: the cache is behind, and two requests both see "free". Only the database's unique constraint decides. Caches have their own race: a reader fills the cache with an old value right after a writer invalidated it (lesson <a href="#m05-l02">V.2</a>).</li>
+          <li><b>Distributed locks as correctness.</b> A Redis lock around "read, decide, write" fails when the lock expires during a long pause (garbage collection, a slow call) and a second holder starts; the first still writes. If you need a lock for correctness, the database row (or a fencing token checked by the database) has to have the final say. Lesson <a href="#m05-l04">V.4</a> covers Redis locks and their limits.</li>
+        </ul>
+        <p>The common thread: put the final decision in one place that sees every request, and make everything around it safe to repeat.</p>
+      </div>
+</div>
+</section>
+<section class="sec cb-lesson" id="compare" data-title="PostgreSQL vs MySQL">
+<div class="slide">
+<h2 id="h-cmp">PostgreSQL vs MySQL at a glance</h2>
+<div class="tbl-wrap"><table class="cmp">
+        <thead><tr><th scope="col"></th><th scope="col">PostgreSQL 18</th><th scope="col">MySQL 8.4 InnoDB</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Default level</th><td>Read Committed</td><td>Repeatable Read</td></tr>
+          <tr><th scope="row">Conditional UPDATE meets a concurrent change</th><td>Read Committed: waits, re-checks <code>WHERE</code> on the new row; Repeatable Read: 40001</td><td>waits, re-checks on the latest committed row at any level (0 rows affected)</td></tr>
+          <tr><th scope="row">Plain SELECT inside a transaction</th><td>Read Committed: newest data per statement</td><td>Repeatable Read: the snapshot from the first read, even after your own UPDATE saw newer data</td></tr>
+          <tr><th scope="row">Upsert</th><td><code>INSERT ... ON CONFLICT (cols) DO NOTHING / DO UPDATE ... RETURNING</code></td><td><code>INSERT ... AS new ON DUPLICATE KEY UPDATE</code>; affected rows 1 / 2 / 0; <code>INSERT IGNORE</code></td></tr>
+          <tr><th scope="row">Upsert at Repeatable Read, row committed after snapshot</th><td>40001</td><td>works on the latest row; a later plain SELECT may still not see it</td></tr>
+          <tr><th scope="row">Duplicate key inside a transaction</th><td>23505, transaction aborted (use <code>ON CONFLICT</code> or a savepoint)</td><td>1062, only the statement rolls back</td></tr>
+          <tr><th scope="row">Serializable check-then-insert</th><td>40001 (read/write dependencies)</td><td>deadlock, 1213</td></tr>
+          <tr><th scope="row">Retryable errors</th><td>40001, 40P01</td><td>1213 (whole transaction); 1205 rolls back only the statement</td></tr>
+          <tr><th scope="row">CHECK constraints</th><td>enforced</td><td>enforced since 8.0.16</td></tr>
+        </tbody>
+      </table></div>
+</div>
+</section>
+<section class="sec cb-lesson" id="production" data-title="Production signals">
+<div class="slide">
+<h2 id="h-prod">Production signals</h2>
+<div class="tbl-wrap"><table class="cmp">
+        <thead><tr><th scope="col">Symptom</th><th scope="col">Likely cause</th><th scope="col">How you confirm it</th><th scope="col">Fix</th></tr></thead>
+        <tbody>
+          <tr><td>Counts lower than the events behind them</td><td>read-modify-write in the ORM</td><td>statement logs or <code>pg_stat_statements</code> show <code>SET views = $1</code> with a constant</td><td>atomic increment (<code>F()</code>, <code>update_counters</code>), version column</td></tr>
+          <tr><td>Negative stock, more orders than items</td><td>check-then-act</td><td>orders per product vs initial stock; concurrent order timestamps</td><td>conditional <code>UPDATE ... WHERE stock &gt; 0</code>, <code>CHECK (stock &gt;= 0)</code></td></tr>
+          <tr><td>Duplicate rows for one email or order</td><td>check-then-insert with no unique constraint</td><td><code>GROUP BY email HAVING count(*) &gt; 1</code></td><td>clean up, add the unique constraint (concurrently), use upserts</td></tr>
+          <tr><td>Bursts of duplicate-key errors in logs</td><td>get-or-create racing on a unique key</td><td>23505 / 1062 from the same code path at peak</td><td><code>ON CONFLICT</code> / <code>ON DUPLICATE KEY</code></td></tr>
+          <tr><td>Customers charged twice, one payment row</td><td>side effect before the uniqueness check</td><td>provider charges vs payment rows per order</td><td>idempotency key claimed before the call; pass it downstream</td></tr>
+          <tr><td>Duplicate emails or messages</td><td>side effect inside a retried transaction, or dual write</td><td>retry counters next to send counters</td><td>outbox, send after commit, idempotent consumers</td></tr>
+          <tr><td>Error spikes of 40001 / 40P01 / 1213, and the database CPU climbs with them</td><td>hot rows and immediate retries</td><td>retry counts per endpoint; <code>pg_stat_database.deadlocks</code></td><td>backoff with jitter, cap; shorten transactions; fix lock order</td></tr>
+          <tr><td>One counter row tops out at a few thousand updates a second</td><td>every increment waits for the previous one's lock</td><td>wait event <code>Lock:transactionid</code> on that row</td><td>slots, buffering, batching</td></tr>
+        </tbody>
+      </table></div>
+</div>
+</section>
+<section class="sec cb-lesson" id="lab" data-title="Lab: race your own requests">
+<div class="slide">
+<h2 id="h-lab">Lab: race your own requests</h2>
+<div class="prose"><p>You need Docker and about 1 GB of memory. Terminal S is a shell on your laptop. Terminals P and Q are two psql sessions in a PostgreSQL 18 container, playing two requests; M and M2 are two MySQL 8.4 clients. Run each step in the terminal it names and paste each block as a whole. A step that says "waits" leaves its terminal busy until a later step releases it. Ids and counts that depend on timing will differ a little on your machine; the lab gives the ranges we saw.</p></div>
+</div>
+<div class="slide">
+<h3>Part A: the last pair, two requests</h3>
+<ol class="lab-steps" id="cb-lab-a" data-ticks>
+        <li class="lab-step">
+          <h3 class="lab-t">Start PostgreSQL</h3>
+          <p class="lab-where">Terminal S</p>
+          <pre class="lab-cmd"><code>docker run --name cb-pg -e POSTGRES_PASSWORD=pg -d postgres:18
+sleep 5
+docker exec cb-pg psql -U postgres -Atc "SELECT version()"</code></pre>
+          <p class="lab-look">a container id, then <code>PostgreSQL 18.7 ...</code> (any 18.x is fine).</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Open psql</h3>
+          <p class="lab-where">a new terminal (P)</p>
+          <pre class="lab-cmd"><code>docker exec -it cb-pg psql -U postgres</code></pre>
+          <p class="lab-look">a <code>postgres=#</code> prompt. This window is terminal P.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">A shop with one pair left</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>CREATE TABLE products (id int PRIMARY KEY, name text, stock int NOT NULL);
+CREATE TABLE orders (id bigserial PRIMARY KEY, product_id int NOT NULL);
+INSERT INTO products VALUES (1, 'trail shoe', 1);</code></pre>
+          <p class="lab-look"><code>CREATE TABLE</code>, <code>CREATE TABLE</code>, <code>INSERT 0 1</code>.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Open a second psql</h3>
+          <p class="lab-where">a new terminal (Q)</p>
+          <pre class="lab-cmd"><code>docker exec -it cb-pg psql -U postgres</code></pre>
+          <p class="lab-look">a <code>postgres=#</code> prompt. This window is terminal Q.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Request P checks the stock</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>SELECT stock FROM products WHERE id = 1;</code></pre>
+          <p class="lab-look"><code>stock</code> = 1.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Request Q checks the stock</h3>
+          <p class="lab-where">Terminal Q</p>
+          <pre class="lab-cmd"><code>SELECT stock FROM products WHERE id = 1;</code></pre>
+          <p class="lab-look"><code>stock</code> = 1: both requests have decided there is a pair to sell.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">P sells it: writes stock 0 and an order</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>UPDATE products SET stock = 0 WHERE id = 1;
+INSERT INTO orders (product_id) VALUES (1);</code></pre>
+          <p class="lab-look"><code>UPDATE 1</code>, <code>INSERT 0 1</code>.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Q sells it too</h3>
+          <p class="lab-where">Terminal Q</p>
+          <pre class="lab-cmd"><code>UPDATE products SET stock = 0 WHERE id = 1;
+INSERT INTO orders (product_id) VALUES (1);</code></pre>
+          <p class="lab-look"><code>UPDATE 1</code>, <code>INSERT 0 1</code>. No error, no wait.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Count the damage</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>SELECT (SELECT stock FROM products WHERE id = 1) AS stock, (SELECT count(*) FROM orders) AS orders;</code></pre>
+          <p class="lab-look"><code>stock | orders</code> = <code>0 | 2</code>: two orders for one pair.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Start over; P sells with a conditional update</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>TRUNCATE orders;
+UPDATE products SET stock = 1 WHERE id = 1;
+BEGIN;
+UPDATE products SET stock = stock - 1 WHERE id = 1 AND stock &gt; 0 RETURNING stock;</code></pre>
+          <p class="lab-look"><code>TRUNCATE TABLE</code>, <code>UPDATE 1</code>, <code>BEGIN</code>, then <code>stock</code> = 0 and <code>UPDATE 1</code>. P holds the row lock (the prompt shows <code>=*#</code>, an open transaction).</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Q tries the same statement</h3>
+          <p class="lab-where">Terminal Q</p>
+          <pre class="lab-cmd"><code>BEGIN;
+UPDATE products SET stock = stock - 1 WHERE id = 1 AND stock &gt; 0 RETURNING stock;</code></pre>
+          <p class="lab-look"><code>BEGIN</code>, then nothing: Q's update waits for P's row lock.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">P records the order and commits</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>INSERT INTO orders (product_id) VALUES (1);
+COMMIT;</code></pre>
+          <p class="lab-look">in P: <code>INSERT 0 1</code>, <code>COMMIT</code>. At the same moment Q's update returns <code>(0 rows)</code> and <code>UPDATE 0</code>: it re-checked <code>stock &gt; 0</code> on P's new row and found 0. That is the application's "sold out".</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Q sees it changed nothing, and gives up</h3>
+          <p class="lab-where">Terminal Q</p>
+          <pre class="lab-cmd"><code>ROLLBACK;</code></pre>
+          <p class="lab-look"><code>ROLLBACK</code>.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">The same race at Repeatable Read: P first</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>UPDATE products SET stock = 1 WHERE id = 1;
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+UPDATE products SET stock = stock - 1 WHERE id = 1 AND stock &gt; 0 RETURNING stock;</code></pre>
+          <p class="lab-look"><code>UPDATE 1</code>, <code>BEGIN</code>, <code>stock</code> = 0, <code>UPDATE 1</code>.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Q at Repeatable Read</h3>
+          <p class="lab-where">Terminal Q</p>
+          <pre class="lab-cmd"><code>BEGIN ISOLATION LEVEL REPEATABLE READ;
+UPDATE products SET stock = stock - 1 WHERE id = 1 AND stock &gt; 0 RETURNING stock;</code></pre>
+          <p class="lab-look"><code>BEGIN</code>, then nothing: Q waits.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">P commits</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>COMMIT;</code></pre>
+          <p class="lab-look">in P: <code>COMMIT</code>. In Q: <code>ERROR:  could not serialize access due to concurrent update</code>, and Q's prompt turns to <code>=!#</code> (transaction aborted). The row changed after Q's snapshot, so Repeatable Read refuses instead of re-checking.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Q ends its failed transaction</h3>
+          <p class="lab-where">Terminal Q</p>
+          <pre class="lab-cmd"><code>ROLLBACK;</code></pre>
+          <p class="lab-look"><code>ROLLBACK</code>. A real application retries the whole transaction here; the retry would see stock 0 and update nothing.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part B: 320 buyers with pgbench</h3>
+<ol class="lab-steps" id="cb-lab-b" data-ticks>
+        <li class="lab-step">
+          <h3 class="lab-t">Write three versions of "sell one"</h3>
+          <p class="lab-where">Terminal S</p>
+          <pre class="lab-cmd"><code>docker exec -i cb-pg sh -c 'cat &gt; /tmp/check.sql' &lt;&lt;'SQL'
+SELECT stock FROM products WHERE id = 1 \gset
+\if :stock &gt; 0
+UPDATE products SET stock = :stock - 1 WHERE id = 1;
+INSERT INTO orders (product_id) VALUES (1);
+\endif
+SQL
+docker exec -i cb-pg sh -c 'cat &gt; /tmp/cond.sql' &lt;&lt;'SQL'
+WITH sold AS (UPDATE products SET stock = stock - 1 WHERE id = 1 AND stock &gt; 0 RETURNING id)
+INSERT INTO orders (product_id) SELECT id FROM sold;
+SQL
+docker exec -i cb-pg sh -c 'cat &gt; /tmp/lock.sql' &lt;&lt;'SQL'
+BEGIN;
+SELECT stock FROM products WHERE id = 1 FOR UPDATE \gset
+\if :stock &gt; 0
+UPDATE products SET stock = :stock - 1 WHERE id = 1;
+INSERT INTO orders (product_id) VALUES (1);
+\endif
+COMMIT;
+SQL
+docker exec cb-pg ls /tmp</code></pre>
+          <p class="lab-look"><code>check.sql</code>, <code>cond.sql</code> and <code>lock.sql</code> listed (other files in <code>/tmp</code> may appear too).</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Stock 100, then 16 clients &#215; 20 attempts of version 1</h3>
+          <p class="lab-where">Terminal S</p>
+          <pre class="lab-cmd"><code>docker exec cb-pg psql -U postgres -qc "TRUNCATE orders; UPDATE products SET stock = 100 WHERE id = 1"
+docker exec cb-pg pgbench -U postgres -n -c16 -j4 -t20 -f /tmp/check.sql postgres | grep -E "processed|failed|latency average"
+docker exec cb-pg psql -U postgres -c "SELECT (SELECT count(*) FROM orders) AS orders, (SELECT stock FROM products WHERE id = 1) AS stock"</code></pre>
+          <p class="lab-look"><code>number of transactions actually processed: 320/320</code>, no failures, then <code>orders</code> = 320 and a stock in the sixties or seventies (61 and 64 in our two lab runs, 60 to 77 in the recorded ones). Orders were 320 every time: every buyer got a pair, and the table still claims dozens are left.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">The conditional update</h3>
+          <p class="lab-where">Terminal S</p>
+          <pre class="lab-cmd"><code>docker exec cb-pg psql -U postgres -qc "TRUNCATE orders; UPDATE products SET stock = 100 WHERE id = 1"
+docker exec cb-pg pgbench -U postgres -n -c16 -j4 -t20 -f /tmp/cond.sql postgres | grep -E "processed|failed|latency average"
+docker exec cb-pg psql -U postgres -c "SELECT (SELECT count(*) FROM orders) AS orders, (SELECT stock FROM products WHERE id = 1) AS stock"</code></pre>
+          <p class="lab-look">320/320 processed, then <code>orders</code> = 100 and <code>stock</code> = 0, in every run. Average latency 1.7 to 2.9 ms across our runs.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Lock, then check</h3>
+          <p class="lab-where">Terminal S</p>
+          <pre class="lab-cmd"><code>docker exec cb-pg psql -U postgres -qc "TRUNCATE orders; UPDATE products SET stock = 100 WHERE id = 1"
+docker exec cb-pg pgbench -U postgres -n -c16 -j4 -t20 -f /tmp/lock.sql postgres | grep -E "processed|failed|latency average"
+docker exec cb-pg psql -U postgres -c "SELECT (SELECT count(*) FROM orders) AS orders, (SELECT stock FROM products WHERE id = 1) AS stock"</code></pre>
+          <p class="lab-look">320/320 processed, <code>orders</code> = 100, <code>stock</code> = 0. Average latency 3.6 to 5.9 ms across our runs, about twice the conditional update's: each buyer waits for the lock holder's whole transaction.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part C: get-or-create and upserts</h3>
+<ol class="lab-steps" id="cb-lab-c" data-ticks>
+        <li class="lab-step">
+          <h3 class="lab-t">Users with a unique email</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>CREATE TABLE users (id bigserial PRIMARY KEY, email text UNIQUE NOT NULL, name text);</code></pre>
+          <p class="lab-look"><code>CREATE TABLE</code>.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">P: is ann there? No: insert her (not committed yet)</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>BEGIN;
+SELECT id FROM users WHERE email = 'ann@example.com';
+INSERT INTO users (email, name) VALUES ('ann@example.com', 'Ann') RETURNING id;</code></pre>
+          <p class="lab-look"><code>BEGIN</code>, <code>(0 rows)</code>, then <code>id</code> = 1 and <code>INSERT 0 1</code>.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Q does the same</h3>
+          <p class="lab-where">Terminal Q</p>
+          <pre class="lab-cmd"><code>BEGIN;
+SELECT id FROM users WHERE email = 'ann@example.com';
+INSERT INTO users (email, name) VALUES ('ann@example.com', 'Ann') RETURNING id;</code></pre>
+          <p class="lab-look"><code>BEGIN</code>, <code>(0 rows)</code> (P's row isn't committed, so Q can't see it), then nothing: the insert waits on the unique index for P's transaction.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">P commits</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>COMMIT;</code></pre>
+          <p class="lab-look">in P: <code>COMMIT</code>. In Q: <code>ERROR:  duplicate key value violates unique constraint "users_email_key"</code> with <code>DETAIL:  Key (email)=(ann@example.com) already exists.</code></p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Q tries to fall back to reading her</h3>
+          <p class="lab-where">Terminal Q</p>
+          <pre class="lab-cmd"><code>SELECT id FROM users WHERE email = 'ann@example.com';
+ROLLBACK;</code></pre>
+          <p class="lab-look"><code>ERROR:  current transaction is aborted, commands ignored until end of transaction block</code>, then <code>ROLLBACK</code>. The fallback read can't run in the same transaction.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">P: get-or-create bob with ON CONFLICT</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>BEGIN;
+INSERT INTO users (email, name) VALUES ('bob@example.com', 'Bob') ON CONFLICT (email) DO NOTHING RETURNING id;</code></pre>
+          <p class="lab-look"><code>BEGIN</code>, then <code>id</code> = 3 and <code>INSERT 0 1</code>. Id 2 went to Q's failed insert.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Q: the same statement</h3>
+          <p class="lab-where">Terminal Q</p>
+          <pre class="lab-cmd"><code>INSERT INTO users (email, name) VALUES ('bob@example.com', 'Bob') ON CONFLICT (email) DO NOTHING RETURNING id;</code></pre>
+          <p class="lab-look">nothing: Q waits for P's insert of the same key.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">P commits</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>COMMIT;</code></pre>
+          <p class="lab-look">in P: <code>COMMIT</code>. In Q: <code>(0 rows)</code> and <code>INSERT 0 0</code>: the conflict branch ran, so <code>RETURNING</code> gave nothing. No error, no aborted transaction.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Q reads the row it didn't create</h3>
+          <p class="lab-where">Terminal Q</p>
+          <pre class="lab-cmd"><code>SELECT id FROM users WHERE email = 'bob@example.com';</code></pre>
+          <p class="lab-look"><code>id</code> = 3. Get-or-create done in two statements.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Q opens a Repeatable Read snapshot</h3>
+          <p class="lab-where">Terminal Q</p>
+          <pre class="lab-cmd"><code>BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT count(*) FROM users;</code></pre>
+          <p class="lab-look"><code>BEGIN</code>, then <code>count</code> = 2.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">P creates cat and commits at once</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>INSERT INTO users (email, name) VALUES ('cat@example.com', 'Cat') RETURNING id;</code></pre>
+          <p class="lab-look"><code>id</code> = 5, <code>INSERT 0 1</code> (autocommit).</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Q's get-or-create for cat</h3>
+          <p class="lab-where">Terminal Q</p>
+          <pre class="lab-cmd"><code>INSERT INTO users (email, name) VALUES ('cat@example.com', 'Cat') ON CONFLICT (email) DO NOTHING RETURNING id;
+ROLLBACK;</code></pre>
+          <p class="lab-look"><code>ERROR:  could not serialize access due to concurrent update</code>, then <code>ROLLBACK</code>. Q's snapshot can't see cat, so PostgreSQL won't silently report "conflict, nothing to return".</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Upserts that conflict still use up ids</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>INSERT INTO users (email, name) VALUES ('ann@example.com', 'Ann') ON CONFLICT (email) DO NOTHING;
+INSERT INTO users (email, name) VALUES ('ann@example.com', 'Ann B.') ON CONFLICT (email) DO UPDATE SET name = EXCLUDED.name RETURNING id, name;
+INSERT INTO users (email, name) VALUES ('dan@example.com', 'Dan') RETURNING id;
+SELECT id, email, name FROM users ORDER BY id;</code></pre>
+          <p class="lab-look"><code>INSERT 0 0</code>; then <code>1 | Ann B.</code> and <code>INSERT 0 1</code> (the update path still reports INSERT); then <code>id</code> = 9 for dan. The list shows ids 1, 3, 5 and 9: the six missing values went to inserts that conflicted.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part D: an idempotency key</h3>
+<ol class="lab-steps" id="cb-lab-d" data-ticks>
+        <li class="lab-step">
+          <h3 class="lab-t">Payments and keys</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>CREATE TABLE payments (id bigserial PRIMARY KEY, order_id int NOT NULL, amount_cents int NOT NULL);
+CREATE TABLE idempotency_keys (
+  key uuid PRIMARY KEY,
+  request_hash text NOT NULL,
+  status text NOT NULL,
+  response jsonb,
+  locked_until timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now());</code></pre>
+          <p class="lab-look"><code>CREATE TABLE</code> twice.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Request 1 claims the key</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>INSERT INTO idempotency_keys (key, request_hash, status, locked_until)
+VALUES ('5f0c1c7e-2a4b-4d6e-9a1f-3b2c8d7e6f01', 'order=42;amount=12000', 'started', now() + interval '30 seconds')
+ON CONFLICT (key) DO NOTHING RETURNING key;</code></pre>
+          <p class="lab-look">the key, <code>5f0c1c7e-2a4b-4d6e-9a1f-3b2c8d7e6f01</code>, and <code>INSERT 0 1</code>: request 1 owns it and would now call the card provider, outside any transaction.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">The double click arrives while request 1 is charging the card</h3>
+          <p class="lab-where">Terminal Q</p>
+          <pre class="lab-cmd"><code>INSERT INTO idempotency_keys (key, request_hash, status, locked_until)
+VALUES ('5f0c1c7e-2a4b-4d6e-9a1f-3b2c8d7e6f01', 'order=42;amount=12000', 'started', now() + interval '30 seconds')
+ON CONFLICT (key) DO NOTHING RETURNING key;
+SELECT status, request_hash, locked_until &gt; now() AS lease_valid, response FROM idempotency_keys WHERE key = '5f0c1c7e-2a4b-4d6e-9a1f-3b2c8d7e6f01';</code></pre>
+          <p class="lab-look"><code>(0 rows)</code>, <code>INSERT 0 0</code>, then <code>started | order=42;amount=12000 | t |</code> with an empty response. Same hash, still running, lease valid: the API answers 409 "in progress" and charges nothing.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Request 1 records the payment and the response in one statement</h3>
+          <p class="lab-where">Terminal P</p>
+          <pre class="lab-cmd"><code>WITH p AS (INSERT INTO payments (order_id, amount_cents) VALUES (42, 12000) RETURNING id)
+UPDATE idempotency_keys k
+   SET status = 'done', locked_until = NULL,
+       response = jsonb_build_object('status', 201, 'payment_id', p.id)
+  FROM p
+ WHERE k.key = '5f0c1c7e-2a4b-4d6e-9a1f-3b2c8d7e6f01'
+RETURNING k.response;</code></pre>
+          <p class="lab-look"><code>{"status": 201, "payment_id": 1}</code> and <code>UPDATE 1</code>. The payment row and the saved response were written by one statement, so a crash can't leave one without the other.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">The client retries after a timeout</h3>
+          <p class="lab-where">Terminal Q</p>
+          <pre class="lab-cmd"><code>INSERT INTO idempotency_keys (key, request_hash, status, locked_until)
+VALUES ('5f0c1c7e-2a4b-4d6e-9a1f-3b2c8d7e6f01', 'order=42;amount=12000', 'started', now() + interval '30 seconds')
+ON CONFLICT (key) DO NOTHING RETURNING key;
+SELECT status, request_hash, response FROM idempotency_keys WHERE key = '5f0c1c7e-2a4b-4d6e-9a1f-3b2c8d7e6f01';</code></pre>
+          <p class="lab-look"><code>INSERT 0 0</code>, then <code>done | order=42;amount=12000 | {"status": 201, "payment_id": 1}</code>: the API returns the saved response, the same as the first request got.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">A buggy client reuses the key for another amount</h3>
+          <p class="lab-where">Terminal Q</p>
+          <pre class="lab-cmd"><code>SELECT request_hash = 'order=42;amount=9900' AS same_request FROM idempotency_keys WHERE key = '5f0c1c7e-2a4b-4d6e-9a1f-3b2c8d7e6f01';
+SELECT count(*) AS payments FROM payments;</code></pre>
+          <p class="lab-look"><code>same_request</code> = <code>f</code>: the API answers 422 instead of replaying a payment for a different amount. Then <code>payments</code> = 1.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part E: the same races in MySQL</h3>
+<ol class="lab-steps" id="cb-lab-e" data-ticks>
+        <li class="lab-step">
+          <h3 class="lab-t">Start MySQL</h3>
+          <p class="lab-where">Terminal S</p>
+          <pre class="lab-cmd"><code>docker run --name cb-my -e MYSQL_ROOT_PASSWORD=my -d mysql:8.4
+until docker logs cb-my 2&gt;&amp;1 | grep -q "port: 3306"; do sleep 2; done
+echo ready</code></pre>
+          <p class="lab-look">a container id, then, after 15 to 30 seconds, <code>ready</code> (the loop waits for the real server, not the temporary one the image starts first).</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Open the first client</h3>
+          <p class="lab-where">a new terminal (M)</p>
+          <pre class="lab-cmd"><code>docker exec -it cb-my mysql -uroot -pmy</code></pre>
+          <p class="lab-look">a password warning and a <code>mysql&gt;</code> prompt. This window is terminal M.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">One pair and a users table</h3>
+          <p class="lab-where">Terminal M</p>
+          <pre class="lab-cmd"><code>CREATE DATABASE shop;
+USE shop;
+CREATE TABLE products (id int PRIMARY KEY, stock int NOT NULL);
+INSERT INTO products VALUES (1, 1);
+CREATE TABLE users (id bigint AUTO_INCREMENT PRIMARY KEY, email varchar(100) NOT NULL UNIQUE, name varchar(20) NOT NULL);</code></pre>
+          <p class="lab-look"><code>Query OK</code> five times (<code>Database changed</code> after <code>USE</code>).</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Open a second client</h3>
+          <p class="lab-where">a new terminal (M2)</p>
+          <pre class="lab-cmd"><code>docker exec -it cb-my mysql -uroot -pmy shop</code></pre>
+          <p class="lab-look">a <code>mysql&gt;</code> prompt. This window is terminal M2.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">M checks the stock inside a transaction</h3>
+          <p class="lab-where">Terminal M</p>
+          <pre class="lab-cmd"><code>BEGIN;
+SELECT stock FROM products WHERE id = 1;</code></pre>
+          <p class="lab-look"><code>stock</code> = 1.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">M2 checks too</h3>
+          <p class="lab-where">Terminal M2</p>
+          <pre class="lab-cmd"><code>BEGIN;
+SELECT stock FROM products WHERE id = 1;</code></pre>
+          <p class="lab-look"><code>stock</code> = 1.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">M sells it and commits</h3>
+          <p class="lab-where">Terminal M</p>
+          <pre class="lab-cmd"><code>UPDATE products SET stock = 0 WHERE id = 1;
+COMMIT;</code></pre>
+          <p class="lab-look"><code>Rows matched: 1  Changed: 1</code>, then <code>Query OK</code> for the commit.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">M2 reads its snapshot, then tries a conditional update</h3>
+          <p class="lab-where">Terminal M2</p>
+          <pre class="lab-cmd"><code>SELECT stock FROM products WHERE id = 1;
+UPDATE products SET stock = stock - 1 WHERE id = 1 AND stock &gt; 0;
+SELECT stock FROM products WHERE id = 1;
+COMMIT;</code></pre>
+          <p class="lab-look"><code>stock</code> = 1 (M2's snapshot, taken at its first read); then <code>Rows matched: 0  Changed: 0</code> (the update read the latest row, stock 0, and changed nothing); then <code>stock</code> = 1 again. Code that trusted the <code>SELECT</code> and wrote <code>stock = 0</code> plus an order would have sold the pair twice; the conditional update tells the truth.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">M: get-or-create ann, not committed yet</h3>
+          <p class="lab-where">Terminal M</p>
+          <pre class="lab-cmd"><code>BEGIN;
+SELECT id FROM users WHERE email = 'ann@example.com';
+INSERT INTO users (email, name) VALUES ('ann@example.com', 'Ann');</code></pre>
+          <p class="lab-look"><code>Empty set</code>, then <code>Query OK, 1 row affected</code>.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">M2: the same</h3>
+          <p class="lab-where">Terminal M2</p>
+          <pre class="lab-cmd"><code>BEGIN;
+SELECT id FROM users WHERE email = 'ann@example.com';
+INSERT INTO users (email, name) VALUES ('ann@example.com', 'Ann');</code></pre>
+          <p class="lab-look"><code>Empty set</code>, then nothing: the insert waits on M's uncommitted key.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">M commits</h3>
+          <p class="lab-where">Terminal M</p>
+          <pre class="lab-cmd"><code>COMMIT;</code></pre>
+          <p class="lab-look">in M: <code>Query OK</code>. In M2: <code>ERROR 1062 (23000): Duplicate entry 'ann@example.com' for key 'users.email'</code>. Unlike PostgreSQL, M2's transaction is still usable.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">M2 falls back to reading her</h3>
+          <p class="lab-where">Terminal M2</p>
+          <pre class="lab-cmd"><code>SELECT id FROM users WHERE email = 'ann@example.com';
+SELECT id FROM users WHERE email = 'ann@example.com' FOR SHARE;
+COMMIT;</code></pre>
+          <p class="lab-look"><code>Empty set</code> from the plain <code>SELECT</code> (M2's snapshot is older than ann), then <code>id</code> = 1 from the locking read, which reads the latest committed row.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">ON DUPLICATE KEY UPDATE and its row counts</h3>
+          <p class="lab-where">Terminal M</p>
+          <pre class="lab-cmd"><code>INSERT INTO users (email, name) VALUES ('bob@example.com', 'Bob') AS new ON DUPLICATE KEY UPDATE name = new.name;
+INSERT INTO users (email, name) VALUES ('bob@example.com', 'Bob') AS new ON DUPLICATE KEY UPDATE name = new.name;
+INSERT INTO users (email, name) VALUES ('bob@example.com', 'Bobby') AS new ON DUPLICATE KEY UPDATE name = new.name;
+INSERT INTO users (email, name) VALUES ('bob@example.com', 'Bobby') ON DUPLICATE KEY UPDATE id = LAST_INSERT_ID(id);
+SELECT LAST_INSERT_ID();</code></pre>
+          <p class="lab-look"><code>1 row affected</code> (inserted), <code>0 rows affected</code> (same values, nothing changed), <code>2 rows affected</code> (updated to Bobby), <code>0 rows affected</code>, and <code>LAST_INSERT_ID()</code> = 3, the existing row's id.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">INSERT IGNORE hides more than duplicates</h3>
+          <p class="lab-where">Terminal M</p>
+          <pre class="lab-cmd"><code>INSERT INTO users (email, name) VALUES ('carol@example.com', 'Caroline-Elizabeth-Smith');
+INSERT IGNORE INTO users (email, name) VALUES ('carol@example.com', 'Caroline-Elizabeth-Smith');
+SHOW WARNINGS;
+SELECT id, email, name FROM users ORDER BY id;</code></pre>
+          <p class="lab-look"><code>ERROR 1406 (22001): Data too long for column 'name'</code>; then with <code>IGNORE</code>: <code>1 row affected, 1 warning</code>, warning 1265 <code>Data truncated</code>; the list shows ann (1), bob (3) and carol (7) stored as <code>Caroline-Elizabeth-S</code>. Ids 2 and 4 to 6 went to inserts that hit a duplicate.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Clean up</h3>
+          <p class="lab-where">Terminal S</p>
+          <pre class="lab-cmd"><code>docker rm -f cb-pg cb-my</code></pre>
+          <p class="lab-look"><code>cb-pg</code> and <code>cb-my</code>; the psql and mysql windows exit.</p>
+        </li>
+      </ol>
+<div class="callout"><b>Things to try next.</b> In Part B, add <code>\sleep 2 ms</code> before <code>\if</code> in <code>lock.sql</code> and watch the average latency jump while the order count stays at 100. Write a fourth script for version 2 (<code>SET stock = stock - 1</code> after the check), run it, then add <code>ALTER TABLE products ADD CHECK (stock &gt;= 0)</code> and run it again. In Part C, try <code>MERGE</code> from both sessions with the same email. In Part E, run M2's part after <code>SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED;</code> and see the fallback <code>SELECT</code> find ann.</div>
+</div>
+</section>
+<section class="sec cb-lesson" id="cheats" data-title="Flip cards">
+<div class="slide"><h2 id="h-cards">Flip cards</h2><div class="prose"><p>Say the answer out loud before you flip. Click or press Enter on a card.</p></div><div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div><div class="cards" id="cards"></div></div>
+</section>
+<section class="sec cb-lesson" id="quiz" data-title="Quiz">
+<div class="slide"><h2 id="h-quiz">Quiz</h2><div class="prose"><p>Ten questions, most built on the behaviour recorded in this lesson. Results are saved in this browser.</p></div><div class="quiz-summary"><div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div><div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div><p class="muted small" style="flex:1 1 240px">Every option has an explanation, shown after you check.</p><button class="btn sm" type="button" id="qsReset">Reset answers</button></div></div><div class="qlist" id="qlist"></div>
+</section>
+<section class="sec cb-lesson" id="interview" data-title="Interview answers">
+<div class="slide"><h2 id="h-iv">Interview answers</h2><div class="prose"><p>Answer each question aloud first, then open the model answer. The Middle answer is what passes; the Senior points add the engine behaviour, the failure cases and the numbers.</p></div></div><div class="qlist" id="oelist"></div>
+</section>
+<section class="sec cb-lesson" id="mistakes" data-title="Common wrong answers">
+<div class="slide">
+<h2 id="h-wrong">Common wrong answers</h2>
+<div class="prose"><p>What weak candidates say about application races, and the fact from this lesson that answers each.</p></div>
+<div class="wrong-list" id="wrong"></div>
+</div>
+<div class="slide">
+<h3>Where to go next</h3>
+<div class="bridge">
+        <a href="#m04-l01"><span class="eyebrow">IV.1 &middot; Running and scaling</span><b>Replication</b><span class="muted small">Read-your-writes and other bugs that appear when reads go to a replica</span></a>
+        <a href="#m06-l04"><span class="eyebrow">VI.4 &middot; Distributed data</span><b>Distributed transactions and messaging</b><span class="muted small">The outbox, sagas and idempotent consumers across services</span></a>
+        <a href="#m05-l04"><span class="eyebrow">V.4 &middot; NoSQL engines</span><b>Atomicity and coordination patterns</b><span class="muted small">Redis INCR, Lua, locks and their limits</span></a>
+        <a href="#m03-l02"><span class="eyebrow">III.2 &middot; Transactions and concurrency</span><b>Isolation levels and anomalies</b><span class="muted small">Lost update and write skew, and the constraints that stop them</span></a>
+      </div>
+</div>
+</section>

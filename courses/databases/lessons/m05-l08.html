@@ -1,0 +1,756 @@
+<!-- Lesson V.8: MongoDB sharding and transactions. Widgets, cards, quiz and interview answers live in m05-l08.js.
+     Recorded numbers come from MongoDB 9.0.9 (docker mongo:9.0.9) as a sharded cluster: one config server replica set member (cfg),
+     three shards sh1 to sh3 (each a one-member replica set) and one mongos, default settings unless named, runs on 2026-12-21 on one
+     4 vCPU VM with 16 GB of memory; the clients (Python 3.13, PyMongo 4.20) ran on the same VM. Two runs on fresh containers.
+     The lab at the end repeats the key behaviour with two shards. -->
+<section class="sec sd-lesson" id="intro" data-title="Introduction"><div class="slide hero">
+      <div class="eyebrow">Lesson V.8 &middot; NoSQL engines</div>
+      <h1>MongoDB sharding and transactions</h1>
+      <p class="lede">When one replica set can no longer hold the data or take the writes, MongoDB splits a collection across several replica sets, called shards, and puts a router in front of them. Everything then depends on one choice made up front: the shard key. This lesson shows what a good and a bad shard key do to a real cluster, how chunks and the balancer move data, which queries reach one shard and which reach all of them, what orphaned documents are and who sees them, and what multi-document transactions cost on one shard and across several. Every distribution, timing and transcript was recorded on MongoDB 9.0 with three shards.</p>
+      <div class="meta">
+        <span class="pill">About 85 min</span>
+        <span class="pill">MongoDB 9.0</span>
+        <span class="pill">Shard keys and chunks</span>
+        <span class="pill">Distributed transactions</span>
+        <span class="pill pri-important">Interview weight: high</span>
+      </div>
+    </div></section>
+<section class="sec sd-lesson" id="hook" data-title="Interview hook">
+<div class="slide">
+<h2 id="h-hook">Interview hook</h2>
+<div class="prose"><p>Sharding questions test whether you can predict where data and load go. Weak answers say "shard it and it scales" and pick <code>_id</code> or a timestamp as the key. Strong answers say how the key's cardinality, frequency and growth pattern decide the distribution, which queries the key lets the router send to one shard, what the balancer does and what it can't fix, and when a multi-document transaction is the right tool and what it costs once it spans shards.</p></div>
+<ul class="hook">
+        <li>Pick a shard key for this orders collection and explain what goes wrong with a timestamp key.</li>
+        <li>What are mongos, config servers and shards? What happens when you query without the shard key?</li>
+        <li>Hashed or ranged sharding: when would you pick each?</li>
+        <li>What are chunks, what does the balancer do, and what is a jumbo chunk?</li>
+        <li>Does MongoDB support multi-document transactions? What do they cost on a sharded cluster, and when should you avoid them?</li>
+      </ul>
+<div class="prose"><p><b>Depth tiers in this lesson.</b> <i>Middle:</i> the three components (mongos, config servers, shards), what a shard key is, ranged vs hashed sharding, chunks, targeted vs scatter-gather queries, that transactions exist and should be short. <i>Senior:</i> choosing a key by cardinality, frequency and growth, why a monotonic key makes one shard take every insert and the balancer can't fix it, jumbo chunks, the migration threshold, how a query's filter decides which shards it reaches and what that does to throughput, orphaned documents, write conflicts and the retry labels, single-shard vs two-phase commits and their cost. <i>Senior+:</i> how a migration works step by step and what writes see during its commit, why counts and <code>available</code> reads can include orphans, the one-hour orphan cleanup delay, the 5 ms lock timeout inside transactions, why only <code>snapshot</code> read concern gives a consistent view across shards, and how to check each claim on a live cluster.</p></div>
+</div>
+</section>
+
+<section class="sec sd-lesson" id="arch" data-title="mongos, config servers and shards">
+<div class="slide">
+<h2 id="h-arch">Three kinds of process: mongos, config servers and shards</h2>
+<div class="prose">
+        <p>A <b>sharded cluster</b> (<a href="https://www.mongodb.com/docs/manual/sharding/" target="_blank" rel="noopener">sharding</a>) splits the documents of a collection across several <b>shards</b>. Each shard is a full replica set, with its own primary, secondaries, oplog and elections, exactly as in lesson <a href="#m05-l07">V.7</a>. A shard owns a set of key ranges for each sharded collection, and only the documents whose shard key falls in those ranges belong to it.</p>
+        <p>Applications don't connect to shards. They connect to <b>mongos</b>, a stateless router. For each operation it looks at the filter, finds which shards own the matching key ranges in its cached <b>routing table</b>, sends the operation to those shards only, and merges the answers. You can run as many mongos processes as you like, often one beside each application server; they hold nothing that can't be reloaded.</p>
+        <p>The routing table itself lives on the <b>config servers</b>, a replica set that stores the cluster's metadata: the shards, the databases, each sharded collection's key, and the list of <b>chunks</b>, the contiguous key ranges and which shard owns each (<code>config.chunks</code>). Every chunk change (a split, a merge, a migration) is a majority write there, with a new version number. Each mongos and each shard caches the table and refreshes it when a shard answers "your version is stale" (<code>StaleConfig</code>), so a router that missed a migration finds out on its next request and retries.</p>
+        <p>Since MongoDB 8.0 the config server replica set can also hold application data and act as a shard (a <b>config shard</b>), which saves three servers in small clusters. And not every collection has to be sharded: an <b>unsharded</b> collection lives whole on one shard, by default its database's <b>primary shard</b>, and since 8.0 <code>moveCollection</code> can move it to another shard without sharding it. In our recordings each database's primary shard was picked by the cluster and differed between runs, which is why the shard that takes the extra load is sh1 in one run and sh2 in the other.</p>
+      </div>
+<figure class="diagram">
+  <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram of a sharded cluster, scrolls sideways on narrow screens">
+  <svg viewBox="0 0 760 360" role="img" aria-label="Application servers each talk to a mongos router. Each mongos keeps a cached routing table loaded from the config server replica set, which stores the chunk list. The mongos sends each query only to the shards that own the matching key ranges. Three shards, each a replica set with a primary and two secondaries, own ranges of customer_id: shard 1 from MinKey to 33,334, shard 2 from 33,334 to 66,667, shard 3 from 66,667 to MaxKey.">
+    <defs>
+      <marker id="sdArr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker>
+      <marker id="sdArrA" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker>
+    </defs>
+    <rect x="16" y="20" width="150" height="56" rx="10" class="soft-box"/>
+    <text x="91" y="44" text-anchor="middle" class="sv-head">App server 1</text>
+    <text x="91" y="62" text-anchor="middle" class="sv-small">driver</text>
+    <rect x="16" y="112" width="150" height="56" rx="10" class="soft-box"/>
+    <text x="91" y="136" text-anchor="middle" class="sv-head">App server 2</text>
+    <text x="91" y="154" text-anchor="middle" class="sv-small">driver</text>
+    <rect x="216" y="20" width="160" height="56" rx="10" class="acc-box"/>
+    <text x="296" y="42" text-anchor="middle" class="sv-head">mongos</text>
+    <text x="296" y="60" text-anchor="middle" class="sv-small">cached routing table</text>
+    <rect x="216" y="112" width="160" height="56" rx="10" class="acc-box"/>
+    <text x="296" y="134" text-anchor="middle" class="sv-head">mongos</text>
+    <text x="296" y="152" text-anchor="middle" class="sv-small">cached routing table</text>
+    <line x1="168" y1="48" x2="212" y2="48" class="arrow" marker-end="url(#sdArr)"/>
+    <line x1="168" y1="140" x2="212" y2="140" class="arrow" marker-end="url(#sdArr)"/>
+    <rect x="456" y="20" width="288" height="148" rx="10" class="soft-box"/>
+    <text x="600" y="44" text-anchor="middle" class="sv-head">Config server replica set</text>
+    <text x="600" y="62" text-anchor="middle" class="sv-small">shards, databases, collections, chunks</text>
+    <text x="472" y="88" class="sv-mono">config.chunks for shop.orders</text>
+    <text x="472" y="106" class="sv-mono">[MinKey, 33334)   sh1  v2</text>
+    <text x="472" y="122" class="sv-mono">[33334, 66667)    sh2  v3</text>
+    <text x="472" y="138" class="sv-mono">[66667, MaxKey)   sh3  v4</text>
+    <text x="472" y="156" class="sv-tiny">every change: majority write, new version</text>
+    <path d="M454,60 C420,60 400,48 380,48" class="arrow-warn" marker-end="url(#sdArr)"/>
+    <path d="M454,120 C420,120 400,140 380,140" class="arrow-warn" marker-end="url(#sdArr)"/>
+    <text x="416" y="98" text-anchor="middle" class="sv-tiny">load / refresh</text>
+    <rect x="16" y="228" width="232" height="110" rx="10" class="p1"/>
+    <text x="132" y="252" text-anchor="middle" class="sv-head">Shard sh1 (replica set)</text>
+    <text x="132" y="272" text-anchor="middle" class="sv-small">primary + 2 secondaries</text>
+    <text x="132" y="296" text-anchor="middle" class="sv-mono">customer_id</text>
+    <text x="132" y="314" text-anchor="middle" class="sv-mono">MinKey to 33,333</text>
+    <rect x="264" y="228" width="232" height="110" rx="10" class="p1"/>
+    <text x="380" y="252" text-anchor="middle" class="sv-head">Shard sh2 (replica set)</text>
+    <text x="380" y="272" text-anchor="middle" class="sv-small">primary + 2 secondaries</text>
+    <text x="380" y="296" text-anchor="middle" class="sv-mono">customer_id</text>
+    <text x="380" y="314" text-anchor="middle" class="sv-mono">33,334 to 66,666</text>
+    <rect x="512" y="228" width="232" height="110" rx="10" class="p1"/>
+    <text x="628" y="252" text-anchor="middle" class="sv-head">Shard sh3 (replica set)</text>
+    <text x="628" y="272" text-anchor="middle" class="sv-small">primary + 2 secondaries</text>
+    <text x="628" y="296" text-anchor="middle" class="sv-mono">customer_id</text>
+    <text x="628" y="314" text-anchor="middle" class="sv-mono">66,667 to MaxKey</text>
+    <path d="M296,170 C296,196 380,200 380,224" class="arrow-acc" marker-end="url(#sdArrA)"/>
+    <text x="392" y="200" class="sv-tiny">find({customer_id: 42000}): one shard</text>
+    <path d="M260,170 C220,200 132,196 132,224" class="arrow" marker-end="url(#sdArr)"/>
+    <path d="M330,170 C420,196 628,190 628,224" class="arrow" marker-end="url(#sdArr)"/>
+    <text x="150" y="200" class="sv-tiny">find({status: …}): all shards</text>
+  </svg>
+  </div>
+  <figcaption>A sharded collection on three shards with the ranged key <code>{customer_id: 1}</code>. mongos caches the chunk list from the config servers; a filter on the shard key goes to the one shard that owns it, a filter on anything else goes to every shard. Each shard and each mongos checks the version of its cached table with every request, so a stale router is corrected and retries instead of reading the wrong shard.</figcaption>
+</figure>
+<div class="prose">
+        <p><b>When to shard at all.</b> Sharding adds three kinds of process, a key that is hard to change, queries that may hit every shard, and transactions that cost more across shards. Shard when one replica set really can't keep up: the data or the working set no longer fits on one server, or the primary can't take the write rate even after indexing and tuning (lesson <a href="#m05-l06">V.6</a>). Reads alone are rarely a reason, since indexes, caching (lesson <a href="#m05-l02">V.2</a>) and secondaries come first. Lesson <a href="#m04-l04">IV.4</a> made the same argument for PostgreSQL with Citus; the ideas here (keys, hot shards, cross-shard queries, two-phase commit) are the same, and MongoDB's version builds them into the database.</p>
+      </div>
+</div>
+</section>
+
+<section class="sec sd-lesson" id="key" data-title="Choosing a shard key">
+<div class="slide">
+<h2 id="h-key">The shard key decides where every document and every write goes</h2>
+<div class="prose">
+        <p>The <b>shard key</b> is one field, or several, that every document of a sharded collection is placed by (<a href="https://www.mongodb.com/docs/manual/core/sharding-shard-key/" target="_blank" rel="noopener">shard keys</a>). The collection needs an index that starts with it, mongos uses it to route, and each chunk is a range of its values. A document without the field counts as having <code>null</code> there. You can update a document's shard key value (unless the key is <code>_id</code>), which moves the document to another shard inside a transaction, and you can change the key of a whole collection: <code>refineCollectionShardKey</code> adds fields to the end of the key without moving data, and <code>reshardCollection</code> (since 5.0) copies the whole collection into a new layout. Both exist, but resharding a large collection means rewriting it, so the first choice matters.</p>
+        <p>Four properties of a key decide how it behaves (<a href="https://www.mongodb.com/docs/manual/core/sharding-choose-a-shard-key/" target="_blank" rel="noopener">choose a shard key</a>):</p>
+        <ul>
+          <li><b>Cardinality</b>: how many distinct values. One value can't be split across chunks, so a key with 4 values allows at most 4 chunks, and at most 4 shards can ever hold data, whatever you add.</li>
+          <li><b>Frequency</b>: how evenly documents spread over the values. If 80% of orders are <code>"delivered"</code>, the chunk holding that value holds 80% of the collection and can't be split. It becomes a <b>jumbo</b> chunk: too big to move, so the balancer leaves it where it is.</li>
+          <li><b>Growth pattern</b>: a key that only increases (a timestamp, an <code>ObjectId</code>, an auto-increment number) sends every new document to the last chunk, the one whose upper bound is <code>MaxKey</code>. Whichever shard owns that chunk takes every insert.</li>
+          <li><b>Query isolation</b>: whether your common queries contain the key. A query with the key in an equality or a narrow range goes to one shard; one without it goes to all of them (the <a href="#routing">routing section</a> measures the difference).</li>
+        </ul>
+        <p>Cardinality and frequency decide whether the data <i>can</i> spread out; growth pattern decides whether the <i>writes</i> spread out; query isolation decides whether the <i>reads</i> do. A good key wins on all four for your workload, and the trade-off is usually between the last two: a key that spreads writes perfectly (a hash) scatters ranges that queries want together.</p>
+      </div>
+</div>
+<div class="slide">
+<div class="bench" id="ki">
+  <header><h3>Where the inserts land: four shard keys</h3><span class="eyebrow">Recorded on MongoDB 9.0.9</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Shard key</span><div class="seg" id="kiK"><button type="button" data-v="0">{created: 1}</button><button type="button" data-v="1">{created: "hashed"}</button><button type="button" data-v="2">{customer_id: 1, created: 1}</button><button type="button" data-v="3">{status: 1}</button></div></div>
+      <div class="ctl"><span>Run</span><div class="seg" id="kiN"><button type="button" data-v="0">1</button><button type="button" data-v="1">2</button></div></div>
+    </div>
+    <p class="sd-legend small" id="kiLeg"></p>
+    <div class="scroll-x"><svg class="diag" id="kiSvg" viewBox="0 0 680 250" role="img" aria-label="Inserts per half second on each of three shards over 60 seconds, with chunk migrations marked"></svg></div>
+    <div class="kpis" id="kiK2"></div>
+    <div class="ap-rows" id="kiRows"></div>
+    <div class="nf-why" id="kiWhy"></div>
+    <p class="figcap">An empty collection was sharded on each key, then six client processes inserted 360,000 orders at a steady 6,000 a second for 60 s (about 400 bytes each: <code>created</code> rising by 1 ms per order, <code>customer_id</code> random from 1 to 100,000, <code>status</code> 80% delivered, 10% shipped, 7% paid, 3% cancelled). Three shards, a fresh cluster for each run. To make the balancer act within a minute, the collection's range size was set to 8 MB with <code>configureCollectionBalancing</code> (the default is 128 MB). Chart: inserts from the application per 0.5 s on each shard, counted from each shard's <code>serverStatus</code> with documents copied in by migrations subtracted; ticks along the top: committed migrations. Rows: documents each shard owns 40 s after the load, and orphans left behind by migrations (<code>$shardedDataDistribution</code>).</p>
+  </div>
+  <div class="note"><b>What to notice.</b> With <code>{created: 1}</code> one shard took all 360,000 inserts in both runs, while the balancer moved ten ranges of older orders away: by the end the stored data was nearly even (149,770 / 105,115 / 105,115) but the write load never moved. The hashed key spread inserts about a third to each shard from the first second, with no migrations at all. <code>{customer_id: 1, created: 1}</code> started on one shard, then spread out as the balancer split and moved ranges of customers, though unevenly because the splits were where the balancer cut, not equal thirds. <code>{status: 1}</code> could make only three chunks; the one holding <code>"delivered"</code> (288,276 orders, 80%) was marked jumbo and never moved.</div>
+</div>
+</div>
+<div class="slide">
+<h2 id="h-ts">What goes wrong with a timestamp key</h2>
+<div class="prose">
+        <p>This is the interview's favourite trap, and the chart above is the whole answer. With a ranged key on <code>created</code>, every new order has a larger value than every existing one, so it belongs to the chunk <code>[latest split, MaxKey)</code>. That chunk lives on one shard, so that shard takes 100% of the inserts, and the other shards take none. Adding shards adds storage but no write capacity.</p>
+        <p>The balancer doesn't fix it, because it balances <i>data size</i>, not load. In our runs it cut the hot shard's older data into ranges and moved ten of them away, so the stored data looked healthy within a minute, and the hot shard still took every insert. It moved the cold ranges and kept the hot one, which was also the one being written. MongoDB's documentation mentions that a split of the <code>MaxKey</code> chunk puts the new top chunk on another shard; since 6.0 chunks are split only when the balancer migrates, and in our runs the top chunk never left its shard. Even if it had, the hot spot would just have moved to another single shard.</p>
+        <p>The same applies to a default <code>_id</code>: an <code>ObjectId</code> starts with a 4-byte timestamp, so it increases too. And reads suffer the same way: "orders from the last hour" are all on the hot shard.</p>
+        <p>The fixes, from simplest to most specific:</p>
+        <ul>
+          <li><b>Hash it</b>: <code>{created: "hashed"}</code> (or <code>{_id: "hashed"}</code>) spreads inserts evenly, as the chart shows. The price is that a range of <code>created</code> is no longer a range of chunks, so a date-range query goes to every shard.</li>
+          <li><b>Put a well-spread field first</b>: <code>{customer_id: 1, created: 1}</code>. Inserts spread by customer, one customer's orders stay together and sorted by time, and queries by customer reach one shard. The timestamp only orders documents inside each customer's range.</li>
+          <li><b>Compound hashed</b>: <code>{region: 1, customer_id: "hashed"}</code> keeps a prefix you can pin to shards with <b>zones</b> (for example, EU customers on EU shards) and hashes inside it.</li>
+        </ul>
+      </div>
+<div class="deriv" data-steps>
+  <h3><span class="eyebrow">Worked example</span> Pick a shard key for <code>orders</code></h3>
+  <ol class="steps">
+    <li><div><p><b>The workload.</b> 2 billion orders, growing by 20,000 a minute at peak. Reads: a customer's order list (newest first), one order by id from a link in an email, the admin dashboard's "orders in the last hour", and a nightly report over yesterday's orders. Writes: inserts, then a few status updates per order over its first week.</p></div></li>
+    <li><div><p><b><code>{_id: 1}</code> or <code>{created: 1}</code>.</b> Both increase, so every insert goes to one shard (the chart's first case). Out.</p></div></li>
+    <li><div><p><b><code>{status: 1}</code>.</b> Four values: at most four chunks, and <code>"delivered"</code> would be one unsplittable chunk with 80% of the data. Status also changes, so every update to it would move the document between shards. Out.</p></div></li>
+    <li><div><p><b><code>{customer_id: "hashed"}</code>.</b> Inserts spread evenly; a customer's orders sit on one shard, so the order list is a single-shard query. But a whale customer with 3 million orders is one key value: one chunk that can never be split, a jumbo chunk in waiting. And an order looked up by <code>_id</code> alone goes to every shard.</p></div></li>
+    <li><div><p><b><code>{customer_id: 1, _id: 1}</code> ranged.</b> Random customer ids spread inserts once the cluster has many chunks. The order list (<code>customer_id</code> equality, sorted by <code>_id</code>, which follows time) is a single-shard, index-ordered query. The <code>_id</code> suffix gives every document a distinct key, so the whale's range can be split across chunks. The email link can carry the customer id, so the lookup by order is targeted too: <code>{customer_id: 7, _id: …}</code>.</p></div></li>
+    <li><div><p><b>What stays broadcast, and whether that's fine.</b> "Last hour" and the nightly report have no customer id, so they go to every shard. They run rarely (a dashboard refresh, one report a night), they can read from secondaries, and an index on <code>created</code> on each shard keeps each part cheap. Accept it, or feed them from a change stream into a separate store.</p></div></li>
+    <li><div><p><b>The answer to say out loud.</b> "<code>{customer_id: 1, _id: 1}</code>: high cardinality, low frequency, inserts spread by customer instead of piling onto the newest range, and the common reads target one shard. A timestamp key would send every insert to the one shard owning <code>MaxKey</code>, and the balancer would only move cold data away from it." Then mention you'd check the choice with <code>analyzeShardKey</code> (7.0+) on sampled real queries before committing.</p></div></li>
+  </ol>
+  <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+</div>
+</div>
+</section>
+
+<section class="sec sd-lesson" id="hashed" data-title="Hashed vs ranged">
+<div class="slide">
+<h2 id="h-hashed">Hashed vs ranged sharding</h2>
+<div class="prose">
+        <p>With <b>ranged</b> sharding (<code>{customer_id: 1}</code>) chunks are ranges of the key's real values: customers 1 to 33,333 in one chunk, 33,334 to 66,666 in the next. Neighbours stay together, so a range query or a sort on the key reaches only the chunks it covers. With <b>hashed</b> sharding (<code>{customer_id: "hashed"}</code>, <a href="https://www.mongodb.com/docs/manual/core/hashed-sharding/" target="_blank" rel="noopener">hashed sharding</a>) MongoDB computes a 64-bit hash of the value and the chunks are ranges of hashes. Customer 4,242 and 4,243 land in unrelated places, which spreads any pattern of values evenly, increasing ones included, and gives up locality.</p>
+      </div>
+<figure class="diagram">
+  <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram comparing ranged and hashed sharding, scrolls sideways on narrow screens">
+  <svg viewBox="0 0 760 300" role="img" aria-label="Top: ranged sharding. Keys 1 to 100,000 laid out on a line split into three chunks on three shards; a range query from 4,200 to 4,300 falls inside the first chunk and reaches one shard; new increasing keys all fall into the last chunk. Bottom: hashed sharding. The same keys pass through a hash function and land at scattered positions on the hash line, split into three chunks; the range query 4,200 to 4,300 maps to points in all three chunks and reaches every shard; increasing keys also scatter.">
+    <text x="16" y="28" class="sv-head">Ranged: {customer_id: 1}</text>
+    <rect x="16" y="44" width="240" height="40" rx="6" class="p1"/><text x="136" y="69" text-anchor="middle" class="sv-mono">sh1: MinKey to 33,333</text>
+    <rect x="260" y="44" width="240" height="40" rx="6" class="p2"/><text x="380" y="69" text-anchor="middle" class="sv-mono">sh2: 33,334 to 66,666</text>
+    <rect x="504" y="44" width="240" height="40" rx="6" class="ok-box"/><text x="624" y="69" text-anchor="middle" class="sv-mono">sh3: 66,667 to MaxKey</text>
+    <rect x="44" y="92" width="14" height="10" rx="2" class="acc-box"/>
+    <text x="64" y="102" class="sv-small">range 4,200 to 4,300: one chunk, one shard</text>
+    <path d="M700,120 L736,120" class="arrow-warn"/>
+    <text x="744" y="104" text-anchor="end" class="sv-small">a rising key: every new value lands here</text>
+    <text x="16" y="164" class="sv-head">Hashed: {customer_id: "hashed"}</text>
+    <rect x="16" y="180" width="240" height="40" rx="6" class="p1"/><text x="136" y="205" text-anchor="middle" class="sv-mono">sh1: hash range 1</text>
+    <rect x="260" y="180" width="240" height="40" rx="6" class="p2"/><text x="380" y="205" text-anchor="middle" class="sv-mono">sh2: hash range 2</text>
+    <rect x="504" y="180" width="240" height="40" rx="6" class="ok-box"/><text x="624" y="205" text-anchor="middle" class="sv-mono">sh3: hash range 3</text>
+    <rect x="90" y="228" width="8" height="10" rx="2" class="acc-box"/><rect x="200" y="228" width="8" height="10" rx="2" class="acc-box"/>
+    <rect x="330" y="228" width="8" height="10" rx="2" class="acc-box"/><rect x="452" y="228" width="8" height="10" rx="2" class="acc-box"/>
+    <rect x="566" y="228" width="8" height="10" rx="2" class="acc-box"/><rect x="690" y="228" width="8" height="10" rx="2" class="acc-box"/>
+    <text x="16" y="260" class="sv-small">range 4,200 to 4,300: 101 hashes scattered over all chunks, every shard is asked</text>
+    <text x="16" y="280" class="sv-small">a rising key: hashes scatter too, so inserts spread evenly; an equality on the key still finds one chunk</text>
+  </svg>
+  </div>
+  <figcaption>Ranged chunks keep neighbouring values together, so a range on the key is a targeted query, and a rising key piles onto the last chunk. Hashed chunks scatter neighbours: inserts spread whatever the pattern, an equality on the key is still targeted, a range on it is not. Since 8.0 sharding an empty collection on a hashed key creates one chunk per shard straight away, which is why our hashed runs needed no migrations.</figcaption>
+</figure>
+<div class="tbl-wrap"><table class="cmp">
+  <thead><tr><th></th><th>Ranged</th><th>Hashed</th></tr></thead>
+  <tbody>
+    <tr><th>Equality on the key</th><td>One shard</td><td>One shard</td></tr>
+    <tr><th>Range or sort on the key</th><td>The shards covering the range (often one)</td><td>Every shard, then a merge on mongos</td></tr>
+    <tr><th>Rising key (time, ObjectId)</th><td>Every insert on one shard</td><td>Even</td></tr>
+    <tr><th>Start on an empty collection</th><td>One chunk on the primary shard; the balancer splits and moves later</td><td>One chunk per shard at once (8.0+)</td></tr>
+    <tr><th>Zones (pin ranges to shards)</th><td>Yes, on key ranges</td><td>Only on a non-hashed prefix of a compound key</td></tr>
+    <tr><th>Typical use</th><td>Keys queried by range: tenant, customer then time, geography</td><td>Keys looked up by equality, or rising ids you must shard on</td></tr>
+  </tbody>
+</table></div>
+<div class="prose">
+        <p>Two details catch people. A hashed index truncates floating-point numbers to 64-bit integers before hashing, so 2.2, 2.3 and 2.9 share a hash: don't hash floats. And a hashed key can't be unique, so if you need a unique constraint across shards it must be on a ranged shard key (or a key that starts with it): a shard can only check uniqueness among its own documents.</p>
+      </div>
+</div>
+</section>
+
+<section class="sec sd-lesson" id="chunks" data-title="Chunks and the balancer">
+<div class="slide">
+<h2 id="h-chunks">Chunks, the balancer and jumbo chunks</h2>
+<div class="prose">
+        <p>A <b>chunk</b> (the newer documentation also says <b>range</b>) is a contiguous range of shard key values, <code>[min, max)</code>, owned by one shard. The chunk list in <code>config.chunks</code> is the routing table. A chunk is a unit of bookkeeping, not a file: its documents sit in the shard's ordinary collection, mixed with every other chunk's.</p>
+        <p>The <b>balancer</b> is a background process on the config server primary (<a href="https://www.mongodb.com/docs/manual/core/sharding-balancer-administration/" target="_blank" rel="noopener">balancer</a>). In rounds, it compares how much data of each collection each shard holds and migrates ranges from the fullest shard to the emptiest. Three rules shape what it does:</p>
+        <ul>
+          <li><b>It balances data size, not chunk counts or load.</b> A collection counts as balanced while the difference between the fullest and emptiest shard is less than <b>three times the range size</b>. The default range size is 128 MB, so two shards must differ by at least 384 MB before anything moves. It never looks at which shard takes the writes, which is why it can't rescue a timestamp key.</li>
+          <li><b>It splits only when it migrates.</b> Since 6.0 chunks are no longer split as they grow; the balancer cuts a piece of about the range size out of a big chunk when it wants to move one. So a chunk can be far larger than 128 MB, and that is normal. Background <b>auto-merging</b> later joins neighbouring chunks on the same shard to keep the table small.</li>
+          <li><b>It can't split a single key value.</b> If one value of the key (a status, a whale tenant) holds more than about twice the range size in documents, its chunk can't be split and is too big to move: it is marked <b>jumbo</b>. Our <code>{status: 1}</code> run ended with one jumbo chunk holding 80% of the orders. The fix is a key with more cardinality, made with <code>refineCollectionShardKey</code> (add a suffix such as <code>_id</code>) or <code>reshardCollection</code>.</li>
+        </ul>
+        <p>Each shard takes part in at most one migration at a time, so a cluster of <i>n</i> shards runs at most <i>n</i>/2 migrations at once. You can stop the balancer (<code>sh.stopBalancer()</code>), switch it off per collection (<code>configureCollectionBalancing</code> with <code>enableBalancing: false</code>), or give it a nightly window, which is common for clusters whose daytime load can't spare the copying.</p>
+      </div>
+<figure class="diagram">
+  <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram of a range migration, scrolls sideways on narrow screens">
+  <svg viewBox="0 0 760 300" role="img" aria-label="A range migration from a donor shard to a recipient shard in six steps. One: the balancer on the config server tells the donor to move the range. Two: the recipient builds missing indexes and copies the documents of the range in batches while the donor keeps taking reads and writes for it. Three: the recipient fetches the changes made during the copy. Four: a short critical section on the donor holds writes to the range while the last changes are applied. Five: the config servers record the recipient as the new owner and bump the version. Six: after a delay of one hour by default, the donor deletes its old copy; until then those documents are orphans.">
+    <defs>
+      <marker id="sdArr2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker>
+    </defs>
+    <rect x="16" y="20" width="200" height="70" rx="10" class="soft-box"/>
+    <text x="116" y="46" text-anchor="middle" class="sv-head">Config servers</text>
+    <text x="116" y="64" text-anchor="middle" class="sv-small">balancer round: sh1 has</text>
+    <text x="116" y="80" text-anchor="middle" class="sv-small">384 MB+ more than sh2</text>
+    <rect x="16" y="150" width="200" height="120" rx="10" class="p1"/>
+    <text x="116" y="176" text-anchor="middle" class="sv-head">Donor sh1</text>
+    <text x="116" y="196" text-anchor="middle" class="sv-small">owns [1, 10001) until step 5</text>
+    <text x="116" y="214" text-anchor="middle" class="sv-small">serves its reads and writes</text>
+    <text x="116" y="232" text-anchor="middle" class="sv-small">records changes made</text>
+    <text x="116" y="248" text-anchor="middle" class="sv-small">during the copy</text>
+    <rect x="544" y="150" width="200" height="120" rx="10" class="p2"/>
+    <text x="644" y="176" text-anchor="middle" class="sv-head">Recipient sh2</text>
+    <text x="644" y="196" text-anchor="middle" class="sv-small">builds indexes, copies</text>
+    <text x="644" y="214" text-anchor="middle" class="sv-small">documents in batches,</text>
+    <text x="644" y="232" text-anchor="middle" class="sv-small">then the changes</text>
+    <path d="M116,92 L116,146" class="arrow" marker-end="url(#sdArr2)"/>
+    <text x="124" y="124" class="sv-tiny">1 moveRange</text>
+    <path d="M540,186 L220,186" class="arrow" marker-end="url(#sdArr2)"/>
+    <text x="380" y="180" text-anchor="middle" class="sv-tiny">2 fetch documents of the range (batches)</text>
+    <path d="M220,206 L540,206" class="arrow-acc" marker-end="url(#sdArr2)"/>
+    <path d="M540,226 L220,226" class="arrow" marker-end="url(#sdArr2)"/>
+    <text x="380" y="222" text-anchor="middle" class="sv-tiny">3 fetch changes made meanwhile, until caught up</text>
+    <rect x="236" y="240" width="288" height="26" rx="6" class="warn-box"/>
+    <text x="380" y="257" text-anchor="middle" class="sv-tiny">4 critical section: writes to the range wait briefly</text>
+    <path d="M216,160 C300,110 380,60 460,55" class="arrow" marker-end="url(#sdArr2)"/>
+    <rect x="464" y="20" width="280" height="70" rx="10" class="ok-box"/>
+    <text x="604" y="44" text-anchor="middle" class="sv-head">5 commit: owner = sh2</text>
+    <text x="604" y="62" text-anchor="middle" class="sv-small">majority write, new chunk version;</text>
+    <text x="604" y="78" text-anchor="middle" class="sv-small">stale routers get StaleConfig, retry</text>
+    <text x="16" y="292" class="sv-small">6 donor deletes its copy after orphanCleanupDelaySecs (3,600 s on 9.0.9); until then they are orphans on sh1</text>
+  </svg>
+  </div>
+  <figcaption>A range migration. The donor keeps owning and serving the range while the recipient copies it, then catches up on the changes made during the copy. Only the final step holds writes to that range, briefly, while the last changes move and the config servers record the new owner. The donor's copy stays behind as orphaned documents until the cleanup delay has passed.</figcaption>
+</figure>
+</div>
+<div class="slide">
+<div class="bench" id="mv">
+  <header><h3>Moving a range while the application writes to it</h3><span class="eyebrow">Recorded on MongoDB 9.0.9</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Run</span><div class="seg" id="mvN"><button type="button" data-v="0">1</button><button type="button" data-v="1">2</button></div></div>
+    </div>
+    <div class="scroll-x"><svg class="diag" id="mvSvg" viewBox="0 0 680 250" role="img" aria-label="Latency of each update over time for updates to the moving range and to another range, with the migration window shaded"></svg></div>
+    <div class="kpis" id="mvK"></div>
+    <div class="nf-why" id="mvWhy"></div>
+    <p class="figcap">1,000,000 orders on three shards, ranged key <code>{customer_id: 1}</code>, about 333,000 per shard. Two threads updated random orders back to back through mongos: one in customers 1 to 10,000 (the range being moved, about 100,000 orders and 40 MB, from sh1 to sh2), one in customers 40,000 to 50,000 (on sh2, not moving). After 3 s, <code>moveRange</code> moved the first range. Dots: the latency of each update; shaded: the time the <code>moveRange</code> command ran.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Moving 100,000 documents took about a second, and the application barely noticed: the slowest update to the moving range took tens of milliseconds, the same order as the slowest update elsewhere on this busy VM. The copy happens while the donor keeps serving the range; the critical section that holds writes is short. A migration costs I/O and network on both shards, which is why big clusters give the balancer a window, but it doesn't stop the range.</div>
+</div>
+</div>
+</section>
+
+<section class="sec sd-lesson" id="orphans" data-title="Orphans and what reads see">
+<div class="slide">
+<h2 id="h-orphans">Orphaned documents: a copy the shard no longer owns</h2>
+<div class="prose">
+        <p>After a migration commits, the donor still has its copy of every moved document. It deletes them later, after the shard's open reads on that range have finished and then a further <code>orphanCleanupDelaySecs</code>, which is 3,600 s on 9.0.9 (the default rose from 900 s to one hour in 8.2). The deletion is queued in the donor's <code>config.rangeDeletions</code>. Until then those documents are <b>orphans</b>: present on a shard that doesn't own them. A migration that fails halfway leaves orphans on the recipient too, cleaned up the same way.</p>
+        <p>Normal queries never see them. Each shard knows which ranges it owns (its filtering metadata), and a query that comes through mongos with a shard version is filtered to owned documents only. The orphans show up where that check is skipped:</p>
+        <ul>
+          <li><b>Counts from metadata</b>: <code>estimatedDocumentCount()</code> and <code>count()</code> with no filter add up each shard's collection size, orphans included. <code>countDocuments()</code> runs a real query and is exact.</li>
+          <li><b>Read concern <code>available</code></b>: it skips the ownership check to answer even during partitions, so on a query that reaches several shards both the donor's orphan and the recipient's real copy come back (<a href="https://www.mongodb.com/docs/manual/reference/read-concern-available/" target="_blank" rel="noopener">read concern available</a>). Lesson <a href="#m05-l07">V.7</a> mentioned this level; this is the reason not to use it.</li>
+          <li><b>Direct connections to a shard</b>: a client that connects to a shard's members, bypassing mongos, sees orphans. Since 8.0, once a cluster has more than one shard, most commands sent directly to a shard need the maintenance-only <code>directShardOperations</code> role; our lab had authentication off, so nothing stopped it. Backups and tools that read shards directly must handle orphans themselves.</li>
+          <li><b>Storage statistics</b>: <code>$collStats</code> and <code>dataSize</code> on the donor include them, which can make a shard look fuller than it is for an hour after each migration. <code>$shardedDataDistribution</code> reports owned and orphaned documents separately.</li>
+        </ul>
+        <p>Secondaries filter too. A long query on a shard secondary that started before a migration could miss documents once the donor's deletion replicates; since 8.2 such reads are killed with <code>QueryPlanKilled</code> before the orphans are deleted, and applications should resume them by sort key.</p>
+      </div>
+<div class="bench" id="or">
+  <header><h3>What each kind of read returned with 100,000 orphans on sh1</h3><span class="eyebrow">Recorded on MongoDB 9.0.9</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Run</span><div class="seg" id="orN"><button type="button" data-v="0">1</button><button type="button" data-v="1">2</button></div></div>
+    </div>
+    <div class="ap-rows" id="orRows"></div>
+    <div class="nf-why" id="orWhy"></div>
+    <p class="figcap">Right after the migration in the previous widget: customers 1 to 10,000 (about 100,000 orders) now owned by sh2, with the old copies still on sh1. The collection holds exactly 1,000,000 orders. Each row is one read, with what it returned; red rows count orphans.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Every read that went through mongos with the default read concern was exact, including a filter that reached all three shards. <code>estimatedDocumentCount()</code> said about 1.1 million, and a query with read concern <code>available</code> returned the moved cancelled orders twice. On sh1 directly, the moved customers' orders were all still there. None of this is a bug: these reads skip the ownership filter by design, and the gap closes when the range deleter runs an hour later.</div>
+</div>
+</div>
+</section>
+
+<section class="sec sd-lesson" id="routing" data-title="Targeted vs scatter-gather">
+<div class="slide">
+<h2 id="h-routing">Targeted and scatter-gather queries</h2>
+<div class="prose">
+        <p>mongos decides which shards to ask from the query's filter alone (<a href="https://www.mongodb.com/docs/manual/core/sharded-cluster-query-router/" target="_blank" rel="noopener">query routing</a>). If the filter pins the shard key to one value, or to a range that one chunk covers, the query is <b>targeted</b>: it goes to one shard, and <code>explain()</code> shows the stage <code>SINGLE_SHARD</code>. If the filter pins the key to several values, mongos asks only the shards that own them. If the filter doesn't constrain the key at all, the query is <b>scatter-gather</b> (also called broadcast): every shard that holds chunks of the collection runs it, and mongos merges the results (<code>SHARD_MERGE</code>, or <code>SHARD_MERGE_SORT</code> when it must merge sorted streams).</p>
+        <p>A broadcast isn't wrong, and on a small cluster it can be fast. The problem is how it scales. A targeted query costs one shard's work, so with more shards the cluster serves proportionally more of them. A broadcast query costs work on every shard, so adding shards adds no capacity for it, and its latency is that of the slowest shard: if one shard is in a garbage-collection pause, a failover or a cold cache, every broadcast query waits for it.</p>
+        <p>The operations to know:</p>
+        <ul>
+          <li><b>Inserts</b> are always targeted, since the document carries its key.</li>
+          <li><b>Sort and limit</b>: each shard sorts and returns its own top <i>n</i>; mongos merges them and keeps <i>n</i>. With <code>skip(10000).limit(20)</code> each shard must return 10,020 documents, so deep pagination gets slower with every shard: page by the sort key instead (<code>created &lt; last seen</code>).</li>
+          <li><b>Aggregations</b> are split: the stages that can run per shard (<code>$match</code>, <code>$project</code>, a partial <code>$group</code>) run on every shard, the rest (the final <code>$group</code>, <code>$sort</code>) on mongos or on one shard. A <code>$lookup</code> into another sharded collection runs from each shard to every shard that may hold matches.</li>
+          <li><b>Updates and deletes</b>: <code>updateMany</code> and <code>deleteMany</code> without the key go to every shard. Single-document <code>updateOne</code>, <code>deleteOne</code> and <code>findAndModify</code> are meant to carry the shard key (or an exact <code>_id</code>): without the key, mongos has to ask every shard to find the one document before it can change it.</li>
+          <li><b>Lookups by <code>_id</code></b> when <code>_id</code> isn't the key go to every shard, each doing a cheap index lookup. Cheap per shard, but every shard pays it.</li>
+        </ul>
+      </div>
+<div class="bench" id="qt">
+  <header><h3>One query, two shard keys: which shards it reaches and what it costs</h3><span class="eyebrow">Recorded on MongoDB 9.0.9</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Query</span><div class="seg" id="qtQ"><button type="button" data-v="0">customer_id = c</button><button type="button" data-v="1">customer_id in 5 values</button><button type="button" data-v="2">customer_id range of 100</button><button type="button" data-v="3">_id = n</button><button type="button" data-v="4">status, sort, limit 20</button><button type="button" data-v="5">$group by status</button></div></div>
+      <div class="ctl"><span>Shard key</span><div class="seg" id="qtK"><button type="button" data-v="0">{customer_id: "hashed"}</button><button type="button" data-v="1">{customer_id: 1}</button></div></div>
+      <div class="ctl"><span>Run</span><div class="seg" id="qtN"><button type="button" data-v="0">1</button><button type="button" data-v="1">2</button></div></div>
+    </div>
+    <pre class="sd-out sd-in" id="qtCode"></pre>
+    <div class="kpis" id="qtK2"></div>
+    <div class="ap-rows" id="qtRows"></div>
+    <div class="nf-why" id="qtWhy"></div>
+    <p class="figcap">The same 1,000,000 orders in two collections on three shards, one sharded on <code>{customer_id: "hashed"}</code>, one on <code>{customer_id: 1}</code> split into three equal ranges; both with indexes on <code>status</code> and <code>created</code>; 100,000 customers, about 10 orders each. Plan and rows: <code>explain("executionStats")</code> through mongos, per shard (keys examined, documents examined, documents returned). Throughput and latency: 16 client processes running the query with random values back to back for 10 s; "shard operations" counts the queries, getMores and aggregations the shards received in those 10 s, from each shard's <code>serverStatus</code>. Everything ran on one 4 vCPU VM, so the shards competed for the same CPUs: the gap between targeted and broadcast is smaller here than on separate servers.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> An equality on the key went to one shard under both keys. A range of 100 customers went to one shard with the ranged key and to all three with the hashed key, and since the hashed index can't serve a range, each shard scanned its whole collection. A lookup by <code>_id</code> found one document but asked all three shards. Compare "shard operations per query": about 1 for targeted queries, about 3 for broadcast ones. That ratio is what grows with the number of shards.</div>
+</div>
+</div>
+</section>
+
+<section class="sec sd-lesson" id="txn" data-title="Multi-document transactions">
+<div class="slide">
+<h2 id="h-txn">Multi-document transactions: what they guarantee and how they fail</h2>
+<div class="prose">
+        <p>Every write to a single document is atomic in MongoDB, however many fields and array elements it changes. That's why lesson <a href="#m05-l05">V.5</a> put an order and its line items in one document: the common case needs no transaction at all. When a change must cover several documents (move money between two accounts, decrement stock and create the order, update an order and append to an audit collection) MongoDB has <b>multi-document transactions</b> (<a href="https://www.mongodb.com/docs/manual/core/transactions/" target="_blank" rel="noopener">transactions</a>): since 4.0 on replica sets and since 4.2 across shards.</p>
+        <p>A transaction runs in a <b>session</b>. Its reads see one snapshot, taken at its first operation; its writes are invisible to everyone else until it commits, then all become visible at once, or none if it aborts. In isolation terms that is snapshot isolation, the level lesson <a href="#m03-l02">III.2</a> described (write skew is possible). Use read concern <code>snapshot</code> and write concern <code>"majority"</code>: a transaction committed with <code>w: 1</code> can be rolled back by a failover like any other <code>w: 1</code> write (lesson <a href="#m05-l07">V.7</a>).</p>
+        <p>What makes MongoDB's transactions feel different from PostgreSQL's is how they handle conflicts:</p>
+        <ul>
+          <li><b>Two transactions writing the same document: the second one fails at once.</b> The first writer holds the document; the second gets <code>WriteConflict</code> (code 112) immediately instead of waiting, and the transaction is aborted. In PostgreSQL the second would wait for the first to finish (lesson <a href="#m03-l04">III.4</a>).</li>
+          <li><b>A write outside any transaction</b> to a document a transaction has modified <b>waits</b> until the transaction commits or aborts, then goes ahead. The reverse order (the outside write first, then the transaction tries to write the document) aborts the transaction with a write conflict.</li>
+          <li><b>Locks wait at most 5 ms.</b> An operation inside a transaction that can't get a collection or database lock within <code>maxTransactionLockRequestTimeoutMillis</code> (5 ms by default) aborts the transaction (<code>LockTimeout</code>). A DDL operation such as an index build waiting behind a transaction is the usual cause.</li>
+          <li><b>A transaction lives at most 60 s.</b> One still open after <code>transactionLifetimeLimitSeconds</code> (60 by default) is aborted by a background task, and its next operation or commit fails with <code>NoSuchTransaction</code>. Long transactions also pin old versions of every document they could read in the WiredTiger cache, which is why the limit exists.</li>
+        </ul>
+        <p>Errors carry <b>labels</b> that tell the application what to do. <code>TransientTransactionError</code> (write conflicts, lock timeouts, a failover mid-transaction, a migration that interleaved) means "the whole transaction was aborted; run it again from the start". <code>UnknownTransactionCommitResult</code> on the commit means "the commit may or may not have happened; retry the commit, not the transaction". The drivers' callback API (<code>session.withTransaction(fn)</code>) does both retries for you for up to 120 s, so the body of <code>fn</code> must be safe to run several times: no sending emails or calling payment APIs inside it.</p>
+      </div>
+<div class="eg"><p><b>Example.</b> A transfer with the callback API in PyMongo. The function may run more than once, so it only reads and writes the database; raising an exception inside it aborts the transaction.</p>
+<pre><code>def transfer(s):
+    r = accounts.update_one({"_id": a, "balance": {"$gte": 100}}, {"$inc": {"balance": -100}}, session=s)
+    if r.modified_count != 1:
+        raise ValueError("insufficient funds")   # aborts the transaction, not retried
+    accounts.update_one({"_id": b}, {"$inc": {"balance": 100}}, session=s)
+
+with client.start_session() as s:
+    s.with_transaction(transfer, read_concern=ReadConcern("snapshot"),
+                       write_concern=WriteConcern("majority"))</code></pre></div>
+</div>
+</section>
+
+<section class="sec sd-lesson" id="twopc" data-title="Transactions across shards">
+<div class="slide">
+<h2 id="h-twopc">Transactions across shards: two-phase commit</h2>
+<div class="prose">
+        <p>mongos tracks which shards a transaction has touched and picks how to commit it (<a href="https://www.mongodb.com/docs/manual/core/transactions-sharded-clusters/" target="_blank" rel="noopener">transactions on sharded clusters</a>). mongos's <code>serverStatus().transactions.commitTypes</code> counts each kind:</p>
+        <ul>
+          <li><b>singleShard</b>: everything happened on one shard. mongos sends the commit there and it commits like a replica set transaction: one majority write. MongoDB's documentation says such transactions perform like replica set transactions.</li>
+          <li><b>readOnly</b>: several shards were read, none written. mongos sends commit to each; nothing has to be made durable.</li>
+          <li><b>singleWriteShard</b>: several shards read, one written. mongos commits the read-only shards, then the one that wrote.</li>
+          <li><b>twoPhaseCommit</b>: two or more shards wrote. mongos hands the commit to a <b>coordinator</b>, which runs inside the primary of one of the participating shards.</li>
+        </ul>
+        <p>The two-phase commit works the way lesson <a href="#m04-l04">IV.4</a> described for Citus, with every step made durable by a majority write:</p>
+        <ol>
+          <li>The coordinator writes the participant list to its shard (majority).</li>
+          <li><b>Prepare</b>: it sends <code>prepareTransaction</code> to every participant. Each one writes a prepare entry to its oplog (majority), which promises it can still commit after a crash, and replies with a prepare timestamp.</li>
+          <li><b>Decide</b>: when every participant has voted yes, the coordinator picks the commit timestamp (the latest prepare timestamp) and writes the decision (majority). This is the moment the transaction is committed.</li>
+          <li><b>Commit</b>: it sends <code>commitTransaction</code> with that timestamp to every participant, each commits locally, then the coordinator deletes its record.</li>
+        </ol>
+        <p>Two consequences matter in production. First, the cost: three sequential majority writes on the coordinator's and participants' replica sets instead of one, each needing a round trip to a secondary. Second, between prepare and commit the participants hold the documents in a <b>prepared</b> state: a read with read concern <code>snapshot</code> that needs them, or a write to them, waits until the decision arrives (a "prepare conflict"). If the coordinator's primary fails, the new primary of that shard reads the durable decision and finishes the job, but for those seconds the prepared documents are blocked. A participant can't abort a prepared transaction by itself, so "in doubt" is a real state here, as in every two-phase commit.</p>
+        <p>One more restriction: a transaction that writes to more than one shard fails if any of those shards has an arbiter, because an arbiter can't hold a prepared transaction. That is one more reason, after lesson <a href="#m05-l07">V.7</a>'s, to avoid arbiters.</p>
+      </div>
+<figure class="diagram">
+  <div class="diagram-scroll" tabindex="0" role="region" aria-label="Sequence diagram of a two-phase commit across two shards, scrolls sideways on narrow screens">
+  <svg viewBox="0 0 760 330" role="img" aria-label="Sequence diagram. The application sends commit to mongos. mongos sends coordinateCommit to the coordinator on shard 1. The coordinator writes the participant list, then sends prepare to shard 1 and shard 2; each writes a prepare oplog entry with majority and replies with a prepare timestamp. The coordinator writes the commit decision with majority, then sends commit with the commit timestamp to both shards. Between prepare and commit the documents are in the prepared state and conflicting reads and writes wait.">
+    <defs>
+      <marker id="sdArr3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker>
+    </defs>
+    <text x="70" y="24" text-anchor="middle" class="sv-head">App</text>
+    <text x="230" y="24" text-anchor="middle" class="sv-head">mongos</text>
+    <text x="420" y="24" text-anchor="middle" class="sv-head">sh1 (coordinator + participant)</text>
+    <text x="660" y="24" text-anchor="middle" class="sv-head">sh2 (participant)</text>
+    <line x1="70" y1="34" x2="70" y2="320" class="sv-muted-line"/>
+    <line x1="230" y1="34" x2="230" y2="320" class="sv-muted-line"/>
+    <line x1="420" y1="34" x2="420" y2="320" class="sv-muted-line"/>
+    <line x1="660" y1="34" x2="660" y2="320" class="sv-muted-line"/>
+    <line x1="72" y1="52" x2="226" y2="52" class="arrow" marker-end="url(#sdArr3)"/><text x="150" y="46" text-anchor="middle" class="sv-tiny">commitTransaction</text>
+    <line x1="232" y1="72" x2="416" y2="72" class="arrow" marker-end="url(#sdArr3)"/><text x="324" y="66" text-anchor="middle" class="sv-tiny">coordinateCommit</text>
+    <rect x="430" y="80" width="150" height="20" rx="4" class="soft-box"/><text x="505" y="94" text-anchor="middle" class="sv-tiny">write participant list (maj.)</text>
+    <line x1="424" y1="116" x2="656" y2="116" class="arrow-acc" marker-end="url(#sdArr3)"/><text x="540" y="110" text-anchor="middle" class="sv-tiny">prepareTransaction</text>
+    <rect x="556" y="122" width="150" height="20" rx="4" class="warn-box"/><text x="631" y="136" text-anchor="middle" class="sv-tiny">prepare entry in oplog (maj.)</text>
+    <rect x="300" y="122" width="114" height="20" rx="4" class="warn-box"/><text x="357" y="136" text-anchor="middle" class="sv-tiny">prepare (maj.)</text>
+    <line x1="656" y1="160" x2="424" y2="160" class="arrow" marker-end="url(#sdArr3)"/><text x="540" y="154" text-anchor="middle" class="sv-tiny">vote: yes, prepare timestamp</text>
+    <rect x="430" y="170" width="190" height="22" rx="4" class="ok-box"/><text x="525" y="185" text-anchor="middle" class="sv-tiny">write decision: commit at ts (maj.)</text>
+    <line x1="424" y1="210" x2="656" y2="210" class="arrow-acc" marker-end="url(#sdArr3)"/><text x="540" y="204" text-anchor="middle" class="sv-tiny">commitTransaction(commit ts)</text>
+    <rect x="556" y="216" width="150" height="20" rx="4" class="soft-box"/><text x="631" y="230" text-anchor="middle" class="sv-tiny">commit locally</text>
+    <rect x="300" y="216" width="114" height="20" rx="4" class="soft-box"/><text x="357" y="230" text-anchor="middle" class="sv-tiny">commit locally</text>
+    <line x1="416" y1="256" x2="234" y2="256" class="arrow" marker-end="url(#sdArr3)"/><text x="324" y="250" text-anchor="middle" class="sv-tiny">committed</text>
+    <line x1="226" y1="276" x2="74" y2="276" class="arrow" marker-end="url(#sdArr3)"/><text x="150" y="270" text-anchor="middle" class="sv-tiny">ok</text>
+    <rect x="714" y="128" width="8" height="98" rx="3" class="warn-box"/>
+    <text x="726" y="166" class="sv-tiny">pre-</text><text x="726" y="180" class="sv-tiny">pared:</text>
+    <text x="726" y="194" class="sv-tiny">reads,</text>
+    <text x="726" y="208" class="sv-tiny">writes</text><text x="726" y="222" class="sv-tiny">wait</text>
+    <text x="16" y="312" class="sv-small">A single-shard commit is only the last step on one shard: one majority write instead of three in sequence.</text>
+  </svg>
+  </div>
+  <figcaption>Two-phase commit across two shards. Three majority writes happen one after another: the participant list, the prepare entries (in parallel on each participant), and the decision. Between prepare and commit the participants' documents are prepared, and any read or write that needs them waits for the decision.</figcaption>
+</figure>
+</div>
+</section>
+
+<section class="sec sd-lesson" id="txcost" data-title="What transactions cost">
+<div class="slide">
+<h2 id="h-txcost">What a transaction costs: conflicts, commits and consistent reads</h2>
+<div class="bench" id="tx">
+  <header><h3>Two sessions, one account</h3><span class="eyebrow">Recorded in mongosh on MongoDB 9.0.9</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Case</span><div class="seg" id="txC"><button type="button" data-v="0">Two transactions, same document</button><button type="button" data-v="1">A plain write meets a transaction</button><button type="button" data-v="2">A snapshot inside a transaction</button></div></div>
+    </div>
+    <div class="sd-two">
+      <div class="sd-col"><div class="sd-eng">Session 1</div><pre class="sd-out" id="txA"></pre></div>
+      <div class="sd-col"><div class="sd-eng">Session 2</div><pre class="sd-out" id="txB"></pre></div>
+    </div>
+    <div class="nf-why" id="txWhy"></div>
+    <p class="figcap">Two mongosh sessions through mongos on the lab's two-shard cluster (Part 5), accounts 0 to 999 on sh1; read the lines from top to bottom in time order across both columns. Commands shortened to fit; the output is copied from the lab run.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> The second transaction didn't wait for the first: it failed at once with <code>WriteConflict</code> and the label <code>TransientTransactionError</code>, which means "run the whole transaction again". A plain update outside any transaction did wait, for as long as the transaction stayed open (5.6 s here, the time it took to type the commit). And inside a transaction a second read of account 2 returned the old balance even though another session had already committed a new one.</div>
+</div>
+</div>
+<div class="slide">
+<div class="bench" id="tc">
+  <header><h3>One transaction, by how many shards it touches</h3><span class="eyebrow">Recorded on MongoDB 9.0.9</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Show</span><div class="seg" id="tcP"><button type="button" data-v="0">Median</button><button type="button" data-v="1">p99</button></div></div>
+      <div class="ctl"><span>Run</span><div class="seg" id="tcN"><button type="button" data-v="0">1</button><button type="button" data-v="1">2</button></div></div>
+    </div>
+    <div class="ap-rows" id="tcRows"></div>
+    <div class="nf-why" id="tcWhy"></div>
+    <p class="figcap">3,000 accounts sharded on <code>{_id: 1}</code>, 1,000 on each of three shards. One client ran each kind 2,000 times back to back through mongos, with read concern <code>snapshot</code> and write concern <code>"majority"</code>; time from the start of the session to the end of the commit. "Commit step on mongos": the average of <code>successfulDurationMicros</code> for that commit type in mongos's <code>serverStatus().transactions.commitTypes</code>. Each shard was a one-member replica set on the same VM, so a majority write here waited for a local journal flush only; with real secondaries every majority write adds a network round trip, and a two-phase commit has three of them in a row.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> A transaction on one shard cost about twice a plain update. A transaction that wrote on two shards cost three and a half to four times the single-shard one, and nearly all the difference was the commit. Reads on several shards were cheap to commit, because a read-only participant has nothing to make durable. The lesson for design: choose keys so that the documents one transaction changes share a shard, for example by giving related collections the same key prefix.</div>
+</div>
+</div>
+<div class="slide">
+<div class="bench" id="ct">
+  <header><h3>Transfers under contention</h3><span class="eyebrow">Recorded on MongoDB 9.0.9</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Accounts</span><div class="seg" id="ctS"><button type="button" data-v="0">Both on one shard</button><button type="button" data-v="1">On two shards</button></div></div>
+      <div class="ctl"><span>Pool of accounts</span><div class="seg" id="ctH"><button type="button" data-v="0">1,000 per shard</button><button type="button" data-v="1">10 hot accounts</button><button type="button" data-v="2">2 hot accounts</button></div></div>
+      <div class="ctl"><span>Run</span><div class="seg" id="ctN"><button type="button" data-v="0">1</button><button type="button" data-v="1">2</button></div></div>
+    </div>
+    <div class="ap-rows" id="ctRows"></div>
+    <div class="nf-why" id="ctWhy"></div>
+    <p class="figcap">Each client process ran transfers back to back for 10 s: a transaction with two <code>$inc</code> updates (take 1 from one account, add 1 to another), retried from the start whenever it failed with <code>TransientTransactionError</code>. Every failure we saw was <code>WriteConflict</code> (code 112). The last row moves the same amounts with two plain updates and no transaction: faster, never in conflict, and not atomic (a crash or a reader between the two sees money missing).</p>
+  </div>
+  <div class="note"><b>What to notice.</b> With many accounts, conflicts were rare and more clients meant more transfers. With 2 hot accounts, 16 clients committed fewer transfers than one client alone, because each commit cost about a dozen aborted attempts. This is optimistic concurrency at its worst: the work is thrown away instead of waiting in line. A counter or balance that many requests update at once is better served by a single-document <code>$inc</code>, by splitting it into several sub-counters, or by a queue that applies changes in order.</div>
+</div>
+</div>
+<div class="slide">
+<div class="bench" id="cs">
+  <header><h3>Summing balances while transfers cross shards</h3><span class="eyebrow">Recorded on MongoDB 9.0.9</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Run</span><div class="seg" id="csN"><button type="button" data-v="0">1</button><button type="button" data-v="1">2</button></div></div>
+    </div>
+    <div class="ap-rows" id="csRows"></div>
+    <div class="nf-why" id="csWhy"></div>
+    <p class="figcap">3,000 accounts of 1,000 each on three shards, so the true total is always 3,000,000. Six client processes ran transfers of 5 from an account on sh1 to one on sh2 or sh3, each in a transaction (a two-phase commit every time). Meanwhile one reader ran <code>$group</code> sums of all balances back to back for 4 s per kind of read. A read is wrong when its total isn't 3,000,000.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> With the default read concern, 27% to 31% of the totals were wrong: the read reached each shard at a slightly different moment and saw some transfers on one side only. Snapshot reads outside a transaction, with or without an explicit <code>atClusterTime</code>, were wrong much less often, but still in about one read in ten in both runs. Inside a transaction, all of several hundred sums were exactly 3,000,000. If a report must add up across shards, read it in a transaction (or from a single consistent backup), and check the claim on your own version before relying on anything else.</div>
+</div>
+</div>
+</section>
+
+<section class="sec sd-lesson" id="production" data-title="Production signals">
+<div class="slide">
+<h2 id="h-production">Trade-offs and production signals</h2>
+<div class="tbl-wrap"><table class="cmp">
+  <thead><tr><th>What you see</th><th>Likely cause</th><th>How to confirm</th><th>Fix</th></tr></thead>
+  <tbody>
+    <tr><th>One shard's CPU and disk busy, the others idle, while data looks balanced</th><td>A rising shard key (timestamp, ObjectId): every insert goes to the chunk ending at <code>MaxKey</code></td><td>Compare <code>opcounters.insert</code> per shard; find the shard owning the top chunk in <code>sh.status()</code></td><td>Reshard to a hashed or compound key (<code>reshardCollection</code>); there is no setting that spreads a rising key</td></tr>
+    <tr><th>One shard much fuller, the balancer reports nothing to do</th><td>Jumbo chunks: one key value bigger than about twice the range size</td><td><code>config.chunks.find({jumbo: true})</code>; <code>$shardedDataDistribution</code></td><td><code>refineCollectionShardKey</code> to add a suffix, then clear the jumbo flag</td></tr>
+    <tr><th>p99 latency of most reads rises when any one shard is slow</th><td>Scatter-gather queries: each waits for its slowest shard</td><td><code>explain()</code> shows <code>SHARD_MERGE</code>; the slow query log on mongos lists <code>nShards</code></td><td>Put the shard key in the filter, change the key, or serve the query from elsewhere</td></tr>
+    <tr><th>Shard storage jumps after migrations, counts disagree</th><td>Orphans waiting an hour for the range deleter</td><td><code>$shardedDataDistribution</code> (<code>numOrphanedDocs</code>), donor's <code>config.rangeDeletions</code></td><td>Nothing; use <code>countDocuments()</code>, never <code>available</code> on sharded data</td></tr>
+    <tr><th>Spikes of <code>WriteConflict</code> and retries, throughput falls as clients are added</th><td>Transactions contending for the same documents (a counter, a hot account)</td><td>Retry counters in the application; <code>serverStatus().transactions</code> on the shards</td><td>Shorter transactions, touch hot documents last, single-document <code>$inc</code> instead, or partition the hot counter</td></tr>
+    <tr><th>Cross-shard writes several times slower than single-shard ones</th><td>Two-phase commit: three majority writes in sequence</td><td>mongos <code>commitTypes.twoPhaseCommit</code> counts and durations</td><td>Choose keys so related documents share a shard (same prefix); design so most transactions stay on one shard</td></tr>
+    <tr><th>Transactions aborted with <code>LockTimeout</code> during index builds or migrations</th><td>DDL or a migration's commit waiting for a lock; transactions give up after 5 ms</td><td>Error codes in application logs; <code>currentOp</code> during the event</td><td>Run DDL in quiet hours; set a balancer window; retry (the driver does on <code>TransientTransactionError</code>)</td></tr>
+    <tr><th><code>NoSuchTransaction</code> on commit</th><td>The transaction outlived 60 s, or a failover aborted it</td><td>Its duration; shard logs around the time</td><td>Keep transactions short; never wait on a person or an external API inside one</td></tr>
+  </tbody>
+</table></div>
+<div class="prose">
+        <p><b>Trade-offs to say out loud.</b> Sharding buys write and storage capacity at the price of a key you must choose before you know every query, a router hop, broadcast queries that don't scale, and transactions that cost more once they cross shards. Shard late, but plan the key early: a collection you expect to shard should already have the fields and indexes the key needs, and the queries that matter should already carry it.</p>
+      </div>
+</div>
+</section>
+
+<section class="sec sd-lesson" id="lab" data-title="Lab: shard keys, orphans, transactions">
+<div class="slide">
+<h2 id="h-lab">Lab: a two-shard cluster on your laptop</h2>
+<div class="prose"><p>You need Docker and three terminals: <b>Terminal A</b> for docker commands, <b>Terminal B</b> and <b>Terminal C</b> for two <code>mongosh</code> sessions through mongos. Five containers on one Docker network: a config server <code>cfg</code>, two shards <code>sh1</code> and <code>sh2</code> (each a one-member replica set, which is enough to see routing, migrations and two-phase commit) and the router <code>mongos</code>. The interactive shells run in throwaway containers, so you can remove the cluster without killing them. Everything uses <code>mongo:9.0.9</code>, the newest 9.0 image on Docker Hub when this lesson was written; the orders are generated in mongosh, so you get the same counts as we did. About 25 minutes, 1.5 GB of memory.</p></div>
+<h3>Part 1. Start a small sharded cluster</h3>
+<ol class="lab-steps" id="sd-lab-1" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Create a network and start a config server and two shards</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>docker network create shardlab
+docker run -d --name cfg --hostname cfg --network shardlab mongo:9.0.9 --configsvr --replSet cfgrs --port 27017 --bind_ip_all
+docker run -d --name sh1 --hostname sh1 --network shardlab mongo:9.0.9 --shardsvr --replSet sh1 --port 27017 --bind_ip_all
+docker run -d --name sh2 --hostname sh2 --network shardlab mongo:9.0.9 --shardsvr --replSet sh2 --port 27017 --bind_ip_all</code></pre>
+    <p class="lab-look">the network's id and three container ids. Each shard is a one-member replica set here; in production each would have three members (lesson <a href="#m05-l07">V.7</a>).</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Initiate the three replica sets</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>sleep 8
+docker exec cfg mongosh --quiet --eval 'rs.initiate({_id: "cfgrs", configsvr: true, members: [{_id: 0, host: "cfg:27017"}]}).ok'
+docker exec sh1 mongosh --quiet --eval 'rs.initiate({_id: "sh1", members: [{_id: 0, host: "sh1:27017"}]}).ok'
+docker exec sh2 mongosh --quiet --eval 'rs.initiate({_id: "sh2", members: [{_id: 0, host: "sh2:27017"}]}).ok'</code></pre>
+    <p class="lab-look"><code>1</code> three times.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Start mongos, the router</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>sleep 8
+docker run -d --name mongos --hostname mongos --network shardlab --entrypoint mongos mongo:9.0.9 --configdb cfgrs/cfg:27017 --port 27017 --bind_ip_all</code></pre>
+    <p class="lab-look">a container id. mongos keeps no data; it reads the cluster's metadata from <code>cfgrs</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Open mongosh through mongos</h3>
+    <p class="lab-where">Terminal B (mongosh)</p>
+    <pre class="lab-cmd"><code>sleep 5; docker run -it --rm --network shardlab mongo:9.0.9 mongosh --quiet mongodb://mongos:27017/shop</code></pre>
+    <p class="lab-look">a prompt <code>[direct: mongos] shop&gt;</code>. Keep this terminal open; it is terminal B from now on.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Add the two shards</h3>
+    <p class="lab-where">Terminal B (mongosh)</p>
+    <pre class="lab-cmd"><code>sh.addShard("sh1/sh1:27017").shardAdded + " " + sh.addShard("sh2/sh2:27017").shardAdded</code></pre>
+    <p class="lab-look"><code>sh1 sh2</code>.</p>
+  </li>
+</ol>
+<h3>Part 2. A timestamp key vs a hashed key</h3>
+<ol class="lab-steps" id="sd-lab-2" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Make sh1 the primary shard and shard a collection on a timestamp</h3>
+    <p class="lab-where">Terminal B (mongosh)</p>
+    <pre class="lab-cmd"><code>sh.enableSharding("shop", "sh1").ok; sh.shardCollection("shop.ts", {created: 1}).ok; db.adminCommand({configureCollectionBalancing: "shop.ts", enableBalancing: false}).ok</code></pre>
+    <p class="lab-look"><code>1</code>. The balancer is off for this collection so that the effect stays visible: with it on, it would move older ranges away but never the newest one.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Insert 100,000 orders with a rising created</h3>
+    <p class="lab-where">Terminal B (mongosh)</p>
+    <pre class="lab-cmd"><code>const mk = (b, i) =&gt; ({created: new Date(Date.UTC(2026, 11, 1) + (b * 1000 + i) * 1000), customer_id: (b * 7919 + i * 104729) % 100000 + 1, status: ["delivered", "delivered", "delivered", "shipped", "paid", "cancelled"][(b + i) % 6], amount: (b * 31 + i) % 500, pad: "x".repeat(300)}); for (let b = 0; b &lt; 100; b++) db.ts.insertMany(Array.from({length: 1000}, (_, i) =&gt; mk(b, i))); db.ts.countDocuments()</code></pre>
+    <p class="lab-look"><code>100000</code> after a few seconds. <code>mk</code> builds the same orders every time: you'll reuse it.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">See where they went</h3>
+    <p class="lab-where">Terminal B (mongosh)</p>
+    <pre class="lab-cmd"><code>db.ts.getShardDistribution()</code></pre>
+    <p class="lab-look">one shard only: <code>Shard sh1</code> with <code>data: '38.03MiB', docs: 100000, chunks: 1</code>, and no entry for sh2. All inserts went to the chunk ending at <code>MaxKey</code>, which lives on sh1.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">The same orders with a hashed key</h3>
+    <p class="lab-where">Terminal B (mongosh)</p>
+    <pre class="lab-cmd"><code>sh.shardCollection("shop.hs", {created: "hashed"}).ok; for (let b = 0; b &lt; 100; b++) db.hs.insertMany(Array.from({length: 1000}, (_, i) =&gt; mk(b, i))); db.hs.getShardDistribution()</code></pre>
+    <p class="lab-look">two shards with about half each, <code>docs: 50040</code> on sh1 and <code>docs: 49960</code> on sh2, one chunk each. Since 8.0 an empty collection sharded on a hashed key starts with one chunk per shard.</p>
+  </li>
+</ol>
+<h3>Part 3. Targeted and broadcast queries</h3>
+<ol class="lab-steps" id="sd-lab-3" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Shard orders on customer_id and split it between the shards</h3>
+    <p class="lab-where">Terminal B (mongosh)</p>
+    <pre class="lab-cmd"><code>sh.shardCollection("shop.orders", {customer_id: 1}).ok; db.adminCommand({configureCollectionBalancing: "shop.orders", enableBalancing: false}).ok; sh.splitAt("shop.orders", {customer_id: 50001}).ok; db.adminCommand({moveRange: "shop.orders", min: {customer_id: 50001}, toShard: "sh2"}).ok</code></pre>
+    <p class="lab-look"><code>1</code>: customers 1 to 50,000 on sh1, 50,001 and above on sh2.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Load the orders and an index on status</h3>
+    <p class="lab-where">Terminal B (mongosh)</p>
+    <pre class="lab-cmd"><code>for (let b = 0; b &lt; 100; b++) db.orders.insertMany(Array.from({length: 1000}, (_, i) =&gt; mk(b, i))); db.orders.createIndex({status: 1}); db.orders.getShardDistribution()</code></pre>
+    <p class="lab-look">about half on each shard: <code>sh1 ... docs: 50000</code>, <code>sh2 ... docs: 50000</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">A query with the shard key</h3>
+    <p class="lab-where">Terminal B (mongosh)</p>
+    <pre class="lab-cmd"><code>const ex = (q) =&gt; { const e = db.orders.find(q).explain("executionStats"); return {stage: e.queryPlanner.winningPlan.stage, shards: e.executionStats.executionStages.shards.map(s =&gt; s.shardName + ": " + s.totalDocsExamined + " examined"), returned: e.executionStats.nReturned}; }; ex({customer_id: 4242})</code></pre>
+    <p class="lab-look"><code>stage: 'SINGLE_SHARD'</code>, <code>shards: [ 'sh1: 1 examined' ]</code>, <code>returned: 1</code>. mongos sent it to sh1 only.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Queries without the shard key</h3>
+    <p class="lab-where">Terminal B (mongosh)</p>
+    <pre class="lab-cmd"><code>ex({status: "cancelled"}).shards.join(", ") + "  |  " + ex({amount: 7}).stage + " " + ex({amount: 7}).shards.join(", ")</code></pre>
+    <p class="lab-look"><code>sh1: 8333 examined, sh2: 8333 examined  |  SHARD_MERGE sh1: 50000 examined, sh2: 50000 examined</code>. Both went to every shard; the second has no index, so each shard scanned all its orders.</p>
+  </li>
+</ol>
+<h3>Part 4. Move a range and look at the orphans</h3>
+<ol class="lab-steps" id="sd-lab-4" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Move customers 1 to 10,000 from sh1 to sh2</h3>
+    <p class="lab-where">Terminal B (mongosh)</p>
+    <pre class="lab-cmd"><code>const t = Date.now(); db.adminCommand({moveRange: "shop.orders", min: {customer_id: 1}, max: {customer_id: 10001}, toShard: "sh2"}).ok + " in " + (Date.now() - t) + " ms"</code></pre>
+    <p class="lab-look"><code>1 in</code> a few hundred milliseconds (288 ms in our run) for 9,997 orders.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Owned and orphaned documents per shard</h3>
+    <p class="lab-where">Terminal B (mongosh)</p>
+    <pre class="lab-cmd"><code>db.getSiblingDB("admin").aggregate([{$shardedDataDistribution: {}}, {$match: {ns: "shop.orders"}}]).toArray()[0].shards.map(s =&gt; s.shardName + " owns " + s.numOwnedDocuments + ", orphans " + s.numOrphanedDocs)</code></pre>
+    <p class="lab-look"><code>[ 'sh2 owns 59997, orphans 0', 'sh1 owns 40003, orphans 9997' ]</code> (the order may differ). sh1 still has its copy of the moved range.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Counts with and without the ownership filter</h3>
+    <p class="lab-where">Terminal B (mongosh)</p>
+    <pre class="lab-cmd"><code>[db.orders.countDocuments({}), db.orders.estimatedDocumentCount(), db.orders.find({status: "cancelled"}).itcount(), db.orders.find({status: "cancelled"}).readConcern("available").itcount()]</code></pre>
+    <p class="lab-look"><code>[ 100000, 109997, 16666, 18333 ]</code>. <code>estimatedDocumentCount()</code> adds up collection sizes, orphans included, and read concern <code>available</code> returned the moved cancelled orders twice, once from each shard.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">The deletion waiting on sh1</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>docker exec sh1 mongosh --quiet --eval 'db.getSiblingDB("config").rangeDeletions.find({numOrphanDocs: {$gt: 0}}, {_id: 0, range: 1, whenToClean: 1, numOrphanDocs: 1}).toArray()'</code></pre>
+    <p class="lab-look">one entry: <code>range: { min: { customer_id: 1 }, max: { customer_id: 10001 } }</code>, <code>whenToClean: 'delayed'</code>, <code>numOrphanDocs: Long('9997')</code>. It runs after <code>orphanCleanupDelaySecs</code>, 3,600 s on 9.0.</p>
+  </li>
+</ol>
+<h3>Part 5. Transactions on one shard and across two</h3>
+<ol class="lab-steps" id="sd-lab-5" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Create accounts split between the shards</h3>
+    <p class="lab-where">Terminal B (mongosh)</p>
+    <pre class="lab-cmd"><code>sh.enableSharding("bank", "sh1").ok; sh.shardCollection("bank.accounts", {_id: 1}).ok; db.adminCommand({configureCollectionBalancing: "bank.accounts", enableBalancing: false}).ok; sh.splitAt("bank.accounts", {_id: 1000}).ok; db.adminCommand({moveRange: "bank.accounts", min: {_id: 1000}, toShard: "sh2"}).ok; Object.keys(db.getSiblingDB("bank").accounts.insertMany(Array.from({length: 2000}, (_, i) =&gt; ({_id: i, balance: 1000}))).insertedIds).length</code></pre>
+    <p class="lab-look"><code>2000</code>: accounts 0 to 999 on sh1, 1000 to 1999 on sh2.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Open a second mongosh</h3>
+    <p class="lab-where">Terminal C (mongosh)</p>
+    <pre class="lab-cmd"><code>docker run -it --rm --network shardlab mongo:9.0.9 mongosh --quiet mongodb://mongos:27017/bank</code></pre>
+    <p class="lab-look">a prompt <code>[direct: mongos] bank&gt;</code> in a new terminal, terminal C.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Start a transaction and change account 1</h3>
+    <p class="lab-where">Terminal B (mongosh)</p>
+    <pre class="lab-cmd"><code>const s1 = db.getMongo().startSession(); const a1 = s1.getDatabase("bank").accounts; s1.startTransaction({readConcern: {level: "snapshot"}, writeConcern: {w: "majority"}}); a1.updateOne({_id: 1}, {$inc: {balance: -100}}).modifiedCount</code></pre>
+    <p class="lab-look"><code>1</code>. The transaction is open; nobody else sees the change yet.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">A second transaction writes the same account</h3>
+    <p class="lab-where">Terminal C (mongosh)</p>
+    <pre class="lab-cmd"><code>const s2 = db.getMongo().startSession(); const a2 = s2.getDatabase("bank").accounts; s2.startTransaction(); try { a2.updateOne({_id: 1}, {$inc: {balance: 50}}) } catch (e) { print(e.codeName, JSON.stringify(e.errorLabels)) }; s2.abortTransaction()</code></pre>
+    <p class="lab-look"><code>WriteConflict ["TransientTransactionError"]</code> at once, without waiting. The label tells the application to run the whole transaction again.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">A plain write to the same account waits</h3>
+    <p class="lab-where">Terminal C (mongosh)</p>
+    <pre class="lab-cmd"><code>const t0 = Date.now(); db.accounts.updateOne({_id: 1}, {$inc: {balance: 1}}).modifiedCount + " after " + (Date.now() - t0) + " ms"</code></pre>
+    <p class="lab-look">nothing yet: the prompt doesn't come back. A write outside any transaction waits for the transaction holding the document. Go to terminal B for the next step.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Commit the first transaction</h3>
+    <p class="lab-where">Terminal B (mongosh)</p>
+    <pre class="lab-cmd"><code>s1.commitTransaction(); db.getSiblingDB("bank").accounts.findOne({_id: 1})</code></pre>
+    <p class="lab-look"><code>{ _id: 1, balance: 900 }</code> right after the commit; a moment later terminal C prints <code>1 after</code> and the number of milliseconds it waited (the time you took to type this step), and the balance becomes 901.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">A snapshot: read account 2 inside a transaction</h3>
+    <p class="lab-where">Terminal B (mongosh)</p>
+    <pre class="lab-cmd"><code>s1.startTransaction({readConcern: {level: "snapshot"}}); a1.findOne({_id: 2}).balance</code></pre>
+    <p class="lab-look"><code>1000</code>. The transaction's snapshot is fixed at this first read.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Change account 2 outside the transaction</h3>
+    <p class="lab-where">Terminal C (mongosh)</p>
+    <pre class="lab-cmd"><code>db.accounts.updateOne({_id: 2}, {$inc: {balance: 500}}).modifiedCount + " -&gt; " + db.accounts.findOne({_id: 2}).balance</code></pre>
+    <p class="lab-look"><code>1 -&gt; 1500</code>: committed and visible to everyone else.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Read account 2 again inside the transaction</h3>
+    <p class="lab-where">Terminal B (mongosh)</p>
+    <pre class="lab-cmd"><code>a1.findOne({_id: 2}).balance + " inside, then commit: " + s1.commitTransaction() + " " + db.getSiblingDB("bank").accounts.findOne({_id: 2}).balance</code></pre>
+    <p class="lab-look"><code>1000 inside, then commit: undefined 1500</code>. Inside the transaction the read still saw its snapshot; after it, the new value.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Note the commit counters on mongos</h3>
+    <p class="lab-where">Terminal B (mongosh)</p>
+    <pre class="lab-cmd"><code>const ct = () =&gt; { const c = db.serverStatus().transactions.commitTypes; return "singleShard " + c.singleShard.successful + ", twoPhaseCommit " + c.twoPhaseCommit.successful + ", readOnly " + c.readOnly.successful; }; ct()</code></pre>
+    <p class="lab-look"><code>singleShard 2, twoPhaseCommit 0, readOnly 0</code>: both transactions touched only sh1, and a transaction that reads a single shard counts as <code>singleShard</code> too (<code>readOnly</code> is for reads on several shards).</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">A transfer across the two shards</h3>
+    <p class="lab-where">Terminal B (mongosh)</p>
+    <pre class="lab-cmd"><code>s1.startTransaction({readConcern: {level: "snapshot"}, writeConcern: {w: "majority"}}); a1.updateOne({_id: 5}, {$inc: {balance: -100}}); a1.updateOne({_id: 1005}, {$inc: {balance: 100}}); s1.commitTransaction(); ct()</code></pre>
+    <p class="lab-look"><code>singleShard 2, twoPhaseCommit 1, readOnly 0</code>. Account 5 is on sh1 and account 1005 on sh2, so mongos handed the commit to a coordinator, which ran prepare and commit on both shards.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Leave the shells</h3>
+    <p class="lab-where">Terminals B and C</p>
+    <pre class="lab-cmd"><code>exit</code></pre>
+    <p class="lab-look">your terminal's normal prompt, in both terminals (type <code>exit</code> in each).</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Remove everything</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>sleep 3; docker rm -f mongos cfg sh1 sh2; docker network rm shardlab</code></pre>
+    <p class="lab-look">the container names, then <code>shardlab</code>.</p>
+  </li>
+</ol>
+<div class="optional"><span class="eyebrow">Things to try next</span><p>Start a third shard and add it, then switch the balancer back on for <code>shop.ts</code> (<code>configureCollectionBalancing</code> with <code>enableBalancing: true</code> and <code>chunkSize: 1</code>) and insert another 100,000 orders with later dates: watch <code>getShardDistribution()</code> even out while <code>db.serverStatus().opcounters.insert</code> on each shard shows which one still takes the inserts. Try <code>sh.shardCollection("shop.st", {status: 1})</code> with the same orders and look for <code>jumbo: true</code> in <code>config.chunks</code>. Set <code>transactionLifetimeLimitSeconds</code> to 10 on both shards (<code>db.adminCommand({setParameter: 1, transactionLifetimeLimitSeconds: 10})</code>), leave a transaction open for 15 s and try to commit it.</p></div>
+</div>
+</section>
+<section class="sec sd-lesson" id="cheats" data-title="Flip cards">
+<div class="slide"><h2 id="h-cards">Flip cards</h2><div class="prose"><p>Say the answer out loud before you flip. Click or press Enter on a card.</p></div><div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div><div class="cards" id="cards"></div></div>
+</section>
+<section class="sec sd-lesson" id="quiz" data-title="Quiz">
+<div class="slide"><h2 id="h-quiz">Quiz</h2><div class="prose"><p>Ten questions, most built on the distributions, plans and numbers recorded in this lesson. Results are saved in this browser.</p></div><div class="quiz-summary"><div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div><div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div><p class="muted small" style="flex:1 1 240px">Every option has an explanation, shown after you check.</p><button class="btn sm" type="button" id="qsReset">Reset answers</button></div></div><div class="qlist" id="qlist"></div>
+</section>
+<section class="sec sd-lesson" id="interview" data-title="Interview answers">
+<div class="slide"><h2 id="h-iv">Interview answers</h2><div class="prose"><p>Answer each question aloud first, then open the model answer. The Middle answer is what passes; the Senior points add the mechanism, the numbers and the failure cases.</p></div></div><div class="qlist" id="oelist"></div>
+</section>
+<section class="sec sd-lesson" id="mistakes" data-title="Common wrong answers">
+<div class="slide">
+<h2 id="h-wrong">Common wrong answers</h2>
+<div class="prose"><p>What weak candidates say about sharding and transactions, and the fact from this lesson that answers each.</p></div>
+<div class="wrong-list" id="wrong"></div>
+</div>
+<div class="slide">
+<h3>Where to go next</h3>
+<div class="bridge">
+        <a href="#m05-l09"><span class="eyebrow">V.9 &middot; NoSQL engines</span><b>Cassandra architecture</b><span class="muted small">Partition keys, a token ring and no router: sharding built in from the start</span></a>
+        <a href="#m06-l04"><span class="eyebrow">VI.4 &middot; Distributed data</span><b>Distributed transactions and messaging</b><span class="muted small">Two-phase commit in general, sagas and the outbox</span></a>
+        <a href="#m06-l02"><span class="eyebrow">VI.2 &middot; Distributed data</span><b>Consistency models</b><span class="muted small">Snapshot isolation, linearizability and what "consistent" means across shards</span></a>
+        <a href="#m04-l04"><span class="eyebrow">IV.4 &middot; Running relational databases</span><b>Sharding</b><span class="muted small">The same questions for PostgreSQL with Citus</span></a>
+      </div>
+</div>
+</section>

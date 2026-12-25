@@ -1,0 +1,17 @@
+## 2026-12-25 · Codex · branch python-interview/discovery-lessons · PR #151
+Done: T-004. Catalog version 3 adds causal voucher traces, three exit exercises, repair tasks, nine mixed interviews and spaced retries. All pilots remain in review.
+Checks: 2,847 LeetCode solution cases, 900 randomized interview comparisons, 6,825 budget inputs per method, 36 voucher pairs and Chrome at 390 and 1280 px in both themes passed.
+Review: PILOT-REVIEW-V3.md compares db79399, d1dde18 and c4b58ad. Editorial means were 46.2, 83.3 and 90.8.
+Next: T-005. Compare a learner’s delayed mixed attempt with an observer’s independent assessment.
+Open questions: Where does the learner first need help when the method is hidden?
+
+## 2026-12-25 · Codex · branch python-interview/discovery-lessons
+Done: Saved the approved 87 questions, reviewed the merged pilots and rewrote m01-l05, m04-l03 and m06-l04 in response to F-001. Catalog version 2.
+Checks: 2,847 solution checks, lab comparisons, worked examples, 100 small knapsack instances and browser tests on the three lessons and 20 problem pages at 390 and 1280 px in both themes passed.
+Next: T-003. Ask learners to explain an unfamiliar variant before opening the discussion.
+Open questions: Which decisions still need a stronger example?
+
+## 2026-12-25 · Codex · branch python-interview/add-pattern-lab
+Done: Imported the sliding window, grid BFS and knapsack pilots with tests, assignments and hub links.
+Next: T-001, human review of all three pilots.
+Open questions: None.

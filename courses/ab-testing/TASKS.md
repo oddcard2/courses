@@ -4,11 +4,6 @@ Format and statuses: see `/AGENTS.md` → "Tracking file formats".
 
 ## Open
 
-## T-001 · Approve the published lessons
-Status: todo · Lessons: 0.1 … 6.2 · Owner: you · From: —
-What: 13 lessons were published before the move. Mark the ones you're happy with (tell an agent, or edit `PLAN.md`), and put anything to change in `FEEDBACK.md`.
-Done when: each is `done` in `PLAN.md` or has feedback entries.
-
 ## T-005 · Offer the "Σ Notation" drawer to shared/
 Status: todo · Owner: agent · From: decision 2026-11-29
 What: a floating button that opens a drawer listing every symbol in the lesson, grouped. Other math-heavy courses could use it. Rebuild it as a shared component in `shared/engine`, documented in `shared/COMPONENTS.md`, without the off-screen overflow bug (T-004), and without changing this course. Low priority: do it when another course asks for it.
@@ -37,6 +32,11 @@ What: next lesson in order, following `AGENTS.md` and the reference lesson 4.1, 
 Done when: published per `AGENTS.md`, 6.2's footer links to it, `PLAN.md` notes added, status `review`.
 Result: built by a builder agent, checked by an independent reviewer (1 blocker, 2 major, 6 minor, 5 nit), all real findings fixed; review status `review`.
 
+## T-001 · Approve the published lessons
+Status: done (2026-12-13, PR #84) · Lessons: 0.1 … 6.2 · Owner: you · From: —
+What: 13 lessons were published before the move. Mark the ones you're happy with (tell an agent, or edit `PLAN.md`), and put anything to change in `FEEDBACK.md`.
+Done when: each is `done` in `PLAN.md` or has feedback entries.
+Result (2026-12-13): you approved all 13 lessons (0.1 … 6.2) in chat; all are `done` in `PLAN.md`.
 
 ## T-004 · Fix sideways scrolling on phones (notation drawer)
 Status: done (2026-12-01, PR #24) · Lessons: 0.1 … 6.2 · Owner: agent · From: —

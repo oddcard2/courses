@@ -10,12 +10,13 @@ Interactive courses that run as static web pages (HTML, CSS, JavaScript, no back
 |---|---|---|
 | CV Interview Prep | [`courses/cv-interview/`](courses/cv-interview/) | 61 of 115 published |
 | Experimentation Interview Course (A/B testing and causal inference) | [`courses/ab-testing/`](courses/ab-testing/) | 13 of 28 published |
-| Databases for Backend Interviews | [`courses/databases/`](courses/databases/) | 2 of 42 published |
+| Databases for Backend Interviews | [`courses/databases/`](courses/databases/) | 42 of 42 published |
+| Python Coding Interview Prep | [`courses/python-interview/`](courses/python-interview/) | 3 of 40 published |
 | Kubernetes on Two VMs | [`courses/kubernetes/`](courses/kubernetes/) | 10 of 61 published |
 | Quantum Mechanics for Linear Algebra Graduates | [`courses/quantum-mechanics/`](courses/quantum-mechanics/) | 6 of 8 published |
 | AI-Assisted Web Testing for QA Engineers | [`courses/ai-web-testing/`](courses/ai-web-testing/) | 18 core lessons and one elective |
 
-CV Interview Prep and AI-Assisted Web Testing run on the shared engine; Databases (hub moved, lessons in progress) and Kubernetes are moving onto it; Quantum Mechanics and A/B testing keep their own engines by decision.
+CV Interview Prep, AI-Assisted Web Testing and Kubernetes run on the shared engine; Databases (hub moved, lessons in progress) is moving onto it; Python Coding Interview Prep, Quantum Mechanics and A/B testing keep their own engines by decision.
 
 ## Viewing a course locally
 

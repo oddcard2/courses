@@ -6,7 +6,7 @@
  * pri: from each part's interview weight in the plan doc (Very high → core, High → important, Practice → practice).
  */
 window.COURSE = {
-  version: "3",
+  version: "47",
   title: "Databases for Backend Interviews",
   storeKey: "dbcourse",
   markComplete: true,
@@ -49,6 +49,46 @@ window.COURSE = {
      href: the lesson is still its old self-contained page (until T-007 / T-008 convert it). */
   ready: {
     "m01-l01": { q: 10, min: 70 },
-    "m03-l02": { q: 9, min: 60 }
+    "m01-l02": { q: 10, min: 65 },
+    "m01-l03": { q: 10, min: 70 },
+    "m01-l04": { q: 10, min: 70 },
+    "m02-l01": { q: 10, min: 75 },
+    "m02-l02": { q: 10, min: 75 },
+    "m02-l03": { q: 10, min: 75 },
+    "m02-l04": { q: 10, min: 75 },
+    "m03-l01": { q: 10, min: 70 },
+    "m03-l02": { q: 9, min: 60 },
+    "m03-l03": { q: 10, min: 75 },
+    "m03-l04": { q: 10, min: 75 },
+    "m03-l05": { q: 10, min: 75 },
+    "m04-l01": { q: 10, min: 75 },
+    "m04-l02": { q: 10, min: 75 },
+    "m04-l03": { q: 10, min: 75 },
+    "m04-l04": { q: 10, min: 80 },
+    "m04-l05": { q: 10, min: 75 },
+    "m04-l06": { q: 10, min: 80 },
+    "m04-l07": { q: 10, min: 75 },
+    "m05-l01": { q: 10, min: 75 },
+    "m05-l02": { q: 10, min: 80 },
+    "m05-l03": { q: 10, min: 85 },
+    "m05-l04": { q: 10, min: 85 },
+    "m05-l05": { q: 10, min: 80 },
+    "m05-l06": { q: 10, min: 85 },
+    "m05-l07": { q: 10, min: 85 },
+    "m05-l08": { q: 10, min: 85 },
+    "m05-l09": { q: 10, min: 80 },
+    "m05-l10": { q: 10, min: 85 },
+    "m05-l11": { q: 10, min: 85 },
+    "m05-l12": { q: 10, min: 85 },
+    "m05-l13": { q: 10, min: 90 },
+    "m06-l01": { q: 10, min: 85 },
+    "m06-l02": { q: 10, min: 85 },
+    "m06-l03": { q: 10, min: 85 },
+    "m06-l04": { q: 10, min: 90 },
+    "m06-l05": { q: 10, min: 90 },
+    "m07-l01": { q: 10, min: 90 },
+    "m07-l02": { q: 10, min: 90 },
+    "m07-l03": { q: 10, min: 100 },
+    "m07-l04": { q: 10, min: 80 }
   }
 };

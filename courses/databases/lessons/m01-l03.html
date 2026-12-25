@@ -1,0 +1,938 @@
+<!-- Lesson I.3: Data modeling for backend systems. Widgets, cards, quiz and interview answers live in m01-l03.js.
+     Recorded numbers come from PostgreSQL 18.7 (docker postgres:18) and MySQL 8.4.13 (docker mysql:8.4) runs on 2026-12-19,
+     on a 4 vCPU VM; the lab at the end repeats the PostgreSQL ones step by step. -->
+<section class="sec dm-lesson" id="intro" data-title="Introduction"><div class="slide hero">
+      <div class="eyebrow">Lesson I.3 &middot; Foundations</div>
+      <h1>Data modeling for backend systems</h1>
+      <p class="lede">Most database trouble in production starts in the schema: a fact stored twice that drifts apart, a random primary key that bloats every index, a rule kept only in application code that two requests break at the same moment. This lesson covers the modeling decisions interviewers probe: normal forms and when to break them, key choice, constraints, trees, soft delete and multi-tenant layouts. Every claim with a number was measured on PostgreSQL 18 and MySQL 8.4.</p>
+      <div class="meta">
+        <span class="pill">About 70 min</span>
+        <span class="pill">PostgreSQL 18</span>
+        <span class="pill">MySQL 8.4</span>
+        <span class="pill pri-important">Interview weight: high</span>
+      </div>
+    </div></section>
+<section class="sec dm-lesson" id="hook" data-title="Interview hook">
+<div class="slide">
+<h2 id="h-hook">Interview hook</h2>
+<div class="prose"><p>Modeling questions look open-ended, but interviewers grade them on a few concrete things: do you store each fact once, do you let the database enforce the rules, do you know what your keys cost, and can you name the queries your model makes cheap and the ones it makes expensive.</p></div>
+<ul class="hook">
+        <li>Design tables for posts with nested comments.</li>
+        <li>Store a family tree.</li>
+        <li>Why can random UUID primary keys hurt insert performance?</li>
+      </ul>
+<div class="prose"><p><b>Depth tiers in this lesson.</b> <i>Middle:</i> normalize to 3NF, pick a sensible key, add the obvious constraints, know two ways to store a tree. <i>Senior:</i> justify each denormalization with the query it serves and the way you keep it correct; explain key cost in pages and WAL; choose a tree and tenant layout from the access pattern. <i>Senior+:</i> BCNF trade-offs, constraint races, lock and catalog limits of schema-per-tenant, and how to measure each claim.</p></div>
+</div>
+</section>
+<section class="sec dm-lesson" id="facts" data-title="Model facts, then access paths">
+<div class="slide">
+<h2 id="h-facts">Model facts, then access paths</h2>
+<div class="prose">
+        <p>A schema is a list of <b>facts</b> the system must remember ("customer 17 has email ana@shop.test", "order 1001 contains two of product MS-02 at 19.00") plus the <b>rules</b> those facts must obey ("an email belongs to one customer", "quantity is positive"). A good model stores each fact in exactly one place and states each rule where the database can enforce it.</p>
+        <p>Start every design question the same way:</p>
+        <ol>
+          <li><b>Entities and relationships.</b> Name the things (customer, order, product) and how many of each relate to the other: one-to-one, one-to-many, many-to-many. A many-to-many relationship always becomes its own table (here, the order line).</li>
+          <li><b>Identity.</b> What makes two rows the same thing? That becomes a key: a primary key, plus <code>UNIQUE</code> on any other identifier, like an email.</li>
+          <li><b>Rules.</b> Which values are required, which ranges are valid, which combinations must never exist.</li>
+          <li><b>Access paths.</b> The five or six queries that run most often, and how fast they must be. They decide indexes, and sometimes justify a deliberate copy of a fact (denormalization).</li>
+        </ol>
+        <p>Steps 1&ndash;3 give a normalized model. Step 4 is where you depart from it on purpose, and say so.</p>
+      </div>
+</div>
+<div class="slide">
+<figure class="diagram">
+        <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram (scrolls sideways on small screens)"><svg viewBox="0 0 760 300" role="img" aria-label="A normalized shop schema. customer (id primary key, email unique, name) has many orders. orders (id primary key, customer_id foreign key, placed_at) has many order lines. product (sku primary key, name, list_price) appears in many order lines. order_line has a composite primary key of order_id and sku, plus qty and unit_price.">
+          <defs><marker id="dm-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:currentColor"/></marker></defs>
+          <rect class="p1" x="20" y="40" width="160" height="128" rx="8"/>
+          <text class="sv-head" x="34" y="64" style="fill:currentColor">customer</text>
+          <line class="sv-muted-line" x1="20" y1="74" x2="180" y2="74"/>
+          <text class="sv-mono" x="34" y="96">id</text><text class="sv-mono" x="100" y="96">PK</text>
+          <text class="sv-mono" x="34" y="116">email</text><text class="sv-mono" x="100" y="116">UNIQUE</text>
+          <text class="sv-mono" x="34" y="136">name</text>
+          <text class="sv-tiny" x="34" y="158">one row per person</text>
+
+          <rect class="p1" x="215" y="40" width="160" height="128" rx="8"/>
+          <text class="sv-head" x="229" y="64" style="fill:currentColor">orders</text>
+          <line class="sv-muted-line" x1="215" y1="74" x2="375" y2="74"/>
+          <text class="sv-mono" x="229" y="96">id</text><text class="sv-mono" x="308" y="96">PK</text>
+          <text class="sv-mono" x="229" y="116">customer_id FK</text>
+          <text class="sv-mono" x="229" y="136">placed_at</text>
+          <text class="sv-tiny" x="229" y="158">one row per order</text>
+
+          <rect class="p2" x="410" y="40" width="170" height="148" rx="8"/>
+          <text class="sv-head" x="424" y="64" style="fill:currentColor">order_line</text>
+          <line class="sv-muted-line" x1="410" y1="74" x2="580" y2="74"/>
+          <text class="sv-mono" x="424" y="96">order_id</text><text class="sv-mono" x="497" y="96">PK, FK</text>
+          <text class="sv-mono" x="424" y="116">sku</text><text class="sv-mono" x="497" y="116">PK, FK</text>
+          <text class="sv-mono" x="424" y="136">qty</text><text class="sv-mono" x="497" y="136">CHECK &gt; 0</text>
+          <text class="sv-mono" x="424" y="156">unit_price</text>
+          <text class="sv-tiny" x="424" y="178">the many-to-many link</text>
+
+          <rect class="p1" x="615" y="40" width="130" height="128" rx="8"/>
+          <text class="sv-head" x="629" y="64" style="fill:currentColor">product</text>
+          <line class="sv-muted-line" x1="615" y1="74" x2="745" y2="74"/>
+          <text class="sv-mono" x="629" y="96">sku</text><text class="sv-mono" x="675" y="96">PK</text>
+          <text class="sv-mono" x="629" y="116">name</text>
+          <text class="sv-mono" x="629" y="136">list_price</text>
+          <text class="sv-tiny" x="629" y="158">the catalog</text>
+
+          <path class="arrow" d="M180,104 L211,104" marker-end="url(#dm-ar)"/>
+          <text class="sv-tiny" x="184" y="96">1</text><text class="sv-tiny" x="200" y="96">N</text>
+          <path class="arrow" d="M375,104 L406,104" marker-end="url(#dm-ar)"/>
+          <text class="sv-tiny" x="379" y="96">1</text><text class="sv-tiny" x="395" y="96">N</text>
+          <path class="arrow" d="M615,124 L584,124" marker-end="url(#dm-ar)"/>
+          <text class="sv-tiny" x="600" y="116">1</text><text class="sv-tiny" x="586" y="116">N</text>
+
+          <text class="sv-small" x="20" y="222">Every fact lives in one row: a customer's name in customer, an order's date in orders, a product's current price in product.</text>
+          <text class="sv-small" x="20" y="242">order_line.unit_price is not a copy of product.list_price. It is a different fact: the price this order was charged.</text>
+          <text class="sv-small" x="20" y="262">If the list price changes tomorrow, last month's invoices must not change. Snapshots of history are not denormalization.</text>
+          <text class="sv-small" x="20" y="282">Foreign keys (FK) state the relationships; the database rejects an order line for an order or product that does not exist.</text>
+        </svg></div>
+        <figcaption>The model this lesson keeps coming back to. The normalization stepper on the next slides arrives at exactly these four tables from a single spreadsheet-like order sheet.</figcaption>
+      </figure>
+</div>
+</section>
+<section class="sec dm-lesson" id="normal" data-title="Normal forms: 1NF to BCNF">
+<div class="slide">
+<h2 id="h-normal">Normal forms: 1NF to BCNF</h2>
+<div class="prose">
+        <p>Normal forms are a checklist for "is any fact stored twice?". They are stated with <b>functional dependencies</b>: <code>A &rarr; B</code> means that knowing <code>A</code> fixes <code>B</code> (an order id fixes the order's date). A <b>candidate key</b> is a minimal set of columns that fixes every other column.</p>
+        <ul>
+          <li><b>1NF:</b> every column holds one value, no repeating groups ("item 1, item 2, item 3" columns or a comma list in one cell). Each row is identified by a key.</li>
+          <li><b>2NF:</b> 1NF, and no non-key column depends on only <i>part</i> of a composite key. In a table keyed by <code>(order_id, sku)</code>, the order date depends on <code>order_id</code> alone, so it does not belong there.</li>
+          <li><b>3NF:</b> 2NF, and no non-key column depends on another non-key column. If <code>order_id &rarr; customer_email &rarr; customer_name</code>, the name is stored once per order instead of once per customer.</li>
+          <li><b>BCNF</b> (Boyce&ndash;Codd): for every dependency <code>A &rarr; B</code>, <code>A</code> is a key. It closes a gap 3NF leaves when a table has overlapping candidate keys.</li>
+        </ul>
+        <p>Breaking these rules causes three <b>anomalies</b>: an <i>update anomaly</i> (change a fact in one row, forget another copy), an <i>insert anomaly</i> (cannot record a fact until an unrelated fact exists) and a <i>delete anomaly</i> (deleting one fact destroys another). The stepper shows all three on real rows.</p>
+      </div>
+</div>
+<div class="slide">
+<div class="bench" id="nf">
+  <header><h3>Normalize an order sheet, one form at a time</h3><span class="eyebrow">Anomalies counted on the rows shown</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Stage</span><div class="seg" id="nfStage"><button type="button" data-v="0">Sheet</button><button type="button" data-v="1">1NF</button><button type="button" data-v="2">2NF</button><button type="button" data-v="3">3NF</button><button type="button" data-v="4">BCNF</button></div></div>
+    </div>
+    <div class="nf-why" id="nfWhy" aria-live="polite"></div>
+    <div class="nf-tables" id="nfTables"></div>
+    <div class="kpis" id="nfOut"></div>
+  </div>
+  <div class="note"><b>What to notice.</b> On the sheet, Ana's name sits in 2 rows; after the 1NF split it sits in 4, so normalizing to 1NF alone makes the update anomaly worse. 2NF moves order facts to <code>orders</code> (2 rows) and product facts to <code>product</code>, so a product can exist before anyone orders it. 3NF moves the customer to its own table: one row to change, and deleting Ben's only order no longer deletes Ben. The BCNF stage uses a different table, because the shop tables are already in BCNF at 3NF.</div>
+</div>
+</div>
+<div class="slide">
+<div class="prose">
+        <p><b>BCNF, the one case worth knowing.</b> Key accounts get one account manager per product line, and each manager works on exactly one product line. The table <code>key_account(customer_id, product_line, manager)</code> has two dependencies: <code>(customer_id, product_line) &rarr; manager</code> and <code>manager &rarr; product_line</code>. It is in 3NF (<code>product_line</code> is part of a candidate key), but not in BCNF, because <code>manager</code> is not a key. The symptom: moving a manager to another product line means updating every row of that manager, and a new manager cannot be recorded until they have a customer.</p>
+        <p>The BCNF fix splits it into <code>manager(manager, product_line)</code> and <code>account_manager(customer_id, manager)</code>. The price: the rule "one manager per customer per product line" now spans two tables, and a plain <code>UNIQUE</code> can no longer enforce it. That is the textbook trade-off: BCNF can lose a dependency that 3NF keeps enforceable. Senior answer: normalize to BCNF when the anomaly is real, and say which rule moved to a trigger or to application code.</p>
+        <p>Beyond BCNF, 4NF and 5NF deal with independent multi-valued facts in one table (a person's languages and skills in one table produce every combination). In practice the fix is the same: one table per independent fact.</p>
+      </div>
+<details class="deeper">
+        <summary>Go deeper (Senior+): are arrays and JSONB a 1NF violation?</summary>
+        <p>Not automatically. "Atomic" means atomic <i>for the queries and rules you have</i>. A <code>tags text[]</code> column that is always read and written whole, and filtered with a GIN index, is fine. It becomes a problem the moment you need a rule about one element (a foreign key from a tag to a tag table, a unique tag per user) or you update one element under concurrency: the database cannot reference or lock part of a value, and every change rewrites the whole value. The same goes for JSONB: good for sparse attributes that the application reads as a unit, bad for facts you must join, constrain or update independently.</p>
+      </details>
+</div>
+</section>
+<section class="sec dm-lesson" id="denorm" data-title="Deliberate denormalization">
+<div class="slide">
+<h2 id="h-denorm">Deliberate denormalization</h2>
+<div class="prose">
+        <p>Denormalizing means storing a fact a second time (or a value derived from facts) so that a frequent read is cheaper. It is a trade: reads get cheaper, every write that changes the original must also change the copy, and the two can drift apart. A Senior answer names three things: the query it serves, how the copy stays correct, and how you would detect drift.</p>
+      </div>
+<div class="tbl-wrap scroll-x">
+        <table class="cmp">
+          <colgroup><col style="width:22%"><col style="width:26%"><col style="width:26%"><col style="width:26%"></colgroup>
+          <thead><tr><th>Technique</th><th>Serves</th><th>Kept correct by</th><th>Cost and risk</th></tr></thead>
+          <tbody>
+            <tr><th>Counter column (<code>post.comment_count</code>)</th><td>Lists that show counts without counting thousands of rows</td><td>Update in the same transaction as the insert or delete, or a trigger</td><td>Every comment updates one row: concurrent writers queue on that row's lock; a hot post becomes a bottleneck</td></tr>
+            <tr><th>Copied column (<code>order.customer_name</code>)</th><td>Reads that would otherwise join</td><td>Trigger or application code on every change of the original</td><td>Drift if any write path forgets; usually a join with an index is cheap enough</td></tr>
+            <tr><th>Materialized view</th><td>Expensive reports and aggregates</td><td><code>REFRESH MATERIALIZED VIEW CONCURRENTLY</code> on a schedule (needs a unique index)</td><td>Stale between refreshes; each refresh recomputes the whole query</td></tr>
+            <tr><th>Read model in another store (search index, cache)</th><td>Full-text search, very hot reads</td><td>Change data capture or an outbox (lesson VI.4)</td><td>Eventually consistent; needs a rebuild path</td></tr>
+            <tr><th>JSONB document of related data</th><td>Pages that always load one aggregate (an order with its lines)</td><td>Write the document as a unit</td><td>No foreign keys or per-element constraints inside it</td></tr>
+          </tbody>
+        </table>
+      </div>
+<div class="prose"><p>Two things are often called denormalization and are not. A <b>snapshot of history</b> (the price charged on an order line, the shipping address used for an order) is a different fact from the current value and must be stored separately. A <b>composite key that repeats a parent's key</b> (<code>tenant_id</code> on every row of a tenant's tables, used in foreign keys) is a correctness tool, shown later in this lesson.</p></div>
+</div>
+</section>
+<section class="sec dm-lesson" id="keys" data-title="Choosing keys: bigint, UUIDv4, UUIDv7">
+<div class="slide">
+<h2 id="h-keys">Choosing keys: bigint, UUIDv4, UUIDv7</h2>
+<div class="prose">
+        <p><b>Surrogate or natural.</b> A natural key is an identifier from the real world: an email, an ISBN, a country code. A surrogate key is a value the system makes up and that means nothing. The default for entities is a surrogate primary key plus a <code>UNIQUE</code> constraint on the natural identifier. Reasons: natural identifiers change (people change emails, companies re-issue codes), they are often long, and a primary key is copied into every referencing row and every InnoDB secondary index. A small, truly stable code such as an ISO country code is a fine natural key. Link tables such as <code>order_line</code> use the composite of their two foreign keys.</p>
+        <p><b>Three common surrogate keys:</b></p>
+        <ul>
+          <li><b><code>bigint</code> identity</b> (8 bytes; up to about 9.2 &times; 10<sup>18</sup>). Generated by the database, ascending. Use <code>bigint</code>, not <code>int</code>: a 4-byte <code>int</code> runs out at 2,147,483,647, and changing a primary key's type on a large table is a long, locking rewrite.</li>
+          <li><b>UUIDv4</b> (16 bytes; 122 random bits). Can be generated anywhere without coordination: in the client, in many services, offline. Reveals nothing. Lands at a random place in every index.</li>
+          <li><b>UUIDv7</b> (16 bytes; RFC 9562, 2024). The first 48 bits are a Unix timestamp in milliseconds, the rest mostly random. Generated anywhere like v4, but new values sort after old ones, so inserts land at the right edge of the index like a <code>bigint</code>. PostgreSQL 18 generates it with <code>uuidv7()</code>; for older versions and for MySQL, generate it in the application.</li>
+        </ul>
+      </div>
+</div>
+<div class="slide">
+<figure class="diagram">
+        <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram (scrolls sideways on small screens)"><svg viewBox="0 0 760 320" role="img" aria-label="Bit layout of a UUIDv4 (random 48 bits, version 4 bits, random 12 bits, variant 2 bits, random 62 bits) and a UUIDv7 (48-bit Unix millisecond timestamp, version, 12 bits, variant, 62 random bits). Below: eight consecutive UUIDv4 inserts land on eight different leaves of the primary-key B+tree; eight UUIDv7 or bigint inserts all land on the rightmost leaf.">
+          <text class="sv-head" x="20" y="24" style="fill:currentColor">128 bits, two layouts</text>
+          <text class="sv-small" x="20" y="52">UUIDv4</text>
+          <rect class="warn-box" x="80" y="38" width="248" height="24" rx="3"/><text class="sv-tiny" x="204" y="54" text-anchor="middle" style="fill:currentColor">random 48</text>
+          <rect class="soft-box" x="328" y="38" width="21" height="24"/><text class="sv-tiny" x="338" y="54" text-anchor="middle">4</text>
+          <rect class="warn-box" x="349" y="38" width="62" height="24"/><text class="sv-tiny" x="380" y="54" text-anchor="middle" style="fill:currentColor">rand 12</text>
+          <rect class="soft-box" x="411" y="38" width="10" height="24"/>
+          <rect class="warn-box" x="421" y="38" width="320" height="24" rx="3"/><text class="sv-tiny" x="581" y="54" text-anchor="middle" style="fill:currentColor">random 62</text>
+          <text class="sv-small" x="20" y="92">UUIDv7</text>
+          <rect class="acc-box" x="80" y="78" width="248" height="24" rx="3"/><text class="sv-tiny" x="204" y="94" text-anchor="middle" style="fill:currentColor">unix_ts_ms 48 (sorts by time)</text>
+          <rect class="soft-box" x="328" y="78" width="21" height="24"/><text class="sv-tiny" x="338" y="94" text-anchor="middle">7</text>
+          <rect class="soft-box" x="349" y="78" width="62" height="24"/><text class="sv-tiny" x="380" y="94" text-anchor="middle">rand_a 12</text>
+          <rect class="soft-box" x="411" y="78" width="10" height="24"/>
+          <rect class="soft-box" x="421" y="78" width="320" height="24" rx="3"/><text class="sv-tiny" x="581" y="94" text-anchor="middle">rand_b 62</text>
+          <text class="sv-tiny" x="80" y="118">version (4 bits) and variant (2 bits) are fixed; PostgreSQL 18 fills rand_a with a sub-millisecond timestamp so its own values stay in order</text>
+
+          <line class="sv-muted-line" x1="20" y1="134" x2="740" y2="134"/>
+          <text class="sv-head" x="20" y="160" style="fill:currentColor">Where the next 8 inserts land in the primary-key leaves</text>
+          <text class="sv-small" x="20" y="194">UUIDv4</text>
+          <rect class="soft-box" x="80" y="178" width="48" height="26" rx="3"/>
+          <rect class="warn-box" x="134" y="178" width="48" height="26" rx="3"/>
+          <rect class="soft-box" x="188" y="178" width="48" height="26" rx="3"/>
+          <rect class="warn-box" x="242" y="178" width="48" height="26" rx="3"/>
+          <rect class="warn-box" x="296" y="178" width="48" height="26" rx="3"/>
+          <rect class="soft-box" x="350" y="178" width="48" height="26" rx="3"/>
+          <rect class="warn-box" x="404" y="178" width="48" height="26" rx="3"/>
+          <rect class="warn-box" x="458" y="178" width="48" height="26" rx="3"/>
+          <rect class="soft-box" x="512" y="178" width="48" height="26" rx="3"/>
+          <rect class="warn-box" x="566" y="178" width="48" height="26" rx="3"/>
+          <rect class="warn-box" x="620" y="178" width="48" height="26" rx="3"/>
+          <rect class="warn-box" x="674" y="178" width="48" height="26" rx="3"/>
+          <rect class="soft-box" x="80" y="234" width="48" height="26" rx="3"/>
+          <rect class="soft-box" x="134" y="234" width="48" height="26" rx="3"/>
+          <rect class="soft-box" x="188" y="234" width="48" height="26" rx="3"/>
+          <rect class="soft-box" x="242" y="234" width="48" height="26" rx="3"/>
+          <rect class="soft-box" x="296" y="234" width="48" height="26" rx="3"/>
+          <rect class="soft-box" x="350" y="234" width="48" height="26" rx="3"/>
+          <rect class="soft-box" x="404" y="234" width="48" height="26" rx="3"/>
+          <rect class="soft-box" x="458" y="234" width="48" height="26" rx="3"/>
+          <rect class="soft-box" x="512" y="234" width="48" height="26" rx="3"/>
+          <rect class="soft-box" x="566" y="234" width="48" height="26" rx="3"/>
+          <rect class="soft-box" x="620" y="234" width="48" height="26" rx="3"/>
+          <rect class="acc-box" x="674" y="234" width="48" height="26" rx="3"/>
+          <text class="sv-tiny" x="674" y="251" text-anchor="middle" style="fill:currentColor">all 8</text>
+          <text class="sv-tiny" x="80" y="222">8 inserts, 8 different leaves (orange)</text>
+          <text class="sv-tiny" x="80" y="278">8 inserts, 1 leaf: the rightmost (blue)</text>
+          <text class="sv-small" x="20" y="250">bigint, UUIDv7</text>
+          <text class="sv-small" x="80" y="300">Random keys keep every leaf "hot": all of them must be in memory, and after each checkpoint each one is written to the WAL in full.</text>
+          <text class="sv-small" x="80" y="316">Ascending keys touch one leaf at a time; the rest of the index can stay on disk.</text>
+        </svg></div>
+        <figcaption>The bit layout comes from RFC 9562. The leaf strips are schematic: the key simulator two slides on runs the real mechanism.</figcaption>
+      </figure>
+</div>
+<div class="slide">
+<div class="prose">
+        <p><b>Measured on PostgreSQL 18.</b> Three tables, each a primary key and a short text column, 10 million rows inserted with one <code>INSERT &hellip; SELECT</code>, default settings (128 MB of shared buffers, a checkpoint at least every 5 minutes or every 1 GB of WAL). Ranges are from three runs; the lab repeats it.</p>
+      </div>
+<div class="tbl-wrap scroll-x">
+        <table class="cmp">
+          <thead><tr><th>10,000,000 rows</th><th class="num">Insert time</th><th class="num">WAL written</th><th class="num">Full-page images</th><th class="num">PK index</th><th class="num">Leaf density</th></tr></thead>
+          <tbody>
+            <tr><th><code>bigint</code> identity</th><td class="num">15.1&ndash;16.4 s</td><td class="num">1.37&ndash;1.43 GB</td><td class="num">17&ndash;107</td><td class="num">214 MB</td><td class="num">90.0%</td></tr>
+            <tr><th>UUIDv7</th><td class="num">20.1&ndash;20.8 s</td><td class="num">1.51&ndash;1.56 GB</td><td class="num">11&ndash;44</td><td class="num">301 MB</td><td class="num">90.0%</td></tr>
+            <tr><th>UUIDv4</th><td class="num">60.9&ndash;63.6 s</td><td class="num">3.07&ndash;3.19 GB</td><td class="num">219,929&ndash;236,470</td><td class="num">383&ndash;393 MB</td><td class="num">68.9&ndash;70.7%</td></tr>
+          </tbody>
+        </table>
+      </div>
+<div class="prose">
+        <p>UUIDv4 took about 3 times as long as UUIDv7 and about 4 times as long as <code>bigint</code>, and wrote about twice the WAL. The reason is the B+tree from lesson I.2: each random insert lands on a random leaf, so the whole 383 MB index is the working set, three times larger than the 128 MB buffer cache, and pages are constantly evicted and read back. And because the first change to a page after a checkpoint writes the whole 8 KB page to the WAL (a <b>full-page image</b>, lesson I.1), touching every leaf between checkpoints meant over 200,000 full-page images, against a few dozen for ordered keys. Leaves also end up about 70% full instead of 90%, so the index is 27&ndash;31% larger than the UUIDv7 one, with the same 16-byte keys.</p>
+        <p>UUIDv7 costs only its width: 16 bytes instead of 8 makes the index 41% larger than <code>bigint</code> (301 vs 214 MB) and the inserts a quarter to a third slower, but its access pattern is the same as <code>bigint</code>'s.</p>
+        <p><b>InnoDB is hit harder,</b> because the table <i>is</i> the primary-key B+tree: random keys scatter the rows themselves, not only an index. MySQL 8.4, 5 million rows with a <code>VARCHAR(100)</code> column, one run: <code>bigint AUTO_INCREMENT</code> took 14.8 s (198 MB clustered index), a time-ordered UUID in <code>BINARY(16)</code> (<code>UUID_TO_BIN(UUID(), 1)</code>, which moves the timestamp to the front) took 16.0 s (239 MB), and random 16-byte keys took 129.4 s (377 MB): 8.7 times slower than auto-increment.</p>
+      </div>
+</div>
+<div class="slide">
+<div class="bench" id="ks">
+  <header><h3>Key order, buffer cache and checkpoints</h3><span class="eyebrow">Simulation &middot; 40 keys per leaf</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Key</span><div class="seg" id="ksKey"><button type="button" data-v="0">bigint</button><button type="button" data-v="1">UUIDv7</button><button type="button" data-v="2">UUIDv4</button></div></div>
+      <label class="ctl"><span>Buffer cache, leaf pages</span><input type="range" id="ksCache" min="8" max="240" step="8" value="32"><output id="ksCacheO"></output></label>
+      <label class="ctl"><span>Checkpoint every</span><input type="range" id="ksCkpt" min="250" max="4000" step="250" value="1000"><output id="ksCkptO"></output></label>
+      <div class="ctl"><span>Insert</span><div class="sim-buttons"><button class="btn sm" type="button" id="ksOne">+500 rows</button><button class="btn sm primary" type="button" id="ksAll">All 6,500</button><button class="btn sm" type="button" id="ksReset">Reset</button></div></div>
+    </div>
+    <div class="scroll-x"><svg class="diag" id="ksSvg" viewBox="0 0 720 180" role="img" aria-label="The leaf level of the primary-key index, one bar per leaf page: bar height is how full the page is; leaves changed since the last checkpoint and leaves in the buffer cache are colored."></svg></div>
+    <div class="ks-legend"><span class="l-dirty">changed since last checkpoint</span><span class="l-cache">in buffer cache</span><span class="l-cold">on disk only</span></div>
+    <div class="kpis" id="ksOut"></div>
+    <p class="figcap">Model: only leaf pages are simulated (internal pages are few and always cached, lesson I.2). A leaf holds 40 keys. The rightmost leaf splits leaving the left page 90% full, as PostgreSQL does; any other leaf splits 50/50. The cache evicts the least recently used page. A page's first change after a checkpoint costs a full-page image. UUIDv7 values arrive 16 per millisecond, in random order within each millisecond.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Insert all 6,500 rows with bigint: no cache misses, leaves 90% full, and about one full-page image per checkpoint interval (the page being filled when the checkpoint happens; new leaves created by splits are logged as part of the split). Switch to UUIDv4 with the same 32-page cache: leaves end about 70% full, over 800 of every 1,000 inserts miss the cache, and each checkpoint interval writes a full-page image for nearly every leaf (about 180 of about 210). Raise the cache to 240 pages so the whole index fits: the misses disappear, but the full-page images stay, because they depend on how many distinct pages change between checkpoints, not on memory. (On the real server, a cache big enough for the whole index cut them by about 40%, yet they stayed thousands of times above ordered keys; the lab's "Things to try next" has the numbers.) UUIDv7 behaves like bigint; it ends a little less full here because values from one millisecond arrive out of order.</div>
+</div>
+</div>
+<div class="slide">
+<div class="prose">
+        <p><b>Choosing, in an interview.</b></p>
+        <ul>
+          <li><b>Default:</b> <code>bigint</code> identity inside one database. Smallest, fastest, simplest.</li>
+          <li><b>IDs created outside the database</b> (clients create objects offline, many services insert into one table, data from several databases is merged later): UUIDv7. It keeps the index behavior of an ascending key.</li>
+          <li><b>UUIDv4:</b> only where the identifier must reveal nothing, including creation time, and the table is small or write-light; or as a separate, non-primary public identifier.</li>
+          <li><b>Exposure:</b> sequential ids in URLs let anyone count your orders and guess neighbors. That is a privacy concern, not an access-control one: authorization must be checked on every request whatever the id looks like. UUIDv7 reveals its creation time to the millisecond.</li>
+          <li><b>Storage format:</b> PostgreSQL's <code>uuid</code> type is 16 bytes; in MySQL use <code>BINARY(16)</code> with <code>UUID_TO_BIN</code>. Never store a UUID as 36-character text: it more than doubles every index that holds it.</li>
+          <li><b>Gaps are normal.</b> A sequence hands out values that a rolled-back or failed insert never uses (the lab shows one). Never build "no gaps" rules, such as invoice numbering, on an identity column.</li>
+        </ul>
+      </div>
+</div>
+</section>
+<section class="sec dm-lesson" id="constraints" data-title="Constraints as correctness tools">
+<div class="slide">
+<h2 id="h-constraints">Constraints as correctness tools</h2>
+<div class="prose">
+        <p>A constraint is a rule the database checks on every write, from every code path: the API, a batch job, a migration script, a person in psql. A rule that lives only in application code holds only as long as every writer has the same code, the same version and no race. The tools:</p>
+        <ul>
+          <li><b><code>NOT NULL</code></b> and <b><code>CHECK</code></b>: per-row rules (<code>qty &gt; 0</code>, <code>status IN ('new', 'paid', 'shipped')</code>, <code>ends_at &gt; starts_at</code>). MySQL enforces <code>CHECK</code> since 8.0.16; older versions parsed and ignored it.</li>
+          <li><b><code>UNIQUE</code></b> and <b>primary key</b>: no two rows with the same value. Backed by a unique index. In both engines, <code>NULL</code>s do not collide by default (PostgreSQL 15 added <code>NULLS NOT DISTINCT</code> to change that).</li>
+          <li><b>Foreign key</b>: the referenced row must exist; <code>ON DELETE</code> says what happens to children (<code>RESTRICT</code>, <code>CASCADE</code>, <code>SET NULL</code>).</li>
+          <li><b>Exclusion constraint</b> (PostgreSQL only): no two rows may "conflict" by an operator, for example the same room with overlapping time ranges.</li>
+          <li><b>Partial unique index</b> (PostgreSQL): uniqueness among the rows that match a condition, such as live rows only (soft delete, below).</li>
+        </ul>
+      </div>
+</div>
+<div class="slide">
+<div class="prose"><p><b>Why "check first, then insert" is not enough.</b> The classic bug: the application runs <code>SELECT ... WHERE email = ?</code>, sees no row, and inserts. Two requests can both see "no row" before either inserts. Isolation levels do not save you here by default: in PostgreSQL's Read Committed and in InnoDB's Repeatable Read, a plain <code>SELECT</code> takes no lock that stops the other insert (lesson III.2).</p></div>
+<figure class="diagram">
+        <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram (scrolls sideways on small screens)"><svg viewBox="0 0 760 300" role="img" aria-label="Left, without a unique constraint: session A selects and sees 0 rows, session B selects and sees 0 rows, B inserts and commits, A inserts and commits, and the table now has two rows with the same email. Right, with a unique constraint: A inserts without committing, B's insert of the same email waits, A commits, B fails with a duplicate key error.">
+          <text class="sv-head" x="20" y="24" style="fill:currentColor">Check, then insert: no constraint</text>
+          <text class="sv-small" x="30" y="50">session A</text><text class="sv-small" x="200" y="50">session B</text>
+          <line class="sv-axis" x1="20" y1="58" x2="20" y2="270"/>
+          <rect class="p1" x="30" y="66" width="150" height="26" rx="5"/><text class="sv-tiny" x="105" y="83" text-anchor="middle" style="fill:currentColor">SELECT &rarr; 0 rows</text>
+          <rect class="p2" x="200" y="104" width="150" height="26" rx="5"/><text class="sv-tiny" x="275" y="121" text-anchor="middle" style="fill:currentColor">SELECT &rarr; 0 rows</text>
+          <rect class="p2" x="200" y="142" width="150" height="26" rx="5"/><text class="sv-tiny" x="275" y="159" text-anchor="middle" style="fill:currentColor">INSERT, COMMIT</text>
+          <rect class="p1" x="30" y="180" width="150" height="26" rx="5"/><text class="sv-tiny" x="105" y="197" text-anchor="middle" style="fill:currentColor">INSERT, COMMIT</text>
+          <rect class="warn-box" x="30" y="226" width="320" height="30" rx="5"/><text class="sv-text" x="190" y="246" text-anchor="middle">2 rows with ana@example.com</text>
+
+          <line class="sv-axis" x1="380" y1="20" x2="380" y2="280"/>
+
+          <text class="sv-head" x="400" y="24" style="fill:currentColor">Same race with UNIQUE (email)</text>
+          <text class="sv-small" x="410" y="50">session A</text><text class="sv-small" x="580" y="50">session B</text>
+          <line class="sv-axis" x1="400" y1="58" x2="400" y2="270"/>
+          <rect class="p1" x="410" y="66" width="150" height="26" rx="5"/><text class="sv-tiny" x="485" y="83" text-anchor="middle" style="fill:currentColor">INSERT (not committed)</text>
+          <rect class="p2" x="580" y="104" width="160" height="26" rx="5"/><text class="sv-tiny" x="660" y="121" text-anchor="middle" style="fill:currentColor">INSERT same email</text>
+          <text class="sv-tiny" x="660" y="146" text-anchor="middle">waits for A</text>
+          <rect class="p1" x="410" y="156" width="150" height="26" rx="5"/><text class="sv-tiny" x="485" y="173" text-anchor="middle" style="fill:currentColor">COMMIT</text>
+          <rect class="ok-box" x="580" y="194" width="160" height="26" rx="5"/><text class="sv-tiny" x="660" y="211" text-anchor="middle" style="fill:currentColor">ERROR 23505 duplicate key</text>
+          <text class="sv-small" x="410" y="250">If A had rolled back, B's insert would succeed.</text>
+          <text class="sv-small" x="410" y="268">The unique index decides; the application handles the error.</text>
+        </svg></div>
+        <figcaption>Both timelines were run in two psql sessions on PostgreSQL 18 (lab part B). The unique index makes the second insert wait for the first transaction, then fail or succeed depending on how that transaction ended.</figcaption>
+      </figure>
+<div class="prose"><p>So the pattern is: declare the constraint, then insert and handle the violation (<code>SQLSTATE 23505</code> in PostgreSQL, error 1062 in MySQL) or use <code>INSERT ... ON CONFLICT DO NOTHING</code> / <code>ON DUPLICATE KEY</code>. The application check can stay, for a friendly message, but it is no longer the thing that guarantees uniqueness.</p></div>
+</div>
+<div class="slide">
+<div class="prose">
+        <p><b>Rules across rows.</b> "No two bookings of one room may overlap" cannot be a <code>UNIQUE</code> constraint, because overlapping ranges are not equal values. PostgreSQL's exclusion constraint states it directly:</p>
+      </div>
+<pre><code>CREATE EXTENSION btree_gist;   -- lets a GiST index handle plain "=" on room_id
+CREATE TABLE booking (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  room_id int NOT NULL,
+  during tstzrange NOT NULL,
+  EXCLUDE USING gist (room_id WITH =, during WITH &amp;&amp;)
+);</code></pre>
+<div class="prose">
+        <p>In the lab, booking room 7 for 14:00&ndash;15:00 succeeded, 14:30&ndash;15:30 failed with <code>conflicting key value violates exclusion constraint "booking_room_id_during_excl"</code>, and 15:00&ndash;16:00 succeeded, because <code>[14:00, 15:00)</code> excludes its end. Like a unique index, the exclusion index makes a concurrent conflicting insert wait and then fail. MySQL has no equivalent; there you serialize on a row per room (<code>SELECT ... FOR UPDATE</code>) and check in the transaction (lessons III.4 and III.5).</p>
+        <p><b>Foreign keys need an index on the referencing side.</b> Deleting a parent row (or changing its key) makes the database look for children. PostgreSQL does <i>not</i> create an index on the referencing column; InnoDB requires one and creates it if missing. We deleted 100 childless orders from a table referenced by 2 million order lines:</p>
+      </div>
+<div class="tbl-wrap scroll-x">
+        <table class="cmp">
+          <thead><tr><th>DELETE 100 orders, 2,000,000 order lines</th><th class="num">Time</th><th>Why</th></tr></thead>
+          <tbody>
+            <tr><th>No index on <code>line_item.order_id</code></th><td class="num">6.7&ndash;6.9 s</td><td>One sequential scan of all 2 million lines per deleted order, about 67 ms each</td></tr>
+            <tr><th>With the index</th><td class="num">1.4&ndash;2.4 ms</td><td>One index probe per deleted order</td></tr>
+          </tbody>
+        </table>
+      </div>
+<div class="prose"><p>The scans also run inside the deleting transaction, holding its locks for the whole time. The same check runs for <code>ON DELETE CASCADE</code> and for every update of the parent key.</p></div>
+</div>
+<div class="slide">
+<div class="prose">
+        <p><b>What constraints cost.</b> Each <code>UNIQUE</code>, primary key and exclusion constraint is an index: write cost and space. A foreign key costs a lookup into the parent's index on each child insert or key change, plus the child-side index above. <code>CHECK</code> and <code>NOT NULL</code> are nearly free. The cost is almost always worth it; the cases that need care are very hot insert paths and bulk loads (load, then add the constraint).</p>
+        <p><b>Adding a constraint to a big table</b> scans it to validate existing rows. In PostgreSQL, <code>ADD CONSTRAINT ... NOT VALID</code> starts enforcing the rule for new writes at once without the scan, and a later <code>VALIDATE CONSTRAINT</code> checks old rows under a lighter lock that does not block reads and writes. Lesson IV.5 covers the full zero-downtime recipe.</p>
+        <p><b>Deferrable constraints.</b> A constraint declared <code>DEFERRABLE INITIALLY DEFERRED</code> is checked at commit instead of after each statement: useful for swapping two unique values or inserting rows that reference each other in one transaction.</p>
+      </div>
+</div>
+</section>
+<section class="sec dm-lesson" id="trees" data-title="Hierarchies: comments, categories, family trees">
+<div class="slide">
+<h2 id="h-trees">Hierarchies: comments, categories, family trees</h2>
+<div class="prose">
+        <p>Nested comments, category trees, org charts and folders are trees: every node has at most one parent. Relational tables store them in four classic ways:</p>
+        <ul>
+          <li><b>Adjacency list:</b> each row stores <code>parent_id</code>. One row per node, moves and inserts change one row, and a foreign key keeps it valid. Reading a subtree or the path to the root needs a recursive query (<code>WITH RECURSIVE</code>, in PostgreSQL and in MySQL since 8.0), one step per level.</li>
+          <li><b>Materialized path:</b> each row also stores its path from the root, such as <code>/1/6/10/57/</code>. A subtree is a prefix search on an index; ancestors are in the path itself. Moving a subtree rewrites the path of every node in it. PostgreSQL's <code>ltree</code> extension provides a path type with indexed ancestor and descendant operators.</li>
+          <li><b>Closure table:</b> a separate table with one row for every (ancestor, descendant) pair, including each node with itself, plus the depth between them. Subtree and ancestor queries are one indexed lookup. It costs space (a node at depth <i>d</i> has <i>d</i>+1 rows) and moving a subtree deletes and inserts many rows.</li>
+          <li><b>Nested sets:</b> each node stores a left and right number so that a subtree is a numeric range. Reads are fast, but inserting a node renumbers on average half the tree. Rarely a good fit for data that changes; mention it, then move on.</li>
+        </ul>
+      </div>
+</div>
+<div class="slide">
+<figure class="diagram">
+        <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram (scrolls sideways on small screens)"><svg viewBox="0 0 760 310" role="img" aria-label="A five-node comment tree: 1 has replies 2 and 3; 2 has replies 4 and 5. The same tree as an adjacency list (each row has a parent_id), as materialized paths (/1/, /1/2/, /1/3/, /1/2/4/, /1/2/5/) and as a closure table with 11 ancestor-descendant rows.">
+          <defs><marker id="dm-ar3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:currentColor"/></marker></defs>
+          <text class="sv-head" x="20" y="24" style="fill:currentColor">The tree</text>
+          <circle class="p1" cx="90" cy="64" r="16"/><text class="sv-text" x="90" y="68" text-anchor="middle">1</text>
+          <circle class="p1" cx="50" cy="130" r="16"/><text class="sv-text" x="50" y="134" text-anchor="middle">2</text>
+          <circle class="p1" cx="130" cy="130" r="16"/><text class="sv-text" x="130" y="134" text-anchor="middle">3</text>
+          <circle class="p2" cx="25" cy="196" r="16"/><text class="sv-text" x="25" y="200" text-anchor="middle">4</text>
+          <circle class="p2" cx="80" cy="196" r="16"/><text class="sv-text" x="80" y="200" text-anchor="middle">5</text>
+          <path class="arrow" d="M80,78 L58,114" marker-end="url(#dm-ar3)"/>
+          <path class="arrow" d="M100,78 L122,114" marker-end="url(#dm-ar3)"/>
+          <path class="arrow" d="M44,145 L30,180" marker-end="url(#dm-ar3)"/>
+          <path class="arrow" d="M56,145 L74,180" marker-end="url(#dm-ar3)"/>
+          <text class="sv-tiny" x="20" y="240">subtree of 2: {2, 4, 5}</text>
+          <text class="sv-tiny" x="20" y="256">ancestors of 4: {2, 1}</text>
+
+          <text class="sv-head" x="190" y="24" style="fill:currentColor">Adjacency list</text>
+          <text class="sv-mono" x="190" y="50">id</text><text class="sv-mono" x="216" y="50">parent_id</text>
+          <text class="sv-mono" x="190" y="70">1</text><text class="sv-mono" x="216" y="70">NULL</text>
+          <text class="sv-mono" x="190" y="88">2</text><text class="sv-mono" x="216" y="88">1</text>
+          <text class="sv-mono" x="190" y="106">3</text><text class="sv-mono" x="216" y="106">1</text>
+          <text class="sv-mono" x="190" y="124">4</text><text class="sv-mono" x="216" y="124">2</text>
+          <text class="sv-mono" x="190" y="142">5</text><text class="sv-mono" x="216" y="142">2</text>
+          <text class="sv-tiny" x="190" y="172">subtree: recursive, one step</text>
+          <text class="sv-tiny" x="190" y="186">per level (2 &rarr; 4, 5)</text>
+
+          <text class="sv-head" x="355" y="24" style="fill:currentColor">Materialized path</text>
+          <text class="sv-mono" x="355" y="50">id</text><text class="sv-mono" x="381" y="50">path</text>
+          <text class="sv-mono" x="355" y="70">1</text><text class="sv-mono" x="381" y="70">/1/</text>
+          <text class="sv-mono" x="355" y="88">2</text><text class="sv-mono" x="381" y="88">/1/2/</text>
+          <text class="sv-mono" x="355" y="106">3</text><text class="sv-mono" x="381" y="106">/1/3/</text>
+          <text class="sv-mono" x="355" y="124">4</text><text class="sv-mono" x="381" y="124">/1/2/4/</text>
+          <text class="sv-mono" x="355" y="142">5</text><text class="sv-mono" x="381" y="142">/1/2/5/</text>
+          <text class="sv-tiny" x="355" y="172">subtree: path LIKE '/1/2/%'</text>
+          <text class="sv-tiny" x="355" y="186">one index range scan</text>
+
+          <text class="sv-head" x="545" y="24" style="fill:currentColor">Closure table</text>
+          <text class="sv-mono" x="545" y="50">anc desc depth</text><text class="sv-mono" x="644" y="50">anc desc depth</text>
+          <text class="sv-mono" x="545" y="70">1</text><text class="sv-mono" x="571" y="70">1</text><text class="sv-mono" x="604" y="70">0</text><text class="sv-mono" x="644" y="70">2</text><text class="sv-mono" x="664" y="70">2</text><text class="sv-mono" x="684" y="70">0</text>
+          <text class="sv-mono" x="545" y="88">1</text><text class="sv-mono" x="571" y="88">2</text><text class="sv-mono" x="604" y="88">1</text><text class="sv-mono" x="644" y="88">2</text><text class="sv-mono" x="664" y="88">4</text><text class="sv-mono" x="684" y="88">1</text>
+          <text class="sv-mono" x="545" y="106">1</text><text class="sv-mono" x="571" y="106">3</text><text class="sv-mono" x="604" y="106">1</text><text class="sv-mono" x="644" y="106">2</text><text class="sv-mono" x="664" y="106">5</text><text class="sv-mono" x="684" y="106">1</text>
+          <text class="sv-mono" x="545" y="124">1</text><text class="sv-mono" x="571" y="124">4</text><text class="sv-mono" x="604" y="124">2</text><text class="sv-mono" x="644" y="124">3</text><text class="sv-mono" x="664" y="124">3</text><text class="sv-mono" x="684" y="124">0</text>
+          <text class="sv-mono" x="545" y="142">1</text><text class="sv-mono" x="571" y="142">5</text><text class="sv-mono" x="604" y="142">2</text><text class="sv-mono" x="644" y="142">4</text><text class="sv-mono" x="664" y="142">4</text><text class="sv-mono" x="684" y="142">0</text>
+          <text class="sv-mono" x="637" y="160">5</text><text class="sv-mono" x="657" y="160">5</text><text class="sv-mono" x="677" y="160">0</text>
+          <text class="sv-tiny" x="545" y="186">11 rows for 5 nodes;</text>
+          <text class="sv-tiny" x="545" y="200">subtree: WHERE anc = 2</text>
+          <text class="sv-small" x="190" y="240">Adjacency stores each fact once. Path and closure store derived facts (who is above whom) so reads skip</text>
+          <text class="sv-small" x="190" y="258">the recursion; every move or delete must keep them in step with parent_id.</text>
+          <text class="sv-small" x="190" y="282">Most systems keep parent_id as the source of truth and add a path or closure</text><text class="sv-small" x="190" y="298">table only for a query that needs it.</text>
+        </svg></div>
+        <figcaption>The closure table lists every (ancestor, descendant) pair, shown here in two columns. Each node has one row per ancestor plus one for itself: 1 + 2 + 2 + 3 + 3 = 11 rows for this tree.</figcaption>
+      </figure>
+</div>
+<div class="slide">
+<div class="bench" id="tx">
+  <header><h3>One comment thread, three layouts</h3><span class="eyebrow">Rows read and written, counted exactly</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Layout</span><div class="seg" id="txModel"><button type="button" data-v="0">Adjacency list</button><button type="button" data-v="1">Materialized path</button><button type="button" data-v="2">Closure table</button></div></div>
+      <label class="ctl"><span>Operation</span><select id="txOp"><option value="sub">Read the subtree of X</option><option value="anc">Read the ancestors of X</option><option value="add">Add a reply under X</option><option value="move">Move X (and its replies) under Y</option><option value="del">Delete X and its replies</option></select></label>
+      <label class="ctl"><span>X</span><select id="txX"></select></label>
+      <label class="ctl" id="txYwrap"><span>Y</span><select id="txY"></select></label>
+    </div>
+    <div class="tx-body">
+      <div class="scroll-x"><svg class="diag" id="txSvg" viewBox="0 0 420 220" role="img" aria-label="The comment tree: comment X is highlighted, the nodes the operation reads are tinted, and Y is outlined."></svg></div>
+      <div class="tx-rows" id="txRows" aria-live="polite"></div>
+    </div>
+    <div class="kpis" id="txOut"></div>
+    <pre class="tx-sql" id="txSql"></pre>
+  </div>
+  <div class="note"><b>What to notice.</b> Read the subtree of 3: the adjacency list needs one recursive step per level below X, plus a last step that finds nothing (3 steps here, 18 in the 100,000-comment test), the path and closure layouts one index lookup. Now move 3 under 12: the adjacency list changes 1 row, the path layout rewrites all 6 paths in the subtree, and the closure table deletes 6 rows and inserts 12. Delete 3: the closure table removes 6 comments and 20 closure rows. Every layout trades read steps for write work.</div>
+</div>
+</div>
+<div class="slide">
+<div class="prose"><p><b>Measured on 100,000 comments.</b> Each new comment replied to a random earlier comment (a fixed random seed, so the lab rebuilds the same tree). That gives an average depth of 10.8 and a maximum of 27. The closure table has 1,176,015 rows, about 11.8 per comment, and takes 115&ndash;116 MB; the comment table with its path column and all its indexes takes 31 MB. Warm cache, PostgreSQL 18:</p></div>
+<div class="tbl-wrap scroll-x">
+        <table class="cmp">
+          <thead><tr><th>Operation</th><th>Adjacency list</th><th>Materialized path</th><th>Closure table</th></tr></thead>
+          <tbody>
+            <tr><th>Subtree of comment 57 (1,102 replies, 17 levels below it)</th><td>3,875 buffers, 2.2&ndash;3.3 ms: 18 recursive steps, 1,103 index probes</td><td>13 buffers, 0.15&ndash;0.21 ms</td><td>9 buffers, 0.11&ndash;0.13 ms</td></tr>
+            <tr><th>Ancestors of comment 99999 (depth 16)</th><td>68 buffers, 0.10&ndash;0.12 ms</td><td>already in its path</td><td>4 buffers, 0.02 ms</td></tr>
+            <tr><th>Move comment 57 and its replies under comment 2</th><td>1 row updated</td><td>1,103 paths rewritten</td><td>3,309 rows deleted, 2,206 inserted</td></tr>
+          </tbody>
+        </table>
+      </div>
+<div class="prose"><p>For a typical comment page, the adjacency list is enough: a few milliseconds for a thousand-reply subtree, one row per move. Add a materialized path when the main query is "the whole thread in display order" (sorting by path gives depth-first order for free), and a closure table when you need fast subtree and ancestor queries on a tree that changes rarely, such as a category taxonomy.</p></div>
+</div>
+<div class="slide">
+<div class="prose">
+        <p><b>"Design tables for posts with nested comments."</b> A strong answer: <code>post(id, author_id, title, body, created_at)</code> and <code>comment(id, post_id NOT NULL, parent_id NULL REFERENCES comment, author_id, body, created_at)</code>, where <code>parent_id IS NULL</code> marks a top-level comment. Indexes on <code>(post_id, created_at)</code> for the first page of a thread and on <code>parent_id</code> for replies and for the foreign key. Load a page as top-level comments plus a bounded recursive fetch (for example, replies to depth 3, "show more" beyond). Optionally store <code>path</code> to sort a whole thread in one query. Add <code>comment_count</code> on <code>post</code> only if lists need it, and say it serializes concurrent comments on that post's row. A <code>CHECK</code> or trigger can ensure a reply's <code>post_id</code> matches its parent's.</p>
+        <p><b>"Store a family tree."</b> This is the trap: a family tree is not a tree. Everyone has two biological parents, so it is a directed acyclic graph. Model <code>person(id, name, born_on, &hellip;)</code> and <code>parent_child(parent_id, child_id, kind)</code> with primary key <code>(parent_id, child_id)</code> and <code>CHECK (parent_id &lt;&gt; child_id)</code>; partnerships are a separate relationship with their own dates. Ancestors and descendants are recursive queries over <code>parent_child</code> (PostgreSQL 14+ has a <code>CYCLE</code> clause to stop on bad data). No simple constraint prevents a cycle (someone as their own grandparent); a trigger or application check must. If the main workload is deep traversals across millions of people, this is one of the few places where a graph database is the right answer, in one sentence.</p>
+      </div>
+</div>
+</section>
+<section class="sec dm-lesson" id="softdel" data-title="Soft delete">
+<div class="slide">
+<h2 id="h-softdel">Soft delete</h2>
+<div class="prose">
+        <p>Soft delete marks a row as deleted (<code>deleted_at timestamptz</code>) instead of removing it, so it can be restored, audited or kept for reporting. It looks free. It is not; every one of these needs an answer:</p>
+        <ul>
+          <li><b>Every query must filter.</b> One forgotten <code>WHERE deleted_at IS NULL</code> shows deleted data to users. Put the filter in one place: a view (<code>live_account</code>) that the application reads, or row-level security.</li>
+          <li><b>Unique constraints stop working as intended.</b> With <code>UNIQUE (email)</code>, a person who deleted their account cannot sign up again. In PostgreSQL use a partial unique index over live rows. MySQL has no partial indexes; a common workaround is a generated column that is the email for live rows and <code>NULL</code> for deleted ones, with a unique index on it (several <code>NULL</code>s are allowed).</li>
+          <li><b>Foreign keys no longer mean "exists".</b> Orders still point to a deleted customer, <code>ON DELETE CASCADE</code> never fires, and children of a deleted parent stay live unless you mark them too.</li>
+          <li><b>Tables and indexes keep growing.</b> With 1,000,000 accounts of which 800,000 were deleted, an index on <code>email</code> took 39 MB; a partial index over the 200,000 live rows took 8 MB.</li>
+          <li><b>Erasure.</b> Privacy laws such as the GDPR give people a right to have personal data erased. A flag keeps the data. You still need a hard delete or anonymization path.</li>
+        </ul>
+      </div>
+<pre><code>CREATE UNIQUE INDEX account_email_live ON account (lower(email)) WHERE deleted_at IS NULL;</code></pre>
+<div class="prose"><p>In the lab, a second live <code>Ana@Example.com</code> failed (<code>Key (lower(email))=(ana@example.com) already exists</code>, because the index is on <code>lower(email)</code>); after the first account was soft-deleted, the same signup succeeded.</p></div>
+</div>
+<div class="slide">
+<div class="prose">
+        <p><b>Alternatives, by what you actually need:</b></p>
+        <ul>
+          <li><b>Undo for a short time:</b> soft delete with a purge job that hard-deletes rows older than N days.</li>
+          <li><b>An audit trail:</b> an archive or history table. Move the row in the same transaction (<code>WITH d AS (DELETE ... RETURNING *) INSERT INTO account_archive SELECT * FROM d</code>), so the main table stays small and its constraints keep their normal meaning.</li>
+          <li><b>Full history of every change:</b> a history table written by trigger, with a validity range per version, or an event log from which the current state is derived.</li>
+        </ul>
+        <p>Interview answer in one line: "Soft delete only where the product needs restore; filter it in one place, make unique constraints partial, and keep a hard-delete path for erasure."</p>
+      </div>
+</div>
+</section>
+<section class="sec dm-lesson" id="tenants" data-title="Multi-tenant layouts">
+<div class="slide">
+<h2 id="h-tenants">Multi-tenant layouts</h2>
+<div class="prose"><p>A SaaS product serves many customer organizations (tenants) from one system. Where their data lives is a modeling decision with three classic answers, and real systems often mix them.</p></div>
+<figure class="diagram">
+        <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram (scrolls sideways on small screens)"><svg viewBox="0 0 760 270" role="img" aria-label="Three layouts. Shared tables: one database, one set of tables, every row has a tenant_id. Schema per tenant: one database with a schema per tenant, each holding the same tables. Database per tenant: a separate database for each tenant.">
+          <text class="sv-head" x="20" y="24" style="fill:currentColor">Shared tables</text>
+          <rect class="soft-box" x="20" y="38" width="220" height="150" rx="8"/>
+          <text class="sv-tiny" x="32" y="56">one database, one schema</text>
+          <rect class="soft-box" x="32" y="66" width="196" height="108" rx="4"/>
+          <text class="sv-mono" x="42" y="84">invoice</text>
+          <text class="sv-mono" x="42" y="104">tenant_id id amount</text>
+          <rect class="p1" x="38" y="110" width="184" height="16" rx="2"/><text class="sv-mono" x="42" y="122">1</text><text class="sv-mono" x="108" y="122">7</text><text class="sv-mono" x="128" y="122">100</text>
+          <rect class="p2" x="38" y="128" width="184" height="16" rx="2"/><text class="sv-mono" x="42" y="140">2</text><text class="sv-mono" x="108" y="140">8</text><text class="sv-mono" x="128" y="140">250</text>
+          <rect class="p1" x="38" y="146" width="184" height="16" rx="2"/><text class="sv-mono" x="42" y="158">1</text><text class="sv-mono" x="108" y="158">9</text><text class="sv-mono" x="128" y="158">900</text>
+          <text class="sv-small" x="20" y="210">Isolation: a WHERE clause</text>
+          <text class="sv-small" x="20" y="228">(or row-level security)</text>
+          <text class="sv-small" x="20" y="246">Migrations: once</text>
+
+          <text class="sv-head" x="270" y="24" style="fill:currentColor">Schema per tenant</text>
+          <rect class="soft-box" x="270" y="38" width="220" height="150" rx="8"/>
+          <text class="sv-tiny" x="282" y="56">one database, N schemas</text>
+          <rect class="p1" x="282" y="66" width="94" height="108" rx="4"/><text class="sv-mono" x="290" y="84">tenant_1</text><text class="sv-tiny" x="290" y="104">invoice</text><text class="sv-tiny" x="290" y="120">customer</text><text class="sv-tiny" x="290" y="136">&hellip;</text>
+          <rect class="p2" x="384" y="66" width="94" height="108" rx="4"/><text class="sv-mono" x="392" y="84">tenant_2</text><text class="sv-tiny" x="392" y="104">invoice</text><text class="sv-tiny" x="392" y="120">customer</text><text class="sv-tiny" x="392" y="136">&hellip;</text>
+          <text class="sv-small" x="270" y="210">Isolation: separate tables</text>
+          <text class="sv-small" x="270" y="228">in one server</text>
+          <text class="sv-small" x="270" y="246">Migrations: N times</text>
+
+          <text class="sv-head" x="520" y="24" style="fill:currentColor">Database per tenant</text>
+          <rect class="p1" x="520" y="38" width="105" height="150" rx="8"/><text class="sv-mono" x="532" y="58">db tenant_1</text><text class="sv-tiny" x="532" y="80">own catalog,</text><text class="sv-tiny" x="532" y="94">backups,</text><text class="sv-tiny" x="532" y="108">connections</text>
+          <rect class="p2" x="635" y="38" width="105" height="150" rx="8"/><text class="sv-mono" x="647" y="58">db tenant_2</text><text class="sv-tiny" x="647" y="80">possibly another</text><text class="sv-tiny" x="647" y="94">server or region</text>
+          <text class="sv-small" x="520" y="210">Isolation: separate databases</text>
+          <text class="sv-small" x="520" y="228">(or servers)</text>
+          <text class="sv-small" x="520" y="246">Migrations: N times</text>
+        </svg></div>
+        <figcaption>Moving right buys isolation and per-tenant operations (restore one tenant, put one in another region) and costs objects, connections and migration runs per tenant.</figcaption>
+      </figure>
+</div>
+<div class="slide">
+<div class="prose">
+        <p><b>Shared tables</b> are the default for many small tenants. Make it safe by construction:</p>
+        <ul>
+          <li><code>tenant_id</code> on every tenant-owned table, as the <b>first</b> column of the primary key and of most indexes, so each tenant's rows are a contiguous range and every query can use the index.</li>
+          <li><b>Composite foreign keys</b> that include <code>tenant_id</code>: <code>FOREIGN KEY (tenant_id, customer_id) REFERENCES customer (tenant_id, id)</code>. Then the database itself refuses an invoice of tenant 1 that points to a customer of tenant 2.</li>
+          <li><b>Row-level security</b> as a safety net for a forgotten <code>WHERE</code>: a policy compares <code>tenant_id</code> with a per-connection setting. In the lab, the application role with <code>app.tenant_id = 2</code> saw only tenant 2's three invoices, inserting a row for tenant 3 failed (<code>new row violates row-level security policy</code>), and a session that never set the variable got an error instead of all rows. Superusers and the table owner bypass policies unless the table uses <code>FORCE ROW LEVEL SECURITY</code>, so the application must not connect as the owner. With a transaction-mode connection pooler, set the tenant per transaction (<code>SET LOCAL</code>), never per session.</li>
+        </ul>
+        <p>Its weak spots: one large tenant slows others (noisy neighbor), and restoring or exporting one tenant means filtering every table. The usual growth path is sharding by <code>tenant_id</code> (lesson IV.4), which works only because every key already starts with it.</p>
+        <p><b>Schema per tenant</b> gives each tenant its own tables in one database. Restoring one tenant is a <code>pg_dump --schema</code>; per-tenant customization is possible. But every schema change runs N times, and catalog size grows with tenants &times; tables. <b>Database per tenant</b> adds separate backups, encryption keys, regions and resource limits, and is common for a few large or regulated tenants. A PostgreSQL connection belongs to one database, so pools multiply with tenants. Many products use a <b>hybrid</b>: shared tables for the long tail, a dedicated database for the biggest tenants.</p>
+      </div>
+</div>
+<div class="slide">
+<div class="prose">
+        <p><b>Measured: 1,000 tenant schemas of 10 empty tables.</b> Each table had an identity primary key, a <code>ref</code> column with an index, and a <code>text</code> column. That is 6 relations per table (table, its TOAST table and TOAST index, the identity sequence, the primary-key index, the extra index), so 60,000 relations.</p>
+        <ul>
+          <li><b>In one transaction, it failed.</b> At tenant 178&ndash;179 (about 1,780 tables), PostgreSQL stopped with <code>out of shared memory</code> and the hint to raise <code>max_locks_per_transaction</code>. A transaction keeps a lock on every relation it creates or alters until it ends, and the shared lock table has room for about 64 locks per connection slot by default. A migration script that wraps "all tenants" in one transaction hits the same wall.</li>
+          <li><b>Committing after each tenant, it took 8.6 s</b> and the database grew from 7.8 MB to 432&ndash;452 MB before a single row was inserted: every empty index and sequence is at least one 8 KB page (about 320 MB here), and the system catalogs grew to 122 MB (<code>pg_attribute</code> alone 60 MB).</li>
+          <li><b>One schema change across all tenants</b> (add a column with a default to one table, committing per tenant) took 1.5&ndash;1.6 s here, on empty tables. On real data it is a migration run per tenant, each of which can fail on its own.</li>
+        </ul>
+      </div>
+</div>
+<div class="slide">
+<div class="bench" id="mt">
+  <header><h3>What each layout costs at your scale</h3><span class="eyebrow">Computed from the recorded per-object sizes</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <label class="ctl"><span>Tenants</span><input type="range" id="mtN" min="1" max="5" step="0.25" value="3"><output id="mtNo"></output></label>
+      <label class="ctl"><span>Tables per tenant</span><input type="range" id="mtT" min="5" max="200" step="5" value="40"><output id="mtTo"></output></label>
+      <label class="ctl"><span>Extra indexes per table</span><input type="range" id="mtI" min="0" max="5" step="1" value="2"><output id="mtIo"></output></label>
+      <label class="ctl"><span>App instances &times; pool size</span><input type="range" id="mtP" min="2" max="200" step="2" value="40"><output id="mtPo"></output></label>
+    </div>
+    <div class="tbl-wrap scroll-x"><table class="cmp" id="mtTable"></table></div>
+  </div>
+  <div class="note"><b>What to notice.</b> At 1,000 tenants with 40 tables and 2 extra indexes, schema per tenant needs 280,000 relations and about 2 GB before any data, and every schema change runs 1,000 times. Shared tables stay at 280 relations whatever the tenant count. Database per tenant adds a catalog per database (7.8 MB recorded for an empty one) and, if each app instance keeps a small pool per database, connection counts far above PostgreSQL's default <code>max_connections</code> of 100. Slide tenants down to 10 and every layout is cheap: at that scale, isolation needs decide.</div>
+</div>
+</div>
+</section>
+<section class="sec dm-lesson" id="production" data-title="Production signals">
+<div class="slide">
+<h2 id="h-prod">Production signals</h2>
+<div class="prose">
+        <ul>
+          <li><b>Random-key write cost.</b> <code>pg_stat_wal.wal_fpi</code> (full-page images) and <code>wal_bytes</code> per inserted row much higher on one table than others; the primary-key index's <code>avg_leaf_density</code> (<code>pgstatindex</code>) near 70% instead of 90%; buffer-cache hit ratio falling as the table grows. In InnoDB: clustered index far larger than rows &times; row size, and insert latency rising once the table outgrows the buffer pool.</li>
+          <li><b>Running out of <code>int</code>.</b> Alert when a sequence passes half its type's range: <code>SELECT last_value FROM pg_sequences</code> against 2,147,483,647.</li>
+          <li><b>Unindexed foreign keys.</b> Deletes or parent-key updates that take seconds; <code>pg_stat_user_tables.seq_scan</code> climbing on the child table; in <code>EXPLAIN ANALYZE</code> of a <code>DELETE</code>, the time shows up as "Trigger for constraint &hellip;" lines.</li>
+          <li><b>Constraint violations as a metric.</b> A spike in unique-violation errors (<code>23505</code>) after a release usually means a retry or double-submit bug that the constraint just caught. Log them; do not hide them with blanket <code>ON CONFLICT DO NOTHING</code>.</li>
+          <li><b>Drift in denormalized data.</b> A nightly reconciliation query (stored counter vs <code>count(*)</code>, copy vs source) that should return zero rows.</li>
+          <li><b>Soft-delete debt.</b> The share of rows with <code>deleted_at</code> set, and index size against live rows; queries that read mostly deleted rows.</li>
+          <li><b>Hot counter rows.</b> Lock waits on a single row (<code>pg_stat_activity.wait_event_type = 'Lock'</code> on updates of one post or one tenant row) during traffic peaks.</li>
+          <li><b>Tenant layouts.</b> Relations in <code>pg_class</code>, catalog size, migration run time per tenant; for shared tables, per-tenant row counts and query time, to spot the tenant that should move to its own database.</li>
+        </ul>
+      </div>
+</div>
+</section>
+<section class="sec dm-lesson" id="lab" data-title="Lab: keys, constraints, trees, tenants">
+<div class="slide">
+<h2 id="h-lab">Lab: keys, constraints, trees, tenants</h2>
+<div class="prose"><p>You need Docker. Everything runs in one PostgreSQL 18 container (version 18 because it generates UUIDv7 with <code>uuidv7()</code>). Part A takes about two minutes of inserts and needs about 3 GB of free disk for WAL and tables; the other parts take seconds each. Timings depend on your machine; the ratios should not.</p></div>
+</div>
+<div class="slide">
+<h3>Part A: what a primary key costs</h3>
+<ol class="lab-steps" id="dm-lab-a">
+        <li class="lab-step">
+          <h3 class="lab-t">Start PostgreSQL 18 and open psql</h3>
+          <p class="lab-where">Your laptop, terminal A</p>
+          <pre class="lab-cmd"><code>docker run --name model-lab -e POSTGRES_PASSWORD=pg -d postgres:18
+docker exec -it model-lab psql -U postgres</code></pre>
+          <p class="lab-look">a <code>postgres=#</code> prompt. This is terminal A for the whole lab.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Create three tables that differ only in the key</h3>
+          <p class="lab-where">Terminal A (psql)</p>
+          <pre class="lab-cmd"><code>CREATE EXTENSION pgstattuple;
+CREATE TABLE k_bigint (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, body text NOT NULL);
+CREATE TABLE k_v4 (id uuid DEFAULT uuidv4() PRIMARY KEY, body text NOT NULL);
+CREATE TABLE k_v7 (id uuid DEFAULT uuidv7() PRIMARY KEY, body text NOT NULL);
+\timing on</code></pre>
+          <p class="lab-look"><code>CREATE EXTENSION</code>, three <code>CREATE TABLE</code> and <code>Timing is on.</code></p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Insert 10 million rows with bigint keys</h3>
+          <p class="lab-where">Terminal A (psql)</p>
+          <pre class="lab-cmd"><code>CHECKPOINT;
+SELECT pg_stat_reset_shared('wal');
+INSERT INTO k_bigint (body) SELECT 'row ' || g FROM generate_series(1, 10000000) g;
+SELECT wal_fpi, pg_size_pretty(wal_bytes) AS wal FROM pg_stat_wal;</code></pre>
+          <p class="lab-look">the <code>INSERT</code> takes about 16 s (we saw 16.4 s), then about 1.4 GB of WAL and a few dozen to a hundred full-page images (we saw 107).</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">The same with UUIDv4 keys</h3>
+          <p class="lab-where">Terminal A (psql)</p>
+          <pre class="lab-cmd"><code>CHECKPOINT;
+SELECT pg_stat_reset_shared('wal');
+INSERT INTO k_v4 (body) SELECT 'row ' || g FROM generate_series(1, 10000000) g;
+SELECT wal_fpi, pg_size_pretty(wal_bytes) AS wal FROM pg_stat_wal;</code></pre>
+          <p class="lab-look">about four times as long (we saw 63.6 s), about 3 GB of WAL and over 200,000 full-page images (we saw 227,884).</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">The same with UUIDv7 keys</h3>
+          <p class="lab-where">Terminal A (psql)</p>
+          <pre class="lab-cmd"><code>CHECKPOINT;
+SELECT pg_stat_reset_shared('wal');
+INSERT INTO k_v7 (body) SELECT 'row ' || g FROM generate_series(1, 10000000) g;
+SELECT wal_fpi, pg_size_pretty(wal_bytes) AS wal FROM pg_stat_wal;</code></pre>
+          <p class="lab-look">close to the bigint run: we saw 20.1 s, 1.5 GB of WAL and 44 full-page images.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Compare the three primary-key indexes</h3>
+          <p class="lab-where">Terminal A (psql)</p>
+          <pre class="lab-cmd"><code>SELECT 'bigint' AS key, pg_size_pretty(pg_relation_size('k_bigint_pkey')) AS index_size, leaf_pages, avg_leaf_density FROM pgstatindex('k_bigint_pkey')
+UNION ALL
+SELECT 'uuidv4', pg_size_pretty(pg_relation_size('k_v4_pkey')), leaf_pages, avg_leaf_density FROM pgstatindex('k_v4_pkey')
+UNION ALL
+SELECT 'uuidv7', pg_size_pretty(pg_relation_size('k_v7_pkey')), leaf_pages, avg_leaf_density FROM pgstatindex('k_v7_pkey');</code></pre>
+          <p class="lab-look"><code>bigint</code>: 214 MB, 27323 leaves, density 90.04. <code>uuidv4</code>: about 385 MB, about 49,000 leaves, density about 70. <code>uuidv7</code>: 301 MB, 38315 leaves, density 89.99.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part B: constraints that hold under concurrency</h3>
+<ol class="lab-steps" id="dm-lab-b">
+        <li class="lab-step">
+          <h3 class="lab-t">Open a second psql session</h3>
+          <p class="lab-where">Your laptop, terminal B</p>
+          <pre class="lab-cmd"><code>docker exec -it model-lab psql -U postgres</code></pre>
+          <p class="lab-look">a second <code>postgres=#</code> prompt. Terminals A and B now take turns.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">A: create a table without a unique rule, check for the email</h3>
+          <p class="lab-where">Terminal A (psql)</p>
+          <pre class="lab-cmd"><code>\timing off
+CREATE TABLE signup (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, email text NOT NULL);
+BEGIN;
+SELECT count(*) FROM signup WHERE email = 'ana@example.com';</code></pre>
+          <p class="lab-look"><code>count</code> 0. Leave the transaction open.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">B: check for the same email, insert, commit</h3>
+          <p class="lab-where">Terminal B (psql)</p>
+          <pre class="lab-cmd"><code>BEGIN;
+SELECT count(*) FROM signup WHERE email = 'ana@example.com';
+INSERT INTO signup (email) VALUES ('ana@example.com');
+COMMIT;</code></pre>
+          <p class="lab-look"><code>count</code> 0, <code>INSERT 0 1</code>, <code>COMMIT</code>.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">A: insert, believing the email is free</h3>
+          <p class="lab-where">Terminal A (psql)</p>
+          <pre class="lab-cmd"><code>INSERT INTO signup (email) VALUES ('ana@example.com');
+COMMIT;
+SELECT id, email FROM signup;</code></pre>
+          <p class="lab-look">two rows, ids 1 and 2, both <code>ana@example.com</code>. The application check passed in both sessions.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">A: add the constraint and start a second signup</h3>
+          <p class="lab-where">Terminal A (psql)</p>
+          <pre class="lab-cmd"><code>DELETE FROM signup WHERE id = 2;
+ALTER TABLE signup ADD CONSTRAINT signup_email_key UNIQUE (email);
+BEGIN;
+INSERT INTO signup (email) VALUES ('ben@example.com');</code></pre>
+          <p class="lab-look"><code>DELETE 1</code>, <code>ALTER TABLE</code>, <code>BEGIN</code>, <code>INSERT 0 1</code>. Do not commit yet.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">B: insert the same email</h3>
+          <p class="lab-where">Terminal B (psql)</p>
+          <pre class="lab-cmd"><code>INSERT INTO signup (email) VALUES ('ben@example.com');</code></pre>
+          <p class="lab-look">nothing: the statement waits, because A's uncommitted row holds that key in the unique index.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">A: commit, and watch B</h3>
+          <p class="lab-where">Terminal A, then look at terminal B</p>
+          <pre class="lab-cmd"><code>COMMIT;</code></pre>
+          <p class="lab-look">in terminal B: <code>ERROR: duplicate key value violates unique constraint "signup_email_key"</code> with <code>DETAIL: Key (email)=(ben@example.com) already exists.</code> Try it again with <code>ROLLBACK</code> instead of <code>COMMIT</code> in A: then B's insert succeeds.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">An exclusion constraint for room bookings</h3>
+          <p class="lab-where">Terminal A (psql)</p>
+          <pre class="lab-cmd"><code>CREATE EXTENSION btree_gist;
+CREATE TABLE booking (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  room_id int NOT NULL,
+  during tstzrange NOT NULL,
+  EXCLUDE USING gist (room_id WITH =, during WITH &amp;&amp;)
+);
+INSERT INTO booking (room_id, during) VALUES (7, '[2027-03-01 14:00+00, 2027-03-01 15:00+00)');
+INSERT INTO booking (room_id, during) VALUES (7, '[2027-03-01 14:30+00, 2027-03-01 15:30+00)');
+INSERT INTO booking (room_id, during) VALUES (7, '[2027-03-01 15:00+00, 2027-03-01 16:00+00)');</code></pre>
+          <p class="lab-look">the first and third inserts succeed. The second fails: <code>conflicting key value violates exclusion constraint "booking_room_id_during_excl"</code>, with a <code>DETAIL</code> naming both ranges.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Soft delete with a partial unique index</h3>
+          <p class="lab-where">Terminal A (psql)</p>
+          <pre class="lab-cmd"><code>CREATE TABLE account (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  email text NOT NULL,
+  deleted_at timestamptz
+);
+CREATE UNIQUE INDEX account_email_live ON account (lower(email)) WHERE deleted_at IS NULL;
+INSERT INTO account (email) VALUES ('ana@example.com');
+INSERT INTO account (email) VALUES ('Ana@Example.com');
+UPDATE account SET deleted_at = now() WHERE email = 'ana@example.com';
+INSERT INTO account (email) VALUES ('Ana@Example.com');
+SELECT id, email, deleted_at IS NOT NULL AS deleted FROM account ORDER BY id;</code></pre>
+          <p class="lab-look">the second insert fails with <code>Key (lower(email))=(ana@example.com) already exists</code>; after the soft delete the same insert works. The final list: id 1 deleted, id 3 live. Id 2 was used up by the failed insert: identity values have gaps.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Time a parent delete with and without an index on the foreign key</h3>
+          <p class="lab-where">Terminal A (psql)</p>
+          <pre class="lab-cmd"><code>CREATE TABLE orders (id bigint PRIMARY KEY, customer text NOT NULL);
+CREATE TABLE line_item (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  order_id bigint NOT NULL REFERENCES orders (id),
+  sku text NOT NULL,
+  qty int NOT NULL CHECK (qty &gt; 0)
+);
+INSERT INTO orders SELECT g, 'c' || g FROM generate_series(1, 20000) g;
+INSERT INTO line_item (order_id, sku, qty)
+SELECT 1 + g % 19000, 'sku' || g % 500, 1 + g % 5 FROM generate_series(1, 2000000) g;
+VACUUM ANALYZE orders, line_item;
+\timing on
+BEGIN; DELETE FROM orders WHERE id &gt; 19900; ROLLBACK;
+CREATE INDEX ON line_item (order_id);
+BEGIN; DELETE FROM orders WHERE id &gt; 19900; ROLLBACK;
+\timing off</code></pre>
+          <p class="lab-look"><code>DELETE 100</code> twice. Without the index it took 6.7 s for us (orders 19901&ndash;20000 have no lines, but each one still scanned all 2 million); with it, 1.4 ms.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part C: one comment tree, three layouts</h3>
+<ol class="lab-steps" id="dm-lab-c">
+        <li class="lab-step">
+          <h3 class="lab-t">Build 100,000 comments as an adjacency list</h3>
+          <p class="lab-where">Terminal A (psql)</p>
+          <pre class="lab-cmd"><code>SELECT setseed(0.42);
+CREATE TABLE comment (
+  id bigint PRIMARY KEY,
+  parent_id bigint REFERENCES comment (id),
+  path text,
+  body text NOT NULL
+);
+INSERT INTO comment (id, parent_id, body) VALUES (1, NULL, 'root');
+INSERT INTO comment (id, parent_id, body)
+SELECT g, 1 + floor(random() * (g - 1))::bigint, 'comment ' || g FROM generate_series(2, 100000) g;
+CREATE INDEX ON comment (parent_id);</code></pre>
+          <p class="lab-look"><code>INSERT 0 99999</code>. Each comment replies to a random earlier one; the fixed seed rebuilds our exact tree on PostgreSQL 18.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Add the materialized path and the closure table</h3>
+          <p class="lab-where">Terminal A (psql)</p>
+          <pre class="lab-cmd"><code>WITH RECURSIVE t AS (
+  SELECT id, '/' || id || '/' AS path FROM comment WHERE parent_id IS NULL
+  UNION ALL
+  SELECT c.id, t.path || c.id || '/' FROM comment c JOIN t ON c.parent_id = t.id)
+UPDATE comment c SET path = t.path FROM t WHERE c.id = t.id;
+CREATE INDEX comment_path_idx ON comment (path text_pattern_ops);
+CREATE TABLE comment_closure (
+  ancestor bigint NOT NULL, descendant bigint NOT NULL, depth int NOT NULL,
+  PRIMARY KEY (ancestor, descendant));
+WITH RECURSIVE t AS (
+  SELECT id AS ancestor, id AS descendant, 0 AS depth FROM comment
+  UNION ALL
+  SELECT t.ancestor, c.id, t.depth + 1 FROM t JOIN comment c ON c.parent_id = t.descendant)
+INSERT INTO comment_closure SELECT * FROM t;
+CREATE INDEX ON comment_closure (descendant);
+VACUUM ANALYZE comment, comment_closure;
+SELECT (SELECT count(*) FROM comment) AS comments, count(*) AS closure_rows, max(depth) AS max_depth FROM comment_closure;
+SELECT path FROM comment WHERE id = 57;</code></pre>
+          <p class="lab-look"><code>UPDATE 100000</code>, <code>INSERT 0 1176015</code>; then 100000 comments, 1176015 closure rows, max depth 27; comment 57's path is <code>/1/6/10/57/</code>. (<code>text_pattern_ops</code> lets a <code>LIKE 'prefix%'</code> use the index under any collation.)</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Read comment 57's subtree three ways</h3>
+          <p class="lab-where">Terminal A (psql)</p>
+          <pre class="lab-cmd"><code>EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF)
+WITH RECURSIVE sub AS (
+  SELECT id FROM comment WHERE id = 57
+  UNION ALL
+  SELECT c.id FROM comment c JOIN sub ON c.parent_id = sub.id)
+SELECT count(*) FROM sub;
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF)
+SELECT count(*) FROM comment WHERE path LIKE '/1/6/10/57/%';
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF)
+SELECT count(*) FROM comment_closure WHERE ancestor = 57;</code></pre>
+          <p class="lab-look">on the top <code>Aggregate</code> line's <code>Buffers</code>: 3875 for the recursive query (its inner index scan shows <code>loops=18</code> and <code>Index Searches: 1103</code>), about 13 for the path, 9 for the closure table. Each finds 1103 rows: comment 57 and its 1,102 replies. Run them twice for warm numbers.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Count what moving the subtree changes, then undo it</h3>
+          <p class="lab-where">Terminal A (psql)</p>
+          <pre class="lab-cmd"><code>BEGIN;
+UPDATE comment SET parent_id = 2 WHERE id = 57;
+UPDATE comment SET path = '/1/2/57/' || substr(path, length('/1/6/10/57/') + 1)
+WHERE path LIKE '/1/6/10/57/%';
+DELETE FROM comment_closure
+WHERE descendant IN (SELECT descendant FROM comment_closure WHERE ancestor = 57)
+  AND ancestor IN (SELECT ancestor FROM comment_closure WHERE descendant = 57 AND ancestor &lt;&gt; 57);
+INSERT INTO comment_closure (ancestor, descendant, depth)
+SELECT a.ancestor, s.descendant, a.depth + s.depth + 1
+FROM comment_closure a, comment_closure s WHERE a.descendant = 2 AND s.ancestor = 57;
+ROLLBACK;</code></pre>
+          <p class="lab-look"><code>UPDATE 1</code> (adjacency), <code>UPDATE 1103</code> (paths), <code>DELETE 3309</code> and <code>INSERT 0 2206</code> (closure), then <code>ROLLBACK</code>.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<h3>Part D: tenants</h3>
+<ol class="lab-steps" id="dm-lab-d">
+        <li class="lab-step">
+          <h3 class="lab-t">A shared table with row-level security</h3>
+          <p class="lab-where">Terminal A (psql)</p>
+          <pre class="lab-cmd"><code>CREATE TABLE invoice (
+  tenant_id bigint NOT NULL,
+  id bigint GENERATED ALWAYS AS IDENTITY,
+  amount_cents bigint NOT NULL CHECK (amount_cents &gt;= 0),
+  PRIMARY KEY (tenant_id, id)
+);
+INSERT INTO invoice (tenant_id, amount_cents) SELECT 1 + g % 3, g * 100 FROM generate_series(1, 9) g;
+ALTER TABLE invoice ENABLE ROW LEVEL SECURITY;
+CREATE POLICY tenant_isolation ON invoice
+  USING (tenant_id = current_setting('app.tenant_id')::bigint);
+CREATE ROLE app LOGIN;
+GRANT SELECT, INSERT ON invoice TO app;
+SET ROLE app;
+SET app.tenant_id = '2';
+SELECT * FROM invoice;
+INSERT INTO invoice (tenant_id, amount_cents) VALUES (3, 500);
+RESET ROLE;</code></pre>
+          <p class="lab-look">three rows, all tenant 2 (ids 1, 4, 7), then <code>ERROR: new row violates row-level security policy for table "invoice"</code>. As <code>postgres</code> (a superuser) you still see all 9 rows: superusers and table owners bypass policies.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Create 1,000 tenant schemas in one transaction</h3>
+          <p class="lab-where">Terminal A (psql)</p>
+          <pre class="lab-cmd"><code>CREATE DATABASE tenants;
+\c tenants
+SELECT count(*) AS relations, pg_size_pretty(pg_database_size('tenants')) AS size FROM pg_class;
+DO $$
+BEGIN
+  FOR t IN 1..1000 LOOP
+    EXECUTE format('CREATE SCHEMA tenant_%s', t);
+    FOR k IN 1..10 LOOP
+      EXECUTE format('CREATE TABLE tenant_%s.t%s (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, ref bigint, body text)', t, k);
+      EXECUTE format('CREATE INDEX ON tenant_%s.t%s (ref)', t, k);
+    END LOOP;
+  END LOOP;
+END $$;</code></pre>
+          <p class="lab-look">415 relations and 7838 kB, then after a few seconds <code>ERROR: out of shared memory</code>, <code>HINT: You might need to increase "max_locks_per_transaction".</code> The context line names the tenant it reached (178 or 179 for us). Nothing was kept: the whole transaction rolled back.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Again, committing after each tenant</h3>
+          <p class="lab-where">Terminal A (psql, in database tenants)</p>
+          <pre class="lab-cmd"><code>\timing on
+DO $$
+BEGIN
+  FOR t IN 1..1000 LOOP
+    EXECUTE format('CREATE SCHEMA tenant_%s', t);
+    FOR k IN 1..10 LOOP
+      EXECUTE format('CREATE TABLE tenant_%s.t%s (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, ref bigint, body text)', t, k);
+      EXECUTE format('CREATE INDEX ON tenant_%s.t%s (ref)', t, k);
+    END LOOP;
+    COMMIT;
+  END LOOP;
+END $$;
+\timing off
+SELECT count(*) AS relations, pg_size_pretty(pg_database_size('tenants')) AS size FROM pg_class;</code></pre>
+          <p class="lab-look"><code>DO</code> after about 9 s (we saw 8.6 s), then 60415 relations and about 450 MB, for 10,000 empty tables.</p>
+        </li>
+        <li class="lab-step">
+          <h3 class="lab-t">Run one migration on every tenant</h3>
+          <p class="lab-where">Terminal A (psql, in database tenants)</p>
+          <pre class="lab-cmd"><code>\timing on
+DO $$
+BEGIN
+  FOR t IN 1..1000 LOOP
+    EXECUTE format('ALTER TABLE tenant_%s.t1 ADD COLUMN status text NOT NULL DEFAULT %L', t, 'new');
+    COMMIT;
+  END LOOP;
+END $$;
+\timing off</code></pre>
+          <p class="lab-look"><code>DO</code> after about 1.5 s. Cheap on empty tables, but it is still 1,000 separate migrations, any of which could fail on its own.</p>
+        </li>
+      </ol>
+</div>
+<div class="slide">
+<div class="callout"><b>Things to try next</b>Clean up with <code>docker rm -f model-lab</code>. In part A, give the cache room for the whole UUIDv4 index: start a second container with <code>-c shared_buffers=1GB</code> appended to the <code>docker run</code> line and repeat the UUIDv4 insert. We saw 42.8 s instead of about 62, and 130,863 full-page images instead of about 228,000: fewer cache misses, but still thousands of times more full-page images than with ordered keys, because every leaf still changes between checkpoints. In part D, open a new session as <code>app</code> without setting <code>app.tenant_id</code> and run <code>SELECT count(*) FROM invoice</code>: you get <code>unrecognized configuration parameter "app.tenant_id"</code>, not every tenant's rows.</div>
+</div>
+</section>
+<section class="sec dm-lesson" id="cheats" data-title="Flip cards">
+<div class="slide"><h2 id="h-cards">Flip cards</h2><div class="prose"><p>Say the answer out loud before you flip. Click or press Enter on a card.</p></div><div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div><div class="cards" id="cards"></div></div>
+</section>
+<section class="sec dm-lesson" id="quiz" data-title="Quiz">
+<div class="slide"><h2 id="h-quiz">Quiz</h2><div class="prose"><p>Ten questions, several built on the numbers recorded in this lesson. Results are saved in this browser.</p></div><div class="quiz-summary"><div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div><div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div><p class="muted small" style="flex:1 1 240px">Every option has an explanation, shown after you check.</p><button class="btn sm" type="button" id="qsReset">Reset answers</button></div></div><div class="qlist" id="qlist"></div>
+</section>
+<section class="sec dm-lesson" id="interview" data-title="Interview answers">
+<div class="slide"><h2 id="h-iv">Interview answers</h2><div class="prose"><p>Answer each question aloud first, then open the model answer. The Middle answer is what passes; the Senior points add numbers, failure modes and an engine nuance.</p></div></div><div class="qlist" id="oelist"></div>
+</section>
+<section class="sec dm-lesson" id="mistakes" data-title="Common wrong answers">
+<div class="slide">
+<h2 id="h-wrong">Common wrong answers</h2>
+<div class="wrong-list" id="wrong"></div>
+</div>
+<div class="slide">
+<h3>Where this goes next</h3>
+<div class="bridge">
+  <a href="#m01-l04"><span class="eyebrow">I.4 &middot; Foundations</span><b>SQL vs NoSQL: choosing on purpose</b><span class="muted small">The same modeling questions when the store is a document, key-value or wide-column database</span></a>
+  <a href="#m02-l02"><span class="eyebrow">II.2 &middot; Indexes</span><b>Designing indexes</b><span class="muted small">Composite, partial and expression indexes, and what each costs on writes</span></a>
+  <a href="#m04-l04"><span class="eyebrow">IV.4 &middot; Scaling</span><b>Sharding</b><span class="muted small">Why tenant_id as the leading key makes sharding by tenant possible</span></a>
+</div>
+<div class="prose small"><p><b>Sources.</b> PostgreSQL 18 documentation: <a href="https://www.postgresql.org/docs/18/functions-uuid.html" target="_blank" rel="noopener">UUID functions</a>, <a href="https://www.postgresql.org/docs/18/ddl-constraints.html" target="_blank" rel="noopener">constraints</a> (including the note on indexing referencing columns), <a href="https://www.postgresql.org/docs/18/ddl-rowsecurity.html" target="_blank" rel="noopener">row security policies</a>, <a href="https://www.postgresql.org/docs/18/ltree.html" target="_blank" rel="noopener">ltree</a>, <a href="https://www.postgresql.org/docs/18/runtime-config-locks.html" target="_blank" rel="noopener">lock management settings</a>; MySQL 8.4 reference manual: <a href="https://dev.mysql.com/doc/refman/8.4/en/miscellaneous-functions.html" target="_blank" rel="noopener">UUID_TO_BIN</a>, <a href="https://dev.mysql.com/doc/refman/8.4/en/create-table-foreign-keys.html" target="_blank" rel="noopener">foreign key constraints</a>, <a href="https://dev.mysql.com/doc/refman/8.4/en/create-table-check-constraints.html" target="_blank" rel="noopener">CHECK constraints</a>; <a href="https://www.rfc-editor.org/rfc/rfc9562" target="_blank" rel="noopener">RFC 9562</a>, Universally Unique IDentifiers (2024). Papers and books: Codd, "A relational model of data for large shared data banks" (1970); Codd, "Recent investigations in relational data base systems" (1974, Boyce&ndash;Codd normal form); Karwin, <i>SQL Antipatterns</i> (2010), chapter "Naive Trees".</p></div>
+</div>
+</section>

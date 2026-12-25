@@ -41,6 +41,13 @@ Done when: Compare the submitted learner evidence with the rubric on a new featu
 
 ## Done
 
+### T-011 · Make the first setup and automation labs easier to follow
+Status: done (2026-12-11, PR #79) · Lessons: m01-l03, m04-l02 · Owner: agent · From: F-011
+
+What: Break up setup at tool changes and teach the heading assertion with a prediction and an intentional failure.
+
+Done when: Both quizzes and the prediction reveal work in the course preview, and the example produces the expected pass, fail and restored pass.
+
 ### T-003 · Build the tutor onboarding exercise
 Status: done (2026-12-06, PR #64) · Lesson: m01-l04 · Owner: agent · From: [QA-012](https://github.com/oddcard2/qa_course/blob/main/tasks/QA-012-tutor-onboarding.md)
 
@@ -75,3 +82,24 @@ Status: done (2026-12-05, PR #45) · Lesson: m05-l01 · Owner: agent · From: [Q
 What: Use the practice shop and learner harness for a manual API request, a Python API check, and a checkout browser regression.
 
 Done when: The local lesson runs from reset state, includes evidence of the expected failing and passing regression, and provides a quiz and shop self-check.
+
+### T-013 · Capture lesson-writing guidance
+Status: done (2026-12-11, PR #81) · Lesson: course · Owner: agent · From: F-014
+
+What: Capture the owner's editorial feedback in a linked guide for lesson authors.
+
+Done when: Each principle has a learner-facing before-and-after example.
+
+### T-014 · Apply the lesson-writing guide to the heading test
+Status: done (2026-12-11, PR #82) · Lesson: m04-l02 · Owner: agent · From: QA-024
+
+What: Retain the prediction and worked example, clarify the lab steps and verify the failure interpretation.
+
+Done when: The learner has tool and folder cues, a tutor prompt and observable evidence for the three runs.
+
+### T-015 · Review the tutor handoff
+Status: done (2026-12-11, PR #83) · Lesson: m01-l04 · Owner: agent · From: QA-025
+
+What: Apply the five writing rules to the first tutor exercise, including the fallback and evidence handoff.
+
+Done when: The learner can check both fees against the source and reuse the verified answer in a fresh chat. The quiz and worked answer function in both themes at phone and desktop widths.

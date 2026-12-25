@@ -10,6 +10,8 @@ Read the [repository rules](../../AGENTS.md) first, then this course's [plan](PL
 
 ## Lesson structure
 
+Use the [lesson-writing guide](LESSON_WRITING.md) when drafting or reviewing learner-facing content.
+
 1. `intro` gives the outcome and explains where it fits in the shop project.
 2. Named sections explain the idea and guide the learner through a worked example or lab. Use the [shared components](../../shared/COMPONENTS.md).
 3. `quiz` gives a short scenario-based self-check. Explain each answer option. For practical work, include the observable result or a rubric and keep the worked solution behind an explicit reveal.

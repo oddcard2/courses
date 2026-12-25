@@ -2,6 +2,10 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-12-13 · Claude · branch repo/owner-approvals · PR #84
+Done: recorded your approval of the 13 published lessons (0.1 … 6.2): all `done` in `PLAN.md`; T-001 done.
+Next: merge PR #78 (lesson 7.1), then review it (T-006 in that PR).
+
 ## 2026-12-10 · Claude · branch ab-testing/lesson-7-1 · PR #78
 Done: T-003. Lesson 7.1 (network effects and cluster randomization) built by a builder agent, checked by an independent reviewer, real findings fixed (blocker: §6 note contradicted its widget; Monte Carlo A/A first view, exposure slider cap, explorer SEs, notation, source wording, phone table). Published: hub live, 6.2 footer links to it, `PLAN.md` notes. Status `review`.
 Checks: offline render at 390/1280 px, both themes, no errors or overflow; `tools/check_ab_overflow.py` passes on all 14 lessons with MathJax and fonts served from npm copies (no CDN in the sandbox).
