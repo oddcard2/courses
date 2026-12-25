@@ -81,11 +81,13 @@ assert(!records(3)[0].independent && records(3)[1].independent)
 for(let i=0;i<cases.length-1;i++)record("m"+i,{independent:true})
 assert.equal(pickCase(),cases.length-1)
 const tables=[equipment(false),equipment(true)]
-console.log(JSON.stringify({cases,exits,corridor,problems,lessons,windows,bags,grids,tables}))
+console.log(JSON.stringify({extensions,cases,exits,corridor,problems,lessons,windows,bags,grids,tables}))
 `)
 """
 data=json.loads(subprocess.check_output(['node','-e',js]))
 assert len(data["cases"])==9
+for ext in data["extensions"]:
+    exec(ext.get("code",""),{})
 mixed=[]
 for case in data["cases"]:
     assert len(case["cues"])==3 and case["change"] and case["adapt"]
@@ -188,6 +190,8 @@ for g, d in data['grids']:
     assert distances(g)==d
 
 assert longest_run([2, 1, 3, 2, 1], 5) == 2
+assert at_most("AAB",1)-at_most("AAB",0)==4
+assert at_most("AAB",0)-at_most("AAB",-1)==0
 assert at_most('ABAC', 2) - at_most('ABAC', 1) == 4
 for labels, _ in data['windows']:
     for k in range(4):

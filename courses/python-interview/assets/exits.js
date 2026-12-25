@@ -224,7 +224,10 @@ const decisions=[
 ]
 function chooser(){
   const list=decisions[li],options=list.map(x=>x[1]).sort()
-  return `<div class="work"><h3>Choose a method</h3><p>Predict the property that makes each choice safe. Try changing one condition until it fails.</p>${list.map(([ask],i)=>`<label>${ask}<select data-pick="${i}"><option value="">Choose…</option>${options.map(o=>"<option>"+o+"</option>").join("")}</select></label><p role="status"></p>`).join("")}</div>`
+  const ext=extensions[li]
+  return `<div class="work"><h3>Choose a method</h3><p>Predict the property that makes each choice safe. Try changing one condition until it fails.</p>${list.map(([ask],i)=>`<label>${ask}<select data-pick="${i}"><option value="">Choose…</option>${options.map(o=>"<option>"+o+"</option>").join("")}</select></label><p role="status"></p>`).join("")}
+    <h3>Test the boundary</h3><p>${ext.ask}</p>
+    ${reveal("Compare your argument",ext.answer,ext.code?snippet(ext.code):"")}</div>`
 }
 function wireChoices(){
   document.querySelectorAll("[data-pick]").forEach(el=>el.onchange=()=>{
@@ -232,3 +235,40 @@ function wireChoices(){
     el.parentElement.nextElementSibling.textContent=el.value?(el.value===answer?"Correct. ":"Try again. ")+why:""
   })
 }
+const extensions=[
+  {
+    ask:"Now every upload must contain exactly three clips. Find the cheapest upload in [2, 1, 3, 2, 1]. What makes one removal sufficient? Then count the nonempty intervals in AAB with exactly one distinct label and with exactly zero.",
+    answer:"The three sums are 6, 6 and 6. The outgoing index is fixed by length, even with negative corrections. Each arrival after filling the first block evicts exactly one item. For AAB there are four one-label intervals (each single and AA), and zero with no labels. Subtract at_most(−1) = 0 at the boundary. Test both with the earlier at_most function.",
+    code:`def cheapest(xs, width):
+    if not 1 <= width <= len(xs):
+        return None
+    cost = sum(xs[i] for i in range(width))
+    best = cost
+    for i in range(width, len(xs)):
+        cost += xs[i] - xs[i-width]
+        best = min(best, cost)
+    return best
+
+assert cheapest([2,1,3,2,1], 3) == 6
+assert cheapest([4,-3,1], 2) == -2`
+  },{
+    ask:"On a two-by-two board with only the lower-right corner blocked, label the open cells A, B, C in reading order. Write an adjacency list and a neighbor generator. Can the same search use both? Compare storage on a larger open board.",
+    answer:"A connects to B and C. Both connect back only to A. A stored list pays for each vertex and each directed neighbor entry. The generator stores just offsets beyond the board. Each expansion tries four directions. Either representation works because a queue only needs a way to iterate legal successors. Replace next_cells(p) with adj[p] to swap.",
+    code:`a, b, c = (0,0), (0,1), (1,0)
+adj = {a: [b,c], b: [a], c: [a]}
+board = ["..", ".#"]
+
+def next_cells(p):
+    r, col = p
+    for dr, dc in [(0,1),(1,0),(0,-1),(-1,0)]:
+        i, j = r+dr, col+dc
+        if 0 <= i < 2 and 0 <= j < 2 and board[i][j] != "#":
+            yield i, j
+
+for p in adj:
+    assert set(adj[p]) == set(next_cells(p))`
+  },{
+    ask:"Two weights collide and leave their absolute difference. Can the best split into two teams always be realized by collisions? Try [8, 3, 4]. A lower bound alone is only half a proof.",
+    answer:"Every collision expands into a signed sum of disjoint original weights. Its absolute final value is at least the minimum partition difference. Start from an optimal split and collide across the two sides. Put the remainder on the heavier stone’s side. Each side loses the same amount. If a side empties with two or more positive stones on the other, moving any one across in this reduced split strictly improves the difference. Flipping that entire stone’s original group would improve the original split, a contradiction. Thus at most one stone remains. For 8 against 3 and 4, first leave 5, then 1. Try the equal case [4, 2, 2] and explain the empty result."
+  }
+]
