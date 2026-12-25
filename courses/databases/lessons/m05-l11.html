@@ -1,0 +1,634 @@
+<!-- Lesson V.11: Tunable consistency. Widgets, cards, quiz and interview answers live in m05-l11.js.
+     Recorded numbers come from Apache Cassandra 5.0.9 (docker cassandra:5.0.9), MAX_HEAP_SIZE=512M, default settings unless named,
+     runs on 2026-12-22 on one 4 vCPU VM with 16 GB of memory. Two datacenters of three nodes each (GossipingPropertyFileSnitch);
+     every node reached its peers through a small Python TCP proxy that added the delay between datacenters (netem isn't available
+     on this kernel). Clients: Python 3.13 with cassandra-driver 3.30.1, token-aware and datacenter-aware, on the same VM.
+     The lab at the end repeats the key behaviour on three nodes in one datacenter. -->
+<section class="sec tc-lesson" id="intro" data-title="Introduction"><div class="slide hero">
+      <div class="eyebrow">Lesson V.11 &middot; NoSQL engines</div>
+      <h1>Tunable consistency</h1>
+      <p class="lede">In Cassandra, consistency isn't a property of the database. It is a number on each request: how many replicas must answer before the coordinator replies. This lesson works through what each consistency level waits for, the R + W &gt; N rule and where it stops protecting you, what two datacenters do to latency and to stale reads, how replicas that missed writes catch up (hints, read repair, anti-entropy repair), why the newest timestamp wins even when it shouldn't, and what a lightweight transaction buys and costs. Every latency, error message and count here was recorded on Cassandra 5.0.</p>
+      <div class="meta">
+        <span class="pill">About 85 min</span>
+        <span class="pill">Cassandra 5.0</span>
+        <span class="pill">Consistency levels</span>
+        <span class="pill">Hints and repair</span>
+        <span class="pill">Lightweight transactions</span>
+        <span class="pill pri-important">Interview weight: high</span>
+      </div>
+    </div></section>
+<section class="sec tc-lesson" id="hook" data-title="Interview hook">
+<div class="slide">
+<h2 id="h-hook">Interview hook</h2>
+<div class="prose"><p>This is the Cassandra question interviewers ask most, because the short answers are easy to memorize and the follow-ups are not. Weak answers say "Cassandra is AP, so it is eventually consistent" or "use QUORUM and you get strong consistency". Strong answers say what each level waits for and what it costs, apply R + W &gt; N with the replication factor of the right datacenter, separate "the read sees the latest acknowledged write" from "the system is linearizable", say what a timed-out write leaves behind, explain how replicas converge, and know when only a lightweight transaction will do.</p></div>
+<ul class="hook">
+        <li>How do you get strong consistency in Cassandra?</li>
+        <li>Choose consistency levels for a system running in two datacenters.</li>
+        <li>What happens to a write when a replica is down?</li>
+        <li>Two clients update the same row at the same time. Which write wins?</li>
+        <li>When do you need a lightweight transaction, and what does it cost?</li>
+      </ul>
+<div class="prose"><p><b>Depth tiers in this lesson.</b> <i>Middle:</i> the replication factor is how many copies exist, the consistency level is how many must answer; ONE, QUORUM, LOCAL_QUORUM, ALL; R + W &gt; N gives read-your-writes; hints, read repair and repair bring replicas back in sync; the newest timestamp wins; IF NOT EXISTS uses Paxos. <i>Senior:</i> LOCAL_QUORUM vs QUORUM vs EACH_QUORUM in two datacenters and what each costs in round trips, Unavailable vs timeout and what a failed write leaves on disk, hint windows and why repair must finish within <code>gc_grace_seconds</code>, clock skew losing writes, LWT round trips and contention. <i>Senior+:</i> why R + W &gt; N isn't linearizability, blocking read repair and monotonic reads, the "result unknown" outcome of an LWT, Paxos v1 against v2, and where Cassandra sits on CAP request by request.</p></div>
+</div>
+</section>
+<section class="sec tc-lesson" id="levels" data-title="Consistency levels">
+<div class="slide">
+<h2 id="h-levels">Replication factor and consistency level</h2>
+<div class="prose">
+        <p>Two numbers decide what a client sees. The <b>replication factor</b> (RF) is set per keyspace and per datacenter: how many nodes hold each partition (lesson <a href="#m05-l09">V.9</a> showed which ones). The <b>consistency level</b> (CL) is set per request: how many of those replicas must answer before the coordinator answers the client.</p>
+        <p>The two directions work differently, and most mistakes come from treating them the same:</p>
+        <ul>
+          <li><b>A write is always sent to every replica</b> that is up, in every datacenter. The consistency level only says how many acknowledgements the coordinator waits for. A write at ONE still reaches all three replicas a few milliseconds later; the client just doesn't wait for them.</li>
+          <li><b>A read asks only as many replicas as the level needs.</b> The coordinator sends one replica a full data request and the others a digest request (a hash of the result), compares them, and if they differ, reads the full data from all of them, merges by timestamp and repairs the stale ones before answering (read repair, below). A read at ONE asks one replica and believes it.</li>
+        </ul>
+      </div>
+<figure class="diagram">
+  <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram of a quorum write and a quorum read overlapping, scrolls sideways on narrow screens">
+  <svg viewBox="0 0 760 330" role="img" aria-label="Three replicas A, B and C of one partition, RF 3. Left: a write at QUORUM. The coordinator sends the write to all three replicas and replies to the client as soon as two have acknowledged, here A and B; C gets the write too, a little later or, if it is down, through a hint or repair. Right: a read at QUORUM. The coordinator asks two replicas, here B for the data and C for a digest. Any two replicas out of three share at least one with any other two, so the read set always contains a replica that acknowledged the write, here B. The coordinator compares, takes the newest timestamp, and repairs C if it was behind.">
+    <defs><marker id="tcArr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs>
+    <rect x="8" y="8" width="360" height="314" rx="14" class="soft-box" fill-opacity=".35"/>
+    <rect x="392" y="8" width="360" height="314" rx="14" class="soft-box" fill-opacity=".35"/>
+    <text x="24" y="32" class="sv-head">Write at QUORUM (W = 2 of RF 3)</text>
+    <text x="408" y="32" class="sv-head">Read at QUORUM (R = 2 of RF 3)</text>
+    <rect x="128" y="50" width="120" height="44" rx="10" class="acc-box"/><text x="188" y="77" text-anchor="middle" class="sv-head">coordinator</text>
+    <rect x="512" y="50" width="120" height="44" rx="10" class="acc-box"/><text x="572" y="77" text-anchor="middle" class="sv-head">coordinator</text>
+    <g>
+      <rect x="28" y="200" width="90" height="56" rx="10" class="ok-box"/><text x="73" y="224" text-anchor="middle" class="sv-head">A</text><text x="73" y="243" text-anchor="middle" class="sv-small">acked</text>
+      <rect x="143" y="200" width="90" height="56" rx="10" class="ok-box"/><text x="188" y="224" text-anchor="middle" class="sv-head">B</text><text x="188" y="243" text-anchor="middle" class="sv-small">acked</text>
+      <rect x="258" y="200" width="90" height="56" rx="10" class="soft-box"/><text x="303" y="224" text-anchor="middle" class="sv-head">C</text><text x="303" y="243" text-anchor="middle" class="sv-small">later</text>
+      <path d="M160 94 L80 196" class="arrow-acc" marker-end="url(#tcArr)"/>
+      <path d="M188 94 L188 196" class="arrow-acc" marker-end="url(#tcArr)"/>
+      <path d="M216 94 L296 196" class="arrow-warn" marker-end="url(#tcArr)"/>
+      <text x="188" y="290" text-anchor="middle" class="sv-small">sent to all three, reply after two acks</text>
+    </g>
+    <g>
+      <rect x="412" y="200" width="90" height="56" rx="10" class="soft-box"/><text x="457" y="224" text-anchor="middle" class="sv-head">A</text><text x="457" y="243" text-anchor="middle" class="sv-small">not asked</text>
+      <rect x="527" y="200" width="90" height="56" rx="10" class="ok-box"/><text x="572" y="224" text-anchor="middle" class="sv-head">B</text><text x="572" y="243" text-anchor="middle" class="sv-small">data</text>
+      <rect x="642" y="200" width="90" height="56" rx="10" class="warn-box"/><text x="687" y="224" text-anchor="middle" class="sv-head">C</text><text x="687" y="243" text-anchor="middle" class="sv-small">digest</text>
+      <path d="M572 94 L572 196" class="arrow-acc" marker-end="url(#tcArr)"/>
+      <path d="M600 94 L680 196" class="arrow" marker-end="url(#tcArr)"/>
+      <text x="572" y="290" text-anchor="middle" class="sv-small">B was in the write set: the newest value is seen</text>
+      <text x="572" y="307" text-anchor="middle" class="sv-tiny">if C's digest differs: full read, merge, repair C, then reply</text>
+    </g>
+  </svg>
+  </div>
+  <figcaption>Any two of three replicas overlap with any other two. That overlap, not anything clever in the protocol, is why QUORUM writes followed by QUORUM reads return the newest acknowledged value.</figcaption>
+</figure>
+</div>
+<div class="slide">
+<h3 id="h-table">The levels, and how many replicas each needs</h3>
+<div class="tbl-wrap"><table class="cmp">
+  <thead><tr><th>Level</th><th>Replicas that must answer</th><th>With RF 3 in one DC</th><th>With RF 3 + 3 in two DCs</th><th>Notes</th></tr></thead>
+  <tbody>
+    <tr><th><code>ANY</code></th><td>one replica, or a hint stored on the coordinator</td><td>1, or 0</td><td>1, or 0</td><td>Writes only. Can succeed with every replica down; the data then exists only as a hint. Almost never what you want.</td></tr>
+    <tr><th><code>ONE</code>, <code>TWO</code>, <code>THREE</code></th><td>that many, in any datacenter</td><td>1, 2, 3</td><td>1, 2, 3</td><td>ONE may be answered by a remote replica if no local one is up.</td></tr>
+    <tr><th><code>LOCAL_ONE</code></th><td>one in the coordinator's datacenter</td><td>1</td><td>1 in the local DC</td><td>The usual choice for "fast, any copy will do" in a multi-DC cluster.</td></tr>
+    <tr><th><code>QUORUM</code></th><td>&lfloor;sum of all RFs / 2&rfloor; + 1</td><td>2</td><td>4 of 6, so at least one remote</td><td>Counts replicas across all datacenters, so in two DCs every request crosses the WAN.</td></tr>
+    <tr><th><code>LOCAL_QUORUM</code></th><td>&lfloor;local RF / 2&rfloor; + 1 in the coordinator's DC</td><td>2</td><td>2 in the local DC</td><td>The default choice for multi-DC: strong inside one datacenter, no WAN wait.</td></tr>
+    <tr><th><code>EACH_QUORUM</code></th><td>a quorum in every datacenter</td><td>2</td><td>2 + 2</td><td>Mostly for writes. Cassandra 5.0.9 accepted it for reads too in our runs.</td></tr>
+    <tr><th><code>ALL</code></th><td>every replica</td><td>3</td><td>6</td><td>One node down anywhere and the request fails.</td></tr>
+    <tr><th><code>SERIAL</code>, <code>LOCAL_SERIAL</code></th><td>a Paxos quorum of all replicas, or of the local DC</td><td>2</td><td>4, or 2 local</td><td>For lightweight transactions (conditional writes and serial reads), below.</td></tr>
+  </tbody>
+</table></div>
+<div class="prose">
+        <p>The driver sets the level per statement (cqlsh: <code>CONSISTENCY QUORUM</code>). The DataStax drivers default to <code>LOCAL_ONE</code>; cqlsh defaults to <code>ONE</code>. That default is a choice someone made for you, so a Senior answer names the level for every query path rather than relying on it. Definitions: the Cassandra documentation's <a href="https://cassandra.apache.org/doc/latest/cassandra/architecture/dynamo.html#tunable-consistency" target="_blank" rel="noopener">tunable consistency</a> section.</p>
+      </div>
+</div>
+</section>
+<section class="sec tc-lesson" id="rw" data-title="R + W > N">
+<div class="slide">
+<h2 id="h-rw">R + W &gt; N: what the overlap rule promises</h2>
+<div class="prose">
+        <p>Call N the replication factor, W the number of replicas a write waits for and R the number a read asks. If <b>R + W &gt; N</b>, every read set shares at least one replica with every acknowledged write set, so a read that starts after a write was acknowledged sees that write (or something newer). If R + W &le; N, a read can land entirely on replicas that haven't received the write yet.</p>
+        <p>The usual pairs with RF 3: QUORUM + QUORUM (2 + 2 = 4 &gt; 3), ONE + ALL and ALL + ONE (1 + 3 = 4 &gt; 3). ONE + ONE and ONE + QUORUM don't overlap. The calculator below draws the worst placement the rule allows.</p>
+      </div>
+<div class="bench" id="rwc">
+  <header><h3>Does the read overlap the write?</h3><span class="eyebrow">Computed from the rule</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Replication factor N</span><div class="seg" id="rwN"><button type="button" data-v="1">1</button><button type="button" data-v="2">2</button><button type="button" data-v="3">3</button><button type="button" data-v="5">5</button></div></div>
+      <div class="ctl"><span>Write waits for W</span><div class="seg" id="rwW"></div></div>
+      <div class="ctl"><span>Read asks R</span><div class="seg" id="rwR"></div></div>
+    </div>
+    <div class="tc-reps" id="rwReps"></div>
+    <div class="kpis" id="rwKpi"></div>
+    <div class="readout" id="rwOut"></div>
+  </div>
+  <div class="note"><b>What to notice.</b> With RF 3, QUORUM + QUORUM overlaps and still tolerates one node down for both reads and writes. ALL + ONE also overlaps, but a single node down stops every write. RF 2 makes QUORUM equal to ALL (2 of 2), which is why RF 2 is rarely used. RF 5 with QUORUM tolerates two nodes down.</div>
+</div>
+</div>
+<div class="slide">
+<h3 id="h-slow">Seen on a cluster: one slow replica</h3>
+<div class="prose">
+        <p>On a healthy local network, replicas receive a write within a millisecond of each other, so even ONE + ONE rarely shows a stale value. To see the rule at work we slowed one replica: every message to c3 was delayed by 20 ms. A client wrote a new value through coordinator c1 and immediately read the same key through coordinator c3, 400 times per pair of levels. A read counts as stale if it didn't return the value just written.</p>
+      </div>
+<div class="bench" id="sr">
+  <header><h3>Read right after a write, one replica 20 ms behind</h3><span class="eyebrow">Recorded: two runs</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Run</span><div class="seg" id="srRun"><button type="button" data-v="0">Run 1</button><button type="button" data-v="1">Run 2</button></div></div>
+    </div>
+    <div class="ap-rows" id="srRows"></div>
+    <p class="figcap">Keyspace with RF 3 in dc1 only (c1, c2, c3); every message to c3 delayed 20 ms by its proxy. Writes through a driver pinned to c1, reads through a driver pinned to c3, one at a time, 40 keys reused. Cassandra 5.0.9, 2026-12-22.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> The three pairs with R + W &gt; 3 (QUORUM + QUORUM, ALL + ONE, ONE + ALL) returned zero stale reads in 800 tries. QUORUM + ONE was stale every time: the write was acknowledged by c1 and c2, and the read at ONE was answered by c3 alone, which hadn't got it yet. ONE + QUORUM was stale once per run: usually the second replica c3 asked was c1, which had the write, but once it was c2, which hadn't received it yet either. That is what "not guaranteed" looks like: mostly fine, sometimes not.</div>
+</div>
+</div>
+<div class="slide">
+<h3 id="h-notlin">What the rule doesn't promise</h3>
+<div class="prose">
+        <p>R + W &gt; N is about acknowledged writes and reads that start afterwards. It is not linearizability (lesson <a href="#m06-l02">VI.2</a>), and interviewers probe the gaps:</p>
+        <ul>
+          <li><b>A failed write isn't rolled back.</b> A write that times out at QUORUM may still be on one or two replicas. A later read may or may not return it, and once read repair or repair spreads it, it is there for good. The client must treat a timeout as "unknown", not "didn't happen".</li>
+          <li><b>Reads during a write can disagree.</b> While a write is reaching replicas, one QUORUM read can return the new value and the next the old one, unless read repair has already fixed the replica. Cassandra 4.0 made read repair <i>blocking</i> by default (<code>read_repair = 'BLOCKING'</code>): a QUORUM read that saw a newer value waits until enough replicas have it before answering, so a later QUORUM read can't go backwards. With <code>read_repair = 'NONE'</code> that guarantee is gone.</li>
+          <li><b>Concurrent writes are resolved by timestamp, not order.</b> QUORUM doesn't serialize two writers. The one with the larger timestamp wins, even if it arrived first (clock skew, below).</li>
+          <li><b>Check-then-act is unsafe at any level.</b> Read a value at QUORUM, decide, write at QUORUM: another client can do the same in between. Only a lightweight transaction makes the check and the write one step.</li>
+          <li><b>N is the replica count the levels refer to.</b> In two datacenters, QUORUM uses N = 6, LOCAL_QUORUM uses the local 3. LOCAL_QUORUM writes and LOCAL_QUORUM reads overlap only inside one datacenter; a reader in the other datacenter is not covered.</li>
+        </ul>
+      </div>
+</div>
+</section>
+<section class="sec tc-lesson" id="multidc" data-title="Two datacenters">
+<div class="slide">
+<h2 id="h-multidc">Two datacenters: LOCAL_QUORUM, QUORUM, EACH_QUORUM</h2>
+<div class="prose">
+        <p>With NetworkTopologyStrategy and RF 3 in each of two datacenters, each partition has six replicas. A coordinator in dc1 sends every write to its three local replicas and, for the remote datacenter, to one remote node, which forwards it to the other two there, so the write crosses the WAN once. What the client waits for depends only on the level:</p>
+      </div>
+<figure class="diagram">
+  <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram of three consistency levels in two datacenters, scrolls sideways on narrow screens">
+  <svg viewBox="0 0 760 300" role="img" aria-label="Two datacenters with three replicas each, 80 milliseconds round trip apart. LOCAL_QUORUM waits for two replicas in the client's datacenter dc1 and never waits on the WAN. QUORUM waits for four of the six replicas; dc1 has only three, so at least one answer must come from dc2 and every request pays one round trip across the WAN. EACH_QUORUM waits for two in dc1 and two in dc2, also one WAN round trip, and fails if either datacenter has fewer than two replicas up.">
+    <rect x="8" y="8" width="744" height="284" rx="14" class="soft-box" fill-opacity=".35"/>
+    <text x="24" y="32" class="sv-head">RF 3 in dc1 + RF 3 in dc2, client in dc1, 80 ms round trip between them</text>
+    <rect x="24" y="48" width="300" height="100" rx="12" class="p1"/><text x="40" y="68" class="sv-head">dc1 (client here)</text>
+    <rect x="436" y="48" width="300" height="100" rx="12" class="p2"/><text x="452" y="68" class="sv-head">dc2</text>
+    <g class="sv-text">
+      <circle cx="90" cy="110" r="20" class="ok-box"/><text x="90" y="114" text-anchor="middle">c1</text>
+      <circle cx="170" cy="110" r="20" class="ok-box"/><text x="170" y="114" text-anchor="middle">c2</text>
+      <circle cx="250" cy="110" r="20" class="ok-box"/><text x="250" y="114" text-anchor="middle">c3</text>
+      <circle cx="510" cy="110" r="20" class="ok-box"/><text x="510" y="114" text-anchor="middle">c4</text>
+      <circle cx="590" cy="110" r="20" class="ok-box"/><text x="590" y="114" text-anchor="middle">c5</text>
+      <circle cx="670" cy="110" r="20" class="ok-box"/><text x="670" y="114" text-anchor="middle">c6</text>
+    </g>
+    <line x1="324" y1="98" x2="436" y2="98" class="arrow-warn"/><text x="380" y="90" text-anchor="middle" class="sv-tiny">WAN, 80 ms</text>
+    <text x="24" y="182" class="sv-head">LOCAL_QUORUM</text><text x="170" y="182" class="sv-small">2 of the 3 in dc1. No WAN wait. dc2 gets the write about 40 ms later.</text>
+    <text x="24" y="214" class="sv-head">QUORUM</text><text x="170" y="214" class="sv-small">4 of 6: dc1 can give 3 at most, so one answer must come from dc2. One WAN round trip.</text>
+    <text x="24" y="246" class="sv-head">EACH_QUORUM</text><text x="170" y="246" class="sv-small">2 in dc1 and 2 in dc2. One WAN round trip; fails if either DC has fewer than 2 up.</text>
+    <text x="24" y="276" class="sv-tiny">ONE and LOCAL_ONE: one replica. ALL: all 6. SERIAL: Paxos quorum of all 6 (several WAN round trips). LOCAL_SERIAL: Paxos in dc1 only.</text>
+  </svg>
+  </div>
+  <figcaption>What each level waits for when the client is in dc1. The write is sent to all six replicas in every case.</figcaption>
+</figure>
+<div class="bench" id="lt">
+  <header><h3>Latency by consistency level and distance</h3><span class="eyebrow">Recorded: three runs</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Round trip between datacenters</span><div class="seg" id="ltD"><button type="button" data-v="0">0 ms</button><button type="button" data-v="10">20 ms</button><button type="button" data-v="40">80 ms</button></div></div>
+      <div class="ctl"><span>Operation</span><div class="seg" id="ltO"><button type="button" data-v="w">Write</button><button type="button" data-v="r">Read</button></div></div>
+      <div class="ctl"><span>Show</span><div class="seg" id="ltP"><button type="button" data-v="50">Median</button><button type="button" data-v="99">p99</button></div></div>
+    </div>
+    <div class="ap-rows" id="ltRows"></div>
+    <div class="readout" id="ltOut"></div>
+    <p class="figcap">Six Cassandra 5.0.9 nodes, three per datacenter, RF 3 + 3, 512 MB heaps, on one 4 vCPU VM. The delay between datacenters was added by a TCP proxy in front of each node (half the round trip each way); even at "0 ms" traffic passes through that proxy, which adds a fraction of a millisecond. Client in dc1, token-aware, one request at a time, 300 requests per point (150 for the SERIAL levels) after a warm-up. Bars show the range of runs 2 and 3; run 1 started on a cold cluster and its 0 ms points were 2 to 6 ms slower (JIT warm-up), so it isn't shown. SERIAL rows are <code>INSERT … IF NOT EXISTS</code> (commit at LOCAL_QUORUM) and reads at that serial level, with the default Paxos v1.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> At an 80 ms round trip, ONE, LOCAL_ONE and LOCAL_QUORUM stay near 1 to 3 ms, while QUORUM, EACH_QUORUM and ALL all cost one round trip, about 84 to 85 ms. They cost the same because each waits for the first answer from dc2, and the dc2 replicas answer together. A SERIAL insert costs about 250 ms, three round trips; LOCAL_SERIAL stays local. ONE ≈ LOCAL_ONE here because the nearest replica answers first; the difference is what happens when no local replica is up.</div>
+</div>
+</div>
+<div class="slide">
+<h3 id="h-far">Reading in the other datacenter</h3>
+<div class="prose">
+        <p>LOCAL_QUORUM writes are acknowledged before the remote datacenter has the data. So a reader in dc2 using LOCAL_* levels can miss a write that dc1 already confirmed. How long that window lasts is about the one-way WAN delay plus queueing. We wrote a value in dc1 at LOCAL_QUORUM, waited a fixed gap after the acknowledgement, then read the same key through a dc2 coordinator.</p>
+      </div>
+<div class="bench" id="fr">
+  <header><h3>Write in dc1, read in dc2, 80 ms round trip</h3><span class="eyebrow">Recorded: two runs</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Read level in dc2</span><div class="seg" id="frL"><button type="button" data-v="LOCAL_ONE">LOCAL_ONE</button><button type="button" data-v="LOCAL_QUORUM">LOCAL_QUORUM</button><button type="button" data-v="QUORUM">QUORUM</button><button type="button" data-v="EACH_QUORUM">EACH_QUORUM</button></div></div>
+    </div>
+    <div class="ap-rows" id="frRows"></div>
+    <div class="readout" id="frOut"></div>
+    <p class="figcap">Same six nodes, 40 ms each way between datacenters. Writes at LOCAL_QUORUM through a dc1 driver; reads through a dc2 driver (local datacenter dc2), the gap measured from the write's acknowledgement. 150 tries per gap for the LOCAL levels, 60 for the others; both runs shown.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> With a gap under the one-way delay (0 and 20 ms), every LOCAL read in dc2 was stale: the write simply hadn't arrived. From 40 ms on, almost all were fresh (one and two stale of 150 at exactly 40 ms). QUORUM and EACH_QUORUM reads were never stale, because they wait for dc1 replicas, and they paid the round trip for it. Note that LOCAL_QUORUM (2) + QUORUM (4) = 6 is not more than N = 6, so the fresh QUORUM reads here are likely, not guaranteed.</div>
+</div>
+</div>
+<div class="slide">
+<h3 id="h-choose">Choosing levels for two datacenters</h3>
+<div class="tbl-wrap"><table class="cmp">
+  <thead><tr><th>Need</th><th>Write</th><th>Read</th><th>What it costs</th></tr></thead>
+  <tbody>
+    <tr><th>Default for a multi-DC application, each user served from one DC</th><td><code>LOCAL_QUORUM</code></td><td><code>LOCAL_QUORUM</code></td><td>Read-your-writes inside one datacenter, no WAN wait, survives a whole remote DC loss. A user switched to the other DC may see stale data for a moment.</td></tr>
+    <tr><th>A write must be in both DCs before you confirm it (money moved, legal record)</th><td><code>EACH_QUORUM</code></td><td><code>LOCAL_QUORUM</code></td><td>One WAN round trip per write; writes stop if either DC loses its quorum or the link fails.</td></tr>
+    <tr><th>Fresh reads from any DC after a local write</th><td><code>LOCAL_QUORUM</code></td><td><code>QUORUM</code> (or <code>EACH_QUORUM</code>)</td><td>Every read pays the WAN; 2 + 4 isn't more than 6, so it's usually fresh, not guaranteed. EACH_QUORUM writes + LOCAL_QUORUM reads (2+2 in each DC) is the guaranteed pair.</td></tr>
+    <tr><th>Metrics, events, logs: losing a few or reading slightly old is fine</th><td><code>LOCAL_ONE</code></td><td><code>LOCAL_ONE</code></td><td>Fastest and most available. One slow or dead replica can hide recent writes.</td></tr>
+    <tr><th>Uniqueness or compare-and-set (user names, seat booking)</th><td>LWT, <code>LOCAL_SERIAL</code> if one DC owns the data</td><td><code>LOCAL_SERIAL</code> for the check</td><td>Several round trips per operation; <code>SERIAL</code> across DCs costs several WAN round trips (250 ms at 80 ms RTT in our runs).</td></tr>
+  </tbody>
+</table></div>
+<div class="prose">
+        <p><b>Why not QUORUM everywhere?</b> In two datacenters it puts the WAN on every request and ties availability to the link: in our runs, cutting the link made every QUORUM write fail while LOCAL_QUORUM carried on. Use the driver's datacenter-aware load balancing with a fixed local datacenter, so a coordinator is always local and LOCAL_* means what you think. If you pass a remote node as a contact point with a non-local policy, "local" becomes that remote datacenter.</p>
+      </div>
+</div>
+</section>
+<section class="sec tc-lesson" id="failures" data-title="Nodes down">
+<div class="slide">
+<h2 id="h-failures">When replicas are down: Unavailable or timeout</h2>
+<div class="prose">
+        <p>Before it sends anything, the coordinator checks its failure detector (lesson <a href="#m05-l09">V.9</a>): if fewer replicas are marked up than the level needs, it refuses at once with an <b>Unavailable</b> error, and nothing is written anywhere. If enough replicas look up but too few answer within the timeout (<code>write_request_timeout</code> 2 s, <code>read_request_timeout</code> 5 s), the client gets a <b>WriteTimeout</b> or <b>ReadTimeout</b>, and the write may well be stored on the replicas that did answer. The two errors mean very different things for your retry logic.</p>
+        <p>We took nodes down in the two-datacenter cluster and tried every level, writing and reading through c1. The last two cases cut the link between the datacenters: first in the 20 seconds or so before dc1's failure detector convicted the dc2 nodes, then after.</p>
+      </div>
+<div class="bench" id="av">
+  <header><h3>What each level does with nodes down</h3><span class="eyebrow">Recorded: error messages as returned</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Situation</span><div class="seg" id="avC"></div></div>
+    </div>
+    <div class="tbl-wrap"><table class="cmp tc-av"><thead><tr><th>Level</th><th>Write</th><th>Read</th></tr></thead><tbody id="avRows"></tbody></table></div>
+    <div class="readout" id="avOut"></div>
+    <p class="figcap">Six Cassandra 5.0.9 nodes, RF 3 in dc1 (c1–c3) and 3 in dc2 (c4–c6), client pinned to coordinator c1. Nodes were stopped with <code>docker stop</code> and the test ran once c1 showed them down; the link was cut by holding all traffic between the datacenters in the proxies (nothing delivered, nothing dropped). SERIAL rows are a conditional update (commit at LOCAL_QUORUM or QUORUM) and a read at that serial level. Tap a red cell to see the message.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> With one node down, only ALL fails. With two of dc1's three nodes down, LOCAL_QUORUM, EACH_QUORUM and LOCAL_SERIAL fail but QUORUM still works (c1 plus dc2's three make four of six), and so does SERIAL. With the link cut, the local levels kept working throughout, while QUORUM, EACH_QUORUM and ALL (and the SERIAL write) first hung for the full timeout, 2 s for writes and 5 s for reads, and failed with a timeout (the write is stored in dc1 anyway: "received only 3 responses"), then, once the dc2 nodes were marked down after about 25 s, failed instantly with Unavailable.</div>
+</div>
+</div>
+<div class="slide">
+<div class="prose">
+        <p><b>What to do with each error.</b> Unavailable is safe to retry later or at a lower level, because nothing was written. A timeout is an unknown outcome: retry only if the write is idempotent (setting a value, inserting with a fixed key), and never treat it as a rollback. A plain counter increment or a list append isn't idempotent; a retry after a timeout can count twice. The drivers retry reads and idempotent statements by policy; mark statements idempotent explicitly where it is true.</p>
+        <p><b>Speculative retry</b> (table option, <code>99p</code> by default) lets a read coordinator ask one more replica when the first is slower than that table's 99th percentile, which hides one slow node from read latency. It doesn't change what the level guarantees.</p>
+      </div>
+</div>
+</section>
+<section class="sec tc-lesson" id="converge" data-title="How replicas catch up">
+<div class="slide">
+<h2 id="h-converge">How replicas catch up: hints, read repair, repair</h2>
+<div class="prose">
+        <p>Writes are sent to every replica, so replicas only drift apart when one misses writes: it was down, overloaded, or cut off. Three mechanisms bring it back, each covering what the previous one can't:</p>
+      </div>
+<div class="tbl-wrap"><table class="cmp">
+  <thead><tr><th>Mechanism</th><th>When it runs</th><th>What it fixes</th><th>Where it stops</th></tr></thead>
+  <tbody>
+    <tr><th>Hinted handoff</th><td>On every write while a replica is down or doesn't answer in time: the coordinator stores a hint (the mutation, addressed to that replica) and replays it when gossip sees the node up</td><td>Short outages: restarts, deploys, a node down for minutes</td><td>A node down longer than <code>max_hint_window</code> (3 h) gets no new hints. Hints expire after the smallest <code>gc_grace_seconds</code> of their tables. Hints live only on the coordinator; if it dies, they are gone. Delivery is throttled (<code>hinted_handoff_throttle</code> 1024 KiB/s per thread, divided by the cluster size)</td></tr>
+    <tr><th>Read repair</th><td>On reads that ask more than one replica (QUORUM, LOCAL_QUORUM, ALL), when the digests differ</td><td>The partitions that are actually read; the newest version is written to the stale replicas before the answer (blocking read repair)</td><td>Only what is read, only at levels above ONE. Since Cassandra 4.0 there is no background read repair (<code>read_repair_chance</code> was removed)</td></tr>
+    <tr><th>Anti-entropy repair</th><td>When you run <code>nodetool repair</code> (or a scheduler such as Reaper runs it)</td><td>Everything: each replica builds a Merkle tree (a tree of hashes over token ranges), the trees are compared, and only differing ranges are streamed</td><td>Costs disk and network; must complete on every table within <code>gc_grace_seconds</code> (10 days by default), or deleted data can come back (lesson <a href="#m05-l10">V.10</a>)</td></tr>
+  </tbody>
+</table></div>
+<div class="bench" id="cu">
+  <header><h3>A replica misses writes: three ways back</h3><span class="eyebrow">Recorded: lab transcripts and a 100,000-row run</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Mechanism</span><div class="seg" id="cuV"><button type="button" data-v="hints">Hinted handoff</button><button type="button" data-v="rr">Read repair</button><button type="button" data-v="repair">Repair</button></div></div>
+    </div>
+    <div class="kpis" id="cuKpi"></div>
+    <pre class="tc-out" id="cuOut"></pre>
+    <div class="readout" id="cuWhy"></div>
+    <p class="figcap">Numbers: three dc1 nodes of the two-datacenter cluster (RF 3 in dc1), c3 stopped while 100,000 rows of about 100 bytes were written at QUORUM through c1 and c2 with 32 requests in flight; once with hints on, once with hints off on c1 and c2 followed by <code>nodetool repair --full</code> on c3. Transcripts: the lab at the end of this lesson (three nodes, one datacenter), trimmed. <code>dump</code> is the lab's helper that prints the keys in a node's own SSTables.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> 100,000 missed writes became about 7 MB of hints on each coordinator, and c3 had them all about 50 seconds after it came back, with nothing to do on your side. With hints off, c3 came back with none of the rows. A QUORUM read fixed only the row it read (the trace shows the read-repair mutation going to the stale replica), while one <code>nodetool repair</code> brought back the whole table in under 5 seconds at this size.</div>
+</div>
+</div>
+<div class="slide">
+<div class="prose">
+        <p><b>A trap in our own measurement.</b> With c3 missing all 100,000 rows, we read 1,000 of them at ONE through c3 as the coordinator, expecting misses. All 1,000 were found: the coordinator sent those reads to another replica. Which replica serves a ONE read is the coordinator's choice (the dynamic snitch ranks replicas by recent latency), so "this read at ONE would have been stale" is often invisible, which is exactly why missing data on one replica goes unnoticed until the replicas that have it are down. To see what one node holds, look at its SSTables (the lab's <code>dump</code>) or run <code>nodetool repair</code> with <code>--preview</code>.</p>
+        <p><b>Running repair in production.</b> Repair every table at least once per <code>gc_grace_seconds</code>, with margin. <code>nodetool repair</code> runs incremental repair by default (only data not yet marked repaired); <code>--full</code> compares everything; <code>-pr</code> repairs only the ranges this node is primary for, so you run it on every node. Most clusters schedule it with a tool (Reaper, or a managed service's scheduler) rather than cron. The 5.0.9 node configuration also prints an <code>auto_repair</code> block, off by default; we didn't use it.</p>
+      </div>
+</div>
+</section>
+<section class="sec tc-lesson" id="lww" data-title="Last write wins">
+<div class="slide">
+<h2 id="h-lww">Last write wins, and clocks that disagree</h2>
+<div class="prose">
+        <p>Every cell carries a timestamp in microseconds (lesson <a href="#m05-l10">V.10</a>). When replicas, reads or compaction meet two versions of a cell, <b>the larger timestamp wins</b>. Nothing else is compared: not the arrival order, not which coordinator, not the consistency level. With equal timestamps, the larger value wins (a byte comparison), so every replica picks the same one.</p>
+        <p>The timestamp normally comes from the <b>client</b>: modern drivers generate it from the application server's clock (protocol v3 and later), and without one the coordinator uses its own clock. So two application servers whose clocks disagree by 2 seconds can make a later write lose to an earlier one, silently. Deletes are writes too: a delete with an older timestamp than the data doesn't delete it.</p>
+      </div>
+<div class="bench" id="sk">
+  <header><h3>A client whose clock is 2 s behind</h3><span class="eyebrow">Recorded</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Client A writes this long after client B</span><div class="seg" id="skG"></div></div>
+    </div>
+    <div class="kpis" id="skKpi"></div>
+    <div class="readout" id="skOut"></div>
+    <p class="figcap">Two Python driver sessions to the same cluster; client A's timestamp generator returns its clock minus 2 s (containers share the host clock, so the skew was set in the driver, which is exactly what a skewed application server sends). For each gap, client B wrote 20 keys, then after the gap client A overwrote the same 20 keys at LOCAL_QUORUM, then all 20 were read back. Also recorded: a delete from client A one second after an insert from client B, and three inserts with one explicit timestamp.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Every write client A made less than 2 s after client B's was silently discarded: the write succeeded, and a read returned B's value. Past 2 s, A's writes won again. A's delete, one second after B's insert, deleted nothing. With equal timestamps, <code>zebra</code> beat <code>apple</code> and <code>banana</code> whatever the order.</div>
+</div>
+</div>
+<div class="slide">
+<div class="prose">
+        <p><b>Defences.</b> Keep every client and node on NTP (chrony) and alert on offset; most production skew is milliseconds, but a misconfigured VM or a leap second can be seconds. Design so ordering rarely matters: write immutable rows keyed by a time UUID instead of overwriting one cell, use counters or collections that merge, and make updates idempotent. Cassandra 5.0 has guardrails (<code>maximum_timestamp_warn_threshold</code>, <code>minimum_timestamp_fail_threshold</code> and their pairs) that reject timestamps too far in the future or past, which catches broken clocks but not 2 s of drift. When the order of competing writes must be decided by the database, use a lightweight transaction.</p>
+      </div>
+</div>
+</section>
+<section class="sec tc-lesson" id="lwt" data-title="Lightweight transactions">
+<div class="slide">
+<h2 id="h-lwt">Lightweight transactions: Paxos per partition</h2>
+<div class="prose">
+        <p>A <b>lightweight transaction</b> (LWT) is a write with a condition: <code>INSERT … IF NOT EXISTS</code>, <code>UPDATE … IF col = ?</code>, <code>DELETE … IF EXISTS</code>. Cassandra runs Paxos among the partition's replicas, so the read of the current value, the condition check and the write happen as one step that no other LWT on that partition can interleave with. The result says <code>[applied]</code> true or false, and on false it returns the row that failed the condition.</p>
+        <ul>
+          <li><b>Serial consistency</b> (<code>SERIAL</code> or <code>LOCAL_SERIAL</code>) is the quorum Paxos uses: all replicas, or the local datacenter's. The normal consistency level of the statement is used for the final commit.</li>
+          <li><b>Scope:</b> one partition. Conditions across partitions or tables need a different design (lesson <a href="#m06-l04">VI.4</a>). Batches with conditions work only within one partition.</li>
+          <li><b>Don't mix</b> LWT and plain writes on the same cells: a plain write doesn't take part in Paxos and can overwrite a value between another client's check and write, or carry a timestamp that confuses the ordering.</li>
+          <li><b>Reads</b> at <code>SERIAL</code> or <code>LOCAL_SERIAL</code> see the result of any in-progress LWT (finishing it if needed); a plain QUORUM read can miss an LWT that was accepted but not yet committed everywhere.</li>
+        </ul>
+      </div>
+<figure class="diagram">
+  <div class="diagram-scroll" tabindex="0" role="region" aria-label="Sequence diagram of Paxos v1 and v2 round trips, scrolls sideways on narrow screens">
+  <svg viewBox="0 0 760 300" role="img" aria-label="Round trips between the coordinator and a quorum of replicas for one conditional write. Paxos v1, the default in Cassandra 5.0: prepare and promise, read the current row, propose and accept, commit; four round trips, three if the commit is local. Paxos v2: prepare combined with the read, propose and accept, commit; two round trips plus the commit. In our runs with an 80 millisecond round trip and the commit at LOCAL_QUORUM, a SERIAL insert took about 250 milliseconds with v1 and about 170 with v2.">
+    <rect x="8" y="8" width="744" height="284" rx="14" class="soft-box" fill-opacity=".35"/>
+    <text x="24" y="34" class="sv-head">Paxos v1 (default in 5.0)</text>
+    <text x="24" y="170" class="sv-head">Paxos v2 (paxos_variant: v2)</text>
+    <g class="sv-small">
+      <rect x="24" y="50" width="160" height="40" rx="8" class="p1"/><text x="104" y="68" text-anchor="middle">1. prepare / promise</text><text x="104" y="83" text-anchor="middle" class="sv-tiny">take a ballot</text>
+      <rect x="200" y="50" width="160" height="40" rx="8" class="p1"/><text x="280" y="68" text-anchor="middle">2. read current row</text><text x="280" y="83" text-anchor="middle" class="sv-tiny">check the condition</text>
+      <rect x="376" y="50" width="160" height="40" rx="8" class="p1"/><text x="456" y="68" text-anchor="middle">3. propose / accept</text><text x="456" y="83" text-anchor="middle" class="sv-tiny">quorum accepts value</text>
+      <rect x="552" y="50" width="176" height="40" rx="8" class="soft-box"/><text x="640" y="68" text-anchor="middle">4. commit</text><text x="640" y="83" text-anchor="middle" class="sv-tiny">at the statement's level</text>
+      <text x="24" y="120" class="sv-small">Measured, SERIAL, 80 ms round trip, commit at LOCAL_QUORUM: about 250 ms = three WAN round trips.</text>
+      <text x="24" y="138" class="sv-tiny">A serial read is three round trips in v1 (also about 250 ms in our runs).</text>
+      <rect x="24" y="186" width="248" height="40" rx="8" class="p2"/><text x="148" y="204" text-anchor="middle">1. prepare + read together</text><text x="148" y="219" text-anchor="middle" class="sv-tiny">promise carries the current row</text>
+      <rect x="288" y="186" width="200" height="40" rx="8" class="p2"/><text x="388" y="204" text-anchor="middle">2. propose / accept</text>
+      <rect x="504" y="186" width="224" height="40" rx="8" class="soft-box"/><text x="616" y="204" text-anchor="middle">3. commit</text><text x="616" y="219" text-anchor="middle" class="sv-tiny">local here, so no WAN wait</text>
+      <text x="24" y="256" class="sv-small">Measured, same setup: about 170 ms = two WAN round trips. A serial read: about 86 ms, one round trip.</text>
+      <text x="24" y="274" class="sv-tiny">Round-trip counts as documented in cassandra.yaml: v1 four for a write and three for a read; v2 two for a write, one or two for a read.</text>
+    </g>
+  </svg>
+  </div>
+  <figcaption>The phases of one conditional write. Each box is a round trip from the coordinator to a quorum of replicas.</figcaption>
+</figure>
+</div>
+<div class="slide">
+<div class="bench" id="lw">
+  <header><h3>What an LWT buys and costs</h3><span class="eyebrow">Recorded: Paxos v1 and v2 clusters</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Paxos</span><div class="seg" id="lwP"><button type="button" data-v="v1">v1 (default)</button><button type="button" data-v="v2">v2</button></div></div>
+      <div class="ctl"><span>View</span><div class="seg" id="lwV"><button type="button" data-v="race">Claiming user names</button><button type="button" data-v="ctr">Shared counter</button><button type="button" data-v="lat">Latency</button><button type="button" data-v="tput">Throughput</button></div></div>
+    </div>
+    <div class="kpis" id="lwKpi"></div>
+    <div class="ap-rows" id="lwRows"></div>
+    <div class="readout" id="lwOut"></div>
+    <p class="figcap">The two-datacenter cluster, once with the default <code>paxos_variant</code> (v1) and once, on fresh nodes, with <code>paxos_variant: v2</code>. User names: 8 clients sent <code>INSERT</code> for the same name at the same moment, for 300 names, once as plain inserts and once with <code>IF NOT EXISTS</code> (LOCAL_SERIAL). Counter: 8 threads for 15 s each read a value and wrote value + 1, once as read-then-write at LOCAL_QUORUM and once as a serial read then <code>UPDATE … IF v = old</code>. Throughput: 16 requests in flight from one Python process, distinct keys, 10 s. One run per Paxos variant.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Plain inserts told all 8 clients they had the name, 2,400 "successes" for 300 names; with IF NOT EXISTS exactly one client per name was told yes. The read-then-write counter lost most of its increments (7,663 claimed, final value 1,338 on v1). Compare-and-set lost none, but most attempts were rejected under contention, and on v1 32 attempts ended with "CAS operation result is unknown": the final value was 834 against 831 confirmed, so three of those unknowns had in fact applied. In a single datacenter an LWT cost about 3 to 6 times a plain write and cut throughput to about a third; across 80 ms, SERIAL cost three round trips on v1 and two on v2.</div>
+</div>
+</div>
+<div class="slide">
+<div class="prose">
+        <p><b>Contention and "unknown".</b> Paxos guarantees at most one winner, not that every attempt finishes. Competing proposals for one partition make each other retry (up to <code>cas_contention_timeout</code>, 1 s), so a hot partition under LWT gets slow and returns rejections and timeouts. An attempt can also end with its proposal accepted by some replicas and not a quorum: the driver reports the result as unknown, and a later Paxos round may complete it. The only way to learn the outcome is a read at <code>SERIAL</code>. Code that treats "unknown" as "failed" and retries can apply a change twice, which is what our v1 counter would have done three times.</p>
+        <p><b>Paxos v2</b> (available since 4.1, set with <code>paxos_variant: v2</code> after a full repair, then a rolling restart) merges the read into the prepare phase and adds other optimisations; in our runs it cut a SERIAL insert from about 250 to 170 ms at an 80 ms round trip and a SERIAL read from 250 to 86 ms. The default in 5.0 is still v1. A general multi-partition transaction protocol, Accord (CEP-15), is being built for a later Cassandra release; it isn't in 5.0.</p>
+      </div>
+</div>
+</section>
+<section class="sec tc-lesson" id="cap" data-title="Cassandra and CAP">
+<div class="slide">
+<h2 id="h-cap">Where Cassandra sits on CAP</h2>
+<div class="prose">
+        <p>"Cassandra is AP" is the cliché, and it is half right. CAP (lesson <a href="#m06-l01">VI.1</a>) is about one operation during a network partition: answer with possibly stale data (available) or refuse (consistent). Cassandra lets each request choose:</p>
+        <ul>
+          <li>At <code>ONE</code>, <code>LOCAL_ONE</code> and <code>LOCAL_QUORUM</code>, both sides of a partition between datacenters keep answering, and each side may miss the other's writes. That request is AP. In our cut-link test, dc1 kept serving these levels the whole time.</li>
+          <li>At <code>QUORUM</code> or <code>EACH_QUORUM</code> across datacenters, the side without a quorum refuses. That request chooses consistency over availability, though it still isn't linearizable (no rollback of failed writes, last write wins).</li>
+          <li>An LWT at <code>SERIAL</code> is linearizable for its partition, and unavailable on any side without a Paxos quorum.</li>
+        </ul>
+        <p>Without a partition, PACELC's second question applies: latency or consistency. That is the 2 ms against 85 ms in the latency widget. A good one-line answer: "Cassandra is tunable per request; most deployments run LOCAL_QUORUM, which is consistent within a datacenter and available across a datacenter failure, and use LWT for the few operations that need a single winner."</p>
+      </div>
+</div>
+</section>
+<section class="sec tc-lesson" id="production" data-title="Production signals">
+<div class="slide">
+<h2 id="h-production">Trade-offs and production signals</h2>
+<div class="tbl-wrap"><table class="cmp">
+  <thead><tr><th>What you see</th><th>Likely cause</th><th>How to confirm</th><th>Fix</th></tr></thead>
+  <tbody>
+    <tr><th>Writes "succeed" but readers don't see them for a while</th><td>Write and read levels that don't overlap (ONE + ONE, LOCAL levels read from the other DC)</td><td>Levels per query path in the driver config; whether readers and writers share a datacenter</td><td>LOCAL_QUORUM for both in one DC; EACH_QUORUM writes if another DC must read at once</td></tr>
+    <tr><th>p50 latency jumped by tens of milliseconds after a config change</th><td>A QUORUM, EACH_QUORUM or ALL level, or a non-local coordinator, in a multi-DC cluster</td><td>Per-statement levels; <code>nodetool proxyhistograms</code> on the coordinators; driver's local DC</td><td>LOCAL_* levels and a fixed local datacenter in the load-balancing policy</td></tr>
+    <tr><th>Unavailable errors with one or two nodes down</th><td>ALL or EACH_QUORUM, or RF too low for the level</td><td>The error's <code>required_replicas</code> and <code>alive_replicas</code></td><td>QUORUM levels with RF 3 or more; don't use ALL in request paths</td></tr>
+    <tr><th>Write timeouts during a node restart or GC pause</th><td>A replica in the quorum is slow; the write is usually stored anyway</td><td><code>WriteTimeout</code> with received responses; hints growing on coordinators</td><td>Retry only idempotent writes; find the slow node (GC, disk); hints will deliver</td></tr>
+    <tr><th>Hints directory growing, hint delivery logs, "hints are expired"</th><td>A node down or overloaded for long periods</td><td><code>du /var/lib/cassandra/hints</code>; <code>nodetool listpendinghints</code>; log</td><td>Fix the node; past <code>max_hint_window</code>, run a full repair of it</td></tr>
+    <tr><th>Deleted data reappears; replicas disagree on counts</th><td>Repair not run within <code>gc_grace_seconds</code>, or a node out longer than the hint window</td><td>Repair history (<code>system_distributed.repair_history</code>), <code>nodetool repair --preview</code></td><td>Scheduled repair of every table within the grace period</td></tr>
+    <tr><th>Updates "lost" with no error</th><td>Clock skew between clients, or read-modify-write without LWT</td><td><code>writetime()</code> of the cell against when it was written; NTP offsets</td><td>NTP with alerts; immutable rows, counters or LWT for competing updates</td></tr>
+    <tr><th>LWT latency and timeouts on a few partitions</th><td>Contention on hot partitions, or SERIAL across DCs</td><td><code>CAS Write Latency</code> in <code>proxyhistograms</code>; contention metrics; "result unknown" errors</td><td>Spread hot keys, LOCAL_SERIAL where one DC owns the data, Paxos v2, read at SERIAL after an unknown</td></tr>
+  </tbody>
+</table></div>
+<div class="prose">
+        <p><b>Trade-offs to say out loud.</b> Every consistency level is a point on one line: more replicas per request means fresher reads and more failures when nodes or links are down, and in two datacenters it means the WAN on every request. Hints, read repair and repair are how Cassandra keeps replicas converging; the first two are automatic and partial, the last is complete and your job. Timestamps make conflict resolution cheap and order-free, at the price of trusting clocks. LWT buys a single winner per partition at several round trips and a contention penalty.</p>
+      </div>
+</div>
+</section>
+<section class="sec tc-lesson" id="lab" data-title="Lab: three replicas">
+<div class="slide">
+<h2 id="h-lab">Lab: consistency levels, hints, repair and LWT on your laptop</h2>
+<div class="prose"><p>Three Cassandra 5.0.9 nodes in one datacenter, about 2.5 GB of memory in all. Use two terminals: A for shell commands, B for an interactive cqlsh session on c1. Each step was run as written on fresh containers; your timings and addresses will differ.</p></div>
+<h3>Part 1. Three replicas and the consistency levels</h3>
+<ol class="lab-steps" id="tc-lab-1" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Start three nodes, one after the other</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>wait_up() { until [ "$(docker exec c1 nodetool status 2&gt;/dev/null | grep -c '^UN')" -ge "$1" ]; do sleep 5; done; echo "$1 nodes up"; }
+docker network create tclab
+docker run -d --network tclab -e MAX_HEAP_SIZE=512M -e HEAP_NEWSIZE=128M -e CASSANDRA_SEEDS=c1 --name c1 --hostname c1 cassandra:5.0.9; wait_up 1
+docker run -d --network tclab -e MAX_HEAP_SIZE=512M -e HEAP_NEWSIZE=128M -e CASSANDRA_SEEDS=c1 --name c2 --hostname c2 cassandra:5.0.9; wait_up 2
+docker run -d --network tclab -e MAX_HEAP_SIZE=512M -e HEAP_NEWSIZE=128M -e CASSANDRA_SEEDS=c1 --name c3 --hostname c3 cassandra:5.0.9; wait_up 3</code></pre>
+    <p class="lab-look">a network id, three container ids and <code>1 nodes up</code>, <code>2 nodes up</code>, <code>3 nodes up</code>, about a minute apart.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Create a keyspace with three replicas and a table</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>docker exec c1 cqlsh -e "CREATE KEYSPACE lab WITH replication = {'class': 'NetworkTopologyStrategy', 'datacenter1': 3}; CREATE TABLE lab.carts (id int PRIMARY KEY, item text); CREATE TABLE lab.users (name text PRIMARY KEY, owner int);"</code></pre>
+    <p class="lab-look">no output. With RF 3 on three nodes, every node holds every row.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Open cqlsh on c1</h3>
+    <p class="lab-where">Terminal B</p>
+    <pre class="lab-cmd"><code>docker exec -it c1 cqlsh</code></pre>
+    <p class="lab-look">a <code>cqlsh&gt;</code> prompt. Keep this terminal open; it is terminal B from now on.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Write and read at QUORUM</h3>
+    <p class="lab-where">Terminal B (cqlsh)</p>
+    <pre class="lab-cmd"><code>CONSISTENCY QUORUM;
+INSERT INTO lab.carts (id, item) VALUES (1, 'book');
+SELECT * FROM lab.carts WHERE id = 1;</code></pre>
+    <p class="lab-look"><code>Consistency level set to QUORUM.</code> and the row <code>1 | book</code>. QUORUM with RF 3 is two replicas.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Stop c3 and wait until c1 sees it down</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>docker stop c3
+until docker exec c1 nodetool status | grep -q '^DN'; do sleep 1; done; echo c3 is down</code></pre>
+    <p class="lab-look"><code>c3</code>, then <code>c3 is down</code> after 10 to 20 seconds: the failure detector on c1 has convicted c3.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Try ALL, then QUORUM, with one replica down</h3>
+    <p class="lab-where">Terminal B (cqlsh)</p>
+    <pre class="lab-cmd"><code>CONSISTENCY ALL;
+INSERT INTO lab.carts (id, item) VALUES (1, 'pen');
+CONSISTENCY QUORUM;
+INSERT INTO lab.carts (id, item) VALUES (1, 'pen');</code></pre>
+    <p class="lab-look">a <code>NoHostAvailable</code> line that wraps the server's answer: <code>Unavailable('Error from server: code=1000 [Unavailable exception] message=&quot;Cannot achieve consistency level ALL&quot; info={… \'required_replicas\': 3, \'alive_replicas\': 2}')</code>. Then nothing for the QUORUM insert: it succeeded with two of three. The ALL write was refused before any replica was asked, because c1 already knew c3 was down.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Stop c2 too, then read at QUORUM and at ONE</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>docker stop c2
+until [ "$(docker exec c1 nodetool status | grep -c '^DN')" -ge 2 ]; do sleep 1; done; echo c2 and c3 are down
+docker exec c1 cqlsh -e "CONSISTENCY QUORUM; SELECT * FROM lab.carts WHERE id = 1;"
+docker exec c1 cqlsh -e "CONSISTENCY ONE; SELECT * FROM lab.carts WHERE id = 1;"</code></pre>
+    <p class="lab-look"><code>c2 and c3 are down</code>, an <code>Unavailable</code> error for QUORUM (required replicas 2, alive replicas 1), and <code>1 | pen</code> at ONE: one live replica is enough for ONE.</p>
+  </li>
+</ol>
+<h3>Part 2. Hinted handoff</h3>
+<ol class="lab-steps" id="tc-lab-2" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Write while two replicas are down</h3>
+    <p class="lab-where">Terminal B (cqlsh)</p>
+    <pre class="lab-cmd"><code>CONSISTENCY ONE;
+INSERT INTO lab.carts (id, item) VALUES (2, 'lamp');</code></pre>
+    <p class="lab-look"><code>Consistency level set to ONE.</code> and no error. c1 stored the row and also a hint for c2 and one for c3.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Look at the hints on c1</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>sleep 12; docker exec c1 ls -l /var/lib/cassandra/hints</code></pre>
+    <p class="lab-look">two files named <code>&lt;host id&gt;-&lt;timestamp&gt;-2.hints</code>, one per down node, each a few dozen bytes: the mutation for that node, written to disk within 10 s (<code>hints_flush_period</code>). c1 keeps writing hints for a down node until it has been down for <code>max_hint_window</code>, 3 hours by default.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Start c2 and c3 and watch the hints being delivered</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>docker start c2 c3; wait_up 3
+sleep 15; docker exec c1 grep 'Finished hinted handoff' /var/log/cassandra/system.log | cut -c1-140</code></pre>
+    <p class="lab-look"><code>3 nodes up</code>, then two log lines <code>Finished hinted handoff of file … to endpoint /172.…:7000</code>: c1 replayed each node's missed writes as soon as gossip saw it up.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Check that c3 now holds the row written while it was down</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>dump() { docker exec $1 nodetool flush lab carts; docker exec $1 bash -c 'for f in /var/lib/cassandra/data/lab/carts-*/*-Data.db; do /opt/cassandra/tools/bin/sstabledump $f; done' | grep -o '"key" : \[ "[0-9]*" \]' | sort -u; }
+dump c3</code></pre>
+    <p class="lab-look"><code>"key" : [ "1" ]</code> and <code>"key" : [ "2" ]</code>. <code>dump</code> flushes a node's memtable and prints the keys in its own SSTables, so it shows what this replica has, which no read at any consistency level can show you.</p>
+  </li>
+</ol>
+<h3>Part 3. Read repair</h3>
+<ol class="lab-steps" id="tc-lab-3" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Switch off hints on c1 and c2, stop c3, and write at QUORUM</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>docker exec c1 nodetool disablehandoff; docker exec c2 nodetool disablehandoff
+docker stop c3; until docker exec c1 nodetool status | grep -q '^DN'; do sleep 1; done; echo c3 is down
+docker exec c1 cqlsh -e "CONSISTENCY QUORUM; INSERT INTO lab.carts (id, item) VALUES (3, 'mug');"</code></pre>
+    <p class="lab-look"><code>c3 is down</code> and <code>Consistency level set to QUORUM.</code> No hints this time: this stands in for a node that stayed down longer than the hint window.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Bring c3 back: it doesn't have row 3</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>docker start c3; wait_up 3
+dump c3</code></pre>
+    <p class="lab-look"><code>3 nodes up</code>, then keys 1 and 2 only. c3 is up and serving, but it missed row 3.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Read row 3 at ALL with tracing</h3>
+    <p class="lab-where">Terminal B (cqlsh)</p>
+    <pre class="lab-cmd"><code>CONSISTENCY ALL;
+TRACING ON;
+SELECT * FROM lab.carts WHERE id = 3;
+TRACING OFF;</code></pre>
+    <p class="lab-look"><code>3 | mug</code> and a trace with a digest mismatch, then <code>READ_REPAIR_REQ</code> messages: the coordinator asked one replica for the data and the others for digests, saw that one digest differed, read the full data from all three, merged it by timestamp and wrote the newest version to the replica that was behind before answering.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Check c3 again</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>dump c3</code></pre>
+    <p class="lab-look">keys 1, 2 and 3: the read repaired c3. Only the partition that was read is repaired; other rows c3 missed stay missing until they are read at a level that asks more than one replica, or until anti-entropy repair.</p>
+  </li>
+</ol>
+<h3>Part 4. Anti-entropy repair</h3>
+<ol class="lab-steps" id="tc-lab-4" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Miss five more writes on c3</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>docker stop c3; until docker exec c1 nodetool status | grep -q '^DN'; do sleep 1; done; echo c3 is down
+for i in 10 11 12 13 14; do docker exec c1 cqlsh -e "CONSISTENCY QUORUM; INSERT INTO lab.carts (id, item) VALUES ($i, 'item$i');"; done
+docker start c3; wait_up 3
+dump c3</code></pre>
+    <p class="lab-look"><code>c3 is down</code>, five <code>Consistency level set to QUORUM.</code> lines, <code>3 nodes up</code>, then keys 1, 2 and 3 only.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Run a full repair of the keyspace on c3</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>docker exec c3 nodetool repair --full lab | tail -3
+dump c3</code></pre>
+    <p class="lab-look"><code>Repair completed successfully</code>, then all eight keys on c3. Repair built Merkle trees of each range on every replica, compared them, and streamed only the ranges that differed.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Switch hints back on</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>docker exec c1 nodetool enablehandoff; docker exec c2 nodetool enablehandoff; docker exec c1 nodetool statushandoff</code></pre>
+    <p class="lab-look"><code>Hinted handoff is running</code>.</p>
+  </li>
+</ol>
+<h3>Part 5. Last write wins and lightweight transactions</h3>
+<ol class="lab-steps" id="tc-lab-5" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Last write wins: an older timestamp loses, even when it arrives later</h3>
+    <p class="lab-where">Terminal B (cqlsh)</p>
+    <pre class="lab-cmd"><code>CONSISTENCY QUORUM;
+INSERT INTO lab.carts (id, item) VALUES (20, 'new') USING TIMESTAMP 2000;
+INSERT INTO lab.carts (id, item) VALUES (20, 'old') USING TIMESTAMP 1000;
+DELETE FROM lab.carts USING TIMESTAMP 1500 WHERE id = 20;
+SELECT item, writetime(item) FROM lab.carts WHERE id = 20;</code></pre>
+    <p class="lab-look"><code>new | 2000</code>. The insert and the delete both arrived after the first write and both were accepted, but each carries an older timestamp, so neither changes what a read returns. A client whose clock runs behind produces exactly these writes.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Equal timestamps: the larger value wins</h3>
+    <p class="lab-where">Terminal B (cqlsh)</p>
+    <pre class="lab-cmd"><code>INSERT INTO lab.carts (id, item) VALUES (21, 'apple') USING TIMESTAMP 5000;
+INSERT INTO lab.carts (id, item) VALUES (21, 'zebra') USING TIMESTAMP 5000;
+INSERT INTO lab.carts (id, item) VALUES (21, 'banana') USING TIMESTAMP 5000;
+SELECT item FROM lab.carts WHERE id = 21;</code></pre>
+    <p class="lab-look"><code>zebra</code>: with equal timestamps, the cell whose value compares larger wins, whatever the order. It is deterministic, so all replicas agree, but it has nothing to do with which write came last.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Claim a user name with a lightweight transaction</h3>
+    <p class="lab-where">Terminal B (cqlsh)</p>
+    <pre class="lab-cmd"><code>SERIAL CONSISTENCY SERIAL;
+INSERT INTO lab.users (name, owner) VALUES ('ann', 1) IF NOT EXISTS;
+INSERT INTO lab.users (name, owner) VALUES ('ann', 2) IF NOT EXISTS;</code></pre>
+    <p class="lab-look"><code>[applied]</code> <code>True</code> for the first insert, then <code>False | ann | 1</code> for the second: it was rejected, and the result shows the row that made the condition fail.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Trace a conditional update</h3>
+    <p class="lab-where">Terminal B (cqlsh)</p>
+    <pre class="lab-cmd"><code>TRACING ON;
+UPDATE lab.users SET owner = 3 WHERE name = 'ann' IF owner = 1;
+TRACING OFF;</code></pre>
+    <p class="lab-look"><code>True</code> and a trace with Paxos steps: preparing a ballot and collecting promises from a quorum, reading the current row, proposing the new value and having a quorum accept it, then committing. Each step is a round trip to the replicas, which is why a lightweight transaction costs several times a plain write.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Leave cqlsh and clean up</h3>
+    <p class="lab-where">Terminal A</p>
+    <pre class="lab-cmd"><code>docker rm -f c1 c2 c3
+docker network rm tclab</code></pre>
+    <p class="lab-look">the three names and <code>tclab</code>. (Type <code>EXIT</code> in terminal B first.)</p>
+  </li>
+</ol>
+</div>
+</section>
+<section class="sec tc-lesson" id="cheats" data-title="Flip cards">
+<div class="slide"><h2 id="h-cards">Flip cards</h2><div class="prose"><p>Say the answer out loud before you flip. Click or press Enter on a card.</p></div><div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div><div class="cards" id="cards"></div></div>
+</section>
+<section class="sec tc-lesson" id="quiz" data-title="Quiz">
+<div class="slide"><h2 id="h-quiz">Quiz</h2><div class="prose"><p>Ten questions, most built on the latencies, errors and counts recorded in this lesson. Results are saved in this browser.</p></div><div class="quiz-summary"><div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div><div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div><p class="muted small" style="flex:1 1 240px">Every option has an explanation, shown after you check.</p><button class="btn sm" type="button" id="qsReset">Reset answers</button></div></div><div class="qlist" id="qlist"></div>
+</section>
+<section class="sec tc-lesson" id="interview" data-title="Interview answers">
+<div class="slide"><h2 id="h-iv">Interview answers</h2><div class="prose"><p>Answer each question aloud first, then open the model answer. The Middle answer is what passes; the Senior points add the mechanism, the numbers and the failure cases.</p></div></div><div class="qlist" id="oelist"></div>
+</section>
+<section class="sec tc-lesson" id="mistakes" data-title="Common wrong answers">
+<div class="slide">
+<h2 id="h-wrong">Common wrong answers</h2>
+<div class="prose"><p>What weak candidates say about Cassandra's consistency, and the fact from this lesson that answers each.</p></div>
+<div class="wrong-list" id="wrong"></div>
+</div>
+<div class="slide">
+<h3>Where to go next</h3>
+<div class="bridge">
+        <a href="#m05-l12"><span class="eyebrow">V.12 &middot; NoSQL engines</span><b>Query-first modeling and DynamoDB comparison</b><span class="muted small">Tables designed around queries, partitions that stay small, and DynamoDB's own consistency choices</span></a>
+        <a href="#m06-l01"><span class="eyebrow">VI.1 &middot; Distributed data</span><b>CAP and PACELC without the clichés</b><span class="muted small">The general trade-off this lesson applied request by request</span></a>
+        <a href="#m06-l02"><span class="eyebrow">VI.2 &middot; Distributed data</span><b>Consistency models</b><span class="muted small">Linearizability, read-your-writes, monotonic reads: the precise names for what each level gives</span></a>
+        <a href="#m05-l07"><span class="eyebrow">V.7 &middot; NoSQL engines</span><b>Replica sets and consistency</b><span class="muted small">MongoDB's write and read concern: the same questions with a primary in charge</span></a>
+      </div>
+</div>
+</section>
