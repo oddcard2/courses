@@ -1,0 +1,737 @@
+<!-- Lesson V.12: Query-first modeling and DynamoDB comparison. Widgets, cards, quiz and interview answers live in m05-l12.js.
+     Recorded numbers come from Apache Cassandra 5.0.9 (docker cassandra:5.0.9) and DynamoDB Local 3.3.2 (docker amazon/dynamodb-local),
+     runs on 2026-12-22 on one 4 vCPU VM with 16 GB of memory. One node (1 GB heap) for the table-design and big-partition recordings;
+     six nodes in one datacenter (512 MB heaps, each container limited to 0.65 of a CPU, RF 3) for the query-cost, batch and hot-partition
+     recordings. Clients: Python 3.13 with cassandra-driver 3.30.1 (token-aware) and boto3, on the same VM.
+     DynamoDB Local emulates the API, not the service's partitions, capacity limits or replication. -->
+<section class="sec qf-lesson" id="intro" data-title="Introduction"><div class="slide hero">
+      <div class="eyebrow">Lesson V.12 &middot; NoSQL engines</div>
+      <h1>Query-first modeling and DynamoDB comparison</h1>
+      <p class="lede">In a relational database you model the data and let the planner find a way to answer any query. In Cassandra and DynamoDB the primary key is the only fast way in, so you model the queries: one table per access pattern, a partition key that spreads load and keeps partitions small, clustering columns that store rows in the order the screen needs. This lesson builds the chat-room model interviewers ask for, measures what the wrong key costs (filtering, indexes, a partition with ten million rows, one hot room on six nodes, batches), and then models the same chat in DynamoDB: partition and sort keys, single-table design, global secondary indexes, capacity units, and DynamoDB's own consistency and transaction choices.</p>
+      <div class="meta">
+        <span class="pill">About 85 min</span>
+        <span class="pill">Cassandra 5.0</span>
+        <span class="pill">DynamoDB</span>
+        <span class="pill">Data modeling</span>
+        <span class="pill">Anti-patterns</span>
+        <span class="pill pri-important">Interview weight: high</span>
+      </div>
+    </div></section>
+<section class="sec qf-lesson" id="hook" data-title="Interview hook">
+<div class="slide">
+<h2 id="h-hook">Interview hook</h2>
+<div class="prose"><p>Modeling questions are where interviewers find out whether a candidate has run Cassandra or only read about it. Weak answers start from entities ("a messages table with an id") and add an index when a query doesn't fit. Strong answers start from the access patterns, write the primary key for each one, say how big the biggest partition gets and how the bucket keeps it bounded, name what the design can't answer, and know when the honest answer is a different database.</p></div>
+<ul class="hook">
+        <li>Model chat messages so that "last 50 messages in a room" is fast.</li>
+        <li>This query needs ALLOW FILTERING. What do you do instead?</li>
+        <li>How big can a partition get, and how do you keep it bounded?</li>
+        <li>Design the same chat in DynamoDB: keys, indexes, capacity.</li>
+        <li>When would you argue against Cassandra?</li>
+      </ul>
+<div class="prose"><p><b>Depth tiers in this lesson.</b> <i>Middle:</i> partition key vs clustering columns, one table per query, denormalization, why ALLOW FILTERING and secondary indexes are slow, DynamoDB's partition and sort key. <i>Senior:</i> sizing partitions and choosing a time bucket, hot partitions and what they do to a cluster, SAI against legacy indexes against a second table, batches for atomicity rather than speed, single-table design with a GSI, capacity units and the per-partition limits, eventually vs strongly consistent reads. <i>Senior+:</i> the empty-bucket problem for quiet partitions, guardrails that check per SSTable, what a multi-partition batch costs on the coordinator, GSI back-pressure and eventual consistency, DynamoDB transaction cost and isolation, and the signals that say "use PostgreSQL".</p></div>
+</div>
+</section>
+<section class="sec qf-lesson" id="queryfirst" data-title="Query-first">
+<div class="slide">
+<h2 id="h-qf">Start from the queries, not the entities</h2>
+<div class="prose">
+        <p>Cassandra can find rows fast in exactly one way: by partition key, then by a range or prefix of the clustering columns inside that partition (lessons <a href="#m05-l09">V.9</a> and <a href="#m05-l10">V.10</a> showed why: the partition key picks the replicas through the token ring, and the clustering columns are the sort order inside each SSTable). There is no planner choosing among indexes and no join. So the modeling process runs backwards compared with PostgreSQL:</p>
+        <ol>
+          <li><b>List the access patterns</b>, from the screens and APIs: "the newest 50 messages in a room", "a user's messages", "one message by id", with expected rates and sizes.</li>
+          <li><b>Write one table per access pattern.</b> The equality conditions of the query become the partition key; the sort order and range conditions become the clustering columns.</li>
+          <li><b>Check each partition's size and heat.</b> If it grows without limit or takes most of the traffic, add a bucket to the partition key.</li>
+          <li><b>Write the data into every table that needs it</b> (denormalization), and decide how the copies stay in step.</li>
+        </ol>
+        <p>The primary key has two parts and each has one job. The <b>partition key</b> (the first element, in its own parentheses if it has several columns) decides which nodes hold the row and which rows live together. The <b>clustering columns</b> (the rest) decide the order of rows inside the partition. A query must give the whole partition key by equality, and may then restrict clustering columns left to right.</p>
+      </div>
+<figure class="diagram">
+  <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram of the chat message primary key, scrolls sideways on narrow screens">
+  <svg viewBox="0 0 760 330" role="img" aria-label="The primary key PRIMARY KEY ((room_id, day), message_id) with clustering order message_id descending. The partition key (room_id, day) is hashed with Murmur3 to a token, which picks three replicas on the ring. Inside the partition for room-7 on 2026-12-22, rows are stored sorted by message_id, newest first: 11:36:59, 11:26:43, 10:57:57 and so on, down to 00:08:28. The query SELECT … WHERE room_id = 'room-7' AND day = '2026-12-22' LIMIT 50 reads from the top of that one partition and stops after 50 rows.">
+    <defs><marker id="qfArr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs>
+    <text x="20" y="30" class="sv-mono">PRIMARY KEY ((room_id, day), message_id)  …  CLUSTERING ORDER BY (message_id DESC)</text>
+    <rect x="137" y="42" width="136" height="24" rx="6" class="acc-box"/><text x="205" y="59" text-anchor="middle" class="sv-small">partition key</text>
+    <rect x="283" y="42" width="98" height="24" rx="6" class="warn-box"/><text x="332" y="59" text-anchor="middle" class="sv-small">clustering</text>
+    <rect x="20" y="92" width="230" height="64" rx="10" class="acc-box"/>
+    <text x="135" y="116" text-anchor="middle" class="sv-head">('room-7', 2026-12-22)</text>
+    <text x="135" y="138" text-anchor="middle" class="sv-small">Murmur3 &rarr; token &rarr; 3 replicas</text>
+    <path d="M250 124 L300 124" class="arrow-acc" marker-end="url(#qfArr)"/>
+    <rect x="304" y="82" width="436" height="236" rx="12" class="soft-box"/>
+    <text x="320" y="104" class="sv-head">One partition on each replica: rows sorted newest first</text>
+    <g>
+      <rect x="320" y="116" width="404" height="30" rx="6" class="ok-box"/><text x="332" y="136" class="sv-mono">11:36:59  u684  "hi lunch tomorrow meeting ok"</text>
+      <rect x="320" y="150" width="404" height="30" rx="6" class="ok-box"/><text x="332" y="170" class="sv-mono">11:26:43  u591  "ok meeting done hi done build"</text>
+      <rect x="320" y="184" width="404" height="30" rx="6" class="ok-box"/><text x="332" y="204" class="sv-mono">10:57:57  u913  "hi coffee review hi"</text>
+      <text x="522" y="232" text-anchor="middle" class="sv-small">&hellip; 20 more rows for that day &hellip;</text>
+      <rect x="320" y="244" width="404" height="30" rx="6" class="soft-box"/><text x="332" y="264" class="sv-mono">00:08:28  u531  "hi lunch tests later ok"</text>
+    </g>
+    <path d="M300 130 L300 290" class="arrow" marker-end="url(#qfArr)"/>
+    <text x="40" y="200" class="sv-text">WHERE room_id = 'room-7'</text>
+    <text x="40" y="218" class="sv-text">  AND day = '2026-12-22'</text>
+    <text x="40" y="236" class="sv-text">LIMIT 50</text>
+    <text x="40" y="266" class="sv-small">one partition, read from the top,</text>
+    <text x="40" y="282" class="sv-small">no sort and no scan at read time</text>
+  </svg>
+  </div>
+  <figcaption>The partition key says where and with whom a row lives; the clustering columns say in which order. "Newest 50" is a read from the top of one partition because the table stores rows in that order.</figcaption>
+</figure>
+</div>
+<div class="slide">
+<h3 id="h-chat">The chat model, one table per access pattern</h3>
+<div class="tbl-wrap"><table class="cmp">
+  <thead><tr><th>Access pattern</th><th>Table and primary key</th><th>Query</th><th>Why this key</th></tr></thead>
+  <tbody>
+    <tr><th>Newest 50 messages in a room, then older pages</th><td><code>messages_by_room_day</code>: <code>((room_id, day), message_id)</code>, <code>message_id DESC</code></td><td><code>WHERE room_id = ? AND day = ? LIMIT 50</code>, then the previous day if fewer than 50</td><td>Equality on the room picks the partition; the day bounds its size; the timeuuid orders rows by time and keeps two messages in the same millisecond apart. That matters because an <code>INSERT</code> with an existing primary key silently overwrites the row: a clustering key of time and sender would lose one of two messages a user sends in the same second.</td></tr>
+    <tr><th>Older messages before a given one (scroll back)</th><td>same table</td><td><code>… AND message_id &lt; ? LIMIT 50</code></td><td>A clustering range: one contiguous slice from the position you stopped at. Paging by position, not by offset.</td></tr>
+    <tr><th>A user's newest messages</th><td><code>messages_by_user</code>: <code>(user_id, message_id)</code> DESC (bucket by month if users are very active)</td><td><code>WHERE user_id = ? LIMIT 50</code></td><td>A different equality means a different partition key, so a second table holding the same messages.</td></tr>
+    <tr><th>One message by id (edit, delete, link)</th><td><code>messages_by_id</code>: <code>(message_id)</code> with <code>room_id</code> and <code>day</code> as columns</td><td><code>WHERE message_id = ?</code></td><td>The lookup that finds which room partition to edit. Often you can avoid this table by putting room and day in the message link.</td></tr>
+    <tr><th>Rooms a user belongs to; members of a room</th><td><code>rooms_by_user (user_id, room_id)</code> and <code>members_by_room (room_id, user_id)</code></td><td><code>WHERE user_id = ?</code> / <code>WHERE room_id = ?</code></td><td>A many-to-many relation stored once from each side.</td></tr>
+  </tbody>
+</table></div>
+<div class="prose"><p>The same table written entity-first, <code>messages (message_id PRIMARY KEY, room_id, user_id, body)</code>, stores the same bytes but can answer only the lookup by id. The widget below shows what each of five designs does with five queries on 100,000 messages.</p></div>
+</div>
+<div class="slide">
+<div class="bench" id="qk">
+  <header><h3>Five primary keys, five queries</h3><span class="eyebrow">Recorded: two runs</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Table design</span><div class="seg" id="qkD"><button type="button" data-v="d1">Entity-first: (message_id)</button><button type="button" data-v="d2">(room_id), message_id ASC</button><button type="button" data-v="d3">(room_id), message_id DESC</button><button type="button" data-v="d4">((room_id, day)), message_id DESC</button><button type="button" data-v="d5">(user_id), message_id DESC</button></div></div>
+    </div>
+    <div class="ap-rows" id="qkRows"></div>
+    <div class="readout" id="qkOut"></div>
+    <p class="figcap">One node, 100,000 messages over 30 days in 100 rooms from 1,000 users, every table flushed to disk. Latency is the median of 20 runs from a Python client on the same VM (run 1 and run 2); "rows read" is the sum of the trace's <code>Read N live rows</code> lines. Cassandra 5.0.9, 2026-12-22.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Every query that names the partition key costs about 2 ms and reads only the rows it returns. The entity-first table refuses four of the five queries until you add ALLOW FILTERING, and then reads 5,807 rows to return 50 messages that aren't the newest (it can't sort across partitions), 50,462 rows for one user's 50, and every one of the 100,000 rows to find a single message in a time range (about 155 ms). Bucketing by day costs one thing: the newest 50 can span two partitions, so the room page made two 2 ms queries (24 today, then 39 from yesterday).</div>
+</div>
+</div>
+</section>
+<section class="sec qf-lesson" id="denorm" data-title="Denormalization">
+<div class="slide">
+<h2 id="h-denorm">Denormalize, and keep the copies in step</h2>
+<div class="prose">
+        <p>One table per query means each message is written two or three times. That is the deal: Cassandra makes writes cheap (an append to the commit log and a memtable, lesson <a href="#m05-l10">V.10</a>) so that reads can be single-partition slices. The costs move to three places:</p>
+        <ul>
+          <li><b>Disk.</b> On our six-node run each extra table cost about as much as the base table: 14.1 MB per node for <code>messages_by_user</code> against 13.5 MB for <code>messages_by_room</code>. A legacy secondary index on the same column took roughly 8 MB, and so did an SAI index; the second table costs more disk than either, but it answers the query from one partition instead of asking every node.</li>
+          <li><b>Writes.</b> The application writes every copy. If the copies must not disagree for long, put the inserts for one message in a <b>logged batch</b>: Cassandra first stores the whole batch in the batchlog on two other nodes, so if the coordinator dies halfway the remaining mutations are replayed. That is atomic in the sense "all of them eventually apply", not isolated: a reader can see the room copy before the user copy.</li>
+          <li><b>Updates and deletes.</b> Editing or deleting a message means finding and changing every copy, so you need every copy's full primary key. Keep the room and day in the message id link, or keep a lookup table like <code>messages_by_id</code>.</li>
+        </ul>
+        <p><b>Materialized views</b> were Cassandra's attempt to maintain the second table for you. In 5.0 they are off by default (<code>materialized_views_enabled: false</code> in <code>cassandra.yaml</code>; the error is <code>Materialized views are disabled. Enable in cassandra.yaml to use.</code>) because the view can drift from the base table with no reliable way to detect or repair it. Interviewers like candidates who know that, and who maintain the copies in application code or with a change stream instead.</p>
+        <p>A <b>static column</b> (declared <code>STATIC</code>) is stored once per partition rather than once per row, so a room's name or its message count can live in the room's partition without repeating it on every message. It is the one piece of "normalization" Cassandra offers inside a partition.</p>
+      </div>
+</div>
+</section>
+<section class="sec qf-lesson" id="partitions" data-title="Partition size and heat">
+<div class="slide">
+<h2 id="h-part">Partition size and hot partitions</h2>
+<div class="prose">
+        <p>A partition is the unit of placement, so its size and its traffic land on its replicas and nowhere else. Two limits matter in practice:</p>
+        <ul>
+          <li><b>Size.</b> The hard limit is 2 billion cells per partition (the Cassandra documentation's <a href="https://cassandra.apache.org/doc/4.0/cassandra/data_modeling/data_modeling_refining.html" target="_blank" rel="noopener">data modeling refining</a> page), far beyond where trouble starts. Cassandra 4.1 logged a warning at 100 MiB (<code>compaction_large_partition_warning_threshold: 100MiB</code> in its <code>cassandra.yaml</code>); 5.0 replaced it with the <code>partition_size_warn_threshold</code> and <code>partition_size_fail_threshold</code> guardrails, which are unset by default, so nothing warns unless you set them. They are checked per SSTable at flush and compaction, and the "fail" threshold only logs an error: compaction carries on.</li>
+          <li><b>Heat.</b> All reads and writes of a partition go to its RF replicas. One partition that takes most of the traffic saturates those few nodes while the rest of the cluster idles, and adding nodes doesn't help, because the partition can't be split.</li>
+        </ul>
+        <p>What a big partition does and doesn't hurt surprised us. Reading a slice from it stays cheap: the partition index lets the read jump to the right place, so the newest 50, the oldest 50 and 50 from the middle cost the same 2 to 4 ms at ten thousand rows and at ten million. What grows is everything that handles the partition as a whole: counting or reading all of it, compaction (the 1.3 GB partition was rewritten in one piece), repair and streaming to a new node, and the heap used while doing so.</p>
+      </div>
+<div class="bench" id="bp">
+  <header><h3>One partition, from ten thousand to ten million rows</h3><span class="eyebrow">Recorded: two runs</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Operation</span><div class="seg" id="bpO"><button type="button" data-v="head">Newest 50</button><button type="button" data-v="oldest">Oldest 50</button><button type="button" data-v="middle">50 from the middle</button><button type="button" data-v="count">count(*)</button><button type="button" data-v="page">Read every row</button></div></div>
+      <div class="ctl"><span>Run</span><div class="seg" id="bpR"><button type="button" data-v="0">Run 1 (after a restart)</button><button type="button" data-v="1">Run 2</button></div></div>
+    </div>
+    <div class="ap-rows" id="bpRows"></div>
+    <div class="kpis" id="bpKpi"></div>
+    <div class="readout" id="bpOut"></div>
+    <p class="figcap">One node, one table <code>(room_id, message_id)</code> newest first, four partitions of 10,000 to 10,000,000 rows with a 100-character body, compacted into one SSTable. Size from <code>nodetool tablehistograms</code> and the guardrail messages (132.5 bytes per row). Slice latency: median of 25 runs; the first-read column in run 1 came right after a restart. Cassandra 5.0.9, default timeouts (<code>read_request_timeout: 5000ms</code>), 2026-12-22.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> The three slices take the same 2 to 4 ms whatever the partition size. <code>count(*)</code> grows with it: 16 to 19 ms at 10,000 rows, about 1.4 s at a million, and at ten million it failed after exactly 5.0 s with <code>ReadTimeout … received only 0 responses</code> in both runs. Paging through every row worked (40.5 s for ten million) because each page is a separate request. With <code>partition_size_warn_threshold: 100MiB</code> set, the one-million-row partition (132.5 MB) produced a warning, and the ten-million-row one an ERROR line for the 500 MiB fail threshold, after which compaction finished anyway.</div>
+</div>
+</div>
+<div class="slide">
+<h3 id="h-hot">One hot room on six nodes</h3>
+<div class="prose"><p>Six nodes, RF 3, each container limited to 0.65 of a CPU so that a node can actually run out of capacity. A client kept 64 writes in flight for 30 s. In the first workload every write went to one of 10,000 rooms at random; in the others, half or all of the writes went to one room, <code>room-hot</code>, whose replicas are n1, n4 and n6.</p></div>
+<div class="bench" id="hp">
+  <header><h3>Write load spread over 10,000 rooms, or into one</h3><span class="eyebrow">Recorded: two runs</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Share of writes to room-hot</span><div class="seg" id="hpS"><button type="button" data-v="0.0">0% (spread)</button><button type="button" data-v="0.5">50%</button><button type="button" data-v="1.0">100%</button></div></div>
+      <div class="ctl"><span>Run</span><div class="seg" id="hpR"><button type="button" data-v="0">Run 1</button><button type="button" data-v="1">Run 2</button></div></div>
+    </div>
+    <div class="kpis" id="hpKpi"></div>
+    <div class="ap-rows" id="hpRows"></div>
+    <p class="figcap">CPU is each container's share of one CPU over the 30 s (its limit is 65%). LOCAL_QUORUM writes of about 50 bytes, token-aware Python client on the same VM, 64 in flight. Cassandra 5.0.9, 2026-12-22.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Spread out, all six nodes ran at 40 to 46% and the client got about 4,000 writes a second (the client was the limit). With every write in one room, n1 hit its 65% cap, n4 and n6 did the replica work at about 40%, the other three nodes sat at 2 to 3%, and throughput fell to about 2,300 to 2,500 a second: 40% less, with half the cluster idle. Adding nodes wouldn't change that; only a key that splits the room's traffic would.</div>
+</div>
+</div>
+</section>
+<section class="sec qf-lesson" id="buckets" data-title="Time buckets">
+<div class="slide">
+<h2 id="h-buckets">Time buckets: bounded partitions for data that keeps arriving</h2>
+<div class="prose">
+        <p>A chat room, a sensor or an account's events never stop growing, so a partition keyed by the room alone grows forever. The fix is a <b>bucket</b>: a coarse time column added to the partition key, <code>((room_id, day), message_id)</code>. Each partition then holds one room's messages for one day, and old buckets stop changing, which also suits compaction (TWCS, lesson <a href="#m05-l10">V.10</a>) and TTL-based expiry. It is also the answer to V.10's queue anti-pattern: instead of deleting from the head of one ever-growing partition, write into the current bucket and drop whole buckets when they expire.</p>
+        <p>Choosing the bucket is a trade-off between the busiest and the quietest partition:</p>
+        <ul>
+          <li><b>Too coarse</b> (a month, or no bucket) and the busiest room's partition grows past what you want to compact and stream as one unit.</li>
+          <li><b>Too fine</b> (an hour) and a quiet room's newest 50 messages are spread over days of empty buckets, each one a separate read. This is the <b>empty-bucket problem</b>. Fixes: a bucket size per room class, or a small table that records each room's latest non-empty buckets so the reader knows where to look.</li>
+        </ul>
+        <p>Many designs also add a fixed number of <b>shards</b> to the partition key, <code>((room_id, day, shard), message_id)</code> with the shard picked at random from 0 to N &minus; 1, when one partition's write rate is too hot even within a bucket. The reader then queries all N shards and merges them, so N stays small.</p>
+      </div>
+<figure class="diagram">
+  <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram of daily buckets for one room and the read that crosses two of them, scrolls sideways on narrow screens">
+  <svg viewBox="0 0 760 250" role="img" aria-label="Room-7's messages split into one partition per day: 2026-12-19 with 36 messages, 2026-12-20 with 31, 2026-12-21 with 39, 2026-12-22 with 24 so far. The read for the newest 50 queries the 2026-12-22 partition first and gets 24 rows, then queries 2026-12-21 with LIMIT 26 and stops. Older partitions are untouched. Each partition lives on its own three replicas, so a busy room's days spread over the cluster.">
+    <defs><marker id="qfArr2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs>
+    <text x="20" y="28" class="sv-head">messages_by_room_day: one partition per room per day</text>
+    <g>
+      <rect x="20" y="50" width="160" height="70" rx="10" class="soft-box"/><text x="100" y="78" text-anchor="middle" class="sv-head">room-7, 12-19</text><text x="100" y="100" text-anchor="middle" class="sv-small">36 rows</text>
+      <rect x="200" y="50" width="160" height="70" rx="10" class="soft-box"/><text x="280" y="78" text-anchor="middle" class="sv-head">room-7, 12-20</text><text x="280" y="100" text-anchor="middle" class="sv-small">31 rows</text>
+      <rect x="380" y="50" width="160" height="70" rx="10" class="warn-box"/><text x="460" y="78" text-anchor="middle" class="sv-head">room-7, 12-21</text><text x="460" y="100" text-anchor="middle" class="sv-small">39 rows: read 26</text>
+      <rect x="560" y="50" width="180" height="70" rx="10" class="ok-box"/><text x="650" y="78" text-anchor="middle" class="sv-head">room-7, 12-22</text><text x="650" y="100" text-anchor="middle" class="sv-small">24 rows so far: read all</text>
+    </g>
+    <path d="M650 166 L650 124" class="arrow-acc" marker-end="url(#qfArr2)"/>
+    <path d="M460 196 L460 124" class="arrow-warn" marker-end="url(#qfArr2)"/>
+    <text x="740" y="184" text-anchor="end" class="sv-text">1. day = '2026-12-22' LIMIT 50 &rarr; 24</text>
+    <text x="460" y="214" text-anchor="middle" class="sv-text">2. day = '2026-12-21' LIMIT 26 &rarr; 26</text>
+    <text x="190" y="160" text-anchor="middle" class="sv-small">older days: not read</text>
+    <text x="380" y="238" text-anchor="middle" class="sv-tiny">Counts are room-7 in the lesson's recorded data set (the lab's data set gives 24 and 47).</text>
+  </svg>
+  </div>
+  <figcaption>A day bucket bounds the partition at one day of one room. The price is that a page may need the previous bucket too, which is one more 2 ms single-partition read, issued only when the first returned fewer rows than asked.</figcaption>
+</figure>
+</div>
+<div class="slide">
+<div class="bench" id="bs">
+  <header><h3>Pick a bucket for your busiest and your quietest room</h3><span class="eyebrow">Computed from your inputs</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Messages a day, busiest room</span><div class="seg" id="bsN"><button type="button" data-v="1000">1,000</button><button type="button" data-v="20000">20,000</button><button type="button" data-v="200000">200,000</button><button type="button" data-v="2000000">2 million</button></div></div>
+      <div class="ctl"><span>Average message body</span><div class="seg" id="bsB"><button type="button" data-v="60">60 B</button><button type="button" data-v="300">300 B</button><button type="button" data-v="2000">2 KB</button></div></div>
+      <div class="ctl"><span>Bucket</span><div class="seg" id="bsK"><button type="button" data-v="hour">Hour</button><button type="button" data-v="day">Day</button><button type="button" data-v="week">Week</button><button type="button" data-v="month">Month</button><button type="button" data-v="none">None (one year kept)</button></div></div>
+    </div>
+    <div class="kpis" id="bsKpi"></div>
+    <div class="readout" id="bsOut"></div>
+    <p class="figcap">Size per row = body + user id (8 B) + about 30 B of key and row overhead, from our measurements (28 B per row on the 100-byte table, 36 B on the 54-byte one, uncompressed, which is what the guardrails and histograms count). Quiet room: 10 messages a day. Thresholds shown: 100 MiB (Cassandra 4.1's default warning) and 10 MiB.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> For 20,000 messages a day of 300 bytes, a day bucket is about 6.8 MB and a month about 206 MB: pick the day. At 2 million a day even the hour bucket is about 28 MB, a sign to add shards to the key. Now switch the bucket to an hour and look at the quiet room: its newest 50 messages span about five days, which is 120 hourly partitions to look in, most of them empty.</div>
+</div>
+</div>
+</section>
+<section class="sec qf-lesson" id="anti" data-title="Anti-patterns">
+<div class="slide">
+<h2 id="h-anti">Anti-patterns: what the wrong key turns into</h2>
+<div class="prose">
+        <p>When a query doesn't match a table's key, Cassandra offers several ways to run it anyway. Each one turns a single-partition read into a read that asks many token ranges, which in a cluster means many nodes.</p>
+        <ul>
+          <li><b>ALLOW FILTERING.</b> Without a partition key, the coordinator splits the whole token ring into ranges and asks replicas to scan them, filtering rows as it goes. With a <code>LIMIT</code> it stops once enough rows match, so the cost depends on how common the match is and where it happens to be. It is acceptable when the partition key is given and the filter only trims rows inside one partition; on a whole table it is a full scan.</li>
+          <li><b>Secondary indexes.</b> A legacy secondary index (<code>CREATE INDEX</code>, the 5.0 default <code>legacy_local_table</code>) and the newer storage-attached index (<code>USING 'sai'</code>) are both <b>local</b>: each node indexes only its own data. A query on the indexed column alone must therefore ask enough nodes to cover the whole ring. With the partition key as well, the index only filters inside one partition, which is cheap. SAI is faster and smaller than the legacy index and supports ranges and several columns, but it doesn't change that shape.</li>
+          <li><b>IN on many partition keys.</b> One coordinator fans out to every partition's replicas and waits for the slowest, holding all results. Twenty single-partition queries sent in parallel by a token-aware driver go straight to the right replicas.</li>
+          <li><b>Batches used for speed.</b> A batch is for atomicity (logged) or for writing many rows of one partition in one mutation (unlogged, same partition). A large multi-partition batch makes one coordinator hold and forward everything; Cassandra warns at 5 KiB and refuses at 50 KiB (<code>batch_size_warn_threshold</code>, <code>batch_size_fail_threshold</code>), and warns about unlogged batches spanning more than 10 partitions.</li>
+          <li><b>Read before write, queues and unbounded partitions</b>, covered in lessons <a href="#m05-l10">V.10</a> (tombstones in queues) and above (buckets).</li>
+        </ul>
+      </div>
+<figure class="diagram">
+  <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram comparing a single-partition read with an index or filtering read on six nodes, scrolls sideways on narrow screens">
+  <svg viewBox="0 0 760 270" role="img" aria-label="Left: a query on messages_by_user WHERE user_id = 'u42' goes from a token-aware client to one replica of that partition, which reads one partition; two nodes appeared in the trace and the median was about 4 ms. Right: the same question asked through an index or ALLOW FILTERING on messages_by_room has no partition key, so the coordinator sends range requests covering the whole ring, reaching four to six of the six nodes; medians were 34 to 96 ms with an index and 0.4 to 1.4 s with filtering.">
+    <defs><marker id="qfArr3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs>
+    <rect x="8" y="8" width="360" height="254" rx="14" class="soft-box" fill-opacity=".35"/>
+    <rect x="392" y="8" width="360" height="254" rx="14" class="soft-box" fill-opacity=".35"/>
+    <text x="24" y="32" class="sv-head">Table per query: WHERE user_id = 'u42'</text>
+    <text x="408" y="32" class="sv-head">Index or ALLOW FILTERING, no partition key</text>
+    <g>
+      <rect x="140" y="52" width="96" height="34" rx="8" class="acc-box"/><text x="188" y="74" text-anchor="middle" class="sv-small">client</text>
+      <circle cx="72" cy="160" r="22" class="ok-box"/><text x="72" y="164" text-anchor="middle" class="sv-small">n5</text>
+      <circle cx="140" cy="200" r="22" class="soft-box"/><text x="140" y="204" text-anchor="middle" class="sv-small">n1</text>
+      <circle cx="236" cy="200" r="22" class="soft-box"/><text x="236" y="204" text-anchor="middle" class="sv-small">n2</text>
+      <circle cx="304" cy="160" r="22" class="soft-box"/><text x="304" y="164" text-anchor="middle" class="sv-small">n3</text>
+      <circle cx="188" cy="130" r="22" class="ok-box"/><text x="188" y="134" text-anchor="middle" class="sv-small">n6</text>
+      <path d="M188 86 L188 106" class="arrow-acc" marker-end="url(#qfArr3)"/>
+      <path d="M168 140 L92 154" class="arrow-acc" marker-end="url(#qfArr3)"/>
+      <text x="188" y="246" text-anchor="middle" class="sv-small">one partition, 2 nodes in the trace, ~4 ms</text>
+    </g>
+    <g>
+      <rect x="524" y="52" width="96" height="34" rx="8" class="acc-box"/><text x="572" y="74" text-anchor="middle" class="sv-small">client</text>
+      <circle cx="572" cy="130" r="22" class="warn-box"/><text x="572" y="134" text-anchor="middle" class="sv-small">coord</text>
+      <circle cx="456" cy="170" r="22" class="warn-box"/><circle cx="512" cy="210" r="22" class="warn-box"/><circle cx="632" cy="210" r="22" class="warn-box"/><circle cx="688" cy="170" r="22" class="warn-box"/>
+      <path d="M572 86 L572 106" class="arrow-acc" marker-end="url(#qfArr3)"/>
+      <path d="M552 140 L478 164" class="arrow-warn" marker-end="url(#qfArr3)"/>
+      <path d="M560 150 L520 190" class="arrow-warn" marker-end="url(#qfArr3)"/>
+      <path d="M584 150 L624 190" class="arrow-warn" marker-end="url(#qfArr3)"/>
+      <path d="M592 140 L666 164" class="arrow-warn" marker-end="url(#qfArr3)"/>
+      <text x="572" y="246" text-anchor="middle" class="sv-small">range requests over the whole ring, 4–6 nodes</text>
+    </g>
+  </svg>
+  </div>
+  <figcaption>A local index removes the scan on each node but not the fan-out: without the partition key, the coordinator must ask enough nodes to cover every token range.</figcaption>
+</figure>
+</div>
+<div class="slide">
+<div class="bench" id="ap">
+  <header><h3>Ways to ask for one user's messages, on six nodes</h3><span class="eyebrow">Recorded: two runs</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Run</span><div class="seg" id="apR"><button type="button" data-v="0">Run 1 (500,000 messages)</button><button type="button" data-v="1">Run 2 (after the write tests)</button></div></div>
+      <div class="ctl"><span>Show</span><div class="seg" id="apM"><button type="button" data-v="p50">Median latency</button><button type="button" data-v="p90">90th percentile</button></div></div>
+    </div>
+    <div class="ap-rows" id="apRows"></div>
+    <div class="readout" id="apOut"></div>
+    <p class="figcap">Six nodes, RF 3, 0.65 CPU each. 500,000 messages in 5,000 rooms from 5,000 users in four tables: <code>by_room</code>, its copies with a legacy index and with an SAI index on <code>user_id</code>, and <code>by_user</code>. Run 2 came after the write and batch tests, which added rows: <code>by_room</code> then held 1,073,045 rows and the indexed copies about 540,000. LOCAL_ONE reads, latency over 20 runs after 3 warm-up runs; nodes and rows read from one trace per query. Cassandra 5.0.9, 2026-12-22.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> The second table answered in about 4 ms (12.7 ms median on the first, cold run) with two nodes in the trace. ALLOW FILTERING read 278,517 rows to find 50 in run 1 and 522,502 in run 2, and took 0.4 to 0.6 s; without a LIMIT it read the whole table and took up to 1.4 s, growing with the table. Both indexes avoided the scan but still asked four to six nodes and took 34 to 96 ms, SAI usually faster. Adding the partition key to the indexed query brought it back to 4 to 6 ms. An IN over 20 rooms took 31 to 41 ms against 18 to 21 ms for the same 20 reads sent in parallel.</div>
+</div>
+</div>
+<div class="slide">
+<h3 id="h-batch">Batches: atomicity, not speed</h3>
+<div class="prose"><p>Two measurements on the same six nodes. First, latency of writing 20 rows as one group, one group at a time: a logged batch, an unlogged batch and 20 parallel inserts, across 20 partitions and into one partition. Second, throughput and total server CPU per row with many groups in flight. The size warnings are the lab's messages.</p></div>
+<div class="bench" id="bt">
+  <header><h3>Twenty rows: batched or not, one partition or twenty</h3><span class="eyebrow">Recorded: two runs</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>View</span><div class="seg" id="btV"><button type="button" data-v="lat">Latency of one group</button><button type="button" data-v="cpu">Server CPU per row under load</button><button type="button" data-v="msg">Warnings and errors</button></div></div>
+      <div class="ctl" id="btRc"><span>Run</span><div class="seg" id="btR"><button type="button" data-v="0">Run 1</button><button type="button" data-v="1">Run 2</button></div></div>
+    </div>
+    <div class="ap-rows" id="btRows"></div>
+    <div class="readout" id="btOut"></div>
+    <p class="figcap">Rows of about 50 bytes, LOCAL_QUORUM, token-aware Python client. Latency: median and 90th percentile of 200 groups. Load: 60,000 rows with 160 rows in flight (8 batches of 20, or 160 single inserts); CPU summed over the six containers from their cgroup counters, divided by rows. Cassandra 5.0.9, 2026-12-22.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Twenty rows of one partition in one batch were the cheapest by far: one mutation, about 2 ms, and 141 to 182 &micro;s of server CPU per row. A logged batch across 20 partitions cost the most per row in run 2 (the batchlog write on two more nodes) and had the worst tail in run 1. The unlogged multi-partition batch used less CPU per row than 20 single inserts here, because each insert has its own request overhead; what it costs instead is one coordinator holding and forwarding all 20 rows, which is why the size limits exist. Single inserts were limited by the Python client at about 4,000 a second.</div>
+</div>
+<div class="prose"><p><b>What an index costs on writes.</b> During the loads above, <code>nodetool tablestats</code> reported a mean local write latency per replica of 0.040 to 0.049 ms for the plain table, 0.077 to 0.085 ms with a legacy index and 0.112 to 0.130 ms with SAI (three nodes each). The extra table <code>by_user</code> was 0.030 to 0.033 ms: a second table doubles the writes, but each one stays a plain append.</p></div>
+</div>
+</section>
+<section class="sec qf-lesson" id="dynamo" data-title="DynamoDB">
+<div class="slide">
+<h2 id="h-dynamo">The same chat in DynamoDB</h2>
+<div class="prose">
+        <p>DynamoDB, AWS's managed key-value and document database, shares Cassandra's Dynamo heritage (lesson <a href="#m05-l09">V.9</a>) and the same modeling rule: the key is the only fast way in. The vocabulary maps almost one to one:</p>
+      </div>
+<div class="tbl-wrap"><table class="cmp">
+  <thead><tr><th>Idea</th><th>Cassandra</th><th>DynamoDB</th></tr></thead>
+  <tbody>
+    <tr><th>Where data lives</th><td>Partition key &rarr; Murmur3 token &rarr; RF replicas you run</td><td>Partition key &rarr; internal hash &rarr; partitions AWS runs and splits</td></tr>
+    <tr><th>Order inside a key</th><td>Clustering columns, several, typed</td><td>One sort key (string, number or binary); compose several values into it and end with something unique, like <code>MSG#2026-12-22T10:17:00Z#m06</code> (time, then the message id)</td></tr>
+    <tr><th>Rows with one partition key</th><td>A partition</td><td>An item collection</td></tr>
+    <tr><th>Size limits</th><td>2 billion cells; trouble long before</td><td>400 KB per item; 10 GB per item collection only if the table has a local secondary index</td></tr>
+    <tr><th>A read of many rows</th><td>Paged by the driver (default 5,000 rows a page)</td><td>At most 1 MB per <code>Query</code> call, then <code>LastEvaluatedKey</code></td></tr>
+    <tr><th>Second access path</th><td>Another table you write (or a local index)</td><td>A global secondary index (GSI) DynamoDB maintains asynchronously, or a local secondary index (LSI)</td></tr>
+    <tr><th>Consistency</th><td>Per request: ONE, QUORUM, LOCAL_QUORUM (lesson <a href="#m05-l11">V.11</a>)</td><td>Per read: eventually consistent (default) or strongly consistent (double the read cost; not on GSIs)</td></tr>
+    <tr><th>Conditional write</th><td>Lightweight transaction (Paxos, several round trips)</td><td><code>ConditionExpression</code> on any write, one request</td></tr>
+    <tr><th>Multi-item atomicity</th><td>Logged batch (all eventually apply, no isolation); LWT within one partition</td><td><code>TransactWriteItems</code>: up to 100 items, 4 MB, any tables in one Region, serializable, double cost</td></tr>
+    <tr><th>Capacity</th><td>Nodes you size and add</td><td>Read and write units: on-demand (pay per request) or provisioned; 3,000 read and 1,000 write units per partition</td></tr>
+  </tbody>
+</table></div>
+<div class="prose"><p>Limits and rules on this slide come from the DynamoDB Developer Guide: <a href="https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Constraints.html" target="_blank" rel="noopener">constraints</a>, <a href="https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.ReadConsistency.html" target="_blank" rel="noopener">read consistency</a>, <a href="https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis.html" target="_blank" rel="noopener">transactions</a>, <a href="https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/SecondaryIndexes.html" target="_blank" rel="noopener">secondary indexes</a> and <a href="https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/burst-adaptive-capacity.html" target="_blank" rel="noopener">burst and adaptive capacity</a>.</p></div>
+</div>
+<div class="slide">
+<h3 id="h-single">Single-table design</h3>
+<div class="prose">
+        <p>Because DynamoDB has no joins and every table carries its own capacity and indexes, the common style is to put every entity of an application in <b>one table</b> with generic key names (<code>PK</code>, <code>SK</code>) and typed prefixes, arranged so that each access pattern is one <code>Query</code>. Items that are read together share a partition key: a room's metadata, its members and its messages all live under <code>PK = ROOM#r1</code>, sorted by <code>SK</code>. Because <code>MEMBER#…</code> and <code>META</code> sort before <code>MSG#…</code>, one query with <code>SK &lt; "MSG#"</code> returns the room and its members together, and <code>begins_with(SK, "MSG#")</code> in reverse returns the newest messages. A global secondary index with its own generic keys (<code>GSI1PK</code>, <code>GSI1SK</code>) serves the "by user" side: rooms of a user and a user's messages.</p>
+        <p><b>The sort key must be unique per message.</b> A <code>PutItem</code> to an existing primary key replaces the item without an error, so <code>MSG#&lt;time&gt;#&lt;sender&gt;</code> loses one of two messages a user sends in the same second (the lab shows the second put returning the first message as the item it replaced). End the sort key with the message id instead, and keep the sender as an attribute. A ULID makes a good message id: it is unique and sorts by creation time, so two messages in the same second still come back in the order they were sent. A condition <code>attribute_not_exists(SK)</code> on the put turns a collision into an error instead of a silent overwrite.</p>
+        <p>Single-table design is a tool, not a rule. It saves requests when entities really are read together; it costs readability, makes analytics exports harder, and every new access pattern needs a key that fits. Many teams use one table per service with a few entity types, which is the same idea at a sensible scale.</p>
+      </div>
+<figure class="diagram">
+  <div class="diagram-scroll" tabindex="0" role="region" aria-label="Diagram of the single-table chat layout, scrolls sideways on narrow screens">
+  <svg viewBox="0 0 760 300" role="img" aria-label="The Chat table. Item collection PK = ROOM#r1 holds, sorted by SK: MEMBER#u1, MEMBER#u2, META, then six messages, MSG#2026-12-21T09:00:00Z#m01 up to MSG#2026-12-22T10:17:00Z#m05 and MSG#2026-12-22T10:17:00Z#m06, the last two sent by u2 in the same second; the sender is an attribute, not part of the key. Query SK less than MSG# returns the members and META; begins_with MSG# with ScanIndexForward false returns the newest messages. Member and message items also carry GSI1PK = USER#u and GSI1SK = ROOM#r or MSG#time#id, so the index GSI1 groups them by user: USER#u2 holds ROOM#r1, ROOM#r2 and the user's messages.">
+    <text x="20" y="28" class="sv-head">Table Chat (PK, SK)</text>
+    <text x="420" y="28" class="sv-head">GSI1 (GSI1PK, GSI1SK), eventually consistent</text>
+    <rect x="20" y="40" width="370" height="248" rx="12" class="soft-box"/>
+    <text x="34" y="62" class="sv-mono">PK = ROOM#r1</text>
+    <g>
+      <rect x="34" y="72" width="342" height="26" rx="6" class="acc-box"/><text x="44" y="90" class="sv-mono">MEMBER#u1     GSI1: USER#u1 / ROOM#r1</text>
+      <rect x="34" y="102" width="342" height="26" rx="6" class="acc-box"/><text x="44" y="120" class="sv-mono">MEMBER#u2     GSI1: USER#u2 / ROOM#r1</text>
+      <rect x="34" y="132" width="342" height="26" rx="6" class="acc-box"/><text x="44" y="150" class="sv-mono">META          name = "Backend team"</text>
+      <rect x="34" y="162" width="342" height="26" rx="6" class="ok-box"/><text x="44" y="180" class="sv-mono">MSG#2026-12-21T09:00:00Z#m01 (u1)</text>
+      <text x="205" y="208" text-anchor="middle" class="sv-tiny">m02 to m04 &hellip;</text>
+      <rect x="34" y="222" width="342" height="26" rx="6" class="ok-box"/><text x="44" y="240" class="sv-mono">MSG#2026-12-22T10:17:00Z#m05 (u2)</text>
+      <rect x="34" y="252" width="342" height="26" rx="6" class="ok-box"/><text x="44" y="270" class="sv-mono">MSG#2026-12-22T10:17:00Z#m06 (u2)</text>
+    </g>
+    <rect x="420" y="40" width="320" height="248" rx="12" class="soft-box"/>
+    <text x="434" y="62" class="sv-mono">GSI1PK = USER#u2</text>
+    <rect x="434" y="72" width="292" height="26" rx="6" class="acc-box"/><text x="444" y="90" class="sv-mono">MSG#2026-12-21T09:01:00Z#m02</text>
+    <rect x="434" y="102" width="292" height="26" rx="6" class="acc-box"/><text x="444" y="120" class="sv-mono">&hellip; m04, m05, m06</text>
+    <rect x="434" y="132" width="292" height="26" rx="6" class="acc-box"/><text x="444" y="150" class="sv-mono">ROOM#r1</text>
+    <rect x="434" y="162" width="292" height="26" rx="6" class="acc-box"/><text x="444" y="180" class="sv-mono">ROOM#r2</text>
+    <text x="434" y="214" class="sv-small">"rooms of u2": begins_with(GSI1SK, "ROOM#")</text>
+    <text x="434" y="234" class="sv-small">"u2's messages": begins_with(GSI1SK, "MSG#")</text>
+    <text x="434" y="264" class="sv-tiny">Written by DynamoDB after the table write,</text>
+    <text x="434" y="278" class="sv-tiny">from the index's own capacity.</text>
+  </svg>
+  </div>
+  <figcaption>One item collection per room answers the room screen; the GSI regroups the same items by user. This is the lab's data set.</figcaption>
+</figure>
+</div>
+<div class="slide">
+<div class="bench" id="st">
+  <header><h3>Access patterns on one table, on DynamoDB Local</h3><span class="eyebrow">Recorded: two identical runs</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Request</span><div class="seg" id="stQ"></div></div>
+    </div>
+    <div class="kpis" id="stKpi"></div>
+    <pre class="tc-out tc-in" id="stReq"></pre>
+    <pre class="tc-out" id="stRes"></pre>
+    <div class="readout" id="stOut"></div>
+    <p class="figcap">DynamoDB Local 3.3.2 with boto3, 2026-12-22. One table <code>Chat</code> with GSI1: 20 rooms with 12 members each, 200 user profiles, 5,000 messages of 3 to 15 words keyed <code>MSG#&lt;time&gt;#&lt;ULID&gt;</code>, two more messages from u42 in r7 in the same second, and a room <code>busy</code> with 3,000 messages of about 1 KB. Capacity is what DynamoDB Local reported with <code>ReturnConsumedCapacity</code>; for reads and writes it follows the documented rounding, for transactions it doesn't (see the note). DynamoDB Local doesn't model partitions, throttling or replication lag.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Every access pattern is one <code>Query</code> of half a read unit to a few units, and the newest 50 messages cost 1.5 units eventually consistent and 3.0 strongly consistent. The same "user's messages" question without the GSI is a <code>Scan</code>: 5 pages, 8,462 items evaluated to return 26, 542.5 read units. The two messages u42 sent in the same second both come back, newest first. A strongly consistent read on the GSI is refused, as is a <code>Query</code> without the partition key. A query returns at most 1 MB: 958 items of about 1 KB per page. A 2.5 KB item cost 3 write units, and 6 when it also carried GSI keys. DynamoDB Local reported 2.0 units for a three-item transaction; the documented cost is two underlying operations per item, so trust the documentation, not the emulator, for transaction pricing.</div>
+</div>
+</div>
+<div class="slide">
+<h3 id="h-cap">Capacity, partitions and the hot key</h3>
+<div class="prose">
+        <p>DynamoDB bills and throttles in <b>capacity units</b>. One read unit is one strongly consistent read per second of an item up to 4 KB, or two eventually consistent reads; a transactional read costs two. One write unit is one write per second of up to 1 KB; a transactional write costs two. Sizes are rounded up per item (a 3,500-byte item reads as 4 KB, a 500-byte item writes as 1 KB), but a <code>Query</code> adds up the items it returns before rounding, so reading many small items together is cheap. A <code>Scan</code> is charged for every item it evaluates, not the ones the filter keeps (DynamoDB Developer Guide, <a href="https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/read-write-operations.html" target="_blank" rel="noopener">read and write operations</a>).</p>
+        <p><b>Capacity modes.</b> <i>On-demand</i> charges per request and scales by itself: new tables sustain up to 4,000 writes and 12,000 reads a second, and a table instantly takes up to double its previous peak, but can throttle if traffic exceeds double the previous peak within 30 minutes (<a href="https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/on-demand-capacity-mode.html" target="_blank" rel="noopener">on-demand mode</a>). <i>Provisioned</i> mode charges for units you reserve per second, with optional auto scaling; it is cheaper for steady, predictable traffic.</p>
+        <p><b>Per-partition limits.</b> Whatever the mode, one partition serves at most 3,000 read units and 1,000 write units a second. DynamoDB keeps up to 300 s of unused capacity as burst, and adaptive capacity moves hot items onto their own partitions, down to a single item, but no amount of capacity lets one partition key go past those limits. That is the same hot-partition problem as the six-node run above, with throttling errors instead of a saturated node, and the same fix: write sharding (a suffix on the key) or a different key.</p>
+      </div>
+<div class="bench" id="cu">
+  <header><h3>What a workload costs in capacity units</h3><span class="eyebrow">Computed from the documented formulas</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Item size</span><div class="seg" id="cuS"><button type="button" data-v="0.3">300 B</button><button type="button" data-v="1">1 KB</button><button type="button" data-v="3.5">3.5 KB</button><button type="button" data-v="8">8 KB</button><button type="button" data-v="40">40 KB</button></div></div>
+      <div class="ctl"><span>Reads</span><div class="seg" id="cuR"><button type="button" data-v="e">Eventually consistent</button><button type="button" data-v="s">Strongly consistent</button><button type="button" data-v="t">Transactional</button></div></div>
+      <div class="ctl"><span>Writes</span><div class="seg" id="cuW"><button type="button" data-v="n">Standard</button><button type="button" data-v="t">Transactional</button></div></div>
+      <div class="ctl"><span>GSIs each write updates</span><div class="seg" id="cuG"><button type="button" data-v="0">0</button><button type="button" data-v="1">1</button><button type="button" data-v="2">2</button></div></div>
+    </div>
+    <div class="kpis" id="cuKpi"></div>
+    <div class="readout" id="cuOut"></div>
+    <p class="figcap">Per single-item <code>GetItem</code> and <code>PutItem</code>, at 1,000 reads and 200 writes a second spread over many keys. GSI writes assume the GSI projects the whole item (<code>ALL</code>) and each write adds an index entry; a write that changes an index key also removes the old entry. Formulas from the DynamoDB Developer Guide.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> A 3.5 KB item reads for the same one unit as a 300-byte one, but writes for four. Strongly consistent doubles the read units and a transaction doubles again. One partition key can take 6,000 eventually consistent reads of a 4 KB item a second but only 1,000 writes of a 1 KB item, and only 25 writes a second of a 40 KB item: big items hit the per-partition write limit fast.</div>
+</div>
+</div>
+<div class="slide">
+<h3 id="h-ddbcons">DynamoDB's consistency and transaction choices</h3>
+<div class="prose">
+        <ul>
+          <li><b>Reads are eventually consistent by default.</b> A read may miss a write that just succeeded; <code>ConsistentRead: true</code> returns the latest successful write, at double the read cost, on the table and LSIs only. Compared with Cassandra (lesson <a href="#m05-l11">V.11</a>), the choice is one bit per read instead of a level per request, and AWS handles the replicas.</li>
+          <li><b>GSIs are always eventually consistent.</b> DynamoDB updates them after the table write. A user who posts and then opens "my messages" through the GSI may not see the post yet; the room view, read from the table, can use a strong read. If a GSI can't keep up with writes, the table's writes are throttled too (the index's capacity counts).</li>
+          <li><b>Conditional writes</b> (<code>attribute_not_exists(PK)</code>, version checks) are single-item compare-and-set in one request: the unique-name claim that needs a lightweight transaction in Cassandra.</li>
+          <li><b>Transactions</b> (<code>TransactWriteItems</code>, <code>TransactGetItems</code>) group up to 100 actions on distinct items, up to 4 MB, in one Region. They are serializable against single-item operations and read-committed against <code>Query</code>, <code>Scan</code> and batch reads; every item is read or written twice (prepare and commit), so the cost doubles even when the transaction is cancelled. A failed condition cancels the whole transaction with reasons per item, like <code>[ConditionalCheckFailed, None, None]</code> in the lab. A <code>ClientRequestToken</code> makes a retry within 10 minutes idempotent.</li>
+          <li><b>Global tables</b> replicate a table to other Regions. By default replication is asynchronous (typically under a second) and transactions only hold within the Region that ran them; a newer multi-Region strong consistency mode replicates synchronously before the write returns.</li>
+        </ul>
+      </div>
+</div>
+</section>
+<section class="sec qf-lesson" id="against" data-title="Arguing against">
+<div class="slide">
+<h2 id="h-against">When to argue against Cassandra (and DynamoDB)</h2>
+<div class="prose"><p>Interviewers ask this to see whether you pick tools by fit. Both databases are excellent at a narrow shape of workload: high, steady write volume on access patterns known in advance, partitions that stay small, availability across nodes or datacenters, and data you can denormalize. Outside that shape a relational database, usually PostgreSQL (lesson <a href="#m01-l04">I.4</a>), is the better default.</p></div>
+<div class="tbl-wrap"><table class="cmp">
+  <thead><tr><th>Signal in the requirements</th><th>Why it hurts here</th><th>Better fit</th></tr></thead>
+  <tbody>
+    <tr><th>Access patterns unknown or changing; ad-hoc filters, reports</th><td>Every new query is a new table and a backfill; filtering scans the cluster (0.4 to 1.4 s on six nodes above)</td><td>PostgreSQL with indexes; a warehouse for analytics</td></tr>
+    <tr><th>Joins and relations across entities</th><td>No joins: denormalize every combination or join in the application</td><td>PostgreSQL</td></tr>
+    <tr><th>Multi-row transactions with invariants (balances, inventory, bookings)</th><td>Logged batches aren't isolated; LWTs serialize one partition at several round trips; DynamoDB transactions cap at 100 items at double cost</td><td>PostgreSQL or another SQL database; distributed SQL if it must scale out</td></tr>
+    <tr><th>Small data, modest traffic</th><td>A three-node cluster plus repairs and compaction tuning to run what one PostgreSQL instance does</td><td>PostgreSQL (or DynamoDB on-demand if you are on AWS and the patterns fit)</td></tr>
+    <tr><th>Lots of updates and deletes on the same rows, queues</th><td>Tombstones, read amplification, repair within <code>gc_grace_seconds</code> (lesson <a href="#m05-l10">V.10</a>)</td><td>PostgreSQL; Redis streams or a real queue for queues</td></tr>
+    <tr><th>One key takes most of the traffic</th><td>A hot partition is capped by its replicas (40% less throughput in our run) or throttled at 1,000 writes a second in DynamoDB</td><td>A key with write sharding, a cache in front, or a different design</td></tr>
+    <tr><th>Full-text search, geospatial, secondary filters on many columns</th><td>SAI helps with a few columns but still fans out without the partition key</td><td>Elasticsearch next to the primary database (lesson <a href="#m05-l13">V.13</a>)</td></tr>
+  </tbody>
+</table></div>
+<div class="prose"><p>And when the fit is right: chat history, activity feeds, IoT readings, event logs, user timelines, write-heavy time series kept for a fixed period, globally distributed data that must keep accepting writes when a region fails. Between the two, the usual deciding factors are operations (DynamoDB is managed and pay-per-use, Cassandra is run by you but portable and with no per-request bill), item and partition limits (400 KB items and 1,000 writes a second per partition in DynamoDB), and multi-datacenter consistency control (Cassandra's per-request levels against DynamoDB's eventual or strong reads).</p></div>
+</div>
+</section>
+<section class="sec qf-lesson" id="production" data-title="Production signals">
+<div class="slide">
+<h2 id="h-production">Trade-offs and production signals</h2>
+<div class="tbl-wrap"><table class="cmp">
+  <thead><tr><th>Symptom</th><th>Likely cause</th><th>How you confirm it</th><th>Fix</th></tr></thead>
+  <tbody>
+    <tr><th>Compactions and repairs of one table take far longer than others; heap pressure on a few nodes</th><td>Large partitions</td><td><code>nodetool tablehistograms</code> (Partition Size max), <code>nodetool tablestats</code> (Compacted partition maximum bytes), guardrail warnings if set</td><td>Add a bucket to the key and migrate; set <code>partition_size_warn_threshold</code> so it warns next time</td></tr>
+    <tr><th>A few nodes at high CPU, the rest idle; coordinator timeouts for some keys</th><td>Hot partition</td><td>Per-node CPU and request rates, <code>nodetool toppartitions</code> on the hot replicas</td><td>Spread the key (shards, finer bucket), cache reads, rate-limit the producer</td></tr>
+    <tr><th>Reads slow and getting slower as data grows; high read latency on all nodes</th><td>ALLOW FILTERING or index queries without the partition key</td><td>Tracing: <code>Submitting range requests on N ranges</code>, many nodes in the trace, <code>Read N live rows</code> far above the rows returned</td><td>A table for that query; set the guardrail <code>allow_filtering_enabled: false</code> so application users can't filter (guardrails skip superusers, and in our test the anonymous user of a cluster without authentication too)</td></tr>
+    <tr><th><code>Batch for [...] is of size …</code> warnings, <code>Batch too large</code> errors</th><td>Multi-partition batches used for bulk loading</td><td>The client warnings, the coordinator's log</td><td>Parallel single-partition writes; logged batches only for copies that must all apply</td></tr>
+    <tr><th>Copies disagree: a message in the room view but not in the user's list</th><td>Denormalized writes not grouped, or a failed write not retried</td><td>Compare the tables for a sample of keys</td><td>Logged batch per entity, idempotent retries, a periodic reconciliation job</td></tr>
+    <tr><th>DynamoDB <code>ProvisionedThroughputExceededException</code> or throttling on one key while the table has spare capacity</th><td>A partition over 3,000 read or 1,000 write units, or a GSI that can't keep up</td><td>CloudWatch throttle metrics per table and index; CloudWatch Contributor Insights for the hottest keys</td><td>Write sharding, smaller items, a cache (DAX), or more GSI capacity</td></tr>
+    <tr><th>DynamoDB bill dominated by reads</th><td>Scans with filters, strong reads where eventual would do, large items read for a few attributes</td><td><code>ReturnConsumedCapacity</code> per call, CloudWatch consumed units</td><td>Query a key or a GSI, eventual reads, split large attributes into separate items</td></tr>
+  </tbody>
+</table></div>
+</div>
+</section>
+<section class="sec qf-lesson" id="lab" data-title="Lab: Cassandra and DynamoDB Local">
+<div class="slide">
+<h2 id="h-lab">Lab: query-first tables, the wrong key, a growing partition, batches and DynamoDB on your laptop</h2>
+<div class="prose"><p>One Cassandra 5.0.9 node (about 1.5 GB of memory) and DynamoDB Local in Docker, driven from one terminal. The AWS CLI runs in a container too, so you need nothing but Docker. Each step was run as written on fresh containers; your ids, timings and some counts in traces will differ. Commands that span several lines are meant to be pasted as one block.</p></div>
+<h3>Part 1. One node and three tables, each built for one query</h3>
+<ol class="lab-steps" id="qf-lab-1" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Start one Cassandra node</h3>
+    <p class="lab-where">Terminal</p>
+    <pre class="lab-cmd"><code>docker network create qflab
+docker run -d --network qflab -e MAX_HEAP_SIZE=1G -e HEAP_NEWSIZE=256M --name c1 --hostname c1 cassandra:5.0.9
+until docker exec c1 cqlsh -e 'SELECT now() FROM system.local' &gt;/dev/null 2&gt;&amp;1; do sleep 3; done; echo c1 is up</code></pre>
+    <p class="lab-look">a network id, a container id and, about a minute later, <code>c1 is up</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Create the keyspace and three tables</h3>
+    <p class="lab-where">Terminal</p>
+    <pre class="lab-cmd"><code>docker exec -i c1 cqlsh &lt;&lt;'EOF'
+CREATE KEYSPACE chat WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1};
+CREATE TABLE chat.messages_by_id (message_id timeuuid PRIMARY KEY, room_id text, day date, user_id text, body text);
+CREATE TABLE chat.messages_by_room_day (room_id text, day date, message_id timeuuid, user_id text, body text,
+  PRIMARY KEY ((room_id, day), message_id)) WITH CLUSTERING ORDER BY (message_id DESC);
+CREATE TABLE chat.messages_by_user (user_id text, message_id timeuuid, room_id text, day date, body text,
+  PRIMARY KEY (user_id, message_id)) WITH CLUSTERING ORDER BY (message_id DESC);
+EOF</code></pre>
+    <p class="lab-look">no output. <code>messages_by_id</code> is the entity-first table (one row per message, keyed by its id); <code>messages_by_room_day</code> answers &ldquo;latest messages in a room&rdquo;, one partition per room per day, newest first; <code>messages_by_user</code> answers &ldquo;latest messages by a user&rdquo;. Same data, three primary keys.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Generate 20,000 messages and load them into all three tables</h3>
+    <p class="lab-where">Terminal</p>
+    <pre class="lab-cmd"><code>docker exec -i c1 python3 - &lt;&lt;'EOF'
+import random, uuid, datetime
+random.seed(42)
+end = datetime.datetime(2026, 12, 22, 12, 0, tzinfo=datetime.timezone.utc)
+words = "hi ok sure thanks lunch deploy build tests merge review later coffee".split()
+with open('/tmp/messages.csv', 'w') as f:
+    for i in range(20000):
+        t = end - datetime.timedelta(seconds=random.uniform(0, 7 * 86400))
+        ticks = int(t.timestamp() * 1e7) + 0x01B21DD213814000
+        mid = uuid.UUID(fields=(ticks &amp; 0xffffffff, (ticks &gt;&gt; 32) &amp; 0xffff, ((ticks &gt;&gt; 48) &amp; 0x0fff) | 0x1000, 0x80 | (i &gt;&gt; 8 &amp; 0x3f), i &amp; 0xff, 0x0242ac120000 | i &gt;&gt; 14))
+        body = ' '.join(random.choice(words) for _ in range(random.randint(3, 10)))
+        f.write('%s,room-%d,%s,u%d,%s\n' % (mid, random.randrange(50), t.date(), random.randrange(500), body))
+print('wrote 20000 rows')
+EOF
+for t in messages_by_id messages_by_room_day messages_by_user; do
+  docker exec c1 cqlsh -e "COPY chat.$t (message_id, room_id, day, user_id, body) FROM '/tmp/messages.csv'" | grep 'rows imported'
+done</code></pre>
+    <p class="lab-look"><code>wrote 20000 rows</code>, then three lines that start <code>20000 rows imported from 1 files</code>. Each message lands in all three tables: that is denormalization, the price of query-first modeling.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Read the latest messages in a room: today's bucket, then yesterday's</h3>
+    <p class="lab-where">Terminal</p>
+    <pre class="lab-cmd"><code>docker exec c1 cqlsh -e "SELECT toTimestamp(message_id) AS sent, user_id, body FROM chat.messages_by_room_day WHERE room_id = 'room-7' AND day = '2026-12-22' LIMIT 50;" | tail -4
+docker exec c1 cqlsh -e "SELECT count(*) FROM chat.messages_by_room_day WHERE room_id = 'room-7' AND day = '2026-12-21';"</code></pre>
+    <p class="lab-look">the oldest of today's rows and <code>(24 rows)</code>: today's bucket holds only 24 messages, so the page needs 26 more from yesterday's partition, which holds <code>47</code>. Both are single-partition reads, newest first, with no sort at read time.</p>
+  </li>
+</ol>
+<h3>Part 2. What the wrong primary key costs</h3>
+<ol class="lab-steps" id="qf-lab-2" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Ask the entity-first table for a room's messages</h3>
+    <p class="lab-where">Terminal</p>
+    <pre class="lab-cmd"><code>docker exec c1 cqlsh -e "SELECT * FROM chat.messages_by_id WHERE room_id = 'room-7' LIMIT 50;"</code></pre>
+    <p class="lab-look"><code>InvalidRequest: … Cannot execute this query as it might involve data filtering and thus may have unpredictable performance. If you want to execute this query despite the performance unpredictability, use ALLOW FILTERING</code>. Cassandra refuses to scan the table without being told to.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Add ALLOW FILTERING and trace it</h3>
+    <p class="lab-where">Terminal</p>
+    <pre class="lab-cmd"><code>docker exec c1 cqlsh -e "TRACING ON; SELECT toTimestamp(message_id) AS sent FROM chat.messages_by_id WHERE room_id = 'room-7' LIMIT 5 ALLOW FILTERING;" | grep -E '^ +20|rows\)|Read [0-9]+ live'</code></pre>
+    <p class="lab-look">five timestamps from different days, in no order, then <code>(5 rows)</code> and a trace line like <code>Read 475 live rows and 0 tombstone cells</code>. The node scanned the table until five rows matched: hundreds of rows read for five, and not the latest five either. <code>ORDER BY</code> isn't allowed here at all, because the rows aren't sorted by time across partitions.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Messages by a user: the second table against filtering</h3>
+    <p class="lab-where">Terminal</p>
+    <pre class="lab-cmd"><code>docker exec c1 cqlsh -e "TRACING ON; SELECT toTimestamp(message_id) AS sent, room_id FROM chat.messages_by_user WHERE user_id = 'u42' LIMIT 3;" | grep -E 'rows\)|Read [0-9]+ live'
+docker exec c1 cqlsh -e "TRACING ON; SELECT toTimestamp(message_id) AS sent, room_id FROM chat.messages_by_room_day WHERE user_id = 'u42' LIMIT 3 ALLOW FILTERING;" | grep -E 'rows\)|Read [0-9]+ live'</code></pre>
+    <p class="lab-look"><code>(3 rows)</code> and <code>Read 3 live rows</code> from <code>messages_by_user</code>; <code>(3 rows)</code> and about <code>Read 1958 live rows</code> from the filtered query, which also returns them in partition order, not newest first.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Add a storage-attached index (SAI) and query by user again</h3>
+    <p class="lab-where">Terminal</p>
+    <pre class="lab-cmd"><code>docker exec c1 cqlsh -e "CREATE INDEX msgs_by_user_sai ON chat.messages_by_room_day (user_id) USING 'sai';"
+sleep 5
+docker exec c1 cqlsh -e "TRACING ON; SELECT toTimestamp(message_id) AS sent, room_id FROM chat.messages_by_room_day WHERE user_id = 'u42' LIMIT 3;" | grep -E 'rows\)|ranges|using index|Index query'</code></pre>
+    <p class="lab-look"><code>(3 rows)</code> without ALLOW FILTERING, <code>Submitting range requests on 17 ranges</code>, <code>Executing read on chat.messages_by_room_day using index msgs_by_user_sai</code> and a summary line <code>Index query accessed memtable indexes, 1 SSTable index …</code>. The index removes the full scan, but the query still has no partition key, so in a cluster it asks every token range, which means many nodes (lesson numbers above).</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Try a materialized view</h3>
+    <p class="lab-where">Terminal</p>
+    <pre class="lab-cmd"><code>docker exec c1 cqlsh -e "CREATE MATERIALIZED VIEW chat.mv_by_user AS SELECT * FROM chat.messages_by_id WHERE user_id IS NOT NULL AND message_id IS NOT NULL PRIMARY KEY (user_id, message_id);"</code></pre>
+    <p class="lab-look"><code>InvalidRequest: … Materialized views are disabled. Enable in cassandra.yaml to use.</code> They are off by default in Cassandra 5.0 (<code>materialized_views_enabled: false</code>): the project marks them experimental.</p>
+  </li>
+</ol>
+<h3>Part 3. A partition that never stops growing</h3>
+<ol class="lab-steps" id="qf-lab-3" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Warn above 10 MiB, then write 300,000 messages into one room with no bucket</h3>
+    <p class="lab-where">Terminal</p>
+    <pre class="lab-cmd"><code>docker exec c1 nodetool setguardrailsconfig partition_size_threshold 100MiB 10MiB
+docker exec -i c1 python3 - &lt;&lt;'EOF'
+import uuid
+words = "hi ok sure thanks lunch deploy build tests merge review later coffee".split()
+start = 1767225600  # 2026-01-01 00:00 UTC
+with open('/tmp/busy.csv', 'w') as f:
+    for i in range(300000):
+        ticks = int((start + i * 60) * 1e7) + 0x01B21DD213814000
+        mid = uuid.UUID(fields=(ticks &amp; 0xffffffff, (ticks &gt;&gt; 32) &amp; 0xffff, ((ticks &gt;&gt; 48) &amp; 0x0fff) | 0x1000, 0x80, 0x01, 0x0242ac120002))
+        f.write('%s,busy-room,u%d,%s\n' % (mid, i % 500, ' '.join(words[(i + k) % 12] for k in range(12))))
+print('wrote 300000 rows')
+EOF
+docker exec c1 cqlsh -e "CREATE TABLE chat.room_no_bucket (room_id text, message_id timeuuid, user_id text, body text, PRIMARY KEY (room_id, message_id)) WITH CLUSTERING ORDER BY (message_id DESC);"
+docker exec c1 cqlsh -e "COPY chat.room_no_bucket (message_id, room_id, user_id, body) FROM '/tmp/busy.csv'" | grep 'rows imported'
+docker exec c1 nodetool flush chat room_no_bucket
+docker logs c1 2&gt;&amp;1 | grep -o 'Guardrail partition_size violated.*has size [0-9]*'</code></pre>
+    <p class="lab-look"><code>wrote 300000 rows</code>, <code>300000 rows imported</code>, then one or more warnings like <code>Guardrail partition_size violated: Partition chat.room_no_bucket:busy-room on sstable … has size 11784094</code>. The default is no warning at all (<code>partition_size_warn_threshold</code> is unset in 5.0); we set 10 MiB warn and 100 MiB fail at runtime. The check runs per SSTable at flush and compaction, so a partition spread over several SSTables can be larger than any one warning says.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Compact it into one SSTable and look at the partition size</h3>
+    <p class="lab-where">Terminal</p>
+    <pre class="lab-cmd"><code>docker exec c1 nodetool compact chat room_no_bucket
+docker exec c1 nodetool tablestats chat.room_no_bucket | grep -E 'SSTable count|Compacted partition maximum bytes'</code></pre>
+    <p class="lab-look"><code>SSTable count: 1</code> and <code>Compacted partition maximum bytes: 30130992</code>: about 29 MiB in one partition, which compaction, repair and streaming must handle as one unit on each replica.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Read the newest rows, then count the whole partition</h3>
+    <p class="lab-where">Terminal</p>
+    <pre class="lab-cmd"><code>docker exec c1 cqlsh -e "SELECT toTimestamp(message_id) AS sent FROM chat.room_no_bucket WHERE room_id = 'busy-room' LIMIT 3;" | grep -E '^ +20'
+time docker exec c1 cqlsh --request-timeout=60 -e "SELECT count(*) FROM chat.room_no_bucket WHERE room_id = 'busy-room';" | grep -E '^ +[0-9]+$'</code></pre>
+    <p class="lab-look">three timestamps at the newest end (<code>2026-07-28 07:59:00</code>, a minute apart) almost at once, then <code>300000</code> and a <code>real</code> time of a second or two. A slice of a big partition is still cheap; anything that reads the whole partition grows with it. On our 10-million-row partition the count timed out.</p>
+  </li>
+</ol>
+<h3>Part 4. Batches</h3>
+<ol class="lab-steps" id="qf-lab-4" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Send logged and unlogged batches of different shapes</h3>
+    <p class="lab-where">Terminal</p>
+    <pre class="lab-cmd"><code>docker exec -i c1 sh -c 'cat &gt; /tmp/mkbatch.py' &lt;&lt;'EOF'
+import sys
+rows, parts, size, kind = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
+print('BEGIN ' + ('UNLOGGED ' if kind == 'UNLOGGED' else '') + 'BATCH')
+for i in range(rows):
+    print("INSERT INTO chat.room_no_bucket (room_id, message_id, user_id, body) VALUES ('b-%d', now(), 'u1', '%s');" % (i % parts, 'x' * size))
+print('APPLY BATCH;')
+EOF
+batch() {  # batch &lt;rows&gt; &lt;partitions&gt; &lt;body bytes&gt; &lt;LOGGED|UNLOGGED&gt;
+  docker exec c1 sh -c "python3 /tmp/mkbatch.py $* &gt; /tmp/batch.cql &amp;&amp; cqlsh -f /tmp/batch.cql" 2&gt;&amp;1 | tail -2
+}
+echo "20 rows, 20 partitions, 300 B:"; batch 20 20 300 LOGGED
+echo "20 rows, 1 partition, 300 B:"; batch 20 1 300 LOGGED
+echo "200 rows, 200 partitions, 300 B:"; batch 200 200 300 LOGGED
+echo "200 rows, 1 partition, 300 B:"; batch 200 1 300 LOGGED
+echo "15 rows, 15 partitions, unlogged:"; batch 15 15 20 UNLOGGED</code></pre>
+    <p class="lab-look">for 20 rows in 20 partitions: <code>Batch for [chat.room_no_bucket] is of size 8160, exceeding specified threshold of 5120 by 3040.</code> Nothing for 20 rows in one partition. For 200 rows in 200 partitions: <code>InvalidRequest: … message="Batch too large"</code> (over the 50 KiB fail threshold). Nothing for 200 rows in one partition: the size thresholds apply to multi-partition batches. For 15 partitions unlogged: <code>Unlogged batch covering 15 partitions detected …</code>.</p>
+  </li>
+</ol>
+<h3>Part 5. The same chat in DynamoDB (DynamoDB Local)</h3>
+<ol class="lab-steps" id="qf-lab-5" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Start DynamoDB Local and create a table with one global secondary index</h3>
+    <p class="lab-where">Terminal</p>
+    <pre class="lab-cmd"><code>docker run -d --network qflab --name ddb amazon/dynamodb-local:3.3.2 -jar DynamoDBLocal.jar -inMemory
+ddb() { docker run --rm --network qflab -v /tmp/qflab:/work -w /work -e AWS_ACCESS_KEY_ID=local -e AWS_SECRET_ACCESS_KEY=local -e AWS_DEFAULT_REGION=us-east-1 amazon/aws-cli:2.44.6 --endpoint-url http://ddb:8000 --output json dynamodb "$@"; }
+mkdir -p /tmp/qflab
+until ddb list-tables &gt;/dev/null 2&gt;&amp;1; do sleep 1; done
+ddb create-table --table-name Chat --billing-mode PAY_PER_REQUEST \
+  --attribute-definitions AttributeName=PK,AttributeType=S AttributeName=SK,AttributeType=S AttributeName=GSI1PK,AttributeType=S AttributeName=GSI1SK,AttributeType=S \
+  --key-schema AttributeName=PK,KeyType=HASH AttributeName=SK,KeyType=RANGE \
+  --global-secondary-indexes 'IndexName=GSI1,KeySchema=[{AttributeName=GSI1PK,KeyType=HASH},{AttributeName=GSI1SK,KeyType=RANGE}],Projection={ProjectionType=ALL}' \
+  --query 'TableDescription.[TableName,TableStatus]'</code></pre>
+    <p class="lab-look">a container id, then <code>["Chat", "ACTIVE"]</code> (over several lines). <code>ddb</code> is a shell function that runs the AWS CLI in a container against DynamoDB Local; keep this terminal open so the function stays defined. Only the key attributes are declared: everything else is schemaless.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Write twelve items of four kinds into the one table</h3>
+    <p class="lab-where">Terminal</p>
+    <pre class="lab-cmd"><code>cat &gt; /tmp/qflab/items.json &lt;&lt;'EOF'
+{"Chat": [
+ {"PutRequest": {"Item": {"PK": {"S": "ROOM#r1"}, "SK": {"S": "META"}, "name": {"S": "Backend team"}}}},
+ {"PutRequest": {"Item": {"PK": {"S": "ROOM#r1"}, "SK": {"S": "MEMBER#u1"}, "GSI1PK": {"S": "USER#u1"}, "GSI1SK": {"S": "ROOM#r1"}}}},
+ {"PutRequest": {"Item": {"PK": {"S": "ROOM#r1"}, "SK": {"S": "MEMBER#u2"}, "GSI1PK": {"S": "USER#u2"}, "GSI1SK": {"S": "ROOM#r1"}}}},
+ {"PutRequest": {"Item": {"PK": {"S": "ROOM#r2"}, "SK": {"S": "META"}, "name": {"S": "Lunch"}}}},
+ {"PutRequest": {"Item": {"PK": {"S": "ROOM#r2"}, "SK": {"S": "MEMBER#u2"}, "GSI1PK": {"S": "USER#u2"}, "GSI1SK": {"S": "ROOM#r2"}}}},
+ {"PutRequest": {"Item": {"PK": {"S": "USER#u2"}, "SK": {"S": "PROFILE"}, "name": {"S": "Dana"}}}},
+ {"PutRequest": {"Item": {"PK": {"S": "ROOM#r1"}, "SK": {"S": "MSG#2026-12-21T09:00:00Z#m01"}, "sender": {"S": "u1"}, "GSI1PK": {"S": "USER#u1"}, "GSI1SK": {"S": "MSG#2026-12-21T09:00:00Z#m01"}, "body": {"S": "standup?"}}}},
+ {"PutRequest": {"Item": {"PK": {"S": "ROOM#r1"}, "SK": {"S": "MSG#2026-12-21T09:01:00Z#m02"}, "sender": {"S": "u2"}, "GSI1PK": {"S": "USER#u2"}, "GSI1SK": {"S": "MSG#2026-12-21T09:01:00Z#m02"}, "body": {"S": "in 5"}}}},
+ {"PutRequest": {"Item": {"PK": {"S": "ROOM#r1"}, "SK": {"S": "MSG#2026-12-22T10:15:00Z#m03"}, "sender": {"S": "u1"}, "GSI1PK": {"S": "USER#u1"}, "GSI1SK": {"S": "MSG#2026-12-22T10:15:00Z#m03"}, "body": {"S": "deploy done"}}}},
+ {"PutRequest": {"Item": {"PK": {"S": "ROOM#r1"}, "SK": {"S": "MSG#2026-12-22T10:16:00Z#m04"}, "sender": {"S": "u2"}, "GSI1PK": {"S": "USER#u2"}, "GSI1SK": {"S": "MSG#2026-12-22T10:16:00Z#m04"}, "body": {"S": "thanks"}}}},
+ {"PutRequest": {"Item": {"PK": {"S": "ROOM#r1"}, "SK": {"S": "MSG#2026-12-22T10:17:00Z#m05"}, "sender": {"S": "u2"}, "GSI1PK": {"S": "USER#u2"}, "GSI1SK": {"S": "MSG#2026-12-22T10:17:00Z#m05"}, "body": {"S": "one more thing"}}}},
+ {"PutRequest": {"Item": {"PK": {"S": "ROOM#r1"}, "SK": {"S": "MSG#2026-12-22T10:17:00Z#m06"}, "sender": {"S": "u2"}, "GSI1PK": {"S": "USER#u2"}, "GSI1SK": {"S": "MSG#2026-12-22T10:17:00Z#m06"}, "body": {"S": "the logs are in the ticket"}}}}
+]}
+EOF
+ddb batch-write-item --request-items file://items.json</code></pre>
+    <p class="lab-look"><code>"UnprocessedItems": {}</code>. Rooms, memberships, a user profile and six messages share one table; the key prefixes (<code>ROOM#</code>, <code>MEMBER#</code>, <code>MSG#</code>, <code>USER#</code>) tell them apart. That is single-table design. Each message's sort key ends with its own id (<code>m01</code> to <code>m06</code>; a ULID in a real application), and u2 sends <code>m05</code> and <code>m06</code> in the same second.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Query the access patterns</h3>
+    <p class="lab-where">Terminal</p>
+    <pre class="lab-cmd"><code>echo "--- last 3 messages in r1"
+ddb query --table-name Chat --key-condition-expression "PK = :pk AND begins_with(SK, :m)" \
+  --expression-attribute-values '{":pk": {"S": "ROOM#r1"}, ":m": {"S": "MSG#"}}' \
+  --no-scan-index-forward --limit 3 --return-consumed-capacity TOTAL \
+  --query '{sk: Items[].SK.S, sender: Items[].sender.S, more: LastEvaluatedKey != null, capacity: ConsumedCapacity.CapacityUnits}'
+echo "--- room and members"
+ddb query --table-name Chat --key-condition-expression "PK = :pk AND SK &lt; :m" \
+  --expression-attribute-values '{":pk": {"S": "ROOM#r1"}, ":m": {"S": "MSG#"}}' --query 'Items[].SK.S'
+echo "--- rooms of u2"
+ddb query --table-name Chat --index-name GSI1 --key-condition-expression "GSI1PK = :u AND begins_with(GSI1SK, :r)" \
+  --expression-attribute-values '{":u": {"S": "USER#u2"}, ":r": {"S": "ROOM#"}}' --query 'Items[].PK.S'</code></pre>
+    <p class="lab-look">the three newest message keys, <code>MSG#2026-12-22T10:17:00Z#m06</code>, <code>MSG#2026-12-22T10:17:00Z#m05</code> and <code>MSG#2026-12-22T10:16:00Z#m04</code>, all from <code>u2</code>, with <code>"more": true</code> and <code>"capacity": 0.5</code>: both messages of the same second are there, newest first; then <code>MEMBER#u1</code>, <code>MEMBER#u2</code>, <code>META</code> (the room and its members in one request, because they sort before <code>MSG#</code>); then <code>ROOM#r1</code>, <code>ROOM#r2</code> from the index: the rooms of u2.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Write the same two messages with the old key: room, time and sender</h3>
+    <p class="lab-where">Terminal</p>
+    <pre class="lab-cmd"><code>echo "--- the same two messages with the old key: room, time and sender"
+for body in "one more thing" "the logs are in the ticket"; do
+  ddb put-item --table-name Chat --return-values ALL_OLD --query 'Attributes.body.S' \
+    --item "{\"PK\": {\"S\": \"ROOM#r3\"}, \"SK\": {\"S\": \"MSG#2026-12-22T10:17:00Z#u2\"}, \"body\": {\"S\": \"$body\"}}"
+done
+ddb query --table-name Chat --key-condition-expression "PK = :pk" --expression-attribute-values '{":pk": {"S": "ROOM#r3"}}' --query '[Count, Items[].body.S]'</code></pre>
+    <p class="lab-look"><code>null</code> (nothing was there), then <code>"one more thing"</code>: the second <code>PutItem</code> found an item with the same key and replaced it, and <code>--return-values ALL_OLD</code> shows what it threw away. The query then returns <code>1</code> item, <code>"the logs are in the ticket"</code>. A put to an existing key is an overwrite, with no error, so a sort key of time and sender loses one of two messages sent in the same second. Cassandra's <code>INSERT</code> behaves the same way, which is why its tables key messages by a timeuuid.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Hit three limits: a strongly consistent GSI read, a query without the partition key, a 410 KB item</h3>
+    <p class="lab-where">Terminal</p>
+    <pre class="lab-cmd"><code>echo "--- consistent read on GSI"
+ddb query --table-name Chat --index-name GSI1 --consistent-read --key-condition-expression "GSI1PK = :u" \
+  --expression-attribute-values '{":u": {"S": "USER#u2"}}'
+echo "--- query without partition key"
+ddb query --table-name Chat --key-condition-expression "begins_with(SK, :m)" --expression-attribute-values '{":m": {"S": "MSG#"}}'
+echo "--- 410 KB item"
+printf '{"PK": {"S": "ROOM#r1"}, "SK": {"S": "MSG#big"}, "body": {"S": "%s"}}' "$(head -c 410000 /dev/zero | tr '\0' x)" &gt; /tmp/qflab/big.json
+ddb put-item --table-name Chat --item file://big.json</code></pre>
+    <p class="lab-look">three <code>ValidationException</code>s: <code>Consistent reads are not supported on global secondary indexes</code>, <code>Query condition missed key schema element</code> and <code>Item size has exceeded the maximum allowed size</code> (400 KB).</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Claim a unique name twice, then post a message in a transaction</h3>
+    <p class="lab-where">Terminal</p>
+    <pre class="lab-cmd"><code>echo "--- unique name twice"
+for owner in u1 u2; do
+  ddb put-item --table-name Chat --item "{\"PK\": {\"S\": \"NAME#alice\"}, \"SK\": {\"S\": \"NAME\"}, \"owner\": {\"S\": \"$owner\"}}" \
+    --condition-expression "attribute_not_exists(PK)" &amp;&amp; echo "claimed by $owner"
+done
+echo "--- transaction"
+cat &gt; /tmp/qflab/post.json &lt;&lt;'EOF'
+[
+ {"ConditionCheck": {"TableName": "Chat", "Key": {"PK": {"S": "ROOM#r2"}, "SK": {"S": "MEMBER#u1"}}, "ConditionExpression": "attribute_exists(PK)"}},
+ {"Put": {"TableName": "Chat", "Item": {"PK": {"S": "ROOM#r2"}, "SK": {"S": "MSG#2026-12-22T11:00:00Z#m07"}, "sender": {"S": "u1"}, "body": {"S": "hi all"}}}},
+ {"Update": {"TableName": "Chat", "Key": {"PK": {"S": "ROOM#r2"}, "SK": {"S": "META"}}, "UpdateExpression": "ADD msg_count :one", "ExpressionAttributeValues": {":one": {"N": "1"}}}}
+]
+EOF
+ddb transact-write-items --transact-items file://post.json
+sed 's/MEMBER#u1/MEMBER#u2/; s/#m07"/#m08"/; s/"sender": {"S": "u1"}/"sender": {"S": "u2"}/' /tmp/qflab/post.json &gt; /tmp/qflab/post2.json
+ddb transact-write-items --transact-items file://post2.json &amp;&amp; ddb get-item --table-name Chat --key '{"PK": {"S": "ROOM#r2"}, "SK": {"S": "META"}}' --query 'Item.msg_count.N'</code></pre>
+    <p class="lab-look"><code>claimed by u1</code>, then <code>ConditionalCheckFailedException</code> for u2. The first transaction fails with <code>TransactionCanceledException … [ConditionalCheckFailed, None, None]</code> because u1 isn't a member of r2, so neither the message nor the counter was written; the second, by member u2, succeeds and the counter reads <code>"1"</code>.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Clean up</h3>
+    <p class="lab-where">Terminal</p>
+    <pre class="lab-cmd"><code>docker rm -f c1 ddb
+docker network rm qflab
+rm -rf /tmp/qflab</code></pre>
+    <p class="lab-look"><code>c1</code>, <code>ddb</code> and <code>qflab</code>.</p>
+  </li>
+</ol>
+</div>
+</section>
+<section class="sec qf-lesson" id="cheats" data-title="Flip cards">
+<div class="slide"><h2 id="h-cards">Flip cards</h2><div class="prose"><p>Say the answer out loud before you flip. Click or press Enter on a card.</p></div><div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div><div class="cards" id="cards"></div></div>
+</section>
+<section class="sec qf-lesson" id="quiz" data-title="Quiz">
+<div class="slide"><h2 id="h-quiz">Quiz</h2><div class="prose"><p>Ten questions, most built on the latencies, row counts, errors and capacity units recorded in this lesson. Results are saved in this browser.</p></div><div class="quiz-summary"><div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div><div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div><p class="muted small" style="flex:1 1 240px">Every option has an explanation, shown after you check.</p><button class="btn sm" type="button" id="qsReset">Reset answers</button></div></div><div class="qlist" id="qlist"></div>
+</section>
+<section class="sec qf-lesson" id="interview" data-title="Interview answers">
+<div class="slide"><h2 id="h-iv">Interview answers</h2><div class="prose"><p>Answer each question aloud first, then open the model answer. The Middle answer is what passes; the Senior points add the mechanism, the numbers and the failure cases.</p></div></div><div class="qlist" id="oelist"></div>
+</section>
+<section class="sec qf-lesson" id="mistakes" data-title="Common wrong answers">
+<div class="slide">
+<h2 id="h-wrong">Common wrong answers</h2>
+<div class="prose"><p>What weak candidates say about modeling for Cassandra and DynamoDB, and the fact from this lesson that answers each.</p></div>
+<div class="wrong-list" id="wrong"></div>
+</div>
+<div class="slide">
+<h3>Where to go next</h3>
+<div class="bridge">
+        <a href="#m05-l13"><span class="eyebrow">V.13 &middot; NoSQL engines</span><b>Search next to the primary database</b><span class="muted small">Full-text and many-column filters that no partition key can serve</span></a>
+        <a href="#m06-l01"><span class="eyebrow">VI.1 &middot; Distributed data</span><b>CAP and PACELC without the clichés</b><span class="muted small">Where Cassandra and DynamoDB sit, and what the labels hide</span></a>
+        <a href="#m06-l05"><span class="eyebrow">VI.5 &middot; Distributed data</span><b>Choosing and combining databases</b><span class="muted small">The "argue against" table, turned into a design method</span></a>
+        <a href="#m01-l03"><span class="eyebrow">I.3 &middot; Foundations</span><b>Data modeling for backend systems</b><span class="muted small">The relational side: normalize first, then denormalize on evidence</span></a>
+      </div>
+</div>
+</section>

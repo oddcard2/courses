@@ -166,6 +166,16 @@ Status: todo · Lesson: V.11 → m05-l11 · Owner: you · From: —
 What: the lesson is new. Read it, try the eight widgets (read/write overlap, one slow replica, latency by level across two datacenters, reading in the other datacenter, levels with nodes down, three ways a replica catches up, clock skew, lightweight transactions) and, if you like, the Docker lab (Cassandra 5.0.9, three nodes, 23 steps). Approve it or add entries to `FEEDBACK.md`.
 Done when: V.11 is `done` in `PLAN.md` or has feedback entries.
 
+## T-045 · Review lesson V.12 (Query-first modeling and DynamoDB comparison)
+Status: todo · Lesson: V.12 → m05-l12 · Owner: you · From: —
+What: the lesson is new. Read it, try the eight widgets (five primary keys and five queries, one partition from 10,000 to 10 million rows, a hot room on six nodes, the bucket calculator, ways to ask for a user's messages on six nodes, batches, single-table access patterns on DynamoDB Local, the capacity calculator) and, if you like, the Docker lab (one Cassandra 5.0.9 node and DynamoDB Local, 20 steps). Approve it or add entries to `FEEDBACK.md`.
+Done when: V.12 is `done` in `PLAN.md` or has feedback entries.
+
+## T-046 · Diagram headings are black in dark mode
+Status: todo · Lesson: several (seen in V.11 → m05-l11) · Owner: agent · From: —
+What: most lesson blocks in `assets/databases.css` style `.sv-head` with a font but no `fill`, so SVG headings and box labels with that class keep the SVG default fill (black) and are nearly invisible in dark mode. Seen on V.11's first diagram ("Write at QUORUM", "coordinator", "A", "B", "C") at 1280 px in dark mode. V.12 adds `fill: currentColor` for `.qf-lesson .sv-head`. Add the same to every lesson block whose `.sv-head` has no fill, then look at each lesson's diagrams in dark mode.
+Done when: no diagram heading is black on the dark background in any lesson, checked in a browser at 1280 px in dark mode, catalog version bumped.
+
 ## Done
 
 ## T-021 · Review lesson III.1 (ACID, letter by letter)
