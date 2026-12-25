@@ -31,7 +31,7 @@ Done when: 7.2 is `done` in `PLAN.md` or has entries in `FEEDBACK.md`.
 
 ## T-010 · Build the remaining lessons (8.2 … 13.2)
 Status: doing · Lessons: 8.2, 8.3, 9.1, 9.2, 10.1–10.4, 11.1, 12.1, 13.1, 13.2 · Owner: agent · From: chat request 2026-12-25
-What: one lesson per session, in plan order, each as its own unmerged PR, following `AGENTS.md` and the latest style (7.2, 8.1). 8.1 is built (PR for branch `ab-testing/lesson-8-1`); next is 8.2 (interleaving and multi-armed bandits). Read the 7.1, 7.2 and 8.1 notes in `PLAN.md` first.
+What: one lesson per session, in plan order, each as its own unmerged PR, following `AGENTS.md` and the latest style (7.2, 8.1). 8.1 is built (PR #153); next is 8.2 (interleaving and multi-armed bandits). Read the 7.1, 7.2 and 8.1 notes in `PLAN.md` first.
 Progress: 8.1 built 2026-12-25; 12 lessons left.
 Done when: all 28 lessons are published and the hub shows 28/28.
 

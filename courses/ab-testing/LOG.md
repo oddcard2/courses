@@ -2,7 +2,7 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
-## 2026-12-25 · Claude · branch ab-testing/lesson-8-1 · PR (see below)
+## 2026-12-25 · Claude · branch ab-testing/lesson-8-1 · PR #153
 Done: lesson 8.1 (long-term effects, surrogates and holdouts), all 16 sections, 7 widgets, 14 quiz and 14 interview questions, 12 cards, 10 sorter items, 3 exercises, numpy reference in §8. Hub entry live, site front page 16 of 28, 7.2's footer links to 8.1. Branch starts from PR #152 (7.2, itself on #78): merge #78, #152, then this one.
 Review: an independent reviewer recomputed all exercise keys, quiz keys, prose numbers and widget outputs; fixed what was real: the step-through lost index C (sample data overwrote its result), callout numbers vs the first sample (seed now 84), holdout noise vs quarter-to-quarter variation in §6, step 11's wording on what the holdout includes, a W1 caption branch, notation clashes (V → σ²_{U|X}, calibration a/b → int/slope, truncation point → cut) and drawer gaps, coverage ranges, Netflix author order, mupirocin numbers, Lesson 1.1 step reference.
 Checks: offline render at 390/1280 px, both themes, no console errors or overflow (Chromium from npm `@sparticuz/chromium`, MathJax from the npm `mathjax@3.2.2` copy, cdnjs blocked in the sandbox); every slider extreme, select, toggle and step clicked with no NaN; progress meter reaches 100%; all exercise keys accepted; `tools/check_ab_overflow.py` logic passes on all 16 lessons (64/64) with the same local Chromium and MathJax.
