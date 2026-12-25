@@ -109,7 +109,8 @@ function gridScene(s){
 function dpScene(s){
  return `<div class="stage dpstage">${[s.a,s.b].map((a,j)=>{
   const t=j?s.u:s.t
-  return `<div class="dprow"><b>${j?"Ascending":"Descending"}</b>${a.map((v,k)=>`<div class="${t===k?'write':t!==null&&k===t-s.x?'read':''} ${v?'yes':''} ${j&&t===k&&v&&!s.prev[k]&&!s.prev[k-s.x]?'invalid':''}"><small>${k}</small>${v?"Yes":"No"}<span>${t===k?"write":t!==null&&k===t-s.x?"read":""}</span></div>`).join("")}</div>`
+  const held=t!==null&&(j?s.update.destination:s.prev[t])
+  return `<div class="dprow"><b>${j?"Ascending":"Descending"}</b>${a.map((v,k)=>`<div class="${t===k?'write':t!==null&&k===t-s.x?'read':''} ${v?'yes':''} ${j&&v&&(t===null?!s.a[k]:t===k&&!s.update.valid)?'invalid':''}"><small>${k}</small>${v?"Yes":"No"}<span>${t===k?(held?"kept":v?"new":"no"):t!==null&&k===t-s.x?"read":""}</span></div>`).join("")}</div>`
  }).join("")}</div>`+stats([["Vouchers",escapeHTML(inputs[2])],["Item",s.i+1],["Value",s.x]])
 }
 function paint(){

@@ -59,20 +59,32 @@ function dpSteps(input){
   const values=input.split(",").map(Number)
   const a=[true,...Array(6).fill(false)],b=a.slice(),steps=[]
   let prev=a.slice()
-  function save(i,t,u,title,msg,line){
-    steps.push({a:a.slice(),b:b.slice(),i,t,u,x:values[i],title,msg,line,prev:prev.slice()})
+  function save(i,t,u,title,msg,line,update=null){
+    steps.push({a:a.slice(),b:b.slice(),i,t,u,x:values[i],title,msg,line,prev:prev.slice(),update})
   }
   save(0,null,null,"The empty selection","Only 0 can be paid without using any vouchers.",2)
   values.forEach((x,i)=>{
     prev=a.slice()
+    const start=b.slice()
     for(let t=6;t>=x;t--){
-      const u=6-t+x
-      a[t] ||= a[t-x]
-      b[u] ||= b[u-x]
-      const bad=b[u]&&!prev[u]&&!prev[u-x]
-      save(i,t,u,bad?"A voucher was reused":"Check total "+t,bad?
-        "Ascending reads "+(u-x)+" from this pass. It marks "+u+" reachable even though the earlier vouchers cannot supply "+(u-x)+".":
-        "Descending checks "+t+" using the previous value at "+(t-x)+". "+(prev[t]?"We can already pay "+t+" without this voucher.":a[t]?"Adding "+x+" makes this total reachable.":"This total is still out of reach.")+" Ascending checks "+u+".",5)
+      const u=6-t+x, from=u-x
+      // Both rows model Python |=, which reads its right operand even on a hit.
+      const destination=b[u], source=b[from]
+      a[t]=a[t]||a[t-x]
+      b[u]=destination||source
+      const valid=prev[u]||prev[from]
+      const kind=destination?"carry":!source?"miss":prev[from]?"take":start[from]?"propagated":"reuse"
+      const desc=prev[t]?" keeps a previous yes":a[t]?" becomes reachable from "+(t-x):" stays unreachable"
+      const asc={
+        carry:" was already yes before this item. No new write was needed.",
+        miss:" stays no because "+from+" is unreachable.",
+        take:" becomes yes from "+from+", available before this item.",
+        propagated:" becomes yes from "+from+", already a false positive before this pass.",
+        reuse:" becomes yes from "+from+", made reachable earlier in this pass. That spends this item again."
+      }
+      save(i,t,u,["reuse","propagated"].includes(kind)?"Trace the false positive":destination?"An existing total":"Check total "+t,
+        "Descending "+t+desc+". Ascending "+u+asc[kind]+(destination&&!valid?" It is still a false positive.":destination&&!prev[u]?" This item now provides a valid witness via "+from+".":""),5,
+        {kind,destination,source,valid,start:start.slice()})
     }
   })
   save(values.length-1,null,null,"Compare the answers","Single-use result: "+(a[6]?"yes":"no")+". "+(a[6]===b[6]?"Both results agree here. Test one voucher worth 3 to expose reuse.":"Ascending allows reuse and gives a false positive."),6)

@@ -28,6 +28,24 @@ for (const [i,l] of lessons.entries()) {
   }
   for(const step of [windowSteps,gridSteps,dpSteps][i](l.input))assert(step.line<=l.code.split("\\n").length)
 }
+for(let x=1;x<=6;x++)for(let y=1;y<=6;y++){
+ const steps=dpSteps(x+","+y)
+ for(const [i,s] of steps.entries()){
+  if(!s.update)continue
+  const old=steps[i-1].b, r=s.u-s.x, m=s.update
+  assert.equal(m.destination,old[s.u])
+  assert.equal(m.source,old[r])
+  assert.equal(m.valid,s.prev[s.u]||s.prev[r])
+  assert.equal(m.kind==="carry",old[s.u])
+  assert.equal(["reuse","propagated","take"].includes(m.kind),!old[s.u]&&old[r])
+  if(m.kind==="reuse")assert(!m.start[r]&&!s.prev[r])
+  if(m.kind==="propagated")assert(m.start[r]&&!s.prev[r])
+ }
+}
+assert.equal(dpSteps("2,3")[7].update.kind,"carry")
+assert.equal(dpSteps("3").at(-1).a[6],false)
+assert.equal(dpSteps("3").at(-2).update.kind,"reuse")
+assert.equal(dpSteps("3,3").at(-1).a[6],true)
 const strings=Array.from({length:729},(_,i)=>i.toString(3).padStart(6,"0"))
 const windows=strings.map(s=>[s,windowSteps(s).at(-1).best])
 const bags=strings.map(s=>{
