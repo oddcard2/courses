@@ -1,0 +1,52 @@
+# Python Coding Interview Prep
+
+Experienced Python programmers practice selecting an algorithm, justifying it and adapting it when constraints change. The self-paced plan covers 36 core lessons and four electives.
+
+| ID | Lesson | Status |
+|---|---|---|
+| m01-l01 | Hash tables and counting | planned |
+| m01-l02 | Two pointers and k-sum | planned |
+| m01-l03 | Prefix sums and differences | planned |
+| m01-l04 | Fixed windows and fingerprints | planned |
+| m01-l05 | Variable windows | review |
+| m02-l01 | Binary search on positions | planned |
+| m02-l02 | Binary search on answers | planned |
+| m02-l03 | Sorting and intervals | planned |
+| m03-l01 | Stacks and parsing | planned |
+| m03-l02 | Monotonic stacks | planned |
+| m03-l03 | Linked lists and cycles | planned |
+| m03-l04 | Heaps and selection | planned |
+| m03-l05 | Matrix simulation | planned |
+| m03-l06 | Bit manipulation | planned |
+| m04-l01 | Tree DFS and recursion | planned |
+| m04-l02 | Tree levels and BST order | planned |
+| m04-l03 | Grid search and multi-source BFS | review |
+| m04-l04 | Graph modeling and reachability | planned |
+| m04-l05 | Dependencies and cycles | planned |
+| m04-l06 | Connectivity and spanning trees | planned |
+| m04-l07 | Weighted paths | planned |
+| m05-l01 | Backtracking and enumeration | planned |
+| m05-l02 | Backtracking with constraints | planned |
+| m05-l03 | Greedy reasoning | planned |
+| m06-l01 | DP 1 · From recursion to a recurrence | planned |
+| m06-l02 | DP 2 · Grids and layered paths | planned |
+| m06-l03 | DP 3 · Subsequences and alignment | planned |
+| m06-l04 | DP 4 · Single-use choices | review |
+| m06-l05 | DP 5 · Reuse, order and cost | planned |
+| m06-l06 | DP 6 · Splitting strings | planned |
+| m06-l07 | DP 7 · State transitions | planned |
+| m06-l08 | DP 8 · Intervals and games | planned |
+| m07-l01 | Data structure design | planned |
+| m07-l02 | Tries and prefix search | planned |
+| m07-l03 | Blind interviews I · Choosing a strategy | planned |
+| m07-l04 | Blind interviews II · Adapting a solution | planned |
+| m08-l01 | Divide and conquer | planned |
+| m08-l02 | Range queries and updates | planned |
+| m08-l03 | Arithmetic and number theory | planned |
+| m08-l04 | Bitmask DP and minimax | planned |
+
+## Decisions
+
+Retain PatternLab’s standalone lab interface and three pilot slots. Use stable catalog IDs for links. Each lesson has one or two Easy warm-ups and enough Medium problems to reach six. Premium alternatives share credit with their free counterparts. Students submit on LeetCode and mark progress locally.
+
+See [the assignment list](assignments.md) for links, reasoning prompts and widget ideas.

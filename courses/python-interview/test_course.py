@@ -1,0 +1,125 @@
+"""Run with python3 test_course.py from this directory. Requires Node."""
+from itertools import product
+from functools import reduce
+from operator import xor
+from collections import Counter
+from copy import deepcopy
+import subprocess, json, random
+
+js = """
+const fs=require('fs')
+eval(['problems','lessons','traces'].map(n=>fs.readFileSync((n==='lessons'?'lessons/':'assets/')+n+'.js','utf8')).join('\\n')+String.raw`
+const assert=require('assert/strict')
+for (const [i,l] of lessons.entries()) {
+  assert.equal(l.ids.length,6)
+  for(const n of [...l.ids,...(l.swap||[])]){
+    const p=problems[n]
+    assert.equal(p.hints.length,3)
+    assert(p.code && p.reasoning && p.test && p.cost && p.follow)
+  }
+  for(const step of [windowSteps,gridSteps,dpSteps][i](l.input))assert(step.line<=l.code.split("\\n").length)
+}
+const strings=Array.from({length:729},(_,i)=>i.toString(3).padStart(6,"0"))
+const windows=strings.map(s=>[s,windowSteps(s).at(-1).best])
+const bags=strings.map(s=>{
+ const v=[...s].map(x=>Number(x)+1)
+ const {a,b}=dpSteps(v.join(",")).at(-1)
+ return [v,a,b]
+})
+const grids=[lessons[1].input,["S#.","..#"],["S.S","..."],["S#S","###"]].map(g=>[g,gridSteps(g).at(-1).d])
+console.log(JSON.stringify({problems,lessons,windows,bags,grids}))
+`)
+"""
+data=json.loads(subprocess.check_output(['node','-e',js]))
+methods={}
+for pid, p in data['problems'].items():
+    ns={}
+    exec(p['code'], ns)
+    instance=ns['Solution']()
+    methods[int(pid)]=getattr(instance,next(k for k in vars(type(instance)) if not k.startswith('_')))
+for lesson in data['lessons']:
+    exec(lesson['code'])
+assert len(methods)==20
+checks=Counter()
+def check(n, expected, *args):
+    args=deepcopy(args)
+    result=methods[n](*args)
+    if n==286:
+        result=args[0]
+    assert result==expected,(n,args,result,expected)
+    checks[n]+=1
+
+def blocks(a):
+    return [a[i:j] for i in range(len(a)) for j in range(i+1,len(a)+1)]
+def subsets(a):
+    return [[v for i,v in enumerate(a) if mask>>i&1] for mask in range(1<<len(a))]
+for s, best in data['windows']:
+    assert longest_unique(s)==best==max(len(x) for x in blocks(s) if len(set(x))==len(x))
+for v, a, b in data['bags']:
+    possible=set(map(sum,subsets(v)))
+    assert can_pay(v)==a[6]
+    for t in range(7):
+        assert a[t]==(t in possible)
+        assert b[t]==any(sum(x)==t for k in range(t+1) for x in product(set(v), repeat=k))
+for g, d in data['grids']:
+    assert distances(g)==d
+
+random.seed(17)
+for _ in range(100):
+    a=[random.randrange(4) for _ in range(random.randint(1,8))]
+    s=''.join('ABCD'[i] for i in a)
+    k=random.randint(0,4)
+    target=random.randint(1,10)
+    positive=[x+1 for x in a]
+    binary=[x%2 for x in a]
+    check(219,any(a[i]==a[j] and j-i<=k for i in range(len(a)) for j in range(i+1,len(a))),a,k)
+    check(3,max(len(x) for x in blocks(s) if len(x)==len(set(x))),s)
+    check(209,min((len(x) for x in blocks(positive) if sum(x)>=target),default=0),target,positive)
+    check(1004,max((len(x) for x in blocks(binary) if x.count(0)<=k),default=0),binary,k)
+    best=max(len(x) for x in blocks(a) if len(set(x))<=2)
+    check(904,best,a)
+    check(159,best,s)
+    check(424,max(len(x) for x in blocks(s) if len(x)-max(Counter(x).values())<=k),s,k)
+    check(1863,sum(reduce(xor,x,0) for x in subsets(positive)),positive)
+    sums=[sum(x) for x in subsets(positive)]
+    check(416,any(2*x==sum(positive) for x in sums),positive)
+    goal=target-5
+    check(494,sum(2*sum(x)-sum(a)==goal for x in subsets(a)),a,goal)
+    check(1049,min(abs(2*x-sum(positive)) for x in sums),positive)
+    check(2915,max((len(x) for x in subsets(positive) if sum(x)==target),default=-1),positive,target)
+    words=[bin(x)[2:] for x in a]
+    check(474,max(len(x) for x in subsets(words) if ''.join(x).count('0')<=2 and ''.join(x).count('1')<=3),words,2,3)
+
+inf=2**31-1
+check(733,[[7,7],[7,0]],[[1,1],[1,0]],0,0,7)
+check(733,[[1]],[[1]],0,0,1)
+check(200,2,[list("110"),list("001")])
+check(695,2,[[1,1,0],[0,0,1]])
+check(994,-1,[[2,0,1]])
+check(994,1,[[2,1,1,2]])
+check(994,0,[[0]])
+check(542,[[0,1,2,1,0]],[[0,1,1,1,0]])
+check(286,[[0,1,-1,inf]],[[0,inf,-1,inf]])
+check(1091,1,[[0]])
+check(1091,2,[[0,1],[1,0]])
+check(1091,-1,[[1]])
+for mask in range(512):
+    board=[[(mask>>(3*r+c))&1 for c in range(3)] for r in range(3)]
+    cells={(i,j) for i in range(3) for j in range(3)}
+    land={(i,j) for i,j in cells if board[i][j]}
+    def dist(a,b):
+        return sum(abs(x-y) for x,y in zip(a,b))
+    components=[]
+    pending=land.copy()
+    while pending:
+        group={pending.pop()}
+        while new:={p for p in pending if any(dist(p,v)==1 for v in group)}:
+            group|=new
+            pending-=new
+        components.append(group)
+    check(200,len(components),[list(map(str,r)) for r in board])
+    check(695,max(map(len,components),default=0),board)
+    if cells-land:
+        check(542,[[min(dist((i,j),p) for p in cells-land) for j in range(3)] for i in range(3)],board)
+assert checks.keys()==methods.keys()
+print(f"{sum(checks.values())} solution checks across {len(checks)} problems plus lab comparisons passed")
