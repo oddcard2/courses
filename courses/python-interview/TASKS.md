@@ -14,3 +14,14 @@ Done when: The lab, theory, quiz, tricks and six practice problems pass review a
 Status: todo · Lesson: m01-l05, m04-l03, m06-l04 · Owner: you · From: F-001
 What: Try the three interview challenges before expanding the comparisons. Ask a learner to defend a new variant without its topic label.
 Done when: Record the learner’s proof, counterexample and complexity explanation for each challenge, then approve or identify remaining gaps.
+## T-005 · Observe delayed transfer
+Status: todo · Lesson: m01-l05, m04-l03, m06-l04 · Owner: you
+What: Use Mixed interviews after a delay. Have an observer independently assess a learner’s first approach, rejected alternative, proof, tested code and changed constraint.
+Done when: Compare independent, prompted and missing steps against the learner’s ratings on a fresh case for each topic. Use the first disagreement to inform T-003.
+
+## Done
+
+## T-004 · Implement and rescore the review recommendations
+Status: done (2026-12-25, PR #151) · Lesson: m01-l05, m04-l03, m06-l04 · Owner: agent · From: F-002
+What: Correct the voucher trace and add exit exercises, mixed interviews and independent retries.
+Done when: The course tests and browser checks pass and PILOT-REVIEW-V3.md compares all 187 judgments across three rounds.

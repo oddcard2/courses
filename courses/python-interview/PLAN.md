@@ -60,3 +60,8 @@ The [review standard](REVIEW.md) applies to future lessons. The [first review](P
 - m06-l04 starts with value maximization and recovers an optimal subset before compressing the table.
 
 New visits open Theory. Keep existing numeric routes for bookmarked labs and saved progress. Each lesson has four checks and a transfer challenge. The two optional Premium problems still share credit with their free alternatives.
+## Decisions · Independent attempts · 2026-12-25
+
+Catalog version 3 keeps m01-l05, m04-l03 and m06-l04 in review. Each retains four scored checks and six LeetCode slots. Exit exercises and nine mixed interviews are separate from completion credit. The mixed route hides lesson labels and asks for reasoning before showing help. The optional mock lasts 40 minutes. A learner tests Python externally and rates the evidence. Selected-line exercises simulate behavior in the browser.
+
+The same local storage key preserves existing credit. The first recorded quiz choices and new attempts are separate from current progress. Revisit missing or prompted work after one day. Independent attempts use 3, 7 and 14 days. Treat these intervals as defaults to evaluate with learners. See the [three-round comparison](PILOT-REVIEW-V3.md).
