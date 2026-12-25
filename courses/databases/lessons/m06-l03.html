@@ -1,0 +1,580 @@
+<!-- Lesson VI.3: Consensus and leader election. Widgets, cards, quiz and interview answers live in m06-l03.js.
+     Recorded numbers come from runs on 2026-12-22 on one 4 vCPU VM with 16 GB of memory, all nodes in Docker on one bridge network:
+     etcd 3.7.5 (gcr.io/etcd-development/etcd:v3.7.5, three members), PostgreSQL 18.7 with Patroni 5.0.0 (three nodes, etcd as the
+     configuration store; image built from postgres:18.7 with Python 3.13 and pip-installed Patroni), and a PostgreSQL 18.7 counter for the
+     fencing test. Clients: Python 3.13 (standard library against etcd's JSON gateway, psycopg 3 against PostgreSQL) in a container on the same
+     network. Partitions are iptables DROP rules inside the cut-off container's network namespace; pauses use docker pause. -->
+<section class="sec cn-lesson" id="intro" data-title="Introduction"><div class="slide hero">
+      <div class="eyebrow">Lesson VI.3 &middot; Distributed data and system design</div>
+      <h1>Consensus and leader election</h1>
+      <p class="lede">Every replicated database has to answer two questions when something breaks: who is in charge now, and which writes really happened. Getting either wrong gives you two primaries, or writes that were acknowledged and then vanish. This lesson explains how consensus answers both: majorities that always overlap, terms that make old leaders harmless, and a log that only counts an entry once a majority has it. You'll see Raft in one diagram, then watch it work on a real etcd cluster, measure how Patroni uses etcd to keep PostgreSQL from running two primaries, and see what still goes wrong when a paused process wakes up believing it leads. Fencing tokens close that last gap. By the end you can answer &ldquo;how does a replica set elect a new primary, and what prevents two primaries?&rdquo; with mechanism, numbers and limits.</p>
+      <div class="meta">
+        <span class="pill">About 85 min</span>
+        <span class="pill">etcd 3.7</span>
+        <span class="pill">Patroni 5.0</span>
+        <span class="pill">PostgreSQL 18</span>
+        <span class="pill pri-core">Interview weight: very high</span>
+      </div>
+    </div></section>
+<section class="sec cn-lesson" id="hook" data-title="Interview hook">
+<div class="slide">
+<h2 id="h-hook">Interview hook</h2>
+<div class="prose"><p>This topic shows up in two ways. In a database round it's the follow-up to replication and failover: you said &ldquo;the replica gets promoted&rdquo;, and now the interviewer asks who decides, and what stops the old primary. In a system design round it hides inside &ldquo;we need a lock&rdquo; or &ldquo;one worker must own this job&rdquo;. A good answer names the majority, the term or epoch, and the fence at the storage layer, and knows which part protects against what.</p></div>
+<ul class="hook">
+        <li>How does a replica set elect a new primary, and what prevents two primaries?</li>
+        <li>Explain Raft: terms, leader election, log replication, commit.</li>
+        <li>Why does a consensus cluster need an odd number of nodes, and what does a 2-node or 4-node cluster buy you?</li>
+        <li>What is split brain, how does it happen in practice, and what is a fencing token?</li>
+        <li>How does Patroni decide to fail over PostgreSQL, and how long does it take?</li>
+      </ul>
+<div class="prose"><p><b>Depth tiers in this lesson.</b> <i>Middle:</i> why a majority is needed, what a leader, a term and a commit are, and how an election works in outline. <i>Senior:</i> Raft's election restriction and commit rule, failover time and what sets it, how a leader serves reads safely, how Patroni uses a leader key with a TTL in etcd, the writes an asynchronous failover still loses, and fencing tokens checked by the storage. <i>Senior+:</i> pre-vote and check-quorum, leases and clock assumptions, process pauses that outlive a lease, what a zombie primary did in our recording, and how to verify all of it on a live cluster.</p></div>
+</div>
+</section>
+<section class="sec cn-lesson" id="agree" data-title="Why replicas need agreement">
+<div class="slide">
+<h2 id="h-agree">Why replicas need agreement</h2>
+<div class="prose">
+        <p>Picture the simplest failover rule: &ldquo;if the replicas stop hearing from the primary, promote the replica with the newest data&rdquo;. It fails in three ways. A replica can't tell a dead primary from a slow one or from a broken link, so it may promote while the old primary is still serving clients (VI.1 recorded exactly this with an unfenced PostgreSQL promotion: 797 of 799 acknowledged writes went missing). Two replicas can each decide they are the newest and both promote. And nobody can say which writes &ldquo;happened&rdquo;: a write the old primary acknowledged but never shipped is gone after the promotion.</p>
+        <p>Underneath all three is one fact: in an asynchronous network, timeouts are guesses. Fischer, Lynch and Paterson proved in 1985 that no deterministic protocol can guarantee agreement in a fully asynchronous system if even one process may crash. Practical protocols get around it by never giving up safety and only giving up progress: while the network misbehaves they may stall, but they never decide two different things.</p>
+        <p><b>Consensus</b> is the problem of getting a group of nodes to agree on a value (and, repeated, on a sequence of values: a log). It has three properties. <i>Agreement:</i> no two nodes decide differently. <i>Validity:</i> the decided value was proposed by someone. <i>Termination:</i> every node that keeps running eventually decides, once the network behaves. The trick every practical algorithm uses is the <b>majority quorum</b>: any decision needs votes from more than half the nodes, and any two majorities of the same group share at least one node. That shared node is what carries a decision from one round into the next.</p>
+      </div>
+<div class="callout"><b>Two jobs, one mechanism</b>A replicated database needs consensus for two things: choosing a leader (only one per term), and committing writes (a write counts once a majority has it, so any future leader has it too). Raft, MongoDB's replication protocol, ZooKeeper's Zab and Multi-Paxos all solve both with majorities. PostgreSQL itself solves neither: it streams WAL to standbys and leaves leadership to a tool such as Patroni, which borrows consensus from etcd, Consul or ZooKeeper.</div>
+</div>
+<div class="slide">
+<h3 id="h-qm">How many nodes, and where</h3>
+<div class="prose"><p>A majority of N is &lfloor;N/2&rfloor; + 1, so a cluster tolerates N minus that many failures. The arithmetic explains the odd numbers and why placement matters as much as count.</p></div>
+<div class="bench" id="qm">
+  <header><h3>What survives with N voting members?</h3><span class="eyebrow">Computed</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Voting members</span><div class="seg" id="qmN"><button type="button" data-v="2">2</button><button type="button" data-v="3">3</button><button type="button" data-v="4">4</button><button type="button" data-v="5">5</button><button type="button" data-v="6">6</button><button type="button" data-v="7">7</button></div></div>
+      <div class="ctl"><span>Placed in</span><div class="seg" id="qmZ"><button type="button" data-v="1">1 zone</button><button type="button" data-v="2">2 zones</button><button type="button" data-v="3">3 zones</button></div></div>
+    </div>
+    <div class="cn-zones" id="qmSvg"></div>
+    <div class="kpis" id="qmK"></div>
+    <div class="readout" id="qmOut"></div>
+    <p class="figcap">Members are spread as evenly as possible, extra members in the first zones. A zone failure removes all of its members at once. Write latency grows with N only a little (a leader waits for the fastest majority), but every write still goes to every member.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> 4 members tolerate one failure, the same as 3, while needing 3 acknowledgements per write instead of 2. 2 zones never survive the loss of the bigger zone, whatever N is: that's why etcd, MongoDB and Patroni guides ask for a third site, even if it only holds a tie-breaking member. 5 members in 3 zones (2 + 2 + 1) survive any one zone, or any two nodes.</div>
+</div>
+</div>
+</section>
+<section class="sec cn-lesson" id="raft" data-title="Raft in one diagram">
+<div class="slide">
+<h2 id="h-raft">Raft in one diagram</h2>
+<div class="prose"><p>Raft (Ongaro and Ousterhout, 2014) was designed to be understandable, and it's the algorithm behind etcd, Consul, CockroachDB, TiKV and Kafka's KRaft controllers. MongoDB's replication protocol borrows its terms and voting rules. Learn its four ideas and you can explain any of them.</p></div>
+<figure class="diagram">
+  <div class="diagram-scroll" tabindex="0" role="region" aria-label="Raft diagram, scrolls sideways on narrow screens">
+  <svg viewBox="0 0 760 436" role="img" aria-label="Raft in one diagram. Left: the three roles. A follower that hears nothing for its election timeout becomes a candidate for the next term; a candidate with votes from a majority becomes leader; a candidate or leader that sees a higher term becomes a follower; a split vote makes the candidate time out and try again with a new term. Top right: time is divided into terms, each starting with an election; term 3 had a split vote and no leader. Bottom right: the logs of five servers, each entry labelled with the term it was created in. The leader S1 has entries 1 to 7; entries 1 to 5 are on at least three servers, so they are committed; entries 6 and 7 are not yet.">
+    <defs><marker id="cnArr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs>
+    <text x="20" y="22" class="sv-head">1. Three roles</text>
+    <rect x="60" y="44" width="150" height="44" rx="10" class="soft-box"/><text x="135" y="71" text-anchor="middle" class="sv-head">Follower</text>
+    <rect x="60" y="184" width="150" height="44" rx="10" class="warn-box"/><text x="135" y="211" text-anchor="middle" class="sv-head">Candidate</text>
+    <rect x="60" y="324" width="150" height="44" rx="10" class="acc-box"/><text x="135" y="351" text-anchor="middle" class="sv-head">Leader</text>
+    <path d="M170 88 L170 182" class="arrow" marker-end="url(#cnArr)"/><text x="178" y="122" class="sv-small">no heartbeat for</text><text x="178" y="136" class="sv-small">the election timeout:</text><text x="178" y="150" class="sv-small">term + 1, vote for self</text>
+    <path d="M170 228 L170 322" class="arrow" marker-end="url(#cnArr)"/><text x="178" y="292" class="sv-small">votes from a majority</text>
+    <path d="M118 182 L118 90" class="arrow" marker-end="url(#cnArr)"/><text x="112" y="132" text-anchor="end" class="sv-tiny">sees a leader</text><text x="112" y="144" text-anchor="end" class="sv-tiny">or higher term</text>
+    <path d="M60 346 C 10 300, 10 120, 58 70" class="arrow" marker-end="url(#cnArr)" stroke-dasharray="5 4"/><text x="36" y="282" class="sv-tiny">sees a</text><text x="36" y="294" class="sv-tiny">higher term</text>
+    <path d="M210 196 C 262 186, 262 226, 212 218" class="arrow" marker-end="url(#cnArr)"/><text x="232" y="246" class="sv-tiny">split vote:</text><text x="232" y="258" class="sv-tiny">time out, retry</text>
+    <text x="320" y="22" class="sv-head">2. Terms: at most one leader each</text>
+    <rect x="320" y="38" width="30" height="34" class="warn-box"/><rect x="350" y="38" width="90" height="34" class="acc-box"/>
+    <rect x="444" y="38" width="30" height="34" class="warn-box"/><rect x="474" y="38" width="80" height="34" class="acc-box"/>
+    <rect x="558" y="38" width="40" height="34" class="warn-box"/>
+    <rect x="602" y="38" width="30" height="34" class="warn-box"/><rect x="632" y="38" width="108" height="34" class="acc-box"/>
+    <text x="380" y="60" text-anchor="middle" class="sv-text">term 1</text><text x="514" y="60" text-anchor="middle" class="sv-text">term 2</text><text x="578" y="60" text-anchor="middle" class="sv-text">3</text><text x="686" y="60" text-anchor="middle" class="sv-text">term 4</text>
+    <text x="320" y="90" class="sv-tiny">election</text><text x="372" y="90" class="sv-tiny">normal operation under one leader</text><text x="560" y="104" class="sv-tiny">split vote, no leader</text>
+    <text x="320" y="128" class="sv-head">3. Log replication and commit</text>
+    <text x="320" y="146" class="sv-tiny">index</text>
+    <g class="sv-text">
+      <text x="388" y="146" text-anchor="middle">1</text><text x="436" y="146" text-anchor="middle">2</text><text x="484" y="146" text-anchor="middle">3</text><text x="532" y="146" text-anchor="middle">4</text><text x="580" y="146" text-anchor="middle">5</text><text x="628" y="146" text-anchor="middle">6</text><text x="676" y="146" text-anchor="middle">7</text>
+    </g>
+    <text x="320" y="178" class="sv-head">S1 &#9733;</text>
+    <rect x="366" y="160" width="44" height="28" rx="4" class="p1"/><rect x="414" y="160" width="44" height="28" rx="4" class="p1"/><rect x="462" y="160" width="44" height="28" rx="4" class="p2"/><rect x="510" y="160" width="44" height="28" rx="4" class="p2"/><rect x="558" y="160" width="44" height="28" rx="4" class="p2"/><rect x="606" y="160" width="44" height="28" rx="4" class="acc-box"/><rect x="654" y="160" width="44" height="28" rx="4" class="acc-box"/>
+    <text x="320" y="218" class="sv-head">S2</text>
+    <rect x="366" y="200" width="44" height="28" rx="4" class="p1"/><rect x="414" y="200" width="44" height="28" rx="4" class="p1"/><rect x="462" y="200" width="44" height="28" rx="4" class="p2"/><rect x="510" y="200" width="44" height="28" rx="4" class="p2"/><rect x="558" y="200" width="44" height="28" rx="4" class="p2"/><rect x="606" y="200" width="44" height="28" rx="4" class="acc-box"/>
+    <text x="320" y="258" class="sv-head">S3</text>
+    <rect x="366" y="240" width="44" height="28" rx="4" class="p1"/><rect x="414" y="240" width="44" height="28" rx="4" class="p1"/><rect x="462" y="240" width="44" height="28" rx="4" class="p2"/><rect x="510" y="240" width="44" height="28" rx="4" class="p2"/><rect x="558" y="240" width="44" height="28" rx="4" class="p2"/>
+    <text x="320" y="298" class="sv-head">S4</text>
+    <rect x="366" y="280" width="44" height="28" rx="4" class="p1"/><rect x="414" y="280" width="44" height="28" rx="4" class="p1"/><rect x="462" y="280" width="44" height="28" rx="4" class="p2"/>
+    <text x="320" y="338" class="sv-head">S5</text>
+    <rect x="366" y="320" width="44" height="28" rx="4" class="p1"/><rect x="414" y="320" width="44" height="28" rx="4" class="p1"/>
+    <g class="sv-mono" text-anchor="middle">
+      <text x="388" y="179">1</text><text x="436" y="179">1</text><text x="484" y="179">2</text><text x="532" y="179">2</text><text x="580" y="179">2</text><text x="628" y="179">4</text><text x="676" y="179">4</text>
+      <text x="388" y="219">1</text><text x="436" y="219">1</text><text x="484" y="219">2</text><text x="532" y="219">2</text><text x="580" y="219">2</text><text x="628" y="219">4</text>
+      <text x="388" y="259">1</text><text x="436" y="259">1</text><text x="484" y="259">2</text><text x="532" y="259">2</text><text x="580" y="259">2</text>
+      <text x="388" y="299">1</text><text x="436" y="299">1</text><text x="484" y="299">2</text>
+      <text x="388" y="339">1</text><text x="436" y="339">1</text>
+    </g>
+    <path d="M604 152 L604 356" class="arrow-acc" stroke-dasharray="5 4"/><text x="598" y="372" text-anchor="end" class="sv-small">committed: on 3 of 5 (S1, S2, S3)</text>
+    <text x="610" y="372" class="sv-small">not yet</text>
+    <text x="320" y="396" class="sv-tiny">Each box is an entry; the number is the term it was created in.</text>
+    <text x="320" y="410" class="sv-tiny">S4 and S5 are behind and get the missing entries from the leader.</text>
+    <text x="320" y="424" class="sv-tiny">&#9733; S1 leads term 4. Index 6 (on S1, S2) commits once one more server has it.</text>
+  </svg>
+  </div>
+  <figcaption>The whole algorithm in three pictures (after Figures 4, 5 and 6 of the Raft paper). Every message carries the sender's term, and any server that sees a higher term than its own steps down to follower at once: that single rule is what makes an old leader harmless.</figcaption>
+</figure>
+</div>
+<div class="slide">
+<h3 id="h-raft4">The four ideas</h3>
+<div class="prose">
+        <ul>
+          <li><b>Terms.</b> Time is split into numbered terms. Each term starts with an election and has at most one leader, because every server votes at most once per term and a candidate needs a majority. Terms act as a logical clock: a message from term 3 arriving at a server in term 4 is rejected, and its sender learns it's out of date.</li>
+          <li><b>Elections.</b> Followers expect a heartbeat from the leader. One that hears nothing for its <i>election timeout</i> increments its term, becomes a candidate, votes for itself and asks the others. Timeouts are randomized (the paper suggests 150 to 300 ms; etcd picks between one and two times its configured value) so that usually one server times out first and wins before anyone else starts. A split vote just means another term.</li>
+          <li><b>The election restriction.</b> A server refuses its vote to a candidate whose log is less up to date than its own (compare the term of the last entry, then the length). Combined with the next rule, this guarantees that any elected leader already holds every committed entry. Nothing ever has to be copied <i>to</i> a new leader.</li>
+          <li><b>Log replication and commit.</b> Only the leader accepts writes. It appends each one to its log and sends it to the followers with <code>AppendEntries</code>, which also carries the index and term of the entry before it, so a follower whose log diverges rejects it and the leader walks back until the logs match, overwriting the follower's extra entries. An entry is <b>committed</b> once the leader of its term has stored it on a majority. Only then does the leader apply it and answer the client. The next heartbeat tells followers to apply it too.</li>
+        </ul>
+      </div>
+<div class="callout"><b>Why the commit rule and the election restriction fit together</b>A committed entry is on a majority. A winning candidate got votes from a majority. Those two majorities share at least one server, and that server only voted for a candidate whose log was at least as up to date as its own, so the winner has the entry. That's the safety argument in two sentences. One subtlety (Figure 8 in the paper): a new leader never counts replicas of an entry from an <i>older</i> term to decide it's committed; it commits an entry of its own term first, and older entries become committed with it.</div>
+</div>
+<div class="slide">
+<h3 id="h-rf">Step through Raft</h3>
+<div class="prose"><p>Four short scenarios on five servers. Step forward and back; each step says which rule is at work.</p></div>
+<div class="bench" id="rf">
+  <header><h3>Raft, one message round at a time</h3><span class="eyebrow">Illustration</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Scenario</span><div class="seg" id="rfS"><button type="button" data-v="elect">Election</button><button type="button" data-v="repl">Replication</button><button type="button" data-v="crash">Leader crash</button><button type="button" data-v="part">Minority leader</button></div></div>
+      <div class="ctl"><span>Step</span><div class="sim-buttons"><button class="btn sm" type="button" id="rfBack">Back</button><button class="btn sm" type="button" id="rfNext">Next</button><span class="muted small" id="rfPos" aria-live="polite"></span></div></div>
+    </div>
+    <div class="cn-rf" id="rfSvg"></div>
+    <div class="readout" id="rfOut" aria-live="polite"></div>
+    <p class="figcap">Scripted from the rules in the Raft paper, not from a recording. Boxes in a server are its log entries, numbered by term; a solid outline marks committed entries. A dashed server is down or cut off.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> In &ldquo;Leader crash&rdquo;, S5 can't win: it lacks the committed entry 3, and every majority includes a server that has it and refuses. S2 wins instead, and the only entry thrown away is one that was never committed. In &ldquo;Minority leader&rdquo;, the old leader keeps its term and even accepts a write, but it can never commit it, and the term number tells it to step down the moment it hears from the new leader.</div>
+</div>
+</div>
+</section>
+<section class="sec cn-lesson" id="etcd" data-title="Raft on etcd, measured">
+<div class="slide">
+<h2 id="h-etcd">Raft on a real cluster: etcd</h2>
+<div class="prose">
+        <p>etcd is the Raft store behind Kubernetes and the most common configuration store for Patroni. We ran a three-member etcd 3.7.5 cluster with the default timings (heartbeat 100 ms, election timeout 1,000 ms) and one client that wrote a key every 10 ms through a follower, with a 0.3 s timeout per request. Six seconds in we broke the leader in one of three ways, and fifteen seconds later we repaired it:</p>
+        <ul>
+          <li><b>Kill</b> the leader's container: a crashed node.</li>
+          <li><b>Pause</b> it with <code>docker pause</code>: a process frozen by a long garbage collection, a stalled VM or a swap storm. It doesn't know time passed.</li>
+          <li><b>Cut it off</b> from the other two members with firewall rules, while our client can still reach it: a network partition with the old leader on the small side.</li>
+        </ul>
+        <p>We also ran the kill with the election timeout raised to 2,500 ms, and during the cut a second client read the key from the old leader every 50 ms, once as a <i>serializable</i> read (answered locally) and once as a <i>linearizable</i> read (the default). Each case ran twice on a fresh cluster.</p>
+      </div>
+<div class="bench" id="ef">
+  <header><h3>Breaking the etcd leader</h3><span class="eyebrow">Recorded: two runs each</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Fault</span><div class="seg" id="efS"><button type="button" data-v="kill">Kill the leader</button><button type="button" data-v="pause">Pause the leader</button><button type="button" data-v="cut">Cut the leader off</button></div></div>
+      <div class="ctl" id="efEctl"><span>Election timeout</span><div class="seg" id="efE"><button type="button" data-v="1000">1,000 ms (default)</button><button type="button" data-v="2500">2,500 ms</button></div></div>
+      <div class="ctl"><span>Run</span><div class="seg" id="efR"><button type="button" data-v="1">1</button><button type="button" data-v="2">2</button></div></div>
+    </div>
+    <div class="kpis" id="efK"></div>
+    <div class="cn-chart" id="efSvg"></div>
+    <div class="readout" id="efOut"></div>
+    <p class="figcap">etcd 3.7.5, three members on one Docker network. Bars: successful writes per 100 ms, from one second before the fault to five seconds after; red ticks: requests that timed out. &ldquo;New leader&rdquo; is the time of the winner's <code>became leader</code> log line, measured from the moment we issued the fault, so it includes Docker's own delay of a few tens of milliseconds. 2026-12-22.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Writes stopped for about the election timeout plus a few hundred milliseconds, whatever the fault: the survivors can't tell a crash from a pause from a cut, so they all look the same to them. Raising the timeout to 2,500 ms stretched every failover to about 3.3 s. Every write that succeeded afterwards carried term 3. Under &ldquo;Cut&rdquo;, look at the reads on the old leader.</div>
+</div>
+</div>
+<div class="slide">
+<h3 id="h-elog">An election, from the winner's log</h3>
+<div class="prose"><p>This is the new leader's own log from the first &ldquo;Cut&rdquo; run, times measured from the cut, ids shortened to the member names. The whole election took two milliseconds once the timer fired; the second of waiting before it was the election timeout doing its job.</p></div>
+<pre class="cn-log"><code>+1.035 s  e3 is starting a new election at term 2
++1.035 s  e3 became pre-candidate at term 2
++1.035 s  e3 [logterm: 2, index: 426] sent MsgPreVote request to e1, e2 at term 2
++1.036 s  e3 has received 2 MsgPreVoteResp votes and 0 vote rejections
++1.036 s  e3 became candidate at term 3
++1.036 s  e3 [logterm: 2, index: 426] sent MsgVote request to e1, e2 at term 3
++1.037 s  e3 has received 2 MsgVoteResp votes and 0 vote rejections
++1.037 s  e3 became leader at term 3</code></pre>
+<div class="prose">
+        <p>Two refinements from Ongaro's PhD thesis, both on by default in etcd, show up in our runs:</p>
+        <ul>
+          <li><b>Pre-vote.</b> Before incrementing its term, a would-be candidate asks whether the others would vote for it; they say no if they've heard from a leader recently. In the log above it asks first and only then moves to term 3. On the cut-off side, the old leader's attempts got no answers, so its term stayed at 2 for all 15 seconds. Without pre-vote, an isolated node keeps raising its term, and when it reconnects its high term forces the healthy leader to step down for nothing.</li>
+          <li><b>Check-quorum.</b> A leader that hasn't heard from a majority within an election timeout steps down by itself. Our cut-off leader stopped calling itself leader between 1.1 and 1.7 seconds after the cut, in both runs. That bounds how long a stranded leader keeps believing in itself, but notice it's a bound measured by the old leader's clock, not a guarantee to anyone else.</li>
+        </ul>
+        <p>etcd's tuning guide asks for an election timeout of at least ten times the round trip between members and a heartbeat of about one round trip. That's the dial behind every failover number on this page: lower it and failovers get faster but a slow disk or a GC pause triggers needless elections; raise it and every real failure costs more.</p>
+      </div>
+</div>
+</section>
+<section class="sec cn-lesson" id="reads" data-title="How a leader knows it leads">
+<div class="slide">
+<h2 id="h-reads">How a leader knows it still leads</h2>
+<div class="prose">
+        <p>Writes are safe by construction: a stranded leader can append to its log, but it can never get a majority to store the entry, so it can never commit. Reads are the trap. A leader that answers a read from its own memory may already have been replaced, and then it returns data that a newer leader has overwritten. That's a stale read, and from a system that promised linearizability it's a bug. There are three ways to read:</p>
+        <ul>
+          <li><b>Local read</b> (etcd calls it <i>serializable</i>): any member answers from what it has applied. Fast, and as stale as that member is. On our cut-off leader, all 14 serializable reads in each run answered, at a median of 2.3 to 2.5 ms, and 13 of them were stale, up to 967 and 1,001 writes behind the majority side.</li>
+          <li><b>ReadIndex</b> (Ongaro's thesis, section 6.4; what etcd does for linearizable reads): the leader notes its commit index, confirms it is still leader by getting a round of heartbeats acknowledged by a majority, waits until it has applied up to that index, then answers. One round trip, no disk write. On the cut-off leader all 14 linearizable reads per run hung until our 1 s timeout: no majority, no answer. In the healthy cluster before the cut they cost 2.5 ms against 2.4 ms for local reads, on one VM.</li>
+          <li><b>Lease read</b>: after a heartbeat round that a majority acknowledged, the leader assumes nobody else can be elected for slightly less than an election timeout, and answers reads locally until then. No round trip, but correctness now rests on clocks: if the leader's clock runs slow, or the leader process is paused at the wrong moment, it can serve a read after a new leader exists. CockroachDB and TiKV use leader leases, with careful clock bounds.</li>
+        </ul>
+        <p>MongoDB's version of ReadIndex is <code>readConcern: "linearizable"</code>, which makes the primary confirm with a majority before answering; VI.2 measured it at about a millisecond extra with members close. A PostgreSQL primary has no notion of being replaced at all: it answers until something stops it. That's why the next part of the lesson is about what stops it.</p>
+      </div>
+<div class="callout"><b>Leases are locks with a deadline, and deadlines need clocks</b>A lease says: &ldquo;you may act as leader (or hold this lock) until time T&rdquo;. It's safe only if the holder stops acting before T as measured by everyone else, which assumes clocks drift by a bounded amount and the holder isn't frozen between checking the lease and acting on it. A 30 s garbage-collection pause, a VM live migration or a process stopped by the OS breaks the second assumption completely: the holder wakes up, sees nothing wrong in its own memory, and acts. You'll see that happen to a PostgreSQL primary below. The fix isn't a better lease; it's a check at the resource itself: a fencing token.</div>
+</div>
+</section>
+<section class="sec cn-lesson" id="split" data-title="Why two primaries happen">
+<div class="slide">
+<h2 id="h-split">Why two primaries happen, and how Patroni prevents it</h2>
+<div class="prose">
+        <p><b>Split brain</b> means two nodes act as primary at the same time and both accept writes, so the data diverges and one side's writes are eventually thrown away. It almost never needs exotic failures. The usual causes:</p>
+        <ul>
+          <li><b>Failover without consensus.</b> A script or an operator promotes a standby because the primary &ldquo;looks dead&rdquo;, while it's only cut off from the monitoring host. VI.1 recorded this: the unfenced old primary kept accepting every write.</li>
+          <li><b>A paused primary.</b> A long GC pause, a VM live migration or an overloaded host freezes the primary long enough for a replacement to be elected. When it resumes, it has no idea time passed.</li>
+          <li><b>Two sites, no tie-breaker.</b> With members split 1 + 1 or 2 + 2 between two data centres, a broken link leaves each side with exactly half, and a failover tool set to &ldquo;promote on my side&rdquo; does it on both.</li>
+          <li><b>Clients that don't follow the leader.</b> Even when the cluster agrees on a new primary, an application holding an open connection or a cached address keeps writing to the old one until something stops it.</li>
+        </ul>
+        <p>PostgreSQL itself has no election. <b>Patroni</b> adds one by borrowing consensus from etcd (or Consul, ZooKeeper, Kubernetes). Every node runs a Patroni agent next to PostgreSQL, and the cluster's primary is whoever holds one key in etcd.</p>
+      </div>
+<figure class="diagram">
+  <div class="diagram-scroll" tabindex="0" role="region" aria-label="Patroni diagram, scrolls sideways on narrow screens">
+  <svg viewBox="0 0 760 300" role="img" aria-label="Patroni architecture. Three etcd members form a Raft cluster that stores the leader key, owned by pg1, with a 30 second TTL. Each of three PostgreSQL nodes runs a Patroni agent. pg1's agent renews the leader key every 10 seconds; if it can't renew it within the 10 second retry timeout, it demotes pg1 to read-only. pg2 and pg3 stream WAL from pg1 and watch the key; when it expires, the healthiest replica creates the key atomically and promotes itself. HAProxy asks each agent's REST API which node is primary and sends writes there.">
+    <defs><marker id="cnArr4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs>
+    <rect x="250" y="12" width="260" height="78" rx="12" class="soft-box"/><text x="380" y="32" text-anchor="middle" class="sv-head">etcd (Raft, 3 members)</text>
+    <rect x="270" y="42" width="220" height="38" rx="8" class="acc-box"/><text x="380" y="58" text-anchor="middle" class="sv-mono">/service/demo/leader = pg1</text><text x="380" y="73" text-anchor="middle" class="sv-tiny">TTL 30 s, renewed every 10 s</text>
+    <rect x="40" y="150" width="200" height="74" rx="10" class="acc-box"/><text x="140" y="172" text-anchor="middle" class="sv-head">pg1: primary</text><text x="140" y="190" text-anchor="middle" class="sv-small">Patroni agent + PostgreSQL</text><text x="140" y="206" text-anchor="middle" class="sv-tiny">demotes itself if it can't renew</text><text x="140" y="218" text-anchor="middle" class="sv-tiny">the key within retry_timeout (10 s)</text>
+    <rect x="280" y="150" width="200" height="74" rx="10" class="soft-box"/><text x="380" y="172" text-anchor="middle" class="sv-head">pg2: replica</text><text x="380" y="190" text-anchor="middle" class="sv-small">streams WAL from pg1</text><text x="380" y="206" text-anchor="middle" class="sv-tiny">watches the key; when it expires,</text><text x="380" y="218" text-anchor="middle" class="sv-tiny">creates it atomically and promotes</text>
+    <rect x="520" y="150" width="200" height="74" rx="10" class="soft-box"/><text x="620" y="172" text-anchor="middle" class="sv-head">pg3: replica</text><text x="620" y="190" text-anchor="middle" class="sv-small">streams WAL from pg1</text><text x="620" y="206" text-anchor="middle" class="sv-tiny">loses the race, or isn't healthy</text><text x="620" y="218" text-anchor="middle" class="sv-tiny">enough (lag above the limit)</text>
+    <path d="M150 148 L290 92" class="arrow-acc" marker-end="url(#cnArr4)"/><text x="150" y="112" class="sv-small">renew key</text>
+    <path d="M380 148 L380 92" class="arrow" marker-end="url(#cnArr4)" stroke-dasharray="5 4"/><path d="M610 148 L470 92" class="arrow" marker-end="url(#cnArr4)" stroke-dasharray="5 4"/><text x="560" y="112" class="sv-small">watch key</text>
+    <path d="M240 196 L278 196" class="arrow" marker-end="url(#cnArr4)"/><path d="M240 210 C 380 250, 480 250, 560 226" class="arrow" marker-end="url(#cnArr4)"/><text x="370" y="262" class="sv-tiny">WAL stream</text>
+    <rect x="40" y="250" width="200" height="40" rx="10" class="warn-box"/><text x="140" y="268" text-anchor="middle" class="sv-head">HAProxy / app</text><text x="140" y="283" text-anchor="middle" class="sv-tiny">asks each REST API: /primary?</text>
+    <path d="M140 250 L140 226" class="arrow" marker-end="url(#cnArr4)"/>
+  </svg>
+  </div>
+  <figcaption>The leader key is created with &ldquo;only if it doesn't exist&rdquo; and renewed with &ldquo;only if I still own it&rdquo;. Both are single operations on a Raft-replicated store, so two nodes can never both succeed: that's where the consensus is. Everything else (WAL streaming, promotion, routing) is ordinary PostgreSQL machinery.</figcaption>
+</figure>
+<div class="prose">
+        <p>Three numbers control it, and Patroni's documentation states the rule between them: <code>loop_wait + 2 × retry_timeout &le; ttl</code> (defaults 10, 10 and 30 seconds). The primary renews the key every <i>loop_wait</i>; if etcd doesn't answer, it retries for <i>retry_timeout</i>, then demotes itself. The rule makes sure that happens before the key's <i>ttl</i> runs out and a replica can take it, so the old primary is read-only before the new one exists. That ordering is the whole design, and it rests on the old primary's process being able to run its loop.</p>
+        <p>We tested it with three PostgreSQL 18.7 nodes under Patroni 5.0.0 (defaults above) and the three-member etcd cluster. Two clients inserted a row every 20 ms. Writer A always used pg1's address, like an application with a stale address or an open connection. Writer B used libpq's multi-host connection string with <code>target_session_attrs=read-write</code>, which follows whichever node accepts writes. Ten seconds in we either cut pg1 off from etcd and the other nodes (but not from the clients) for 60 s, or paused pg1's container for 50 s. Afterwards we compared every acknowledged insert with what the new primary had.</p>
+      </div>
+<div class="bench" id="pt">
+  <header><h3>Patroni failover: who accepts writes, and what survives</h3><span class="eyebrow">Recorded: two runs each</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Scenario</span><div class="seg" id="ptS"><button type="button" data-v="cut_async">Cut off, async standbys</button><button type="button" data-v="cut_sync">Cut off, synchronous_mode</button><button type="button" data-v="pause_async">Paused for 50 s</button></div></div>
+      <div class="ctl"><span>Run</span><div class="seg" id="ptR"><button type="button" data-v="1">1</button><button type="button" data-v="2">2</button></div></div>
+    </div>
+    <div class="kpis" id="ptK"></div>
+    <div class="cn-chart" id="ptSvg"></div>
+    <div class="readout" id="ptOut"></div>
+    <p class="figcap">PostgreSQL 18.7 and Patroni 5.0.0 (ttl 30, loop_wait 10, retry_timeout 10), etcd 3.7.5, all defaults otherwise. Lanes show acknowledged inserts per second; &ldquo;new primary&rdquo; is when a replica's Patroni REST API first reported role primary. Lost = acknowledged by the client, absent from the new primary's table after the run. 2026-12-22.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> In both &ldquo;cut off&rdquo; scenarios Patroni did what the rule promises: pg1 stopped accepting writes about 16 to 17 s after the cut, and a new primary appeared about 10 s later, never overlapping. With asynchronous standbys, everything pg1 acknowledged in between was thrown away. With <code>synchronous_mode</code> nothing acknowledged was lost: the writes simply hung. The pause breaks the design: pg1 woke up as primary 22 s after a new primary existed, and acknowledged writes until its own Patroni caught up.</div>
+</div>
+</div>
+<div class="slide">
+<h3 id="h-zombie">The zombie primary</h3>
+<div class="prose">
+        <p>The paused run is worth reading slowly, because it's how real split brain happens with a correctly configured failover tool. While pg1 was frozen, its leader key expired and a replica (pg2 in run 1, pg3 in run 2) was promoted after about 28 s. When pg1 resumed at 50 s, PostgreSQL on it was still a primary, and the inserts that had been sitting in its socket buffers for 50 seconds were committed and acknowledged at once. A couple of hundred milliseconds later Patroni's loop ran, failed to renew the key it no longer owned, and demoted pg1 (<code>demoted self because failed to update leader lock in DCS</code>), then rewound it with <code>pg_rewind</code> to follow the new primary. The acknowledged writes in that window existed only on pg1's abandoned timeline.</p>
+        <p>Writer B, the one that follows the primary, did no better: its connection to pg1 was open when the pause began, so it waited on that socket for 50 s instead of reconnecting to pg2. Following the leader only works for new connections; open ones need TCP keepalives, statement timeouts or a proxy that cuts them when the primary changes.</p>
+      </div>
+<div class="callout"><b>So what actually prevents two primaries?</b>Patroni guarantees that at most one node <i>holds the leader key</i>, because etcd decides that by consensus. It can't guarantee that only one PostgreSQL <i>accepts writes</i>: that depends on the old primary's agent running in time. The defences for the gap are the watchdog (which reboots the node if Patroni stops renewing it), routing all clients through the key (so nobody connects to a demoted node), synchronous replication (so a zombie can't acknowledge commits), and fencing tokens for anything an application coordinates itself.</div>
+</div>
+</section>
+<section class="sec cn-lesson" id="fencing" data-title="Fencing tokens">
+<div class="slide">
+<h2 id="h-fencing">Fencing: make the resource refuse the old leader</h2>
+<div class="prose">
+        <p>Elections, leases and self-demotion all depend on the old leader noticing that it lost. A paused process can't notice anything, so the last line of defence has to be somewhere that keeps running: the resource the leader writes to. The idea, popularised by Martin Kleppmann's 2016 essay on distributed locks, is the <b>fencing token</b>: every time the lock or leadership changes hands, the new holder gets a number larger than any before it, sends it with every write, and the resource remembers the largest number it has seen and rejects anything smaller.</p>
+      </div>
+<figure class="diagram">
+  <div class="diagram-scroll" tabindex="0" role="region" aria-label="Fencing token diagram, scrolls sideways on narrow screens">
+  <svg viewBox="0 0 760 270" role="img" aria-label="Fencing tokens. Worker 1 takes the lock and gets token 33. It pauses for longer than its lease. The lock service gives the lock to worker 2 with token 34. Worker 2 writes with token 34 and the storage accepts it, remembering 34. Worker 1 wakes up, still believing it holds the lock, and writes with token 33. The storage rejects it because 33 is less than 34.">
+    <defs><marker id="cnArr2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs>
+    <text x="10" y="48" class="sv-head">Worker 1</text><text x="10" y="128" class="sv-head">Lock (etcd)</text><text x="10" y="208" class="sv-head">Storage</text>
+    <line x1="110" x2="745" y1="44" y2="44" class="sv-axis"/><line x1="110" x2="745" y1="124" y2="124" class="sv-axis"/><line x1="110" x2="745" y1="204" y2="204" class="sv-axis"/>
+    <text x="10" y="88" class="sv-head">Worker 2</text><line x1="110" x2="745" y1="84" y2="84" class="sv-axis"/>
+    <rect x="130" y="112" width="250" height="24" rx="6" class="acc-box"/><text x="255" y="128" text-anchor="middle" class="sv-small">lease for worker 1, token 33</text>
+    <rect x="390" y="112" width="250" height="24" rx="6" class="ok-box"/><text x="515" y="128" text-anchor="middle" class="sv-small">lease for worker 2, token 34</text>
+    <path d="M140 46 L140 110" class="arrow" marker-end="url(#cnArr2)"/><text x="146" y="70" class="sv-tiny">acquire: 33</text>
+    <rect x="200" y="32" width="380" height="24" rx="6" class="warn-box" stroke-dasharray="5 4"/><text x="390" y="48" text-anchor="middle" class="sv-small">paused (GC, VM freeze): still thinks it holds the lock</text>
+    <path d="M400 86 L400 110" class="arrow" marker-end="url(#cnArr2)"/><text x="406" y="100" class="sv-tiny">acquire: 34</text>
+    <path d="M450 86 L450 200" class="arrow-acc" marker-end="url(#cnArr2)"/><text x="456" y="168" class="sv-small">write, token 34</text>
+    <rect x="430" y="214" width="130" height="24" rx="6" class="ok-box"/><text x="495" y="230" text-anchor="middle" class="sv-small">ok, max = 34</text>
+    <path d="M610 58 L610 200" class="arrow-warn" marker-end="url(#cnArr2)"/><text x="616" y="168" class="sv-small">write, token 33</text>
+    <rect x="590" y="214" width="150" height="24" rx="6" class="bad-box"/><text x="665" y="230" text-anchor="middle" class="sv-small">rejected: 33 &lt; 34</text>
+    <text x="120" y="262" class="sv-tiny">time →</text>
+  </svg>
+  </div>
+  <figcaption>After Kleppmann's figure. The lock service can't stop worker 1, but it can make sure the storage knows that 34 superseded 33. Raft's term, Kafka's controller epoch and Patroni's timeline number play the same role inside those systems.</figcaption>
+</figure>
+<div class="prose">
+        <p>In etcd the natural token is the lock key's creation revision: etcd gives every change a revision higher than the last, so a later lock holder always has a higher one. The check must be a single atomic step at the resource, for example <code>UPDATE … SET …, tok = $t WHERE id = $id AND tok &lt;= $t</code> in PostgreSQL, a conditional write in DynamoDB or Cassandra LWT, or a compare on the revision inside an etcd transaction if the protected state lives in etcd itself.</p>
+        <p>We measured it. Two workers increment one PostgreSQL counter under an etcd lock (lease TTL 2 s, renewed every 0.5 s): read the value, add one, write it back. In about one critical section in ten a worker freezes for 3 s, stopping its lease renewals too, as a long GC pause or a stalled VM would. We ran it three ways, 100 increments per worker, twice each: a plain update; the token checked on the write (<code>WHERE tok &lt;= $t</code>, storing <code>$t</code>); and the token <i>claimed first</i>: right after taking the lock the worker runs <code>UPDATE … SET tok = $t WHERE tok &lt;= $t</code>, then reads, then writes only <code>WHERE tok = $t</code>.</p>
+      </div>
+<div class="bench" id="fz">
+  <header><h3>An etcd lock with and without a fencing token</h3><span class="eyebrow">Recorded: two runs each</span></header>
+  <div class="bench-body">
+    <div class="controls">
+      <div class="ctl"><span>Write</span><div class="seg" id="fzM"><button type="button" data-v="plain">Plain update</button><button type="button" data-v="fenced">Token checked on write</button><button type="button" data-v="claim">Token claimed first</button></div></div>
+      <div class="ctl"><span>Run</span><div class="seg" id="fzR"><button type="button" data-v="1">1</button><button type="button" data-v="2">2</button></div></div>
+    </div>
+    <div class="kpis" id="fzK"></div>
+    <div class="cn-fz" id="fzSvg"></div>
+    <div class="readout" id="fzOut"></div>
+    <p class="figcap">etcd 3.7.5 lock API and leases, PostgreSQL 18.7, two worker threads in one Python 3.13 client. The freeze is injected inside the worker (it stops both its work and its lease renewal), which is how we could time it inside the critical section; a real pause stops the whole process the same way. 2026-12-22.</p>
+  </div>
+  <div class="note"><b>What to notice.</b> Without a check, the lock looked fine from etcd's side every time (it never had two holders at once), yet many increments were lost. Checking the token on the write rejected most stale writes but still lost one in run 1: the frozen worker woke and wrote <i>before</i> the new holder's first write, so the stored token was still old enough to let it through, and the new holder then overwrote it with a value it had read earlier. Claiming the token at the resource before reading closes that gap. The same pattern appeared with Redis locks in V.4.</div>
+</div>
+</div>
+<div class="slide">
+<h3 id="h-fence2">Other ways to fence, and their limits</h3>
+<div class="prose">
+        <ul>
+          <li><b>STONITH</b> (&ldquo;shoot the other node in the head&rdquo;): before promoting, power off or cut off the old primary through the cloud API, the hypervisor or a power switch. Strong, but it needs a reliable path to that API and it fails slowly.</li>
+          <li><b>Watchdog.</b> Patroni can arm the Linux watchdog: if Patroni doesn't renew it in time (by default 5 s before the leader key's TTL ends), the kernel or hardware resets the whole machine. It covers a hung Patroni or a slow shutdown. A VM paused by the hypervisor is a harder case: the guest's software watchdog is paused with it, so you need a watchdog device outside the guest.</li>
+          <li><b>Route through the consensus store.</b> Point clients at whoever holds the leader key (HAProxy checking Patroni's <code>/primary</code> endpoint, or a Kubernetes service updated by Patroni) instead of a fixed address. This keeps new connections away from the old primary; connections that are already open, like our client's, still reach it.</li>
+          <li><b>Synchronous replication.</b> With Patroni's <code>synchronous_mode</code> a stranded primary can't acknowledge a commit, because its synchronous standby can't confirm. That doesn't stop it from running, but it means nothing it accepts was promised to a client.</li>
+        </ul>
+      </div>
+<div class="callout"><b>Why a bigger number works where a lease doesn't</b>A lease asks the holder to stop on time, which it can't do while frozen. A token asks the resource to compare two integers, which needs no clocks and no cooperation from the old holder. The price: every resource the leader touches must check the token, which is easy for a database row and hard for, say, an email you already sent.</div>
+</div>
+</section>
+<section class="sec cn-lesson" id="where" data-title="Where consensus appears">
+<div class="slide">
+<h2 id="h-where">Where consensus shows up in the databases you'll be asked about</h2>
+<div class="tbl-wrap"><table class="cmp">
+  <thead><tr><th>System</th><th>What is agreed by consensus</th><th>How</th><th>What it costs you</th></tr></thead>
+  <tbody>
+    <tr><th>PostgreSQL + Patroni</th><td>Who is primary (the leader key); never the data</td><td>A lease-like key with a TTL in etcd, Consul or ZooKeeper; Patroni demotes a primary that can't renew it</td><td>Failover in about <i>ttl</i> seconds (27 s in our runs); asynchronous standbys still lose the old primary's last writes unless <code>synchronous_mode</code> is on</td></tr>
+    <tr><th>etcd, Consul</th><td>Every write (a replicated log)</td><td>Raft</td><td>A majority round trip per write; about one election timeout of unavailability per leader failure (1.0 to 1.9 s with defaults)</td></tr>
+    <tr><th>MongoDB replica set</th><td>Who is primary, and which writes are majority-committed</td><td>Raft-like protocol (pv1): terms, one vote per term, election restriction on oplog position; heartbeats every 2 s, <code>electionTimeoutMillis</code> 10 s</td><td>About 10.5 s of no writes after a primary dies (V.7); <code>w: 1</code> writes on a stranded primary are rolled back, <code>w: "majority"</code> ones are not (V.7, VI.1)</td></tr>
+    <tr><th>Cassandra lightweight transactions</th><td>One conditional write on one partition</td><td>Paxos per operation, no long-lived leader (V.11)</td><td>2 to 3 round trips per LWT (Paxos v2 vs v1, V.11); ordinary writes don't use consensus at all</td></tr>
+    <tr><th>Kafka (KRaft), ZooKeeper</th><td>Cluster metadata, controller leadership</td><td>Raft in KRaft; Zab in ZooKeeper</td><td>Odd-sized controller quorums; ZooKeeper sessions are leases with the same pause problem as any lease</td></tr>
+    <tr><th>CockroachDB, TiDB, YugabyteDB, Spanner</th><td>Every write, per range of keys</td><td>One Raft (Spanner: Paxos) group per range, thousands of groups per cluster</td><td>Majority round trip on every write; reads served by the leaseholder within a lease</td></tr>
+    <tr><th>Redis Sentinel and Redis Cluster</th><td>Who is primary</td><td>Majority vote among sentinels or primaries, with epochs (V.3)</td><td>Data replication is asynchronous: a stranded primary's writes are lost (VI.1 recorded 180 and 225)</td></tr>
+  </tbody>
+</table></div>
+<div class="prose">
+        <p>The pattern to say out loud: <b>consensus for the decision, replication for the data</b>. Systems like etcd or CockroachDB put every write through consensus, which makes them linearizable and costs a majority round trip each time. Systems like PostgreSQL with Patroni, Redis or MongoDB with <code>w: 1</code> only put the leadership decision through consensus and replicate data asynchronously, so the decision is safe but the newest writes are not. MongoDB with <code>w: "majority"</code> is in between: each write waits for a majority, and the election rules guarantee a new primary has those writes.</p>
+      </div>
+</div>
+<div class="slide">
+<h3 id="h-answer">&ldquo;How does a replica set elect a new primary, and what prevents two primaries?&rdquo;</h3>
+<div class="prose">
+        <ol>
+          <li><b>Detect.</b> Members exchange heartbeats. When a secondary hasn't heard from the primary for the election timeout (10 s in MongoDB, about 1 s in etcd, the 30 s leader-key TTL in Patroni), it stops trusting it. It can't know whether the primary is dead, slow or cut off, so the rest of the protocol must be safe in all three cases.</li>
+          <li><b>Elect.</b> The secondary starts a new term (MongoDB and Raft) or tries to take the expired key (Patroni) and asks for votes. Each voter votes once per term and refuses a candidate whose log is behind its own. A candidate needs a majority, so there can't be two winners in one term, and the winner already has every majority-committed write.</li>
+          <li><b>Keep the old one out.</b> Three layers. The term number: every message carries it, so the old primary's messages are rejected and it steps down when it sees a higher term. Self-demotion: a primary that can't reach a majority (MongoDB, Raft check-quorum) or can't renew its key (Patroni) stops accepting writes, ideally before the others can elect a replacement. Fencing: for whatever slips through (a paused process that wakes up), the storage or the next system checks a token and rejects the stale leader.</li>
+          <li><b>State the costs.</b> Failover takes about an election timeout. Writes acknowledged only by the old primary are lost unless writes wait for a majority (or a synchronous standby). An even split, or two data centres without a third site, leaves nobody able to win.</li>
+        </ol>
+      </div>
+</div>
+</section>
+<section class="sec cn-lesson" id="production" data-title="Production signals">
+<div class="slide">
+<h2 id="h-prod">Production signals</h2>
+<div class="tbl-wrap"><table class="cmp">
+  <thead><tr><th>What you see</th><th>What it means</th><th>What to do</th></tr></thead>
+  <tbody>
+    <tr><th>etcd logs <code>leader changed</code> or <code>failed to send out heartbeat on time</code>; <code>etcd_server_leader_changes_seen_total</code> rises</th><td>Heartbeats arrive late: slow disk fsync, CPU starvation, network jitter</td><td>Check <code>etcd_disk_wal_fsync_duration_seconds</code> (keep p99 well under 10 ms); give etcd dedicated disks; raise the election timeout only if the round trip really is long</td></tr>
+    <tr><th>Terms or election counts climbing with no real failures</th><td>Needless elections: a member keeps timing out and disrupting the leader</td><td>Make sure pre-vote is on; look for one sick member, GC pauses or noisy neighbours</td></tr>
+    <tr><th>Patroni logs <code>demoting self because DCS is not accessible</code></th><td>The primary lost etcd for longer than <code>retry_timeout</code> and stepped down</td><td>Treat etcd as tier 0: three or five members in three zones; consider <code>failsafe_mode</code>, which keeps a primary that can still reach every other member through Patroni's REST API</td></tr>
+    <tr><th>Writes missing after a failover that &ldquo;succeeded&rdquo;</th><td>Asynchronous replication: the old primary acknowledged writes no standby had</td><td><code>synchronous_mode</code> in Patroni, <code>w: "majority"</code> in MongoDB, or accept and document the loss window; reconcile from the old primary's rewound WAL if it matters</td></tr>
+    <tr><th>Two nodes report themselves primary, or clients write to both</th><td>Split brain: failover without consensus, or a paused primary that woke up</td><td>Fence: route clients by the consensus store (HAProxy checking Patroni's REST API, not a static IP), a watchdog, fencing tokens at the storage</td></tr>
+    <tr><th>A lock holder's work is overwritten, or a job runs twice</th><td>The lease expired during a pause and the lock moved on</td><td>Pass the lock's revision as a fencing token and have the resource reject older tokens</td></tr>
+    <tr><th>A 2-node or 2-zone cluster stops after losing one node or zone</th><td>No majority left: working as designed</td><td>Add a third voting member or a witness in a third zone</td></tr>
+  </tbody>
+</table></div>
+<div class="prose"><p>Verify on a live system the way this lesson did: write continuously through the path your application uses, break the leader three ways (kill, pause, cut it off from its peers but not from clients), and count both the gap and the writes that were acknowledged and are missing afterwards. Jepsen's analyses of etcd, MongoDB and others do the same with stronger checkers.</p></div>
+</div>
+</section>
+<section class="sec cn-lesson" id="lab" data-title="Lab: elections, failover, fencing">
+<div class="slide">
+<h2 id="h-lab">Lab: break a leader three ways</h2>
+<div class="prose"><p>Part A starts a three-member etcd cluster, kills its leader and watches a new one win a higher term, then leaves one member alone to see which reads still answer. Part B builds a PostgreSQL image with Patroni, cuts the primary off from etcd and keeps writing to it until Patroni demotes it, then looks for those writes on the new primary. Part C uses an etcd lock and a PostgreSQL row to show a frozen lock holder's write rejected by a fencing token. Run the parts in order in one terminal; Parts B and C reuse Part A's etcd cluster. About 30 minutes and 3 GB of memory.</p></div>
+<h3 id="h-labA">Part A: etcd, an election and a lonely member</h3>
+<ol class="lab-steps" id="cn-lab" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Start a three-member etcd cluster</h3>
+    <p class="lab-where">Terminal (bash or zsh)</p>
+    <pre class="lab-cmd"><code>docker network create cnlab
+for n in et1 et2 et3; do docker run -d --name $n --hostname $n --network cnlab gcr.io/etcd-development/etcd:v3.7.5 /usr/local/bin/etcd --name $n --initial-advertise-peer-urls http://$n:2380 --listen-peer-urls http://0.0.0.0:2380 --advertise-client-urls http://$n:2379 --listen-client-urls http://0.0.0.0:2379 --initial-cluster et1=http://et1:2380,et2=http://et2:2380,et3=http://et3:2380; done
+until docker exec et1 etcdctl endpoint health --cluster &gt;/dev/null 2&gt;&amp;1; do sleep 1; done
+status() { docker exec et1 etcdctl endpoint status --cluster -w simple | awk -F', ' '{sub("http://", "", $1); print $1, "leader=" $9, "term=" $11}'; }
+status</code></pre>
+    <p class="lab-look">a network id, three container ids, then one line per member such as <code>et2:2379 leader=true term=2</code>: exactly one leader, all three in term 2 (term 1 ended without a leader while the members started). Keep this terminal open: later steps use the <code>status</code> helper and variables defined here.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Write, then kill the leader and write again</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>L=$(docker exec et1 etcdctl endpoint status --cluster -w simple | awk -F', ' '$9 == "true" {sub("http://", "", $1); sub(":2379", "", $1); print $1}')
+F=$(for n in et1 et2 et3; do [ $n != $L ] &amp;&amp; echo $n &amp;&amp; break; done); echo "leader $L, we talk to $F"
+docker exec $F etcdctl put greeting hello
+docker kill $L; SECONDS=0
+until docker exec $F etcdctl --command-timeout=1s put greeting again 2&gt;/dev/null; do :; done; echo "write took about $SECONDS s"
+docker exec $F etcdctl endpoint status -w simple --endpoints $(for n in et1 et2 et3; do [ $n != $L ] &amp;&amp; printf "$n:2379,"; done | sed 's/,$//') | awk -F', ' '{print $1, "leader=" $9, "term=" $11}'</code></pre>
+    <p class="lab-look"><code>leader et2, we talk to et1</code> (names vary), <code>OK</code>, the killed container's name, then <code>OK</code> and <code>write took about 1 s</code> to <code>3 s</code>: the loop retried the write (1 s timeout each) until the survivors had elected a leader. The last two lines show one new leader and term 3.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Bring the old leader back</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker start $L; sleep 3; status</code></pre>
+    <p class="lab-look">the container name, then three lines in term 3, with the restarted member as a follower (<code>leader=false</code>). It came back believing in term 2 and stepped down the moment it heard term 3.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Leave one member alone and read from it</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>A=$(for n in et1 et2 et3; do [ $n != $F ] &amp;&amp; echo $n; done); docker pause $A
+docker exec $F etcdctl --command-timeout=3s put greeting lonely; echo "put exit code $?"
+docker exec $F etcdctl --command-timeout=3s get greeting --print-value-only --consistency=s; echo "serializable read exit code $?"
+docker exec $F etcdctl --command-timeout=3s get greeting --print-value-only; echo "linearizable read exit code $?"
+docker unpause $A</code></pre>
+    <p class="lab-look">the two paused names, then after 3 s a <code>context deadline exceeded</code> error and <code>put exit code 1</code>: one member out of three can't commit. The serializable read prints <code>again</code> at once (local data, possibly stale). The linearizable read fails after 3 s: it needs a majority to confirm what's current. Then the two names again as they resume.</p>
+  </li>
+</ol>
+</div>
+<div class="slide">
+<h3 id="h-labB">Part B: Patroni demotes a cut-off primary</h3>
+<ol class="lab-steps" id="cn-labB" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Build a PostgreSQL image with Patroni</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker build -q -t patroni-lab - &lt;&lt;'EOF'
+FROM python:3.13-slim AS py
+FROM postgres:18.7
+COPY --from=py /usr/local /usr/local
+RUN ldconfig &amp;&amp; pip install --no-cache-dir --root-user-action=ignore 'patroni[etcd3,psycopg3]==5.0.0' 'psycopg[binary]'
+COPY &lt;&lt;'YML' /etc/patroni.tpl
+scope: lab
+name: NAME
+restapi: {listen: 0.0.0.0:8008, connect_address: NAME:8008}
+etcd3: {hosts: et1:2379,et2:2379,et3:2379}
+bootstrap:
+  dcs: {ttl: 30, loop_wait: 10, retry_timeout: 10, postgresql: {use_pg_rewind: true}}
+  pg_hba: [host replication replicator all trust, host all all all trust, local all all trust]
+postgresql:
+  listen: 0.0.0.0:5432
+  connect_address: NAME:5432
+  data_dir: /var/lib/postgresql/patroni
+  bin_dir: /usr/lib/postgresql/18/bin
+  authentication: {replication: {username: replicator, password: rep}, superuser: {username: postgres, password: pg}, rewind: {username: postgres, password: pg}}
+YML
+ENTRYPOINT ["bash", "-c", "D=/var/lib/postgresql/patroni; mkdir -p $D &amp;&amp; chown postgres $D &amp;&amp; chmod 700 $D &amp;&amp; sed \"s/NAME/$(hostname)/g\" /etc/patroni.tpl &gt; /tmp/patroni.yml &amp;&amp; exec gosu postgres patroni /tmp/patroni.yml"]
+EOF</code></pre>
+    <p class="lab-look">after one to three minutes, an image id starting with <code>sha256:</code>. The image is the official PostgreSQL 18.7 one plus Python and Patroni 5.0.0. Its settings are Patroni's defaults: the leader key in etcd expires after a 30 s TTL, Patroni runs its loop every 10 s and retries etcd for 10 s before giving up.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Start three Patroni nodes, db1 first</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker run -d --name db1 --hostname db1 --network cnlab patroni-lab
+until docker exec db1 patronictl -c /tmp/patroni.yml list 2&gt;/dev/null | grep -q "db1.*Leader.*running"; do sleep 1; done
+for n in db2 db3; do docker run -d --name $n --hostname $n --network cnlab patroni-lab; done
+until [ "$(docker exec db1 patronictl -c /tmp/patroni.yml list 2&gt;/dev/null | grep -c streaming)" = 2 ]; do sleep 1; done
+docker exec db1 psql -U postgres -qc "CREATE TABLE t (id serial PRIMARY KEY, note text)" -c "INSERT INTO t (note) VALUES ('before the cut')"
+docker exec db2 patronictl -c /tmp/patroni.yml list</code></pre>
+    <p class="lab-look">three container ids, then a table with <code>db1</code> as <code>Leader</code> and <code>db2</code>, <code>db3</code> as <code>Replica</code>, <code>streaming</code>, all on timeline (TL) 1. db1 holds the leader key in etcd and renews it every 10 s.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Cut db1 off and keep writing to it</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker network disconnect cnlab db1
+SECONDS=0; while [ $SECONDS -lt 50 ]; do
+  R=$(docker exec db1 psql -U postgres -qAtc "INSERT INTO t (note) VALUES ('after the cut') RETURNING id" 2&gt;&amp;1 | tail -1)
+  W=$(docker exec db2 patronictl -c /tmp/patroni.yml list 2&gt;/dev/null | awk -F'|' '/Leader/ {gsub(/ /, "", $2); print $2}')
+  echo "$SECONDS s: db1 says: $R | leader key: ${W:-none}"; sleep 1
+done</code></pre>
+    <p class="lab-look">About 25 lines over 50 seconds, each with the time since the cut. For roughly the first 10 to 20 seconds db1 still answers with new ids: it can't reach etcd, but it keeps serving the client inside its own container. Then errors: <code>the database system is shutting down</code> while Patroni stops PostgreSQL to restart it as a replica, later <code>cannot execute INSERT in a read-only transaction</code>. The shutdown phase can last the rest of the loop, because PostgreSQL waits for its replication connections to replicas it can no longer reach; either way db1 accepts no more writes. The leader key stays <code>db1</code> until about 30 s (the TTL), then becomes <code>db2</code> or <code>db3</code> (sometimes after a moment of <code>none</code>).</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Reconnect db1 and look for its writes</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker network connect cnlab db1
+until docker exec db2 patronictl -c /tmp/patroni.yml list 2&gt;/dev/null | grep -q "db1 .*Replica.*streaming"; do sleep 2; done
+N=$(docker exec db2 patronictl -c /tmp/patroni.yml list | awk -F'|' '/Leader/ {gsub(/ /, "", $2); print $2}')
+docker exec $N psql -U postgres -Atc "SELECT note, count(*) FROM t GROUP BY note ORDER BY note"
+docker exec db2 patronictl -c /tmp/patroni.yml list</code></pre>
+    <p class="lab-look">after 10 to 40 seconds, <code>before the cut|1</code> and no <code>after the cut</code> row at all, then a table with db1 back as a <code>Replica</code> on timeline 2. Every insert db1 acknowledged after the cut is gone: Patroni rewound db1 (<code>pg_rewind</code>) to the new leader's history. No two primaries, but an asynchronous failover still throws away what the old one accepted.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Remove the Patroni nodes</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker rm -f db1 db2 db3</code></pre>
+    <p class="lab-look"><code>db1</code>, <code>db2</code> and <code>db3</code>.</p>
+  </li>
+</ol>
+</div>
+<div class="slide">
+<h3 id="h-labC">Part C: a fencing token stops a frozen lock holder</h3>
+<ol class="lab-steps" id="cn-labC" data-ticks>
+  <li class="lab-step">
+    <h3 class="lab-t">Start a table guarded by a fencing token</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker run -d --name ledger --network cnlab -e POSTGRES_HOST_AUTH_METHOD=trust postgres:18.7
+until docker logs ledger 2&gt;&amp;1 | grep -q "init process complete"; do sleep 1; done; until docker exec ledger pg_isready -h localhost -q; do sleep 1; done
+docker exec ledger psql -U postgres -qc "CREATE TABLE job (id int PRIMARY KEY, owner text, tok bigint NOT NULL DEFAULT 0)" -c "INSERT INTO job VALUES (1, 'nobody', 0)"
+docker exec ledger psql -U postgres -Atc "SELECT * FROM job"</code></pre>
+    <p class="lab-look">a container id, then <code>1|nobody|0</code>. The <code>tok</code> column remembers the highest token that has written to the row.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Worker 1 takes the lock and gets token T1</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker run -d --name w1 --network cnlab gcr.io/etcd-development/etcd:v3.7.5 etcdctl --endpoints et1:2379 lock --ttl 3 job
+sleep 2; docker logs w1
+tok() { docker exec et1 etcdctl get "$1" -w fields | awk '/"CreateRevision"/ {print $3}'; }
+T1=$(tok "$(docker logs w1)"); echo "T1 = $T1"</code></pre>
+    <p class="lab-look">a container id, the lock key such as <code>job/694d9b3c1a2e7f05</code>, then <code>T1 = </code> and a number. The token is the lock key's creation revision: etcd gives every change a higher revision than the one before.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Freeze worker 1; worker 2 gets the lock and T2</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker pause w1
+docker run -d --name w2 --network cnlab gcr.io/etcd-development/etcd:v3.7.5 etcdctl --endpoints et1:2379 lock --ttl 3 job
+until docker logs w2 2&gt;/dev/null | grep -q job/; do sleep 1; done
+T2=$(tok "$(docker logs w2)"); echo "T2 = $T2 (T1 was $T1)"
+docker exec ledger psql -U postgres -qAt -c "UPDATE job SET owner = 'worker 2', tok = $T2 WHERE id = 1 AND tok &lt;= $T2 RETURNING owner, tok"</code></pre>
+    <p class="lab-look"><code>w1</code> and a container id, then after about 3 to 4 seconds <code>T2 = </code> a larger number, and <code>worker 2|</code> T2: worker 1's lease ran out while it was frozen, so etcd gave the lock to worker 2, whose write passed the check.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Worker 1 wakes up and writes with its old token</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker unpause w1
+docker exec ledger psql -U postgres -c "UPDATE job SET owner = 'worker 1', tok = $T1 WHERE id = 1 AND tok &lt;= $T1"
+docker exec ledger psql -U postgres -c "UPDATE job SET owner = 'worker 1 (no fence)' WHERE id = 1"
+docker exec ledger psql -U postgres -Atc "SELECT * FROM job"</code></pre>
+    <p class="lab-look"><code>w1</code>, then <code>UPDATE 0</code>: the stale token is rejected, although worker 1 has no idea it lost the lock. The second update shows the same write without the check: <code>UPDATE 1</code>, and the row now says <code>1|worker 1 (no fence)|</code> T2, overwriting worker 2's work. That's split brain at the application level.</p>
+  </li>
+  <li class="lab-step">
+    <h3 class="lab-t">Clean up</h3>
+    <p class="lab-where">Same terminal</p>
+    <pre class="lab-cmd"><code>docker rm -f w1 w2 ledger et1 et2 et3
+docker network rm cnlab</code></pre>
+    <p class="lab-look">the container names and <code>cnlab</code>.</p>
+  </li>
+</ol>
+<div class="callout"><b>Things to try next</b>In Part A, start the cluster with <code>--election-timeout 3000 --heartbeat-interval 300</code> and time the write after the kill again. In Part B, use <code>docker pause db1</code> for 45 s instead of disconnecting it, and run an insert in db1 the moment you unpause it: does it succeed? In Part C, repeat step 13 without the <code>tok &lt;= $T1</code> condition first and watch worker 2's work disappear.</div>
+</div>
+</section>
+<section class="sec cn-lesson" id="cheats" data-title="Flip cards">
+  <div class="slide">
+    <h2>Flip cards</h2>
+    <p class="muted">Click a card to flip it. Try to answer before flipping.</p>
+    <div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div>
+    <div class="cards" id="cards"></div>
+  </div>
+</section>
+<section class="sec cn-lesson" id="quiz" data-title="Quiz">
+  <div class="slide">
+    <h2>Check yourself</h2>
+    <div class="quiz-summary">
+      <div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div>
+      <div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div>
+      <p class="muted small" style="flex:1 1 240px">Every option has an explanation, shown after you check. Results are saved in this browser.</p>
+      <button class="btn sm" type="button" id="qsReset">Reset answers</button>
+    </div>
+  </div>
+  <div class="qlist" id="qlist"></div>
+</section>
+<section class="sec cn-lesson" id="interview" data-title="Interview answers">
+  <div class="slide"><h2>Interview practice</h2><div class="prose"><p>Answer out loud first, then open the model answer. Each one has a Middle and a Senior layer; tick the checklist against what you said.</p></div></div>
+  <div class="qlist" id="oelist"></div>
+</section>
+<section class="sec cn-lesson" id="mistakes" data-title="Common wrong answers">
+<div class="slide">
+<h2>Common wrong answers</h2>
+<div class="prose"><p>What weak candidates say, and why it fails.</p></div>
+<div class="wrong-list" id="wrong"></div>
+<div class="bridge">
+  <a href="#m06-l04"><span class="eyebrow">VI.4 &middot; Next</span><b>Distributed transactions and messaging</b><span class="muted small">2PC, sagas, the outbox: keeping several systems in step</span></a>
+  <a href="#m06-l02"><span class="eyebrow">VI.2 &middot; Back</span><b>Consistency models</b><span class="muted small">What each guarantee promises, and what it costs</span></a>
+  <a href="#m05-l07"><span class="eyebrow">V.7</span><b>Replica sets and consistency</b><span class="muted small">Elections, write concern and rollback, measured</span></a>
+</div>
+</div>
+</section>
