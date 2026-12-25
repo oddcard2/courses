@@ -221,6 +221,11 @@ Status: todo · Lesson: VII.2 → m07-l02 · Owner: you · From: —
 What: the lesson is new. Read it, work through the incident room (six recorded incidents: p99 after a deploy, replica lag, a table 3× its size, Redis at maxmemory, MongoDB stepdowns, a Cassandra partition; open checks, commit to a diagnosis, compare with the strong path and the model answer) and, if you like, the Docker lab (cause and diagnose bloat from an idle transaction, a numeric parameter that defeats an index, blocked standby replay, and volatile-lru with keys without a TTL; 16 steps). Check especially that the six incidents feel like real interview prompts and that the traps are fair. Approve it or add entries to `FEEDBACK.md`.
 Done when: VII.2 is `done` in `PLAN.md` or has feedback entries.
 
+## T-056 · Review lesson VII.3 (Design capstones)
+Status: todo · Lesson: VII.3 → m07-l03 · Owner: you · From: —
+What: the lesson is new. Read it, try the warm-up (where eight invariants should live) and the design room (booking, payments ledger, chat storage, rate limiter, multi-tenant SaaS; each with ask, size, decide, push back and a one-minute answer), and, if you like, the Docker lab (a double booking, the exclusion constraint and its deadlock, a retry that moves money twice and the key that stops it, a token bucket under ten clients; 14 steps). Check especially that the five problems feel like real design rounds, that the recorded decisions are fair to each option, and that the one-minute answers are something you'd say.
+Done when: VII.3 is `done` in `PLAN.md` or has feedback entries.
+
 ## Done
 
 ## T-021 · Review lesson III.1 (ACID, letter by letter)
