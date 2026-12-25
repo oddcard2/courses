@@ -59,22 +59,133 @@ function dpSteps(input){
   const values=input.split(",").map(Number)
   const a=[true,...Array(6).fill(false)],b=a.slice(),steps=[]
   let prev=a.slice()
-  function save(i,t,u,title,msg,line){
-    steps.push({a:a.slice(),b:b.slice(),i,t,u,x:values[i],title,msg,line,prev:prev.slice()})
+  function save(i,t,u,title,msg,line,update=null){
+    steps.push({a:a.slice(),b:b.slice(),i,t,u,x:values[i],title,msg,line,prev:prev.slice(),update})
   }
   save(0,null,null,"The empty selection","Only 0 can be paid without using any vouchers.",2)
   values.forEach((x,i)=>{
     prev=a.slice()
+    const start=b.slice()
     for(let t=6;t>=x;t--){
-      const u=6-t+x
-      a[t] ||= a[t-x]
-      b[u] ||= b[u-x]
-      const bad=b[u]&&!prev[u]&&!prev[u-x]
-      save(i,t,u,bad?"A voucher was reused":"Check total "+t,bad?
-        "Ascending reads "+(u-x)+" from this pass. It marks "+u+" reachable even though the earlier vouchers cannot supply "+(u-x)+".":
-        "Descending checks "+t+" using the previous value at "+(t-x)+". "+(prev[t]?"We can already pay "+t+" without this voucher.":a[t]?"Adding "+x+" makes this total reachable.":"This total is still out of reach.")+" Ascending checks "+u+".",5)
+      const u=6-t+x, from=u-x
+      // Both rows model Python |=, which reads its right operand even on a hit.
+      const destination=b[u], source=b[from]
+      a[t]=a[t]||a[t-x]
+      b[u]=destination||source
+      const valid=prev[u]||prev[from]
+      const kind=destination?"carry":!source?"miss":prev[from]?"take":start[from]?"propagated":"reuse"
+      const desc=prev[t]?" keeps a previous yes":a[t]?" becomes reachable from "+(t-x):" stays unreachable"
+      const asc={
+        carry:" was already yes before this item. No new write was needed.",
+        miss:" stays no because "+from+" is unreachable.",
+        take:" becomes yes from "+from+", available before this item.",
+        propagated:" becomes yes from "+from+", already a false positive before this pass.",
+        reuse:" becomes yes from "+from+", made reachable earlier in this pass. That spends this item again."
+      }
+      save(i,t,u,["reuse","propagated"].includes(kind)?"Trace the false positive":destination?"An existing total":"Check total "+t,
+        "Descending "+t+desc+". Ascending "+u+asc[kind]+(destination&&!valid?" It is still a false positive.":destination&&!prev[u]?" This item now provides a valid witness via "+from+".":""),5,
+        {kind,destination,source,valid,start:start.slice()})
     }
   })
   save(values.length-1,null,null,"Compare the answers","Single-use result: "+(a[6]?"yes":"no")+". "+(a[6]===b[6]?"Both results agree here. Test one voucher worth 3 to expose reuse.":"Ascending allows reuse and gives a false positive."),6)
   return steps
+}
+function budgetTrace(values,budget,once) {
+  let left=0,total=0,best=0,count=0
+  return values.map((x,right)=>{
+    total+=x
+    const removed=[]
+    while(total>budget){
+      removed.push(values[left])
+      total-=values[left++]
+      if(once)break
+    }
+    const width=right-left+1
+    count+=width
+    best=Math.max(best,width)
+    return {removed,left,right,total,width,best,count,valid:total<=budget}
+  })
+}
+
+function budgetAudit(once) {
+  let cases=0,invalid=0,wrongMax=0,wrongCount=0,first
+  function visit(values){
+    for(let k=0;k<=4;k++){
+      const trace=budgetTrace(values,k,once)
+      let count=0,best=0
+      for(let i=0;i<values.length;i++){
+        let sum=0
+        for(let j=i;j<values.length;j++){
+          sum+=values[j]
+          if(sum<=k){count++;best=Math.max(best,j-i+1)}
+        }
+      }
+      cases++
+      const end=trace.at(-1)
+      if(trace.some(s=>!s.valid)){
+        invalid++
+        first??=`[${values}] with budget ${k}`
+      }
+      if((end?.best||0)!==best)wrongMax++
+      if((end?.count||0)!==count)wrongCount++
+    }
+    if(values.length<5)for(let x=0;x<=3;x++)visit([...values,x])
+  }
+  visit([])
+  return {cases,invalid,wrongMax,wrongCount,first}
+}
+
+// A direction-independent check for the shortest legal route on this tiny map.
+const corridor={S:["J"],J:["S","D","K"],D:["J","G"],K:["J"],G:["D"]}
+function keyRoute(full){
+  const q=["S0"], parent={S0:null}, steps=[]
+  let path=[]
+  function frame(event){
+    steps.push({event,q:q.slice(),parent:{...parent},path:path.slice()})
+  }
+  frame("Start at S.")
+  while(q.length){
+    const cur=q.shift()
+    if(cur[0]==="G"){
+      for(let p=cur;p;p=parent[p])path.unshift(p)
+      frame("Follow parents back, then reverse.")
+      break
+    }
+    const events=[]
+    for(const next of corridor[cur[0]]){
+      if(next==="D"&&cur[1]==="0"){events.push("D is locked");continue}
+      const child=next+(next==="K"?"1":cur[1])
+      const old=Object.keys(parent).find(s=>full?s===child:s[0]===next)
+      if(old)events.push("reject "+child+" (seen "+old+")")
+      else {parent[child]=cur;q.push(child);events.push("add "+child)}
+    }
+    frame("Pop "+cur+" · "+events.join(" · "))
+  }
+  return steps
+}
+
+function packCalls(capacity){
+  const items=[[2,4],[3,5],[3,5]], nodes=[], byKey=new Map()
+  function visit(i,c){
+    const node={key:i+","+c,i,c,edges:[],value:0}
+    nodes.push(node)
+    const group=byKey.get(node.key)||[]
+    group.push(node)
+    byKey.set(node.key,group)
+    if(i){
+      const [w,v]=items[i-1], skip=visit(i-1,c)
+      node.value=skip.value
+      node.edges.push(["skip",skip])
+      if(w<=c){
+        const take=visit(i-1,c-w)
+        node.edges.push(["take",take])
+        node.value=Math.max(node.value,v+take.value)
+      }
+    }
+    return node
+  }
+  const root=visit(3,capacity)
+  const unique=Array.from(byKey.values(),group=>group[0])
+  const hits=1+unique.reduce((n,node)=>n+node.edges.length,0)-unique.length
+  return {root,nodes,unique,byKey,hits}
 }

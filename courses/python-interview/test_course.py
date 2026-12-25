@@ -8,17 +8,44 @@ import subprocess, json, random
 
 js = """
 const fs=require('fs')
-eval(['problems','lessons','traces'].map(n=>fs.readFileSync((n==='lessons'?'lessons/':'assets/')+n+'.js','utf8')).join('\\n')+String.raw`
+const source = ['assets/problems','lessons/lessons','assets/traces','assets/discovery','assets/exits','assets/interviews','assets/attempts',
+                'lessons/m01-l05','lessons/m04-l03','lessons/m06-l04']
+eval(source.map(n=>fs.readFileSync(n+'.js','utf8')).join('\\n')+String.raw`
 const assert=require('assert/strict')
 for (const [i,l] of lessons.entries()) {
   assert.equal(l.ids.length,6)
+  assert.equal(l.guide.checks.length,3)
+  assert.equal(l.guide.sections.filter(s=>s.widget).length,1)
+  assert(l.guide.sections.every(s=>s.ask && s.answer))
+  for(const [prompt,options,choice,why] of [l.quiz,...l.guide.checks]){
+    assert(prompt && options[choice] && why)
+  }
   for(const n of [...l.ids,...(l.swap||[])]){
     const p=problems[n]
     assert.equal(p.hints.length,3)
+    assert(interviews[n].length===2 && interviews[n].every(Boolean))
     assert(p.code && p.reasoning && p.test && p.cost && p.follow)
   }
   for(const step of [windowSteps,gridSteps,dpSteps][i](l.input))assert(step.line<=l.code.split("\\n").length)
 }
+for(let x=1;x<=6;x++)for(let y=1;y<=6;y++){
+ const steps=dpSteps(x+","+y)
+ for(const [i,s] of steps.entries()){
+  if(!s.update)continue
+  const old=steps[i-1].b, r=s.u-s.x, m=s.update
+  assert.equal(m.destination,old[s.u])
+  assert.equal(m.source,old[r])
+  assert.equal(m.valid,s.prev[s.u]||s.prev[r])
+  assert.equal(m.kind==="carry",old[s.u])
+  assert.equal(["reuse","propagated","take"].includes(m.kind),!old[s.u]&&old[r])
+  if(m.kind==="reuse")assert(!m.start[r]&&!s.prev[r])
+  if(m.kind==="propagated")assert(m.start[r]&&!s.prev[r])
+ }
+}
+assert.equal(dpSteps("2,3")[7].update.kind,"carry")
+assert.equal(dpSteps("3").at(-1).a[6],false)
+assert.equal(dpSteps("3").at(-2).update.kind,"reuse")
+assert.equal(dpSteps("3,3").at(-1).a[6],true)
 const strings=Array.from({length:729},(_,i)=>i.toString(3).padStart(6,"0"))
 const windows=strings.map(s=>[s,windowSteps(s).at(-1).best])
 const bags=strings.map(s=>{
@@ -27,10 +54,61 @@ const bags=strings.map(s=>{
  return [v,a,b]
 })
 const grids=[lessons[1].input,["S#.","..#"],["S.S","..."],["S#S","###"]].map(g=>[g,gridSteps(g).at(-1).d])
-console.log(JSON.stringify({problems,lessons,windows,bags,grids}))
+assert.deepEqual(robotSearch(true).at(-1),[0,4,8,9,10,11,7,3])
+assert.deepEqual(robotSearch(false).at(-1),[0,1,2,3])
+assert.deepEqual([true,false].map(x=>{
+ const {cases,invalid,wrongMax,wrongCount}=budgetAudit(x)
+ return [cases,invalid,wrongMax,wrongCount]
+}),[[6825,4226,0,4226],[6825,0,0,0]])
+assert.equal(keyRoute(false)[3].q.length,0)
+assert.deepEqual(keyRoute(true).at(-1).path,["S0","J0","K1","J1","D1","G1"])
+assert.equal(pathOracle(corridor),5)
+for(let c=0;c<=6;c++){
+ const tree=packCalls(c)
+ assert.equal(tree.root.value,equipment(false)[3][c])
+ if(c===6)assert.equal(tree.byKey.get("1,3").length,2)
+}
+for(const x of exits)x.options.forEach((_,i)=>assert(x.test(i)))
+const db={}
+function persist(){}
+for(const [independent,days] of [[false,1],[true,3],[true,7],[true,14],[true,14],[false,1]]){
+ record(3,{independent})
+ const a=records(3).at(-1)
+ assert.equal(a.due-a.time,days*day)
+}
+assert.equal(records(3).length,6)
+assert(!records(3)[0].independent && records(3)[1].independent)
+for(let i=0;i<cases.length-1;i++)record("m"+i,{independent:true})
+assert.equal(pickCase(),cases.length-1)
+const tables=[equipment(false),equipment(true)]
+console.log(JSON.stringify({extensions,cases,exits,corridor,problems,lessons,windows,bags,grids,tables}))
 `)
 """
 data=json.loads(subprocess.check_output(['node','-e',js]))
+assert len(data["cases"])==9
+for ext in data["extensions"]:
+    exec(ext.get("code",""),{})
+mixed=[]
+for case in data["cases"]:
+    assert len(case["cues"])==3 and case["change"] and case["adapt"]
+    namespace={}
+    exec(case["code"]+"\n"+case["tests"],namespace)
+    mixed.append(namespace["solve"])
+for i,x in enumerate(data["exits"]):
+    for j,option in enumerate(x["options"]):
+        exec(x["code"].replace("@",option))
+        if i==0:
+            try:
+                result=count_runs([1,1,4],3)
+            except AssertionError:
+                assert j==0
+            else:
+                assert j==1 and result==3
+        elif i==1:
+            assert moves(data["corridor"])==[-1,5][j]
+        else:
+            assert possible([3],6)==(j==0)
+            assert possible([2],2)==(j!=1)
 methods={}
 for pid, p in data['problems'].items():
     ns={}
@@ -39,6 +117,11 @@ for pid, p in data['problems'].items():
     methods[int(pid)]=getattr(instance,next(k for k in vars(type(instance)) if not k.startswith('_')))
 for lesson in data['lessons']:
     exec(lesson['code'])
+    for section in lesson['guide']['sections']:
+        for part in ('code','extra'):
+            if part in section:
+                exec(section[part])
+    exec(lesson['guide']['debug'][2])
 assert len(methods)==20
 checks=Counter()
 def check(n, expected, *args):
@@ -53,6 +136,48 @@ def blocks(a):
     return [a[i:j] for i in range(len(a)) for j in range(i+1,len(a)+1)]
 def subsets(a):
     return [[v for i,v in enumerate(a) if mask>>i&1] for mask in range(1<<len(a))]
+# Compare interview models against exhaustive enumeration and repeated relaxation.
+rng=random.Random(151)
+for _ in range(100):
+    xs=[rng.randrange(1,5) for _ in range(rng.randrange(8))]
+    t=rng.randrange(9)
+    signed=[x-2 for x in xs]
+    assert mixed[0](xs,t)==sum(sum(a)<=t for a in blocks(xs))
+    assert mixed[1](xs)==max([len(a) for a in blocks(xs) if max(Counter(a).values())<=2]+[0])
+    assert mixed[2](signed,t)==sum(sum(a)==t for a in blocks(signed))
+    groups=[len(g) for g in subsets(xs) if sum(g)==t]
+    assert mixed[6](xs,t)==min(groups,default=-1)
+    assert mixed[7](xs,t)==len(groups)
+    totals={0}
+    for n in range(t+1):
+        if t in totals:
+            break
+        totals={v+x for v in totals for x in xs}
+    assert mixed[8](xs,t)==(n if t in totals else -1)
+    size=rng.randrange(1,7)
+    bans={x for x in range(size) if rng.random()<0.2}
+    costs={} if 0 in bans else {0:0}
+    for _step in range(size):
+        for a,d in list(costs.items()):
+            for b in [(a+1)%size,2*a%size]:
+                if b not in bans:
+                    costs[b]=min(costs.get(b,999),d+1)
+    assert mixed[3](size,size-1,bans)==costs.get(size-1,-1)
+    roads=[(a,b,rng.randrange(2)) for a in range(size) for b in range(a) if rng.random()<0.5]
+    links=[(a,b,rng.randrange(1,10)) for a in range(size) for b in range(size) if rng.random()<0.3]
+    permits={(0,1):0}
+    dist={0:0}
+    for _step in range(size):
+        for a,b,r in roads:
+            for u,v in ((a,b),(b,a)):
+                for left in range(r,2):
+                    if (u,left) in permits:
+                        permits[v,left-r]=min(permits.get((v,left-r),999),permits[u,left]+1)
+        for u,v,w in links:
+            if u in dist:
+                dist[v]=min(dist.get(v,999),dist[u]+w)
+    assert mixed[4](size,roads,1)==min((d for (v,k),d in permits.items() if v==size-1),default=-1)
+    assert mixed[5](size,links)==dist.get(size-1,-1)
 for s, best in data['windows']:
     assert longest_unique(s)==best==max(len(x) for x in blocks(s) if len(set(x))==len(x))
 for v, a, b in data['bags']:
@@ -64,6 +189,42 @@ for v, a, b in data['bags']:
 for g, d in data['grids']:
     assert distances(g)==d
 
+assert longest_run([2, 1, 3, 2, 1], 5) == 2
+assert at_most("AAB",1)-at_most("AAB",0)==4
+assert at_most("AAB",0)-at_most("AAB",-1)==0
+assert at_most('ABAC', 2) - at_most('ABAC', 1) == 4
+for labels, _ in data['windows']:
+    for k in range(4):
+        assert at_most(labels,k) == sum(len(set(part)) <= k for part in blocks(labels))
+warehouse = ["S..G",".##.","...."]
+assert route(warehouse,(0,0),(0,3)) == [(0,i) for i in range(4)]
+assert route(["S#G"],(0,0),(0,2)) == []
+equipment = [(2,4),(3,5),(3,5)]
+for exact in [False, True]:
+    assert pack_table(equipment,6,exact) == data['tables'][int(exact)]
+jobs = [(3,5),(4,6),(6,20)]
+assert chosen_indices(jobs,pack_table(jobs,7,True),7) == [0,1]
+assert chosen_indices(jobs,pack_table(jobs,7),7) == [2]
+random.seed(17)
+for _ in range(100):
+    items = [(random.randint(1,5), random.randint(1,8)) for _ in range(5)]
+    for exact in [False,True]:
+        rows = pack_table(items,10,exact)
+        for cap in range(11):
+            expected = max((sum(v for w,v in group) for group in subsets(items)
+                            if (sum(w for w,v in group)==cap if exact else
+                                sum(w for w,v in group)<=cap)),default=None)
+            assert rows[-1][cap] == expected
+            chosen = chosen_indices(items,rows,cap)
+            if expected is None:
+                assert chosen is None
+                continue
+            assert chosen == sorted(set(chosen))
+            assert sum(items[i][1] for i in chosen) == expected
+            weight = sum(items[i][0] for i in chosen)
+            assert weight == cap if exact else weight <= cap
+            if not exact:
+                assert pack(items,cap) == pack_value(items,cap) == expected
 random.seed(17)
 for _ in range(100):
     a=[random.randrange(4) for _ in range(random.randint(1,8))]

@@ -1,0 +1,274 @@
+const exits=[
+  {
+    title:"Can the right answer hide a broken rule?",
+    ask:"For [1, 1, 4] and budget 3, predict the last interval after one removal. What is the longest affordable length? How many nonempty intervals are affordable? Explain whether the same update can answer both questions.",
+    proof:"One removal leaves [1, 4] costing 5. The best length remains 2. There are only three affordable intervals, both ones and the pair. Adding width after each step gives 1 + 2 + 2 = 5 with one removal.",
+    code:`def count_runs(xs, budget):
+    left = total = answer = 0
+    for right, x in enumerate(xs):
+        total += x
+        @ total > budget:
+            total -= xs[left]
+            left += 1
+        assert total <= budget
+        answer += right - left + 1
+    return answer`,
+    options:["if","while"],
+    test:i=>{
+      const a=budgetAudit(i===0)
+      return `${a.cases} inputs · ${a.invalid} failed assertions · ${a.wrongMax} wrong maxima · ${a.wrongCount} wrong counts. `+
+        (a.first?"Try "+a.first+". Which starts would you overcount?":"Every remaining suffix is affordable. Removing its first elements cannot increase the sum.")
+    },
+    notice:"Run the broken line first. We compare both objectives with all start/end pairs for lengths 0–5, values 0–3 and budgets 0–4, and check the assertion separately. Change the line until both tests pass.",
+    extra:`<h3>Defend the weaker invariant</h3><p>Suppose the previous record is w. The one-removal method holds a width of w, possibly invalid. The only way to beat the record at the next endpoint is a valid suffix of length w + 1. A longer one would already have beaten w before the new element arrived. Test that one candidate. On failure, discard its start forever because future nonnegative costs cannot help it. On success, grow the record. This proves the length only. Save indices when the record grows if you need a valid witness.</p>
+    <p>Now change the budget to one letter replacement. On AABAB the historical count of A reaches 3 at AABA. The final ABAB has only two of each letter, yet the best length 4 has a real witness. When the historical count first rises, the old width was at most the old count plus the budget. The new width therefore fits the new count plus budget and contains that many copies. Until the next rise, that witness can extend right to any newly accepted record length. A stale count can keep a bad interval alive but cannot invent a record.</p>
+    <h3>Price each operation</h3><p>For 100,000 items, even a constant-time sum query leaves 5,000,050,000 nonempty intervals. Moving two boundaries makes at most 200,000 insertions and removals. A Python set looks up a hash and checks equality on candidate entries. Membership averages constant time for small keys. Rebuilding a 500-character slice as a key at 99,501 positions copies 49,750,500 characters before hashing. Keep counts of individual characters instead, deleting zero counts when dictionary size means distinct values.</p>`
+  },
+  {
+    title:"Return through the junction",
+    ask:"Walk S–J–D–G. A side passage J–K leads to a permanent key. D requires it. All edges work both ways and cost one. Mark each location once. Which needed move gets rejected? Draw the two histories, define a better state, then give an actual shortest path.",
+    proof:"S → J and S → J → K → J end at the same place. Only the second history can enter D. From K, the location rule rejects the return to J. Keep a key bit and reconstruct S → J → K → J → D → G in five moves.",
+    code:`from collections import deque
+
+def moves(graph):
+    q = deque([("S", False, 0)])
+    seen = set()
+    while q:
+        p, key, d = q.popleft()
+        state = @
+        if state in seen:
+            continue
+        seen.add(state)
+        if p == "G":
+            return d
+        for n in graph[p]:
+            if n != "D" or key:
+                q.append((n, key or n == "K", d+1))
+    return -1`,
+    options:["p","(p, key)"],
+    test:i=>{
+      const runs=[corridor,{...corridor,S:["J","G"]},{...corridor,J:["S","D"]}]
+      return runs.map((graph,j)=>{
+        const result=simulateMoves(graph,!!i)
+        return ["Corridor","Direct shortcut","No key access"][j]+" · "+result+" expected "+pathOracle(graph)
+      }).join(" / ")+(i?". Distinct futures survive. Now move the check to enqueue time to prevent duplicate entries.":". The direct path masks a lost history. Compare the two arrivals at J.")
+    },
+    notice:"Run all three maps. A separate exhaustive search enumerates paths without repeating a full state. Compare the distance when the key is essential and when a shortcut bypasses it. Here the pop check deliberately permits duplicates in the queue.",
+    extra:`<h3>Build a counterexample from a failed model</h3>
+    <p>Start with all move sequences. Even with four options per step, depth 20 admits up to 4²⁰ candidate sequences. Instead of listing them, ask which endings can share a future. If stuck, draw two arrivals that your rule merges. Give exactly one of them a new legal move. Put the goal beyond that move, then remove every unrelated branch. That is how the key corridor was built.</p>
+    <p>At equal cost the earlier arrival with the same state dominates a later one. For a wall budget a shorter arrival with fewer breaks left might lose. Try a one-step shortcut that spends your last break and a three-step detour that saves it. Put one final wall before the goal. Which arrival must survive?</p>
+    <p>With R × C cells and k breaks, there are at most RC(k + 1) states. Each is enqueued once with a discovery check, then tests at most four edges. That gives linear work in the number of states and the same space bound. Copying a path of length d on every enqueue costs another d references each time. Store one parent per state. A deque removes at the front without shifting the remaining entries as list.pop(0) does.</p>`
+  },
+  {
+    title:"Recover a schedule by index",
+    ask:"Three single-use jobs have (minutes, reward) pairs [(2, 5), (2, 5), (3, 9)]. You have four minutes. Give the indices of an optimal schedule, then explain what a one-row score loses. With one minute, what changes between exact fill and at most?",
+    proof:"At four minutes the last job gives 9. Skipping it leaves 10. Look up the row above at the same capacity. If its score is smaller, take this job, subtract its time and move up. The two equal jobs have different indices. At one minute the empty schedule wins under an upper bound, while exact fill is impossible.",
+    code:`def possible(items, target):
+    dp = [True] + [False] * target
+    for x in items:
+        for t in @:
+            dp[t] |= dp[t-x]
+    return dp[target]`,
+    options:["range(x, target+1)","range(target, x, -1)","range(target, x-1, -1)"],
+    test:i=>[[[3],6],[[3,3],6],[[2],2],[[],0]].map(([items,t])=>{
+      const row=Array(t+1).fill(false)
+      row[0]=true
+      for(const x of items)for(let j=x;j<=t;j++){
+        const k=i?t-j+x:j
+        if(i!==1||k>x)row[k]||=row[k-x]
+      }
+      const sums=items.reduce((a,x)=>a.concat(a.map(v=>v+x)),[0])
+      return `[${items}] → ${t} gives ${row[t]}, expected ${sums.includes(t)}`
+    }).join(" / ")+". "+["Can one 3 pay 6? Inspect the row used at 3.","Which iteration reads the empty subset?","Descending keeps each source in the previous row and includes x."][i],
+    notice:"Each result is checked against explicit subset sums. Look for illegal reuse and a missed boundary. Then make vouchers reusable. Which previously failing line becomes correct?",
+    extra:`<h3>How much history is enough?</h3>
+    <p>Deleting the item count merges F(0, 2) = 0 with F(1, 2) = 4 for the equipment below. Deleting capacity merges F(1, 1) = 0 with F(1, 2) = 4. Two budgets need two coordinates. A job costing (0 CPU, 1 GB) and paying 5 updates (2, 2) from old (2, 1). Scanning GB upward would read a new 5 and manufacture 10. Scan both budgets down for single use.</p>
+    <p>With 100 items and capacity 10,000, a dense table has 1,010,101 cells. One row uses 10,001, but overwrites the previous choices. Keep decision bits or recompute prefixes to recover a witness. A cached recursion pays for tuple keys, hashing and stack frames even when many states are never reached. In Python, copying a row takes linear time and multiplying a nested list shares rows.</p>
+    <p>At capacity 10⁹ with 30 items, even a byte per capacity exceeds 256 MiB. Split into two groups of 15, enumerate 32,768 subsets per side, sort one side by weight and keep prefix-best rewards. Binary search each compatible remainder. For reachability a bitset packs states, but a Python integer shift touches multiple machine words. Its cost grows with the bit length.</p>`
+  }
+]
+
+function simulateMoves(graph,full){
+  const q=[["S",false,0]], seen=new Set()
+  for(const [p,key,d] of q){
+    const state=full?p+key:p
+    if(seen.has(state))continue
+    seen.add(state)
+    if(p==="G")return d
+    for(const n of graph[p])if(n!=="D"||key)q.push([n,key||n==="K",d+1])
+  }
+  return -1
+}
+function pathOracle(graph,p="S",key=false,path=[]){
+  if(p==="G")return path.length
+  if(path.includes(p+key))return -1
+  const costs=graph[p].filter(n=>n!=="D"||key).map(n=>pathOracle(graph,n,key||n==="K",[...path,p+key])).filter(x=>x>=0)
+  return costs.length?Math.min(...costs):-1
+}
+function auditWindow(){
+  $("experimentArea").innerHTML=`<label>Budget <input type="range" id="limit" min="0" max="6" value="3"></label>
+    <label>Arrivals <input type="range" id="arrivals" min="1" max="3" value="1"></label>
+    <div id="paired"></div><p><b>What to notice</b> · Predict the last step, then try budget 5. Does a single removal restore validity there?</p>`
+  function draw(){
+    const k=+$("limit").value,n=+$("arrivals").value,xs=[1,1,4]
+    $("paired").innerHTML=`<h3>After ${n} of 3 · Budget ${k}</h3><div class="twins">`+[false,true].map(once=>{
+      const s=budgetTrace(xs,k,once)[n-1]
+      return `<div><b>${once?"if":"while"} total &gt; budget</b><div class="tiles">${xs.map((x,j)=>`<span class="${j<s.left?"gone":j>=n?"":s.valid?"good":"bad"}">${x}</span>`).join("")}</div>
+        Remove ${s.removed.join(", ")||"nothing"}<br>Sum ${s.total} · ${s.valid?"valid":"over"}<br>Best ${s.best} · Count ${s.count}</div>`
+    }).join("")+"</div>"
+  }
+  $("limit").oninput=$("arrivals").oninput=draw
+  draw()
+}
+
+function auditRoute(){
+  const runs=[keyRoute(false),keyRoute(true)]
+  $("experimentArea").innerHTML=`<label>Queue pops <input type="range" id="pops" min="0" max="${runs[1].length-1}" value="0"></label>
+    <div id="paired"></div><p><b>What to notice</b> · 0 means no key, 1 means carrying it. Predict pop 3, then compare parents. The first queue stops when empty. Each child points back to its parent.</p>
+    <h3>Will it fit?</h3><p>Try 1,000 × 1,000 cells with 30 breaks. Would a byte per state fit 16 MiB? What about five bytes including a parent? Exclude the frontier for now.</p>
+    <label>Breaks <input type="range" id="breaks" min="0" max="30" value="30"></label><p id="memory"></p>`
+  function draw(){
+    const k=+$("pops").value, b=+$("breaks").value, m=1e6*(b+1)/2**20
+    $("memory").textContent=`${b} breaks · ${b+1} million states. Flags ${m.toFixed(1)} MiB · With parents ${(5*m).toFixed(1)} MiB. Python tuple sets cost more. Find the highest budget that fits each packed representation.`
+    $("paired").innerHTML=`<h3>After ${k} pops</h3><div class="twins">`+runs.map((run,i)=>{
+      const s=run[Math.min(k,run.length-1)]
+      return `<div><b>${i?"Location + key":"Location only"}</b><div class="tiles">${s.q.map(v=>"<span class='good'>"+v+"</span>").join("")||"Queue empty"}</div>
+        ${s.event}<p>${Object.entries(s.parent).slice(1).map(([c,p])=>c+" ← "+p).join(" · ")}</p>
+        <b>${s.path.join(" → ")||(!s.q.length?"No route":"")}</b></div>`
+    }).join("")+"</div>"
+  }
+  $("pops").oninput=$("breaks").oninput=draw
+  draw()
+}
+
+function auditPack(){
+  $("experimentArea").innerHTML=`<h3>From calls to cells</h3><p>Return to equipment (2, 4), (3, 5), (3, 5). Predict the repeated call when capacity is 6. F(i, c) uses the first i items and at most c capacity.</p>
+    <label>Capacity <input type="range" id="cap" min="0" max="6" value="6"></label>
+    <label>View <select id="phase"><option>1 · Recursive calls</option><option>2 · Repetitions</option><option>3 · Cached graph</option><option>4 · Table</option></select></label>
+    <div id="paired"></div><p><b>What to notice</b> · Follow both paths to F(1,3). On a cache hit the whole subtree disappears. Change capacity to 2. Which table cells does recursion actually visit?</p>`
+  function draw(){
+    const c=+$("cap").value,stage=$("phase").selectedIndex
+    const {root,nodes,unique,byKey,hits}=packCalls(c)
+    const tag=n=>`<span class="${stage&&byKey.get(n.key).length>1?"good":""}">F(${n.key}) = ${n.value}</span>`
+    const tree=n=>tag(n)+(n.edges.length?"<ul>"+n.edges.map(([k,v])=>"<li>"+k+" → "+tree(v)+"</li>").join("")+"</ul>":"")
+    const title=`<h3>Capacity ${c} · Reward ${root.value}</h3>`
+    const view=stage<2?'<div class="branches">'+tree(root)+'</div>':stage===2?
+      matrix([["Computed once","Dependencies"],...unique.map(n=>[tag(n),n.edges.map(([k,v])=>k+" → F("+v.key+")").join(" · ")||"base"])]) :
+      matrix([["i / c",...Array.from({length:c+1},(_,j)=>j)],...equipment(false).map((row,i)=>[i,...row.slice(0,c+1).map((v,j)=>byKey.has(i+","+j)?"<strong>"+v+"</strong>":v)])])
+    $("paired").innerHTML=title+view+`<p>${["Every edge calls the function again. The call stack holds at most four frames.","Green marks repeated arguments, including leaves.","Each row is one cache entry. Follow the arrows to smaller item counts.","Green cells are reached from the requested state. Fill rows from top to bottom."][stage]}</p>
+      <p>${nodes.length} plain calls · ${unique.length} cached states including base cases · ${hits} cache hits · ${4*(c+1)} table cells · ${c+1} cells compressed</p>`
+  }
+  $("cap").oninput=$("phase").onchange=draw
+  draw()
+}
+
+function exitMarkup(){
+  const x=exits[li]
+  return `<div class="work"><div class="eyebrow">Exit exercise · Make a prediction</div>
+    <h2>${x.title}</h2><p>${x.ask}</p>
+    <form id="prediction"><label>Your argument<textarea required id="argument"></textarea></label>
+    ${li===2?'<label>Job indices, separated by commas<input id="jobs" required placeholder="e.g. 0, 2"></label>':""}
+    <button class="primary">Check your prediction</button></form>
+    <p role="status" id="response"></p>
+    <div id="debrief" hidden><p>${x.proof}</p><div class="decision" id="experimentArea"></div>${x.extra}
+    <h3>Repair the Python</h3><p>${x.notice}</p>
+    <div id="broken"></div><label>Replacement <select id="repair">${x.options.map(op=>"<option>"+op+"</option>").join("")}</select></label>
+    <button class="primary" id="testPatch">Run checks</button><p id="verdict" role="status"></p>
+    <p>These checks simulate the selected lines in JavaScript. Copy the snippet to run it in Python.</p></div></div>`
+}
+
+function wireExit(){
+  const x=exits[li]
+  $("prediction").onsubmit=e=>{
+    e.preventDefault()
+    if(!$("argument").value.trim())return
+    if(li===2){
+      const ids=$("jobs").value.split(",").map(s=>s.trim())
+      const msg=ids.some(v=>!/^\d$/.test(v)||+v>2)?"Use indices 0 through 2.":
+        new Set(ids).size<ids.length?"A job can only be taken once. Equal rewards need separate indices.":
+        ids.reduce((a,j)=>a+[2,2,3][j],0)>4?"Over four minutes. Remove a job.":
+        ids.join("")!=="01"&&ids.join("")!=="10"?"Feasible. Can two shorter jobs beat it?":"Optimal distinct indices."
+      $("response").textContent=msg
+      if(!msg.startsWith("Optimal"))return
+    }
+    $("debrief").hidden=false
+    ;[auditWindow,auditRoute,auditPack][li]()
+    $("repair").onchange=()=>{
+      $("broken").innerHTML=snippet(x.code.replace("@",$("repair").value))
+      $("verdict").textContent=""
+    }
+    $("repair").onchange()
+    $("testPatch").onclick=()=>{$("verdict").textContent=x.test($("repair").selectedIndex)}
+    $("debrief").scrollIntoView({block:"nearest"})
+  }
+}
+const decisions=[
+  [
+    ["Longest affordable stretch, nonnegative costs","Moving boundary","Each discarded start remains unaffordable."],
+    ["Count exact sums with refunds","Prefix frequencies","Count earlier totals equal to current total minus target. Seed zero once."],
+    ["Shortest sum ≥ target with refunds","Increasing prefix deque","A later, smaller prefix beats an earlier, larger one for every future end. Drop dominated backs. Pop successful fronts because waiting would lengthen the answer."],
+    ["Maximum in every fixed-width block","Decreasing index deque","Keep indices in decreasing order of value. Expire old fronts. A later larger value survives longer and dominates smaller backs."]
+  ],[
+    ["Only need some path through open cells","DFS or BFS","A stack suffices. Distance order adds no guarantee you need."],
+    ["Fewest unit moves from one entrance","FIFO from one source","Every new layer adds exactly one."],
+    ["Time until nearest leak arrives","FIFO from all leaks","All leaks start at time zero. Initializing them together computes the minimum."],
+    ["Edges take zero or one minute","0–1 BFS","Relax better distances. Push zero to the front and one to the back."],
+    ["Edges take one or seven minutes","Dijkstra","Use a min-heap. Settle on cheapest removal because later nonnegative paths cannot improve that cost."],
+    ["Unit moves with two wall breaks","FIFO with extra state","The same coordinate has three possible remaining allowances. Keep them separate."]
+  ],[
+    ["30 jobs, capacity 10⁹, 256 MiB","Split and combine","Enumerate 2¹⁵ subsets per half. One byte per capacity already exceeds memory."],
+    ["100 single-use jobs, capacity 500, best score only","Descending row","An upward scan can take the same job twice."],
+    ["Unlimited two-minute jobs worth 5, four minutes","Ascending row","The second copy must be allowed to read the first. Expect 10."],
+    ["Single-use jobs, CPU and memory limits","Two descending budgets","One residual budget cannot determine feasibility. Keep and protect both."]
+  ]
+]
+function chooser(){
+  const list=decisions[li],options=list.map(x=>x[1]).sort()
+  const ext=extensions[li]
+  return `<div class="work"><h3>Choose a method</h3><p>Predict the property that makes each choice safe. Try changing one condition until it fails.</p>${list.map(([ask],i)=>`<label>${ask}<select data-pick="${i}"><option value="">Choose…</option>${options.map(o=>"<option>"+o+"</option>").join("")}</select></label><p role="status"></p>`).join("")}
+    <h3>Test the boundary</h3><p>${ext.ask}</p>
+    ${reveal("Compare your argument",ext.answer,ext.code?snippet(ext.code):"")}</div>`
+}
+function wireChoices(){
+  document.querySelectorAll("[data-pick]").forEach(el=>el.onchange=()=>{
+    const [,answer,why]=decisions[li][el.dataset.pick]
+    el.parentElement.nextElementSibling.textContent=el.value?(el.value===answer?"Correct. ":"Try again. ")+why:""
+  })
+}
+const extensions=[
+  {
+    ask:"Now every upload must contain exactly three clips. Find the cheapest upload in [2, 1, 3, 2, 1]. What makes one removal sufficient? Then count the nonempty intervals in AAB with exactly one distinct label and with exactly zero.",
+    answer:"The three sums are 6, 6 and 6. The outgoing index is fixed by length, even with negative corrections. Each arrival after filling the first block evicts exactly one item. For AAB there are four one-label intervals (each single and AA), and zero with no labels. Subtract at_most(−1) = 0 at the boundary. Test both with the earlier at_most function.",
+    code:`def cheapest(xs, width):
+    if not 1 <= width <= len(xs):
+        return None
+    cost = sum(xs[i] for i in range(width))
+    best = cost
+    for i in range(width, len(xs)):
+        cost += xs[i] - xs[i-width]
+        best = min(best, cost)
+    return best
+
+assert cheapest([2,1,3,2,1], 3) == 6
+assert cheapest([4,-3,1], 2) == -2`
+  },{
+    ask:"On a two-by-two board with only the lower-right corner blocked, label the open cells A, B, C in reading order. Write an adjacency list and a neighbor generator. Can the same search use both? Compare storage on a larger open board.",
+    answer:"A connects to B and C. Both connect back only to A. A stored list pays for each vertex and each directed neighbor entry. The generator stores just offsets beyond the board. Each expansion tries four directions. Either representation works because a queue only needs a way to iterate legal successors. Replace next_cells(p) with adj[p] to swap.",
+    code:`a, b, c = (0,0), (0,1), (1,0)
+adj = {a: [b,c], b: [a], c: [a]}
+board = ["..", ".#"]
+
+def next_cells(p):
+    r, col = p
+    for dr, dc in [(0,1),(1,0),(0,-1),(-1,0)]:
+        i, j = r+dr, col+dc
+        if 0 <= i < 2 and 0 <= j < 2 and board[i][j] != "#":
+            yield i, j
+
+for p in adj:
+    assert set(adj[p]) == set(next_cells(p))`
+  },{
+    ask:"Two weights collide and leave their absolute difference. Can the best split into two teams always be realized by collisions? Try [8, 3, 4]. A lower bound alone is only half a proof.",
+    answer:"Every collision expands into a signed sum of disjoint original weights. Its absolute final value is at least the minimum partition difference. Start from an optimal split and collide across the two sides. Put the remainder on the heavier stone’s side. Each side loses the same amount. If a side empties with two or more positive stones on the other, moving any one across in this reduced split strictly improves the difference. Flipping that entire stone’s original group would improve the original split, a contradiction. Thus at most one stone remains. For 8 against 3 and 4, first leave 5, then 1. Try the equal case [4, 2, 2] and explain the empty result."
+  }
+]

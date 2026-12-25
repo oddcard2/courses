@@ -34,19 +34,28 @@ function persist(){try{localStorage.setItem(COURSE.storeKey,JSON.stringify(db))}
 const solved=id=>!!db["solved"+id], hints=id=>db["hint"+id]||0
 function credited(l,id){return solved(id)||(l.swap?.[0]===id&&solved(l.swap[1]))}
 const score=l=>l.ids.filter(id=>credited(l,id)).length
-const inputs=lessons.map(l=>l.input),positions=[9,1,1],speeds=[1,1,1]
+const inputs=lessons.map(l=>l.input),positions=[0,0,0],speeds=[1,1,1]
 let li=0,tab=0,pid=0,l,steps=[],timer,code="",saved=false
 function route(){
   stop()
-  const [id,b,c]=(location.hash.slice(1)||db.route||"1/0").split("/")
+  clearInterval(tick)
+  const [id,b,c]=(location.hash.slice(1)||db.route||"1/1").split("/")
   .map((part,index)=>index===0?part:Number(part))
-  const a=COURSE.ready[id]?.pilot || Number(id)
-  li=lessons[a-1]?a-1:0;l=lessons[li]
-  tab=tabs[b]?b:0;pid=tab===3&&(l.ids.includes(c)||l.swap?.[1]===c)?c:0
-  saved=b===4
-  db.route=[li+1,b||0,pid].join("/");persist()
+  document.body.classList.toggle("blind",id==="mix")
   document.body.classList.toggle("dark",!!db.dark)
   document.body.classList.remove("open")
+  if(id==="mix"){
+    saved=true
+    mixHeader()
+    interview(b-1)
+    window.scrollTo(0,0)
+    return
+  }
+  const a=COURSE.ready[id]?.pilot || Number(id)
+  li=lessons[a-1]?a-1:0;l=lessons[li]
+  tab=tabs[b]?b:1;pid=tab===3&&(l.ids.includes(c)||l.swap?.[1]===c)?c:0
+  saved=b===4
+  db.route=[li+1,b??1,pid].join("/");persist()
   document.title=(pid?problems[pid].title:saved?"Review queue":l.title)+" · PatternLab"
   chromeUI()
   if(saved)review()
@@ -57,17 +66,18 @@ function route(){
   else lab()
   window.scrollTo(0,0)
 }
-const link=(i,b=0,id=0)=>"#"+Object.keys(COURSE.ready).find(id=>COURSE.ready[id].pilot===i+1)+"/"+b+(id?"/"+id:"")
+const link=(i,b=1,id=0)=>"#"+Object.keys(COURSE.ready).find(id=>COURSE.ready[id].pilot===i+1)+"/"+b+(id?"/"+id:"")
 function chromeUI(){
+  if(document.body.classList.contains("blind"))return mixHeader()
   const total=lessons.reduce((s,x)=>s+score(x),0)
   $("rail").innerHTML=`<a class="brand" href="../../" title="All courses"><img src="images/logo.svg" width="36" alt="">PatternLab</a>
   <div class="progress"><div class="between"><b>Course progress</b><span>${Math.round(total/18*100)}%</span></div><div class="track"><i style="width:${total/18*100}%"></i></div><span>${total} of 18 problems solved</span></div>
-  <div class="outline"><div class="eyebrow">Course lessons</div>
+  <div class="outline"><a href="#mix" class="lesson mixlink">${icon("layers")}Mixed interviews ${icon("right",16)}</a><div class="eyebrow">Course lessons</div>
   ${lessons.map((x,i)=>`<a class="lesson ${i===li&&!saved?'chosen':''}" href="${link(i)}">${icon(x.icon,20)}${x.title}${icon(i===li&&!saved?'down':'right',16)}</a>
   ${i===li&&!saved?`<div class="children">${x.ids.map(id=>`<a class="child ${pid===id?'current':''}" title="${problems[id].title}" href="${link(i,3,id)}"><span class="circle ${credited(x,id)?'done':''}">${credited(x,id)?icon("check",12):""}</span><span>${problems[id].title}</span></a>`).join('')}</div>`:""}`).join("")}</div>
   <a href="${link(li,4)}" class="review lesson ${saved?'chosen':''}">${icon("mark")}Review queue <small>${reviewIds().length}</small></a>`
   $("top").innerHTML=`<div class="row"><button class="mobile" data-act="menu" aria-label="Course menu">${icon("menu")} Lessons</button><span class="row crumb">${icon("book")}Python Interview Prep ${icon("right",14)}</span><strong>${saved?'Review queue':'Lesson 0'+(li+1)}</strong></div><div class="row"><button data-act="notes">${icon("note")} My notes</button><i></i>${btn("theme",db.dark?"Light mode":"Dark mode",db.dark?"sun":"moon")}</div>`
-  $("head").innerHTML=saved?"":`<h1>${l.title}</h1><p class="sub">${l.intro}</p><nav>${tabs.map((t,i)=>`<a class="${tab===i?'active':''}" href="${link(li,i)}">${icon(["lab","book","code","list"][i])}${t}${i===3?'<small>6</small>':''}</a>`).join("")}</nav>`
+  $("head").innerHTML=saved?"":`<h1>${l.title}</h1><p class="sub">${tab===1?l.guide.intro:l.intro}</p><nav>${[1,0,2,3].map(i=>`<a class="${tab===i?'active':''}" href="${link(li,i)}">${icon(["lab","book","code","list"][i])}${tabs[i]}${i===3?'<small>6</small>':''}</a>`).join("")}</nav>`
 }
 function highlight(src){
  const tokens=/("[^"]*"|#[^\n]*|\b(?:for|def|class|if|elif|else|in|not|while|from|import|return|continue|and|or|True|False|None|int|str|bool|list|set|enumerate|len|range|min|max|sum|deque|abs)\b|\b\d+\b)/g
@@ -109,7 +119,8 @@ function gridScene(s){
 function dpScene(s){
  return `<div class="stage dpstage">${[s.a,s.b].map((a,j)=>{
   const t=j?s.u:s.t
-  return `<div class="dprow"><b>${j?"Ascending":"Descending"}</b>${a.map((v,k)=>`<div class="${t===k?'write':t!==null&&k===t-s.x?'read':''} ${v?'yes':''} ${j&&t===k&&v&&!s.prev[k]&&!s.prev[k-s.x]?'invalid':''}"><small>${k}</small>${v?"Yes":"No"}<span>${t===k?"write":t!==null&&k===t-s.x?"read":""}</span></div>`).join("")}</div>`
+  const held=t!==null&&(j?s.update.destination:s.prev[t])
+  return `<div class="dprow"><b>${j?"Ascending":"Descending"}</b>${a.map((v,k)=>`<div class="${t===k?'write':t!==null&&k===t-s.x?'read':''} ${v?'yes':''} ${j&&v&&(t===null?!s.a[k]:t===k&&!s.update.valid)?'invalid':''}"><small>${k}</small>${v?"Yes":"No"}<span>${t===k?(held?"kept":v?"new":"no"):t!==null&&k===t-s.x?"read":""}</span></div>`).join("")}</div>`
  }).join("")}</div>`+stats([["Vouchers",escapeHTML(inputs[2])],["Item",s.i+1],["Value",s.x]])
 }
 function paint(){
@@ -136,16 +147,11 @@ function play(){
  timer=setInterval(()=>{positions[li]++;paint();if(positions[li]===steps.length-1)stop()},1500/speeds[li]);playButton()
 }
 
-function theory(){
- $("body").innerHTML=`<article class="card reading">${l.theory.map(([t,p])=>`<h2>${t}</h2><p>${p}</p>`).join("")}</article>
- <section class="card reading"><div class="eyebrow">Check your intuition</div><h2>${l.quiz[0]}</h2><div class="row choices">${l.quiz[1].map((x,i)=>`<button class="border" data-choice="${i}">${x}</button>`).join("")}</div><div id="result" role="status"></div></section>
- <div class="foot"><a class="primary" href="${link(li,2)}">Explore Python tricks</a></div>`
-}
 function tricks(){
- $("body").innerHTML=l.tricks.map(([title,msg,src])=>`<section class="card reading"><h2>${title}</h2><p>${msg}</p>${snippet(src)}</section>`).join("")+`<div class="foot"><a class="primary" href="${link(li,3)}">Practice problems</a></div>`
+ $("body").innerHTML=[...l.tricks,l.guide.debug].map(([title,msg,src])=>`<section class="card reading"><h2>${title}</h2><p>${msg}</p>${snippet(src)}</section>`).join("")+`<div class="foot"><a class="primary" href="${link(li,3)}">Practice problems</a></div>`
 }
 function reviewIds(){
- return Object.keys(problems).map(Number).filter(id=>db["mark"+id])
+ return Object.keys(problems).map(Number).filter(id=>db["mark"+id]||due(id))
 }
 function level(id){return [219,733,1863].includes(id)?'Easy':'Medium'}
 function taskRow(id,i,alt=false){
@@ -155,11 +161,11 @@ function taskRow(id,i,alt=false){
  <small class="${level(id)}">${level(id)}</small>${icon("right",16)}</a>`
 }
 function practice(){
- $("body").innerHTML=`<section class="card exercises"><div class="between"><h2>Practice problems</h2><span>${score(l)} / 6 solved</span></div>
+ $("body").innerHTML=`<section class="card exercises"><p><a class="border" href="#mix">Try a mixed interview →</a></p><div class="between"><h2>Practice problems</h2><span>${score(l)} / 6 solved</span></div>
  ${l.ids.map(id=>taskRow(id,li)).join("")}</section>`+(l.swap?`<section class="card exercises"><h2>Premium alternative</h2><p>Choose this problem or #${l.swap[0]}. Either counts toward the same practice slot.</p>${taskRow(l.swap[1],li,true)}</section>`:"")
 }
 function review(){
- $("body").innerHTML=`<h1>Review queue</h1><p class="sub">Retry these problems from a blank editor. Hints stay folded when you return.</p><section class="card exercises">${reviewIds().map(id=>{
+ $("body").innerHTML=`<h1>Review queue</h1><p class="sub">Use Start fresh on a saved or due problem to record a new attempt. Hints stay folded when you return.</p>${schedule()}<section class="card exercises">${reviewIds().map(id=>{
  const i=lessons.findIndex(x=>x.ids.includes(id)||x.swap?.[1]===id)
  return taskRow(id,i,lessons[i].swap?.[1]===id)
  }).join("")||'<h2>No problems saved yet</h2><p>Use “Save for review” on any problem to keep it here.</p><a class="primary" href="'+link(li,3)+'">Browse practice</a>'}</section>`
@@ -170,18 +176,21 @@ function detail(){
  const problemId=pid
  $("body").innerHTML=`<section class="card reading"><div class="between"><div class="row"><a href="${link(li,3)}">Practice</a> / ${index+1} of 6 <small class="${level(pid)}">${level(pid)}</small></div><button data-act="mark" id="mark"></button></div>
  <h2>${pid}. ${p.title}</h2><p>${p.prompt}</p>
+ <div class="decision"><div class="eyebrow">Before opening a hint</div><p>${interviews[pid][0]}</p></div>
  <div class="row actions"><a class="primary" href="https://leetcode.com/problems/${p.slug}/" target="_blank" rel="noopener noreferrer">Solve on LeetCode</a>
  <button class="border" id="solved" data-act="complete"></button></div>
+ <div id="past"></div><button class="border" data-act="retry" id="retry">Start fresh</button>
  ${pair?`<p class="pair"><a href="${link(li,3,pair)}">${pair===l.swap[0]?"Free":"Premium"} alternative · ${problems[pair].title}</a></p>`:""}</section>
  <section class="card reading" id="hints"><h2>Progressive hints</h2><div id="reveals"></div><button class="border" data-act="hint" id="more">${icon("bulb")} Reveal hint 1 of 3</button></section>
- <details class="card reading" id="solution"><summary>Full Python solution ${icon("down")}</summary><h3>Why it works</h3><p>${p.reasoning}</p>${snippet(p.code)}<h3>Complexity</h3><p>${p.cost}</p><h3>Test your reasoning</h3><p>${p.test}</p><h3>Interview follow-up</h3><p>${p.follow}</p></details>
+ <details class="card reading" id="solution"><summary>Full Python solution ${icon("down")}</summary><h3>Why it works</h3><p>${p.reasoning}</p>${snippet(p.code)}<h3>Complexity</h3><p>${p.cost}</p><h3>Test your reasoning</h3><p>${p.test}</p><h3>Interview follow-up</h3><p>${p.follow}</p>${reveal("Discuss the follow-up",interviews[pid][1])}</details>
  <div class="foot"><a class="border" href="${link(li,3)}">All problems</a>${index<5?'<a class="primary" href="'+link(li,3,l.ids[index+1])+'">Next problem</a>':li<2?'<a class="primary" href="'+link(li+1)+'">Next lesson</a>':''}</div>`
- $("solution").ontoggle=()=>{if($("solution")?.open){db["view"+problemId]=true;persist()}}
+ $("solution").ontoggle=()=>{if($("solution")?.open){db["view"+problemId]=true;persist();if(pid===problemId)practiceHistory()}}
  statusButtons()
 }
 function statusButtons(){
+ practiceHistory()
  $("mark").innerHTML=icon("mark",17,db["mark"+pid])+(db["mark"+pid]?"Saved for review":"Save for review")
- $("solved").innerHTML=icon("check")+(solved(pid)?db["solved"+pid]+" · Undo":"Mark solved")
+ $("solved").innerHTML=icon("check")+(db["retry"+pid]?"Record retry":solved(pid)?db["solved"+pid]+" · Undo":"Mark solved")
 }
 function modal(title,inner){
  stop()
@@ -235,19 +244,17 @@ document.addEventListener("click",async e=>{
   modal("My notes · "+l.title,'<textarea id="notes" aria-label="Lesson notes" placeholder="What assumption did I miss? Which input exposed it?"></textarea><p>Saved automatically in this browser.</p>')
   $("notes").value=db["notes"+li]||"";$("notes").oninput=()=>{db["notes"+li]=$("notes").value;persist()};$("notes").focus()
  }
- if(k.choice!==undefined){
- const ok=+k.choice===l.quiz[2];$("result").textContent=ok?"Correct. "+l.quiz[3]:"Try again. "+["Trace the first removal. Is there still a duplicate?","Could a second parent enqueue the same cell?","Which direction writes 3 before reading it for 6?"][li]
- }
+ if(a==="retry")freshPractice()
  if(a==="hint"){
  const i=$("reveals").childElementCount
  $("reveals").insertAdjacentHTML("beforeend",`<p><b>${["Direction","Key idea","Algorithm"][i]}</b> · ${problems[pid].hints[i]}</p>`)
- db["hint"+pid]=Math.max(i+1,hints(pid));persist()
+ db["hint"+pid]=Math.max(i+1,hints(pid));persist();practiceHistory()
  if(i===2)b.remove();else b.innerHTML=icon("bulb")+" Reveal hint "+(i+2)+" of 3"
  }
  if(a==="mark"||a==="complete"){
  if(a==="mark")db["mark"+pid]=!db["mark"+pid]
- else if(solved(pid))delete db["solved"+pid]
- else {const helped=hints(pid)||db["view"+pid]||$("solution").open;db["solved"+pid]=helped?"Solved with help":"Solved independently";if(helped){db["mark"+pid]=true;notice("Added to your review queue")}}
+ else if(solved(pid)&&!db["retry"+pid])undoPractice()
+ else savePractice(true)
  persist();chromeUI();statusButtons()
  }
 })
