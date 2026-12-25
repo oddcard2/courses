@@ -201,6 +201,11 @@ Status: todo · Lesson: VI.3 → m06-l03 · Owner: you · From: —
 What: the lesson is new. Read it, try the widgets (cluster size and zones, Raft step by step in four scenarios, an etcd leader killed / paused / cut off, a Patroni primary cut off with async and synchronous standbys and paused, an etcd lock with and without fencing tokens) and, if you like, the Docker lab (etcd, Patroni and a fencing token, 14 steps). Approve it or add entries to `FEEDBACK.md`.
 Done when: VI.3 is `done` in `PLAN.md` or has feedback entries.
 
+## T-052 · Review lesson VI.4 (Distributed transactions and messaging)
+Status: todo · Lesson: VI.4 → m06-l04 · Owner: you · From: —
+What: the lesson is new. Read it, try the widgets (a 2PC coordinator crashed at five points and recovered with and without its log, what an in-doubt transaction holds, 2PC latency and a hot row, three ways to publish an event under four faults, the WAL as an outbox, a consumer killed three times with five offset strategies, saga step order and orchestrator crashes) and, if you like, the Docker lab (PostgreSQL 2PC, logical decoding, Kafka redelivery and an inbox, 16 steps). Approve it or add entries to `FEEDBACK.md`.
+Done when: VI.4 is `done` in `PLAN.md` or has feedback entries.
+
 ## Done
 
 ## T-021 · Review lesson III.1 (ACID, letter by letter)
