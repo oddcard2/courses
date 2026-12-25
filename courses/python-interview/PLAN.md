@@ -50,3 +50,13 @@ Experienced Python programmers practice selecting an algorithm, justifying it an
 Retain PatternLab’s standalone lab interface and three pilot slots. Use stable catalog IDs for links. Each lesson has one or two Easy warm-ups and enough Medium problems to reach six. Premium alternatives share credit with their free counterparts. Students submit on LeetCode and mark progress locally.
 
 See [the assignment list](assignments.md) for links, reasoning prompts and widget ideas.
+
+## Pilot revision · 2026-12-25
+
+The [review standard](REVIEW.md) applies to future lessons. The [first review](PILOT-REVIEW.md) covers the three lessons on main at db79399. All three remain in review pending learner feedback.
+
+- m01-l05 uses a file budget to derive the moving boundary and then changes the objective to minimum length and counting.
+- m04-l03 compares two routes through the same warehouse before introducing a queue, multiple sources and state expansion.
+- m06-l04 starts with value maximization and recovers an optimal subset before compressing the table.
+
+New visits open Theory. Keep existing numeric routes for bookmarked labs and saved progress. Each lesson has four checks and a transfer challenge. The two optional Premium problems still share credit with their free alternatives.
