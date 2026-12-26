@@ -30,9 +30,9 @@ What: read lesson 7.2 (marketplaces: switchbacks, budget-split and two-sided des
 Done when: 7.2 is `done` in `PLAN.md` or has entries in `FEEDBACK.md`.
 
 ## T-010 · Build the remaining lessons (8.2 … 13.2)
-Status: doing · Lessons: 13.1, 13.2 · Owner: agent · From: chat request 2026-12-25
-What: one lesson per session, in plan order, each as its own unmerged PR, following `AGENTS.md` and the latest style (7.2, 8.1, 8.2, 8.3, 9.1, 9.2, 10.1, 10.2, 10.3, 10.4, 11.1). 12.1 is built (PR #163, on top of #162); next is 13.1 (question bank and answer framework). Read the 7.1 to 12.1 notes in `PLAN.md` first.
-Progress: 8.1 built 2026-12-25; 8.2, 8.3, 9.1, 9.2, 10.1, 10.2, 10.3, 10.4, 11.1 and 12.1 built 2026-12-26; 2 lessons left.
+Status: doing · Lessons: 13.2 · Owner: agent · From: chat request 2026-12-25
+What: one lesson per session, in plan order, each as its own unmerged PR, following `AGENTS.md` and the latest style (7.2, 8.1, 8.2, 8.3, 9.1, 9.2, 10.1, 10.2, 10.3, 10.4, 11.1). 13.1 is built (on main); next is 13.2 (timed mock cases and a take-home analysis), the last lesson. Read the 7.1 to 13.1 notes in `PLAN.md` first.
+Progress: 8.1 built 2026-12-25; 8.2, 8.3, 9.1, 9.2, 10.1, 10.2, 10.3, 10.4, 11.1, 12.1 and 13.1 built 2026-12-26; 1 lesson left.
 Done when: all 28 lessons are published and the hub shows 28/28.
 
 ## T-011 · Review lesson 8.1
@@ -139,6 +139,11 @@ Done when: those mentions are links, and the overflow check still passes.
 Status: todo · Lesson: 12.1 · Owner: you · From: T-010
 What: read lesson 12.1 (conflicting metrics, launch decisions and explaining uncertainty), try its seven widgets on a phone, and check the rendered equations. Two choices are worth your opinion: the running example's exchange rates ($40 per retained user, $6 per support contact) and the portfolio worlds in §5, which are teaching values. It is PR #163, on top of PR #162 (11.1), which sits on #161 … #152 and #78: merge #78, #152 to #162, then 12.1.
 Done when: 12.1 is `done` in `PLAN.md` or has entries in `FEEDBACK.md`.
+
+## T-032 · Review lesson 13.1
+Status: todo · Lesson: 13.1 · Owner: you · From: T-010
+What: read lesson 13.1 (question bank and answer framework), try its seven widgets on a phone, especially the practice mode, and check the rendered equations. Two choices are worth your opinion: the six question types and their frames (§1), and the 42-question bank (§12), which leans toward concept and Senior questions (only 2 diagnosis and 4 readout questions). It is based on main.
+Done when: 13.1 is `done` in `PLAN.md` or has entries in `FEEDBACK.md`.
 
 ## Done
 
