@@ -72,3 +72,65 @@ for x in values:
 return bool(bits & (1 << target))`]],
 quiz:["One voucher worth 3, target 6. Which pass incorrectly marks 6 as reachable?",["Descending","Ascending","Both passes"],1,"Ascending reads the 3 it just wrote. With two separate 3s the answers agree, but the reuse bug remains."]}
 ]
+
+lessons.push({
+  title:"Hash tables and counting",
+  intro:"Choose what to remember about each key and what you can safely forget.",
+  icon:"hash", ids:[217,1,49,36,128,454],
+  lab:"Count matching pairs",
+  aim:"Count i &lt; j with equal labels. Predict how many pairs the last A adds. Compare the highlighted Python with the same two statements reversed.",
+  input:"ABAA",label:"Labels",hint:"Use up to 12 uppercase letters A–Z without separators. Clear the field for an empty stream.",
+  presets:["ABAA","A","AAA","ABCD"],
+  code:`from collections import Counter
+
+def pairs(labels):
+    counts, total = Counter(), 0
+    for x in labels:
+        total += counts[x]
+        counts[x] += 1
+    return total`,
+  tricks:[
+    ["Turn one question into one lookup",
+     "Use a set for membership, a dict for a position, or a <a href='https://docs.python.org/3/library/collections.html#collections.Counter'>Counter</a> for frequency. Missing subscripts on a Counter read as zero without inserting a key. A count of zero still occupies a slot after assignment. Delete it if len must count active keys.",
+     `from collections import Counter
+seen, first, last, freq = set(), {}, {}, Counter()
+for j, x in enumerate("ABAA"):
+    seen.add(x)
+    first.setdefault(x, j)  # keep the earliest
+    last[x] = j            # replace the latest
+    freq[x] += 1
+assert ("A" in seen, first["A"], last["A"], freq["A"]) == (True, 0, 3, 3)
+assert freq["Z"] == 0 and "Z" not in freq
+freq["B"] -= 1
+assert len(freq) == 2
+del freq["B"]
+assert len(freq) == 1`],
+    ["Keep a witness only when asked",
+     "A first index of 0 is valid. Testing its truth value drops it. Use membership or compare with None. For every witness use defaultdict(list). A missing subscript creates and stores a fresh list for that key. Each append costs amortized O(1). A concatenation like old + [j] copies the old list, costing quadratic work for one repeated label.",
+     `from collections import defaultdict
+
+def matching_positions(labels):
+    positions = defaultdict(list)
+    for j, x in enumerate(labels):
+        for i in positions[x]:
+            yield i, j
+        positions[x].append(j)
+
+assert list(matching_positions("ABA")) == [(0, 2)]`],
+    ["Freeze a small histogram",
+     "For lowercase English letters, ord(ch) − ord('a') selects one of 26 counters. Check the input contract first. Uppercase Z would index from the end in Python. tuple copies the references into a hashable snapshot. Budget 26 slots even for an empty string. A fresh key also needs a hash and possibly a full equality check.",
+     `def signature(word):
+    counts = [0] * 26
+    for ch in word:
+        if not "a" <= ch <= "z":
+            raise ValueError("expected lowercase a-z")
+        counts[ord(ch) - ord("a")] += 1
+    return tuple(counts)
+
+assert signature("aba") == signature("baa")
+assert signature("aba") != signature("abb")`]
+  ],
+  quiz:["Pause just before the final A of ABAA. How many pairs does this step add, and what is the total afterward?",
+    ["1 new, 2 total","2 new, 3 total","3 new, 4 total"],1,
+    "A at indices 0 and 2 gives two new pairs plus one old pair. A yes/no check adds only one. Reading after the final increment adds the self-pair (3, 3) to an otherwise correct prefix."]
+})

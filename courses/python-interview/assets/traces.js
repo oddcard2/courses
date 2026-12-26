@@ -189,3 +189,27 @@ function packCalls(capacity){
   const hits=1+unique.reduce((n,node)=>n+node.edges.length,0)-unique.length
   return {root,nodes,unique,byKey,hits}
 }
+
+// Keep the two runs aligned by operation number, even when their tables differ.
+function pairSteps(labels) {
+  const steps=[], counts={}, early={}
+  let total=0, wrong=0
+  function save(line,title,msg,j=null,old=null,add=null,extra=null) {
+    steps.push({line,title,msg,j,old,add,extra,total,wrong,counts:{...counts},early:{...early}})
+  }
+  save(4,"Start with no history","Both tables are empty. A missing key reads as zero. Predict what a write before the first lookup would do.")
+  for (const [j,x] of [...labels].entries()) {
+    const old=counts[x]??0
+    save(5,`Read ${x} at index ${j}`,`Only positions before ${j} may match. Predict both contributions before stepping.`,j,old)
+    total+=old
+    early[x]=old+1
+    save(6,`Add ${old} to the total`,
+      `The Python reads ${old} earlier copies of ${x}. The reversed loop writes ${old+1} first. Its total has not changed yet.`,j,old,old)
+    counts[x]=old+1
+    wrong+=early[x]
+    save(7,`Publish ${x} for future matches`,
+      `The tables agree again. The reversed loop just added ${old+1}, including (${j}, ${j}). It now has ${wrong-total} extra ${wrong-total===1?"pair":"pairs"}.`,j,old,old,early[x])
+  }
+  save(8,`Return ${total}`,labels.length?`Each pair belongs to one later index. Reversing the lines adds one self-pair per label, giving ${wrong}.`:"No arrivals, no pairs. This boundary alone cannot distinguish the loops.")
+  return steps
+}

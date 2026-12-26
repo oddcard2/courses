@@ -87,7 +87,7 @@ function reflection(a){
 function mixHome(){
   const done=cases.map((x,i)=>records("m"+i)).filter(x=>x.length)
   $("body").innerHTML=`<div class="guide"><h1>Mixed interviews</h1>
-    <p class="sub">Nine problems without topic labels. Explain your choices aloud before comparing them with a worked answer.</p>
+    <p class="sub">${cases.length} problems without topic labels. Explain your choices aloud before comparing them with a worked answer.</p>
     <section class="card reading work"><h2>${db.mock?"Continue your interview":"Start a fresh problem"}</h2>
     <p>${done.length} of ${cases.length} attempted · ${done.filter(x=>x.at(-1).independent).length} last rated independent</p>
     <p>New problems come first. Use five stages, reveal hints only after proposing two ideas and score your own evidence. Python runs in your own editor. Work is saved in this browser.</p>

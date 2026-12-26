@@ -1,6 +1,7 @@
 const $=id=>document.getElementById(id)
 const escapeHTML=s=>String(s).replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;")
 const paths={
+ hash:"M5 9h16M3 15h16M10 3 6 21M18 3l-4 18",
  window:"M3 6h18v12H3z M8 6v12 M16 6v12",
  grid:"M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
  bag:"M5 20a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2z M7 20v-7h10v7 M10 8h4",
@@ -34,12 +35,15 @@ function persist(){try{localStorage.setItem(COURSE.storeKey,JSON.stringify(db))}
 const solved=id=>!!db["solved"+id], hints=id=>db["hint"+id]||0
 function credited(l,id){return solved(id)||(l.swap?.[0]===id&&solved(l.swap[1]))}
 const score=l=>l.ids.filter(id=>credited(l,id)).length
-const inputs=lessons.map(l=>l.input),positions=[0,0,0],speeds=[1,1,1]
+const inputs=lessons.map(l=>l.input),positions=lessons.map(()=>0),speeds=lessons.map(()=>1)
+// Slot indices identify saved attempts, notes and bookmarks. Sort only for display.
+const order=Object.keys(COURSE.ready).sort().map(id=>COURSE.ready[id].pilot-1)
+const slots=lessons.reduce((n,x)=>n+x.ids.length,0)
 let li=0,tab=0,pid=0,l,steps=[],timer,code="",saved=false
 function route(){
   stop()
   clearInterval(tick)
-  const [id,b,c]=(location.hash.slice(1)||db.route||"1/1").split("/")
+  const [id,b,c]=(location.hash.slice(1)||db.route||link(order[0]).slice(1)).split("/")
   .map((part,index)=>index===0?part:Number(part))
   document.body.classList.toggle("blind",id==="mix")
   document.body.classList.toggle("dark",!!db.dark)
@@ -71,12 +75,12 @@ function chromeUI(){
   if(document.body.classList.contains("blind"))return mixHeader()
   const total=lessons.reduce((s,x)=>s+score(x),0)
   $("rail").innerHTML=`<a class="brand" href="../../" title="All courses"><img src="images/logo.svg" width="36" alt="">PatternLab</a>
-  <div class="progress"><div class="between"><b>Course progress</b><span>${Math.round(total/18*100)}%</span></div><div class="track"><i style="width:${total/18*100}%"></i></div><span>${total} of 18 problems solved</span></div>
+  <div class="progress"><div class="between"><b>Course progress</b><span>${Math.round(total/slots*100)}%</span></div><div class="track"><i style="width:${total/slots*100}%"></i></div><span>${total} of ${slots} problems solved</span></div>
   <div class="outline"><a href="#mix" class="lesson mixlink">${icon("layers")}Mixed interviews ${icon("right",16)}</a><div class="eyebrow">Course lessons</div>
-  ${lessons.map((x,i)=>`<a class="lesson ${i===li&&!saved?'chosen':''}" href="${link(i)}">${icon(x.icon,20)}${x.title}${icon(i===li&&!saved?'down':'right',16)}</a>
-  ${i===li&&!saved?`<div class="children">${x.ids.map(id=>`<a class="child ${pid===id?'current':''}" title="${problems[id].title}" href="${link(i,3,id)}"><span class="circle ${credited(x,id)?'done':''}">${credited(x,id)?icon("check",12):""}</span><span>${problems[id].title}</span></a>`).join('')}</div>`:""}`).join("")}</div>
+  ${order.map(i=>{const x=lessons[i];return `<a class="lesson ${i===li&&!saved?'chosen':''}" href="${link(i)}">${icon(x.icon,20)}${x.title}${icon(i===li&&!saved?'down':'right',16)}</a>
+  ${i===li&&!saved?`<div class="children">${x.ids.map(id=>`<a class="child ${pid===id?'current':''}" title="${problems[id].title}" href="${link(i,3,id)}"><span class="circle ${credited(x,id)?'done':''}">${credited(x,id)?icon("check",12):""}</span><span>${problems[id].title}</span></a>`).join('')}</div>`:""}`}).join("")}</div>
   <a href="${link(li,4)}" class="review lesson ${saved?'chosen':''}">${icon("mark")}Review queue <small>${reviewIds().length}</small></a>`
-  $("top").innerHTML=`<div class="row"><button class="mobile" data-act="menu" aria-label="Course menu">${icon("menu")} Lessons</button><span class="row crumb">${icon("book")}Python Interview Prep ${icon("right",14)}</span><strong>${saved?'Review queue':'Lesson 0'+(li+1)}</strong></div><div class="row"><button data-act="notes">${icon("note")} My notes</button><i></i>${btn("theme",db.dark?"Light mode":"Dark mode",db.dark?"sun":"moon")}</div>`
+  $("top").innerHTML=`<div class="row"><button class="mobile" data-act="menu" aria-label="Course menu">${icon("menu")} Lessons</button><span class="row crumb">${icon("book")}Python Interview Prep ${icon("right",14)}</span><strong>${saved?'Review queue':'Lesson '+String(order.indexOf(li)+1).padStart(2,'0')}</strong></div><div class="row"><button data-act="notes">${icon("note")} My notes</button><i></i>${btn("theme",db.dark?"Light mode":"Dark mode",db.dark?"sun":"moon")}</div>`
   $("head").innerHTML=saved?"":`<h1>${l.title}</h1><p class="sub">${tab===1?l.guide.intro:l.intro}</p><nav>${[1,0,2,3].map(i=>`<a class="${tab===i?'active':''}" href="${link(li,i)}">${icon(["lab","book","code","list"][i])}${tabs[i]}${i===3?'<small>6</small>':''}</a>`).join("")}</nav>`
 }
 function highlight(src){
@@ -85,7 +89,7 @@ function highlight(src){
 }
 function snippet(src,lab=false){return `<div class="snippet"><div class="between"><span class="row">${icon("code")} Python 3</span>${btn("copy","Copy code","copy")}</div><pre ${lab?'id="livecode"':''}>${highlight(src)}</pre></div>`}
 function lab(){
-  steps=[windowSteps,gridSteps,dpSteps][li](inputs[li])
+  steps=[windowSteps,gridSteps,dpSteps,pairSteps][li](inputs[li])
   code=l.code
   $("body").innerHTML=`<section class="lab card"><div class="labtitle between"><div><h2>${l.lab}</h2><p>${l.aim}</p></div>
   <button class="border" data-act="edit">${icon(li===1?"reset":"edit",16)}${li===1?"Reset grid":"Edit input"}</button></div>
@@ -95,7 +99,8 @@ function lab(){
   <section class="card reading"><h2>What to notice</h2><p>${[
    "Change the input to “abba”. Before the second b enters, predict how many times left must move. Step through the removals and notice how the old b survives the first removal.",
    "Load a grid with just one green source, then restart the search. Which distance changes the most? Cells near the former source now require more steps. Block a cell and predict which distances change.",
-   "Run one voucher worth 3, then two vouchers worth 3 each. Watch the read at total 6. The ascending pass can spend one voucher twice."
+   "Run one voucher worth 3, then two vouchers worth 3 each. Watch the read at total 6. The ascending pass can spend one voucher twice.",
+   "Load A and predict the first difference. The early write changes the table on the first operation and invents (0, 0) on the second. Then try AAA. Can you explain every extra pair?"
  ][li]}</p><button class="border" id="experiment" data-act="experiment">${icon("lab")} Load example</button></section>
   <div class="foot"><a class="border" href="${link(li,1)}">Read theory</a><a class="primary" href="${link(li,3)}">Practice problems</a></div>`
   $("seek").oninput=e=>{stop();positions[li]=+e.target.value;paint()}
@@ -125,12 +130,12 @@ function dpScene(s){
 }
 function paint(){
  const i=positions[li],s=steps[i]
- $("scene").innerHTML=[windowScene,gridScene,dpScene][li](s)
+ $("scene").innerHTML=[windowScene,gridScene,dpScene,pairScene][li](s)
  $("seek").value=i;$("seek").style.setProperty("--pc",100*i/(steps.length-1)+"%")
  $("stepcount").textContent="Step "+(i+1)+" / "+steps.length
  document.querySelector('[data-act="prev"]').disabled=!i
  document.querySelector('[data-act="next"]').disabled=i===steps.length-1
- $("why").innerHTML=`<div class="eyebrow row">${icon("layers")}Step ${i+1}</div><h2>${s.title}</h2><p>${s.msg}</p><div class="values">${li===0?"seen = {"+s.values.map(x=>"'"+x+"'").join(", ")+"}":li===1?"queue = ["+s.q.map(pair=>"("+pair.join(", ")+")").join(", ")+"]":"dp = ["+s.a.map(v=>v?"1":"0").join(", ")+"]"}</div>`
+ $("why").innerHTML=`<div class="eyebrow row">${icon("layers")}Step ${i+1}</div><h2>${s.title}</h2><p>${s.msg}</p><div class="values">${li===0?"seen = {"+s.values.map(x=>"'"+x+"'").join(", ")+"}":li===1?"queue = ["+s.q.map(pair=>"("+pair.join(", ")+")").join(", ")+"]":li===3?"counts = "+escapeHTML(JSON.stringify(s.counts)):"dp = ["+s.a.map(v=>v?"1":"0").join(", ")+"]"}</div>`
  const pre=$("livecode")
  pre.querySelector(".hot")?.classList.remove("hot")
  const active=pre.children[s.line-1]
@@ -153,7 +158,7 @@ function tricks(){
 function reviewIds(){
  return Object.keys(problems).map(Number).filter(id=>db["mark"+id]||due(id))
 }
-function level(id){return [219,733,1863].includes(id)?'Easy':'Medium'}
+function level(id){return [217,1,219,733,1863].includes(id)?'Easy':'Medium'}
 function taskRow(id,i,alt=false){
  const p=problems[id]
  return `<a class="task" href="${link(i,3,id)}"><span class="circle ${solved(id)?'done':''}">${solved(id)?icon("check",14):""}</span>
@@ -173,7 +178,7 @@ function review(){
 function detail(){
  const p=problems[pid],pair=l.swap?.includes(pid)?l.swap.find(x=>x!==pid):null
  const index=l.ids.indexOf(pid===l.swap?.[1]?pair:pid)
- const problemId=pid
+ const problemId=pid, nextLesson=order[order.indexOf(li)+1]
  $("body").innerHTML=`<section class="card reading"><div class="between"><div class="row"><a href="${link(li,3)}">Practice</a> / ${index+1} of 6 <small class="${level(pid)}">${level(pid)}</small></div><button data-act="mark" id="mark"></button></div>
  <h2>${pid}. ${p.title}</h2><p>${p.prompt}</p>
  <div class="decision"><div class="eyebrow">Before opening a hint</div><p>${interviews[pid][0]}</p></div>
@@ -183,7 +188,7 @@ function detail(){
  ${pair?`<p class="pair"><a href="${link(li,3,pair)}">${pair===l.swap[0]?"Free":"Premium"} alternative · ${problems[pair].title}</a></p>`:""}</section>
  <section class="card reading" id="hints"><h2>Progressive hints</h2><div id="reveals"></div><button class="border" data-act="hint" id="more">${icon("bulb")} Reveal hint 1 of 3</button></section>
  <details class="card reading" id="solution"><summary>Full Python solution ${icon("down")}</summary><h3>Why it works</h3><p>${p.reasoning}</p>${snippet(p.code)}<h3>Complexity</h3><p>${p.cost}</p><h3>Test your reasoning</h3><p>${p.test}</p><h3>Interview follow-up</h3><p>${p.follow}</p>${reveal("Discuss the follow-up",interviews[pid][1])}</details>
- <div class="foot"><a class="border" href="${link(li,3)}">All problems</a>${index<5?'<a class="primary" href="'+link(li,3,l.ids[index+1])+'">Next problem</a>':li<2?'<a class="primary" href="'+link(li+1)+'">Next lesson</a>':''}</div>`
+ <div class="foot"><a class="border" href="${link(li,3)}">All problems</a>${index<5?'<a class="primary" href="'+link(li,3,l.ids[index+1])+'">Next problem</a>':nextLesson!==undefined?'<a class="primary" href="'+link(nextLesson)+'">Next lesson</a>':''}</div>`
  $("solution").ontoggle=()=>{if($("solution")?.open){db["view"+problemId]=true;persist();if(pid===problemId)practiceHistory()}}
  statusButtons()
 }
@@ -198,14 +203,14 @@ function modal(title,inner){
  $("dialog").showModal()
 }
 function edit(){
- modal("Edit input",`<form><label>${l.label}<input id="entry" value="${escapeHTML(inputs[li])}" autocomplete="off" required maxlength="30"></label><p>${l.hint}</p><div class="row choices">${l.presets.map(x=>`<button type="button" data-example="${x}" class="border">${x}</button>`).join("")}</div><div class="foot"><button class="primary">Apply input</button></div></form>`)
+ modal("Edit input",`<form><label>${l.label}<input id="entry" value="${escapeHTML(inputs[li])}" autocomplete="off" ${li===3?"":"required"} maxlength="30"></label><p>${l.hint}</p><div class="row choices">${l.presets.map(x=>`<button type="button" data-example="${x}" class="border">${x}</button>`).join("")}</div><div class="foot"><button class="primary">Apply input</button></div></form>`)
  $("entry").select()
  $("entry").oninput=()=>$("entry").setCustomValidity("")
  $("dialog").querySelector("form").onsubmit=e=>{
   e.preventDefault()
   const x=$("entry").value.trim()
-  if(!(li===0?/^[a-z]{3,12}$/:/^[1-6](?:\s*,\s*[1-6]){0,5}$/).test(x)){$("entry").setCustomValidity(l.hint);$("entry").reportValidity();return}
-  inputs[li]=li===0?x:x.split(",").map(Number).join(", ");positions[li]=0;$("dialog").close();lab()
+  if(!(li===3?/^[A-Z]{0,12}$/:li===0?/^[a-z]{3,12}$/:/^[1-6](?:\s*,\s*[1-6]){0,5}$/).test(x)){$("entry").setCustomValidity(l.hint);$("entry").reportValidity();return}
+  inputs[li]=li===2?x.split(",").map(Number).join(", "):x;positions[li]=0;$("dialog").close();lab()
  }
 }
 document.addEventListener("click",async e=>{
@@ -217,7 +222,7 @@ document.addEventListener("click",async e=>{
  if(a==="theme"){db.dark=!db.dark;document.body.classList.toggle("dark",db.dark);persist();chromeUI()}
  if(a==="experiment"){
   stop()
-  inputs[li]=["abba",["S.....",".##...","...#..",".#..#.","......"],"3, 3"][li]
+  inputs[li]=["abba",["S.....",".##...","...#..",".#..#.","......"],"3, 3","A"][li]
   positions[li]=0;lab();document.querySelector(".lab").scrollIntoView({block:"start"})
  }
  if(a==="edit"){
@@ -270,3 +275,18 @@ addEventListener("keydown",e=>{
 })
 addEventListener("hashchange",()=>{$("dialog").close();route()})
 route()
+
+function pairScene(s) {
+  const labels=inputs[li], x=labels[s.j]
+  const cells=[...labels].map((ch,i)=>`<div class="slot ${i===s.j?"clash":i<s.j&&ch===x?"inside":""}"><span>${i}</span><b>${ch}</b>${i===s.j?"<em>j</em>":""}</div>`).join("")
+  const lane=(title,counts,add,total,action)=>`<div><b>${title}</b> · ${action}
+    <div class="tiles">${Object.entries(counts).map(([k,v])=>`<span class="${k===x?"good":""}">${k} × ${v}</span>`).join("")||"Empty table"}</div>
+    Added ${add??"–"} · Total <b>${total}</b></div>`
+  const phase=s.line===6?"Read":s.line===7?"Write":s.line===8?"Return":"Ready"
+  return `<div class="stage pair-stage work">
+    ${cells?`<div class="array" style="--n:${labels.length}">${cells}</div>`:"Empty stream"}
+    <div class="twins">
+      ${lane("Python",s.counts,s.add,s.total,phase)}
+      ${lane("Reversed",s.early,s.extra,s.wrong,s.line===6?"Write":s.line===7?"Read":phase)}
+    </div></div>`+stats([["Index",s.j??"–"],["Old count",s.old??"–"],["Added",s.add??"–"],["Pairs",s.total]])
+}

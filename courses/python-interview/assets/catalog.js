@@ -1,5 +1,5 @@
 window.COURSE = {
-  "version": "3",
+  "version": "4",
   "title": "Python Coding Interview Prep",
   "storeKey": "patternlab.course.v1",
   "modules": [
@@ -93,6 +93,10 @@ window.COURSE = {
     }
   ],
   "ready": {
+    "m01-l01": {
+      "pilot": 4,
+      "q": 4
+    },
     "m01-l05": {
       "pilot": 1,
       "q": 4

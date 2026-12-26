@@ -192,7 +192,7 @@ function wireExit(){
       if(!msg.startsWith("Optimal"))return
     }
     $("debrief").hidden=false
-    ;[auditWindow,auditRoute,auditPack][li]()
+    ;[auditWindow,auditRoute,auditPack,auditParcels][li]()
     $("repair").onchange=()=>{
       $("broken").innerHTML=snippet(x.code.replace("@",$("repair").value))
       $("verdict").textContent=""
@@ -272,3 +272,96 @@ for p in adj:
     answer:"Every collision expands into a signed sum of disjoint original weights. Its absolute final value is at least the minimum partition difference. Start from an optimal split and collide across the two sides. Put the remainder on the heavier stone’s side. Each side loses the same amount. If a side empties with two or more positive stones on the other, moving any one across in this reduced split strictly improves the difference. Flipping that entire stone’s original group would improve the original split, a contradiction. Thus at most one stone remains. For 8 against 3 and 4, first leave 5, then 1. Try the equal case [4, 2, 2] and explain the empty result."
   }
 ]
+
+const parcelTests=[[1,6,4,5,10],[-1,1],[5],[1,1],[],[0,0,0]]
+
+function parcelSteps(xs,choice) {
+  const counts=new Map()
+  const steps=[{counts:[],total:0}]
+  let total=0
+  for(const x of xs) {
+    // Python's remainder with a positive divisor is nonnegative.
+    const r=((x%5)+5)%5
+    const key=choice===0?r:(5-r)%5
+    const add=choice===1?Number(counts.has(key)):counts.get(key)??0
+    total+=add
+    counts.set(r,(counts.get(r)??0)+1)
+    steps.push({counts:[...counts],x,key,r,add,total})
+  }
+  return steps
+}
+
+exits.push({
+  title:"Pack two parcels",
+  ask:"Each pair of distinct positions qualifies if its two weights sum to a multiple of five. For [1, 6, 4, 5, 10], predict every qualifying pair of indices i &lt; j. Find the first weight where a yes/no test for any earlier partner loses a pair. Explain how to avoid trying all pairs, including two multiples of five.",
+  proof:"The pairs are (0, 2), (1, 2) and (3, 4). At index 2, both 1 and 6 work with 4. Their remainders are identical. Keep how many earlier weights have each remainder. For x, an earlier y works exactly when y % 5 equals (−x) % 5. That includes remainder zero matching itself. Query before writing to exclude self-pairs.",
+  code:`def parcels(weights):
+    counts, total = {}, 0
+    for x in weights:
+        total += @
+        r = x % 5
+        counts[r] = counts.get(r, 0) + 1
+    return total`,
+  options:["counts.get(x % 5, 0)","int((-x) % 5 in counts)","counts.get((-x) % 5, 0)"],
+  test:choice=>{
+    const failures=[]
+    for(const xs of parcelTests) {
+      const actual=parcelSteps(xs,choice).at(-1).total
+      let expected=0
+      for(let j=0;j<xs.length;j++)for(let i=0;i<j;i++)if((xs[i]+xs[j])%5===0)expected++
+      if(actual!==expected)failures.push(`[${xs}] returned ${actual}, expected ${expected}`)
+    }
+    return (failures.length?failures.join(". ")+". ":"All six passed. ")+[
+      "Equal remainders make the difference divisible by five. Which remainders make the sum divisible?",
+      "Membership loses the second valid partner. What quantity should each successful lookup contribute?",
+      "Each pair is counted at its second position. Five possible remainders bound the space, so the scan takes linear time."
+    ][choice]
+  },
+  notice:"Run the displayed line, then try the others. Compare with all pairs for the sample, [−1, 1], [5], [1, 1], [] and [0, 0, 0]. Even when the final answer matches by accident, trace the first two weights.",
+  extra:`<h3>Try a fixed array</h3><p>Allocate five zeros and access counts[(-x) % 5]. For any integer x, Python’s remainder by 5 lies in 0 through 4. A direct table removes collisions entirely. If five becomes a billion and only a thousand parcels arrive, a dictionary avoids allocating almost a billion unused slots.</p>`
+})
+
+function auditParcels() {
+  const xs=parcelTests[0]
+  const runs=[1,2].map(i=>parcelSteps(xs,i))
+  $("experimentArea").innerHTML=`<label>Parcels processed <input id="arrivals" type="range" min="0" max="5" value="0"></label>
+    <div id="paired" aria-live="polite"></div>
+    <p><b>What to notice.</b> At two arrivals, predict the contribution of 4. Step forward once. Both rules find remainder 1, but only one gives both earlier positions credit.</p>`
+  function draw(){
+    const n=+$("arrivals").value
+    $("paired").innerHTML=`<h3>After ${n} of 5 · [${xs.slice(0,n).join(", ")}]</h3><div class="twins">`+runs.map((run,i)=>{
+      const s=run[n]
+      return `<div><b>${i?"Frequency":"Presence"}</b>
+        <p>${n?`Read ${s.x} · Need ${s.key} · Add ${s.add}`:"No arrivals"}</p>
+        Total ${s.total}<div class="tiles">${s.counts.map(([r,v])=>`<span class="good">${r} × ${i?v:1}</span>`).join("")||"Empty"}</div>
+        Remainders after insertion</div>`
+    }).join("")+"</div>"
+  }
+  $("arrivals").oninput=draw
+  draw()
+}
+
+decisions.push([
+  ["Count by badge number 0 to 99 with worst-case constant lookup","Direct array","Index 100 counters directly. No collision can lengthen a lookup."],
+  ["Find a repeated ID in one pass over a sparse stream","Set membership","Only the fact that a key has appeared matters. A huge direct array wastes memory."],
+  ["Closest pair of values in an unordered batch with no bound on gaps","Sort and compare neighbors","A distinct intervening value would give a smaller gap. Duplicates give zero."],
+  ["Sorted numbers, target sum, constant extra space","Two pointers","Start at both ends. A sum below target rules out this left value with every remaining right value. A sum above target rules out the right one."],
+  ["Count matching scans anywhere among earlier positions","Frequency lookup","One successful hit may represent many legal earlier choices."]
+])
+
+extensions.push({
+  ask:"A colleague adds hash(word) to a set to save space when detecting duplicate labels. Can a collision change the answer? Run the code below after predicting the number of entries. How would you handle an unhashable list of integer readings as a label?",
+  answer:"Both labels deliberately return the same hash. A set of hash codes therefore has size one. A set of the actual labels checks equality and retains both. A tuple of integers captures list order and remains hashable. Charge linear time to copy and first hash the readings and allow linear work for an equality comparison.",
+  code:`from dataclasses import dataclass
+
+@dataclass(frozen=True)
+class Label:
+    name: str
+
+    def __hash__(self):
+        return 7
+
+a, b = Label("a"), Label("b")
+assert len({hash(a), hash(b)}) == 1
+assert len({a, b}) == 2`
+})

@@ -64,7 +64,8 @@ function theory() {
     </section></div>`
   wireExit()
   wireChoices()
-  if ($("trial")) firstAttempt(li===0)
+  if (li===3) pairAttempt()
+  else if ($("trial")) firstAttempt(li===0)
   $("chapter").onchange = e => {
     const target = $(e.target.value)
     if (target) {
@@ -105,7 +106,7 @@ function theory() {
     mark()
   }
   mark()
-  const widgets = {windows: windowDemo, routes: routeDemo, table: tableDemo}
+  const widgets = {windows: windowDemo, routes: routeDemo, table: tableDemo, keys: keyDemo}
   widgets[guide.sections.find(s=>s.widget).widget]()
 }
 
@@ -249,5 +250,37 @@ function tableDemo() {
       const take = c<weight?"too heavy":prior===null?"unreachable":value+" + "+prior+" = "+(prior+value)
       return matrix([["Items",0,1,2,3,4,5,6],...cells])+
         `<p>F(${i}, ${c}) · Skip ${rows[i-1][c]??"unreachable"} · Take ${take} · Best ${rows[i][c]??"unreachable"}</p>`
+    })
+}
+
+function pairAttempt() {
+  $("trial").innerHTML=`<form><label>Pair count for ABAA <input type="number" id="pairGuess" required min="0" step="1"></label>
+    <button class="border">Check count</button></form><p role="status" id="outcome"></p>
+    <p class="note"><b>What to notice.</b> Cover the last A. Predict the change when you uncover it. Each earlier A supplies a different partner.</p>`
+  $("pairGuess").oninput=()=>{$("outcome").textContent=""}
+  $("trial").querySelector("form").onsubmit=e=>{
+    e.preventDefault()
+    const n=+$("pairGuess").value
+    $("outcome").textContent=n===3?"Yes. (0, 2), (0, 3) and (2, 3) each count once.":
+      n<3?"Look again at index 3. Can you pair it with more than one earlier index?":
+      "Check both conditions. Labels must match and the first index must be strictly smaller."
+  }
+}
+
+function keyDemo() {
+  setupDemo(["A","B"].map((id,i)=>`<label>Word ${id}<input class="key-word" id="word${id}" maxlength="12" autocapitalize="none" spellcheck="false" value="${i?"baa":"aba"}"></label>`).join(""),
+    "Start with aba and baa. Predict which keys still agree if you change baa to abb. The same letters survive, but the extra copy changes sides. Try two empty words.",
+    ()=>{
+      const words=[$("wordA").value,$("wordB").value]
+      if(words.some(w=>!/^[a-z]{0,12}$/.test(w)))return "<p>Use up to 12 lowercase English letters in each field.</p>"
+      const letters=[...new Set(words.join(""))].sort()
+      const keys=[
+        ["Original",words],
+        ["Letter set",words.map(w=>[...new Set(w)].sort().join(""))],
+        ["Sorted",words.map(w=>[...w].sort().join(""))],
+        ["Counts",words.map(w=>letters.map(ch=>[...w].filter(c=>c===ch).length).join(", "))]
+      ]
+      return matrix([["Key","A","B","Same?"],...keys.map(([name,[a,b]])=>[name,a||"∅",b||"∅",a===b?"Yes":"No"])])+
+        `<p>Count columns in alphabetical order · ${letters.join(", ")||"none"}. Omitted letters have zero counts in both words. ∅ means empty.</p>`
     })
 }

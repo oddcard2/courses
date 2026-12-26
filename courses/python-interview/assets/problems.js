@@ -439,3 +439,139 @@ const interviews = {
   2915: ["For [1, 2, 3] with target 3, why does the first successful subset fail to settle the question?",
     "Use infinity for unreachable totals and zero for the empty sum. Combine the old answer and one plus the predecessor with min. Still descend for single use. Convert an infinite result to −1."]
 }
+
+problem(217,"Contains Duplicate","contains-duplicate",
+"Return True if any integer appears at least twice. Otherwise return False.",
+"In a scan of all earlier positions, which question do you ask repeatedly?",
+"Only whether a value has appeared matters. Its positions and multiplicity are unnecessary.",
+"Test x in seen before seen.add(x). Return immediately on the first hit.",
+"A scan of every pair can compare each value with all its predecessors. Keep exactly the distinct values in the processed prefix instead. Initially that set is empty. A hit proves that a different position already holds x. On a miss, inserting x restores the invariant. If we reach the end without a hit there is no duplicate. Comparing len(nums) with len(set(nums)) also works, but builds the entire set even if the first two numbers agree.",
+`class Solution:
+    def containsDuplicate(self, nums: list[int]) -> bool:
+        seen = set()
+        for x in nums:
+            if x in seen:
+                return True
+            seen.add(x)
+        return False`,
+"At most n probes and n insertions. Expected O(n) time and O(u) space for u distinct integers. Sorting a copy takes O(n log n) time and O(n) additional space, then equal neighbors expose duplicates.",
+"[−4] is False. [−4, 0, −4] is True. Which test catches inserting before probing?",
+"If duplicates must be at most k positions apart, which fact does this set lose?")
+
+problem(1,"Two Sum","two-sum",
+"Return the original indices of two distinct entries whose sum is target, in either order. Exactly one solution exists.",
+"For a fixed right endpoint, what question does the inner loop keep asking?",
+"Solve x + y = target for the missing value. The output needs a position, so membership alone falls short.",
+"Look up target − x among earlier values. Return its saved index with j on a hit. Otherwise assign last[x] = j.",
+"Try each position as the later partner. Before j, last stores a real previous index for each value seen so far. A hit certifies both the sum and distinctness. Every solution has a later index where its earlier value is present. Overwriting older indices is safe when any witness suffices. Use membership because index 0 is a valid answer but false in a truth test. Sorting (value, index) pairs and moving two pointers preserves indices at a sorting cost.",
+`class Solution:
+    def twoSum(self, nums: list[int], target: int) -> list[int]:
+        last = {}
+        for j, x in enumerate(nums):
+            need = target - x
+            if need in last:
+                return [last[need], j]
+            last[x] = j
+        return []`,
+"One lookup and at most one assignment per position. Expected O(n) time and O(u) extra space for u distinct values. The fallback handles a missing solution outside the stated contract.",
+"[3, 3] at 6 returns [0, 1]. [3, 2, 4] at 6 must skip a tempting self-match at 0 and return [1, 2].",
+"What if several solutions exist and you need all index pairs?")
+
+problem(49,"Group Anagrams","group-anagrams",
+"Partition lowercase English words into groups of rearrangements. Keep duplicate occurrences. Group order and order within a group are unrestricted.",
+"Comparing a new word with one representative of every group repeats what work?",
+"Give each word a key that preserves every letter count and ignores letter order.",
+"Zero 26 counts per word, increment by character offset and use tuple(counts) as a key. Append the original word to its list.",
+"Put each word directly in the group identified by its counts. A permutation changes no count. Conversely, equal vectors provide exactly enough copies of every letter to rearrange one word into the other. Thus no group splits or merges incorrectly. defaultdict(list) creates a separate list on the first missing subscript. Append once per occurrence. The simpler key ''.join(sorted(word)) avoids a fixed alphabet and costs O(k log k) sorting work for length k ≥ 2.",
+`from collections import defaultdict
+
+class Solution:
+    def groupAnagrams(self, strs: list[str]) -> list[list[str]]:
+        groups = defaultdict(list)
+        for word in strs:
+            counts = [0] * 26
+            for ch in word:
+                counts[ord(ch) - ord("a")] += 1
+            groups[tuple(counts)].append(word)
+        return list(groups.values())`,
+"For n words with L total characters and alphabet size σ = 26, expect O(L + nσ) time. Zeroing, freezing, hashing and comparing a key each cost up to O(σ). Retain O(gσ) key slots for g groups, plus O(n) references for the grouped output and one temporary vector.",
+"Try [“”, “aab”, “aba”, “abb”, “”]. Expect three groups, including both empty strings together. A set of letters merges two different groups.",
+"How would you group arbitrary Unicode strings by exact code point counts without a huge vector?")
+
+problem(36,"Valid Sudoku","valid-sudoku",
+"Check only the filled cells of a 9 × 9 board. A digit 1–9 may occur at most once per row, column and aligned 3 × 3 box. Dots are empty. You need not find a completion.",
+"Which three scans would each new digit trigger in a direct validator?",
+"A conflict repeats a fact about a digit in a particular unit. Separate the kinds of units.",
+"Skip dots. Form tagged tuples for row r, column c and box (r // 3, c // 3), each including the digit. Reject a repeated tuple.",
+"Save exactly the constraints claimed by earlier cells. Integer division by 3 maps rows 0–2 to band 0, 3–5 to band 1 and 6–8 to band 2. The same rule gives the column band. Two distinct cells violate a rule exactly when they claim the same tagged tuple. Whichever comes second detects it. Tags prevent a row number from colliding logically with a column number. Separate sets per unit work too.",
+`class Solution:
+    def isValidSudoku(self, board: list[list[str]]) -> bool:
+        seen = set()
+        for r, row in enumerate(board):
+            for c, digit in enumerate(row):
+                if digit == ".":
+                    continue
+                for key in (("row", r, digit),
+                            ("col", c, digit),
+                            ("box", r // 3, c // 3, digit)):
+                    if key in seen:
+                        return False
+                    seen.add(key)
+        return True`,
+"Visit 81 cells and store at most three keys per cell. Both bounds are constant on this fixed board. For a generalized side length s with square boxes, expected O(s²) time and O(s²) space for small symbols.",
+"On an otherwise empty board, 7 at (0, 0) and (1, 1) violates only a box. Move the second 7 to (3, 3) and the board passes. A lone digit at (0, 0) tests whether you forgot the tags.",
+"Can you trade some arithmetic for less storage when the digit range is fixed?")
+
+problem(128,"Longest Consecutive Sequence","longest-consecutive-sequence",
+"Return the largest number of consecutive integer values present, regardless of input order. Duplicates add no length. Aim for linear time.",
+"On a long consecutive run, how much work repeats when you start from every member?",
+"A maximal run has a unique smallest value. Look for an absent neighbor to identify it.",
+"Iterate a set of the values. Skip x when x − 1 is present. Otherwise advance y from x until absent and measure y − x.",
+"Sorting and skipping duplicates groups neighbors but costs O(n log n). A set can test neighbors directly. Every value lies in exactly one maximal chain of integers. Only the first lacks a predecessor, so we walk each chain exactly once. At the first missing y, all values from x through y − 1 were present and the length is y − x. Iterating the original list could repeat a long walk once per copy of its minimum.",
+`class Solution:
+    def longestConsecutive(self, nums: list[int]) -> int:
+        values = set(nums)
+        best = 0
+        for x in values:
+            if x - 1 in values:
+                continue
+            y = x
+            while y in values:
+                y += 1
+            best = max(best, y - x)
+        return best`,
+"n insertions, u predecessor probes, u successful walk probes and at most u failed ones for u distinct values. Expected O(n) time and O(u) space.",
+"[] gives 0. [−1, −1, 0, 1, 4] gives 3. Repeat −1 many times and extend the run to stress a loop over the wrong collection.",
+"Return the endpoints as well, choosing the smallest start on ties. What do you save?")
+
+problem(454,"4Sum II","4sum-ii",
+"Four integer arrays of equal length n ≤ 200 represent independent choices. Count index quadruples, one index per array, whose four values sum to zero.",
+"Fix one choice from each of the last two arrays. What costly search do you repeat?",
+"Group choices from the first two arrays by sum. Distinct index pairs can produce the same sum.",
+"Count every a + b in a Counter. For each c, d add the stored count at −(c + d).",
+"At n = 200 a direct enumeration visits 1,600,000,000 quadruples. Split one quadruple into two pairs. Each right pair needs exactly one left sum. Every stored left occurrence contributes a distinct valid quadruple on a match. Every valid quadruple has exactly one such decomposition, so none are missed or counted twice. The arrays are independent, which allows us to build the entire left table before querying. A generator feeds Counter without first allocating a list of sums.",
+`from collections import Counter
+
+class Solution:
+    def fourSumCount(self, nums1: list[int], nums2: list[int],
+                     nums3: list[int], nums4: list[int]) -> int:
+        freq = Counter(a + b for a in nums1 for b in nums2)
+        return sum(freq[-(c + d)] for c in nums3 for d in nums4)`,
+"n² left updates and n² right lookups give expected O(n²) time. Retain O(u) distinct left sums, at most n². A missing Counter subscript returns zero without adding a key. Sorting both pair-sum lists and merging equal runs would cost O(n² log n) time and O(n²) space.",
+"Four copies of [0, 0] as the four arrays give 16 choices. A set of left sums would count only four. Four arrays [1] give zero.",
+"What if you cannot afford a table of pair sums?")
+
+Object.assign(interviews,{
+  217:["When is the earliest moment you can stop? What would you have to see to certify a negative answer?",
+    "You need the nearest previous position. Save last[x], compare j − last[x] with k before updating and replace it with j. If that copy is too far away, every older one is too. See <a href='#m01-l05/3/219'>Contains Duplicate II</a>."],
+  1:["Trace a single 3 with target 6 before the rest of the input arrives. What would count as evidence for a legal answer?",
+    "Keep a list of prior positions per value. Emit (i, j) for each i under target − x before appending j under x. Expect O(n + P) time and O(n) working space plus O(P) if collecting P pairs. For counts alone keep frequencies."],
+  49:["Give one pair of words that must be together and another that must stay apart even though they use the same letters.",
+    "Use ''.join(sorted(word)) as a code point key. Alternatively use frozenset(Counter(word).items()) to preserve counts without imposing order. For k characters and d distinct points, expect O(k + d) work and O(d) space for the sparse key. Agree on normalization first if different spellings of the same visible text should match."],
+  36:["Can two equal digits in different rows and different columns still conflict? Sketch two examples with opposite answers.",
+    "Give each unit a nine-bit integer. For digit d, test mask &amp; (1 &lt;&lt; (d − 1)) and reject a set bit. Then set it with bitwise OR. This stores 27 small masks instead of many tuple objects."],
+  128:["What is the answer for [2, 4, 3, 2]? Which repeated work might still give the right answer but exceed the time limit?",
+    "When a walk of length y − x sets a record, store (x, y − 1). Also replace on an equal length with smaller x because set iteration is unordered. Return None for an empty input. This takes constant additional space."],
+  454:["How many answers come from four arrays of two zeros each? Which choices must stay distinguishable?",
+    "Count the fourth array by value. For every triple from the first three arrays add the frequency of the negated sum. This raises expected time to O(n³) and lowers extra space to O(n). For unequal lengths compare the products of the array sizes before choosing a split."]
+})
