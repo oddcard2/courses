@@ -107,7 +107,7 @@ Done when: those mentions are links, and the overflow check still passes.
 
 ## T-025 · Review lesson 10.3
 Status: todo · Lesson: 10.3 · Owner: you · From: T-010
-What: read lesson 10.3 (regression discontinuity), try its seven widgets on a phone, and check the rendered equations. It sits on top of PR #159 (10.2), which sits on #158, #157, #156, #155, #154, #153, #152 and #78: merge #78, #152 to #159, then 10.3.
+What: read lesson 10.3 (regression discontinuity), try its seven widgets on a phone, and check the rendered equations. PR #160. It sits on top of PR #159 (10.2), which sits on #158, #157, #156, #155, #154, #153, #152 and #78: merge #78, #152 to #159, then 10.3.
 Done when: 10.3 is `done` in `PLAN.md` or has entries in `FEEDBACK.md`.
 
 ## T-026 · Link earlier mentions of Lesson 10.3
