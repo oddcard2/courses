@@ -30,9 +30,9 @@ What: read lesson 7.2 (marketplaces: switchbacks, budget-split and two-sided des
 Done when: 7.2 is `done` in `PLAN.md` or has entries in `FEEDBACK.md`.
 
 ## T-010 · Build the remaining lessons (8.2 … 13.2)
-Status: doing · Lessons: 11.1, 12.1, 13.1, 13.2 · Owner: agent · From: chat request 2026-12-25
-What: one lesson per session, in plan order, each as its own unmerged PR, following `AGENTS.md` and the latest style (7.2, 8.1, 8.2, 8.3, 9.1, 9.2, 10.1, 10.2, 10.3, 10.4). 10.4 is built (PR #161, on top of #160); next is 11.1 (double machine learning and causal discovery). Read the 7.1 to 10.4 notes in `PLAN.md` first.
-Progress: 8.1 built 2026-12-25; 8.2, 8.3, 9.1, 9.2, 10.1, 10.2, 10.3 and 10.4 built 2026-12-26; 4 lessons left.
+Status: doing · Lessons: 12.1, 13.1, 13.2 · Owner: agent · From: chat request 2026-12-25
+What: one lesson per session, in plan order, each as its own unmerged PR, following `AGENTS.md` and the latest style (7.2, 8.1, 8.2, 8.3, 9.1, 9.2, 10.1, 10.2, 10.3, 10.4, 11.1). 11.1 is built (PR on top of #161); next is 12.1 (conflicting metrics, launch decisions and explaining uncertainty). Read the 7.1 to 11.1 notes in `PLAN.md` first.
+Progress: 8.1 built 2026-12-25; 8.2, 8.3, 9.1, 9.2, 10.1, 10.2, 10.3, 10.4 and 11.1 built 2026-12-26; 3 lessons left.
 Done when: all 28 lessons are published and the hub shows 28/28.
 
 ## T-011 · Review lesson 8.1
@@ -123,6 +123,16 @@ Done when: 10.4 is `done` in `PLAN.md` or has entries in `FEEDBACK.md`.
 ## T-028 · Link earlier mentions of Lesson 10.4
 Status: todo · Lessons: 1.1, 1.2, 9.1, 9.2, 10.3 · Owner: agent · From: T-010
 What: these lessons mention "Lesson 10.4" (instrumental variables) as plain text: 1.1's adopter ratio, practical note, quiz and reference code; 1.2's instrument explorer, relatives card, sorter and quiz; 9.1's and 9.2's production notes and sorters; 10.3's steps 10, relatives and fuzzy world (its footer now links 10.4). Turn those mentions into relative links to `10-4.html` (in JS strings and code comments, keep plain text if a link can't render).
+Done when: those mentions are links, and the overflow check still passes.
+
+## T-029 · Review lesson 11.1
+Status: todo · Lesson: 11.1 · Owner: you · From: T-010
+What: read lesson 11.1 (double machine learning and causal discovery), try its seven widgets on a phone, and check the rendered equations. It sits on top of PR #161 (10.4), which sits on #160 … #152 and #78: merge #78, #152 to #161, then 11.1.
+Done when: 11.1 is `done` in `PLAN.md` or has entries in `FEEDBACK.md`.
+
+## T-030 · Link earlier mentions of Lesson 11.1
+Status: todo · Lessons: 1.2, 6.2, 9.1, 9.2, 10.4 · Owner: agent · From: T-010
+What: these lessons mention "11.1" (double machine learning, causal discovery) as plain text in steps, production notes, relatives and sorters (10.4's footer already links 11.1). Turn those mentions into relative links to `11-1.html` (in JS strings and code comments, keep plain text if a link can't render).
 Done when: those mentions are links, and the overflow check still passes.
 
 ## Done
