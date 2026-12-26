@@ -1,4 +1,4 @@
-## 2026-12-26 · Codex · branch python-interview/new-lesson-prompt · PR pending
+## 2026-12-26 · Codex · branch python-interview/new-lesson-prompt · PR #165
 Done: T-008. Saved [NEW-LESSON-PROMPT.md](NEW-LESSON-PROMPT.md) and included the short launch prompt in [PLAN.md](PLAN.md).
 Checks: Checked the document references, role sequence, quality targets and review filenames against the course guide.
 Next: Use the short prompt in a new session when starting the next lesson.

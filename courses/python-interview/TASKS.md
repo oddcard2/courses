@@ -37,6 +37,6 @@ What: Document one author, two independent review-and-fix rounds and a fresh fin
 Done when: Both the guide and course instructions specify reviewer independence, scoring targets and revision-linked reports.
 
 ## T-008 · Save the reusable lesson prompt
-Status: done (2026-12-26, PR pending) · Lesson: course-wide · Owner: agent
+Status: done (2026-12-26, PR #165) · Lesson: course-wide · Owner: agent
 What: Save the full prompt and a short instruction for launching a new agent without naming a lesson.
 Done when: NEW-LESSON-PROMPT.md matches the four-agent workflow and PLAN.md links to it.
