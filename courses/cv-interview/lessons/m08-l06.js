@@ -231,3 +231,181 @@ const Tr = (function () {
   }
   return { init, render };
 })();
+
+/* ================= cheat sheet ================= */
+const CARDS = [
+  ["Re-ID protocol", "Test people are never seen in training. For each query, remove gallery images with the same person <i>and</i> the same camera. Junk is ignored, distractors stay. Report rank-1 and mAP."],
+  ["CMC, AP, INP", "Ranks r₁ < … < r_G of the correct images. CMC(k): is r₁ ≤ k? AP = (1/G) Σ i/rᵢ. INP = G/r_G. With G = 1, AP = INP = 1/r₁."],
+  ["AP 0.90, INP 0.01", "Ten correct images, nine first, one at rank 1,000. AP ≤ 1 − (1 − INP)/G: with many matches, AP hardly notices a lost one."],
+  ["Strong baseline (2019)", "ResNet-50, 256 × 128, P = 16, K = 4, ID loss + batch-hard triplet (margin 0.3), warm-up, random erasing, label smoothing, last stride 1, BNNeck, center loss. Market-1501: 74.0 → 85.9 mAP."],
+  ["BNNeck", "Triplet loss on f_t before a batch-norm layer, ID loss on f_i after it (no shift, no classifier bias). Search with f_i and cosine. BN hides position and scale of f_t from the ID loss. +4.0 mAP on Market-1501."],
+  ["Last stride 1", "Final map 16 × 8 instead of 8 × 4. No new parameters, but 4.05 instead of 2.67 billion multiply-adds (+52%). +1.4 mAP."],
+  ["k-reciprocal re-ranking", "Keep neighbours that have the query among their own k₁ = 20 nearest, expand (2/3 rule), compare lists with the Jaccard distance, mix with λ = 0.3. No training. Needs several images per person and N² distances."],
+  ["Camera bias", "Same person, other camera: 2D(σ_b² + σ_e²). Stranger, same camera: 2D(σ_u² + σ_e²). If σ_b ≥ σ_u, the camera wins. More pixels do not help."],
+  ["Camera mean subtraction", "Unlabelled images, no training: +7 to +9 mAP on unseen sites, nothing on the training site. Needs n > (σ_u² + σ_e²)/σ_b² different people, and cameras with a similar public."],
+  ["Domain gap", "One model, Bag of Tricks: 85.9 mAP trained and tested on Market-1501, 21.4 when trained on DukeMTMC. Random erasing helps at home and hurts abroad."],
+  ["Time and place", "Multiply likelihood ratios: appearance × travel time, with a floor ε for odd trips. st-ReID: PCB from 75.8 to 86.7 mAP on Market-1501. Clock errors create confident wrong links."],
+  ["Open set", "A benchmark always contains the answer, a shop does not. 300 candidates at FMR 10⁻³: 26% false links. 15 after gating by topology and time: 1.5%."],
+  ["Privacy by design", "Ask whether identity is needed. Embed on the camera, random ids, short lifetimes, no search by example, logged access. Face blurring costs about 1 mAP point, so it is cheap, and it is not anonymization. DukeMTMC was withdrawn in 2019."]
+];
+
+/* ================= questions ================= */
+const QS = [
+  { id: "samecam", type: "single", diff: 1,
+    stem: "<p>Why does the re-ID protocol remove gallery images of the query person taken by the query's own camera?</p>",
+    options: [
+      ["To make the gallery smaller, so evaluation is faster", "Only a handful of images per query are removed. Speed is not the reason."],
+      ["Because the query itself would otherwise be found", "The query is not in the gallery. The problem is the neighbouring frames of the same walk."],
+      ["They are almost copies of the query, so finding them says nothing about matching across cameras", "Correct. In the simulation, counting them gives 100% rank-1 even when real cross-camera rank-1 is 1%."],
+      ["Because each camera has a different set of people", "People appear at several cameras; that is what makes the task possible."]
+    ], correct: [2], explain: "<p>They are treated as if they did not exist: not right, not wrong, and not counted in the ranks.</p>" },
+  { id: "ap", type: "numeric", diff: 1,
+    stem: "<p>A query has G = 3 correct images in the gallery, at ranks 1, 4 and 10 (after removing same-camera images). What is its AP?</p>",
+    answer: 0.6, tol: 0.003, unit: "",
+    mistakes: { "0.3": "That is INP: 3/10.", "1": "That is rank-1.", "0.2": "The mean of i/rᵢ, not of 1/G … check the numerators: they count the correct images so far, 1, 2 and 3." },
+    explain: "<p>(1/1 + 2/4 + 3/10)/3 = 1.8/3 = 0.60.</p>" },
+  { id: "disagree", type: "single", diff: 2,
+    stem: "<p>Model A has higher rank-1 than model B, but clearly lower mAP. What is the most likely reading?</p>",
+    options: [
+      ["A finds one easy match for more people; B ranks the remaining, harder matches higher", "Correct. Rank-1 looks at the first match only, AP at all of them."],
+      ["One of the two numbers was computed wrongly, since mAP contains rank-1", "They measure different things and can move in opposite directions, as presets A and B in the widget do."],
+      ["B has more distractors in its gallery", "Both models are tested on the same gallery."],
+      ["A was tested with re-ranking", "Re-ranking usually raises mAP much more than rank-1, the opposite pattern."]
+    ], correct: [0], explain: "<p>Then ask what the product does: link to the best candidate (rank-1, with a threshold) or collect all appearances (mAP, mINP).</p>" },
+  { id: "code", type: "code", diff: 2,
+    stem: "<p>This evaluation reports 99.8% rank-1 for a new model. What is wrong?</p><pre><code>for q in queries:\n    d = 1 - gallery.feat @ q.feat          # unit vectors\n    order = np.argsort(d)\n    keep = gallery.pid[order] != -1        # drop junk\n    order = order[keep]\n    hit = gallery.pid[order] == q.pid\n    rank1.append(hit[0])</code></pre>",
+    options: [
+      ["argsort sorts in the wrong direction for a distance", "Smallest distance first is right."],
+      ["Junk must be kept and counted as wrong", "Junk (−1) is correctly ignored. Distractors are the ones that stay."],
+      ["The cosine distance must be computed on features before the BNNeck", "Features after the neck with cosine are the recommended choice."],
+      ["It never removes images with the same person and the same camera as the query", "Correct. It needs <code>keep &amp;= ~((pid == q.pid) &amp; (cam == q.cam))</code>. Neighbouring frames are counted as hits."]
+    ], correct: [3], explain: "<p>A number near 100% on a new dataset is a reason to read the evaluation code first.</p>" },
+  { id: "neck", type: "single", diff: 2,
+    stem: "<p>What does the BNNeck change for the two losses?</p>",
+    options: [
+      ["It averages the two losses so that neither dominates", "The losses are still added. The neck changes which feature each one sees."],
+      ["The triplet loss acts on the feature before the batch norm, the ID loss on the feature after it, so position and scale of the first are invisible to the second", "Correct. BN(s·f + b) = BN(f) for s > 0. The triplet loss can set distances without disturbing the classifier."],
+      ["It normalizes every image to unit length, so both losses use angles", "Batch norm standardizes each dimension over the batch. It does not normalize single vectors; cosine does that at test time."],
+      ["It replaces the triplet loss by a classifier", "Both losses are kept."]
+    ], correct: [1], explain: "<p>In the ablation it added 4.0 points of mAP on Market-1501 and 5.3 on DukeMTMC.</p>" },
+  { id: "stride", type: "single", diff: 2,
+    stem: "<p>You set the last stride of a ResNet-50 to 1 for 256 × 128 crops. What happens?</p>",
+    options: [
+      ["The number of weights in the last stage grows by four", "Convolution weights do not depend on the input size. The pretrained weights load unchanged."],
+      ["Nothing changes, because global pooling averages everything anyway", "The features are computed at finer positions before pooling; mAP rose by 1.4 points."],
+      ["The final map grows from 8 × 4 to 16 × 8, with the same weights and about half as much computation again", "Correct. The last stage does 1.91 instead of 0.53 billion multiply-adds, the network 4.05 instead of 2.67."],
+      ["The receptive field becomes four times smaller, so the network sees only patches", "The receptive field shrinks somewhat, but still covers most of a crop."]
+    ], correct: [2], explain: "<p>Cheap in parameters, not in compute. Count both before you put it on a camera.</p>" },
+  { id: "kr", type: "single", diff: 2,
+    stem: "<p>A gallery image \\(g\\) is the query's 3rd nearest neighbour. The query is \\(g\\)'s 40th nearest. With \\(k_1 = 20\\), what does k-reciprocal re-ranking conclude?</p>",
+    options: [
+      ["\\(g\\) is probably a look-alike from a denser group: it is not in the reciprocal set", "Correct. The image has 39 closer friends of its own, so the closeness is not mutual."],
+      ["\\(g\\) is a strong match because rank 3 is well inside 20", "Only one direction is satisfied. The mutual test needs both."],
+      ["The distance matrix must be wrong, since distances are symmetric", "Distances are symmetric, ranks are not. A dense region gives many closer neighbours."],
+      ["\\(g\\) is removed from the ranking", "Nothing is removed. Its Jaccard distance will be large, and it may still enter through the expansion step."]
+    ], correct: [0], explain: "<p>Reciprocity adapts to local density, which a fixed distance threshold cannot do.</p>" },
+  { id: "krwhen", type: "multi", diff: 3,
+    stem: "<p>In which situations would you expect k-reciprocal re-ranking to give little or do harm? Select all that apply.</p>",
+    options: [
+      ["VehicleID's protocol: one gallery image per vehicle", "Correct. No neighbourhood of the same vehicle exists to support the match."],
+      ["Market-1501: about 15 correct images per query", "This is where it works best: mAP rose from 46.0 to 59.9 for a 2017 baseline."],
+      ["Embeddings that cluster by camera", "Correct. The neighbours then vouch for the camera, not for the person."],
+      ["A fixed threshold on the final distance while the gallery changes every hour", "Correct. The Jaccard distance depends on the rest of the gallery, so the threshold loses its meaning."],
+      ["A baseline whose rank-1 is already 95% but whose mAP is 86%", "There is room in mAP, and re-ranking typically fills it: MGN went from 86.9 to 94.2."]
+    ], correct: [0, 2, 3], explain: "<p>It needs several images per identity, unbiased neighbourhoods and a gallery that stands still.</p>" },
+  { id: "jac", type: "numeric", diff: 3,
+    stem: "<p>Two neighbour vectors, each summing to 1: \\(V_p = (0.4, 0.4, 0.2, 0)\\) and \\(V_g = (0.4, 0.2, 0, 0.4)\\). What is the Jaccard distance?</p>",
+    answer: 0.5714, tol: 0.006, unit: "",
+    mistakes: { "0.4": "That is 1 minus the shared weight. Divide the shared weight by the total 2 − 0.6 = 1.4 first.", "0.6": "That is the sum of the minima, not yet a distance.", "0.4286": "That is the similarity 0.6/1.4. The distance is 1 minus it.", "0.5": "That counts entries (2 shared of 4). The weighted version uses minima and maxima." },
+    explain: "<p>Minima: 0.4 + 0.2 = 0.6. Maxima: 2 − 0.6 = 1.4. \\(d_J = 1 - 0.6/1.4 = 0.571\\).</p>" },
+  { id: "bias", type: "single", diff: 3,
+    stem: "<p>In the model \\(f = u + b_{cam} + e\\), the camera variance is larger than the person variance. Which measure addresses the problem?</p>",
+    options: [
+      ["Higher image resolution, which reduces \\(\\sigma_e\\)", "The noise adds equally to both distances. The comparison between \\(\\sigma_b\\) and \\(\\sigma_u\\) is unchanged."],
+      ["Subtracting each camera's mean, estimated from many different people", "Correct. It removes b and leaves an error of variance (σ_u² + σ_e²)/n."],
+      ["A larger gallery", "More strangers from the query's camera only make it worse."],
+      ["Averaging 50 frames of the query's tracklet", "All 50 share the same camera offset. Averaging reduces e, not b."]
+    ], correct: [1], explain: "<p>The rule from M4: worth it when n is larger than (σ_u² + σ_e²)/σ_b², counted in people, and only if the cameras see a similar public.</p>" },
+  { id: "gate", type: "numeric", diff: 2,
+    stem: "<p>A new visitor is compared with 200 active tracklets at a false match rate of 0.0005 per comparison. None of them is the visitor. With independent comparisons, what is the chance of a false link, in percent?</p>",
+    answer: 9.5, tol: 0.6, unit: "%",
+    mistakes: { "0.05": "That is one comparison. There are 200 chances to be wrong.", "90.5": "That is the chance that no comparison passes.", "1": "200 × 0.0005 is 0.1, that is 10%, not 1%." },
+    explain: "<p>\\(1 - 0.9995^{200} = 9.5\\%\\). If camera topology and time leave 10 candidates, it is 0.5%.</p>" },
+  { id: "time", type: "single", diff: 3,
+    stem: "<p>Your vehicle system multiplies appearance by a travel-time probability. After a camera is replaced, confident links rise, but manual checks show many are wrong. What is the first thing to check?</p>",
+    options: [
+      ["The clock of the new camera", "Correct. An offset moves wrong vehicles into the likely time range and the right ones out of it. The result is confident and wrong, as in the widget at +60 s (93%)."],
+      ["Whether the new camera's resolution is too high", "Higher resolution might shift the embeddings, but it would lower confidence rather than raise it."],
+      ["The value of k₁ in re-ranking", "Re-ranking does not depend on time and was not changed."],
+      ["Whether the floor ε is too large", "A larger floor makes the clock matter less. It would soften this failure."]
+    ], correct: [0], explain: "<p>Monitor the median transit time per camera pair. A sudden shift by a constant points to a clock.</p>" },
+  { id: "privacy", type: "multi", diff: 1,
+    stem: "<p>A shop wants to know the average waiting time at the checkout. Which design choices fit the purpose? Select all that apply.</p>",
+    options: [
+      ["Compute embeddings on the camera and send only vectors with random ids", "Correct. Images never leave the device, and an id has no meaning outside the visit."],
+      ["Delete each vector a few minutes after the person leaves the queue", "Correct. The link is needed only between joining and leaving."],
+      ["Blur faces and then keep the video for a year, since it is anonymous", "Re-ID works almost as well with blurred faces, so people can still be singled out. It is not anonymous."],
+      ["Store the mean and percentiles of the waiting times", "Correct. The aggregate is the product; keep that."],
+      ["Add a search function so that the manager can find any visitor by photo", "The purpose does not need it, and it turns the system into a tracking tool."]
+    ], correct: [0, 1, 3], explain: "<p>Start with the question. If a number of minutes is the answer, nobody needs to be identifiable afterwards.</p>" },
+  { id: "order", type: "order", diff: 1,
+    stem: "<p>Put the steps of a cross-camera system in order for one new track.</p>",
+    items: ["Detect and track the person within one camera", "Pick a few sharp crops, embed them and average", "Subtract the camera's mean embedding", "Keep only candidates from connected cameras at plausible times", "Link if the best score passes the threshold, otherwise open a new id", "Delete the vector when the id expires"],
+    start: [3, 0, 5, 2, 4, 1],
+    explain: "<p>Gating comes before the decision because it shrinks the number of chances to be wrong. Expiry is part of the pipeline, not a clean-up job for later.</p>" }
+];
+
+/* ================= open-ended ================= */
+const OES = [
+  { id: "oeneck", code: "W", label: "Why / mechanism", diff: 2,
+    prompt: "Explain the strong baseline for person re-ID. Why does it use an ID loss and a triplet loss together, and why is there a batch-norm layer between them?",
+    model: "<p><b>Recipe.</b> A pretrained ResNet-50 with last stride 1 on 256 × 128 crops. Batches of 16 people with 4 images. ID loss (softmax over the training people, label smoothing) plus batch-hard triplet loss with margin 0.3. Warm-up, random erasing, BNNeck, optionally a small center loss. On Market-1501 this takes the same network from 74.0 to 85.9 mAP.</p><p><b>Why two losses.</b> The classifier compares each image with all identities and is stable under label noise, but it asks only for separation of training people, not for small distances within a person. The triplet loss asks for exactly the order that retrieval uses, but it sees only the batch and it chases outliers.</p><p><b>Why they conflict.</b> The softmax separates by hyperplanes and rewards features far out along a direction: rays. The triplet loss measures Euclidean distance and wants compact groups. With weights (1,0) and (0,1), the points (2,1) and (6,1) are both right for the classifier, but 4 apart, while a stranger at (1,2) is 1.4 away.</p><p><b>What the neck does.</b> Triplet on f_t before BN, ID loss on f_i after it. BN removes the mean and the scale of each dimension, so the triplet loss can choose them without the classifier noticing. No classifier bias, so boundaries go through the origin and angles decide: use f_i with cosine at test time. Ablation: +4.0 mAP on Market-1501.</p>",
+    must: ["Names both losses and what each contributes", "Explains the conflict: directions or hyperplanes against Euclidean distances", "Says which feature each loss sees, and which one is used at test time"],
+    nice: ["Gives a number for the gain", "Mentions last stride 1 and its compute cost"],
+    senior: ["Notes that the neck reduces the conflict rather than proving it away: the evidence is an ablation"],
+    flags: ["Says that BNNeck normalizes each vector to unit length", "Uses the classifier's output for test people"],
+    follow: ["Would you still need the triplet loss with an ArcFace head?", "Why does random erasing hurt on a new domain?", "What changes if K = 2 images per person are available?"] },
+  { id: "oemetric", code: "M", label: "Derivation", diff: 2,
+    prompt: "Define CMC, AP and INP for one query. Compute them for correct images at ranks 2, 3 and 9. Then show how AP can be high while INP is almost zero, and say when you would care.",
+    model: "<p><b>First clean the list:</b> remove junk and images with the same person and camera. Ranks r₁ < … < r_G.</p><p><b>Definitions.</b> CMC(k) = 1 if r₁ ≤ k. AP = (1/G) Σ i/rᵢ. INP = G/r_G. Averages over queries give rank-k, mAP and mINP.</p><p><b>Example, ranks 2, 3, 9:</b> rank-1 = 0, CMC(5) = 1. AP = (1/2 + 2/3 + 3/9)/3 = 1.5/3 = 0.50. INP = 3/9 = 0.33.</p><p><b>Disagreement.</b> The last term of the AP sum is INP itself, the others are at most 1, so AP ≤ 1 − (1 − INP)/G. With G = 10, nine matches first and one at rank 1,000: AP = 0.901, INP = 0.01.</p><p><b>When it matters.</b> Linking a track to its predecessor needs the best candidate: rank-1 and a threshold. Collecting every appearance needs the hardest one: INP is proportional to the reading effort. For G = 1 all three carry the same information, 1/r₁.</p>",
+    must: ["Correct definitions, including the removal of same-camera images", "AP = 0.50 and INP = 0.33 for the example", "An example or bound for high AP with low INP"],
+    nice: ["States that AP = 1/rank for a single match", "Mentions that two AP implementations exist"],
+    senior: ["Connects each metric to a product action", "Adds uncertainty: resample people, not queries"],
+    flags: ["Counts all ranks in the denominator of AP", "Thinks mAP here needs an IoU threshold"],
+    follow: ["How do distractors change each metric?", "Would you report rank-1 for a system with a threshold?", "What does the trapezoid version of AP change?"] },
+  { id: "oedebug", code: "D", label: "Debug scenario", diff: 3,
+    prompt: "Your re-ID model has 95% rank-1 on Market-1501. In a customer's warehouse with 20 new cameras, links between cameras are mostly wrong, and often two different workers at the same camera are merged. You have unlabelled video and one day. What do you do?",
+    model: "<p><b>Expect a gap.</b> 95% was measured on six training cameras, a closed gallery, with street clothes. Here there are new cameras, uniforms and an open set. Published models lose most of their mAP in a new place (85.9 against 21.4 for one baseline).</p><p><b>Read the symptom.</b> Strangers merged at one camera and people split across cameras is the signature of camera bias: the camera offset is larger than the difference between people.</p><p><b>Confirm in an hour.</b> Embed a few thousand crops, project to 2-D and colour by camera, or cluster and count cameras per cluster. Label 100 to 200 cross-camera pairs by hand, including workers in the same vest.</p><p><b>Fix cheaply first.</b> (1) Subtract the mean per camera, from at least dozens of <i>different</i> people, and check with the labelled pairs that it helps. If one camera sees only one team, it may not. (2) Check the inputs: crop shape, colour order, sizes, detector boxes. (3) Gate with the floor plan and times, after checking the clocks. (4) Set the threshold for this site from free negatives: people visible at the same moment at two places.</p><p><b>Then adapt.</b> Pseudo-label training on camera-normalized features, without single-camera clusters. And say what cannot be fixed: if everybody wears the same vest, appearance carries little, and overlap between cameras or positions must do the work.</p>",
+    must: ["Recognizes camera bias from the symptom and proposes a way to confirm it", "Per-camera normalization with unlabelled data", "Builds a small labelled test set from the site"],
+    nice: ["Uses topology and time, and checks the clocks", "Sets a new open-set threshold for the site"],
+    senior: ["Names the assumption behind mean subtraction and tests it", "Tells the customer what uniforms make impossible"],
+    flags: ["Starts with a larger backbone", "Proposes identifying workers by face to fix the links"],
+    follow: ["How many images per camera do you need, and why?", "How would you find out that a clock is wrong?", "When is pseudo-label training dangerous here?"] },
+  { id: "oerank", code: "X", label: "Compare & contrast", diff: 2,
+    prompt: "Compare three ways to improve a finished re-ID model without new labels: k-reciprocal re-ranking, per-camera normalization, and time-and-place constraints. For each: what evidence it adds, what it needs, how it fails.",
+    model: "<ul><li><b>k-reciprocal re-ranking</b> uses the structure of the gallery: mutual neighbours and shared lists. Needs several images per person, neighbour lists of the whole gallery (N² distances), and a gallery that stands still. Raises mAP far more than rank-1 (46.0 to 59.9 against 72.5 to 74.9). Fails with one image per identity and with neighbourhoods formed by cameras.</li><li><b>Per-camera normalization</b> removes a known nuisance: the camera's mean. Needs camera ids and unlabelled images of enough different people. 7 to 9 points of mAP on unseen sites, none on the training site. Fails when cameras see different publics.</li><li><b>Time and place</b> add independent evidence. Need synchronized clocks, a camera map and past confirmed links. Very strong for vehicles and corridors (PCB from 75.8 to 86.7 mAP on Market-1501). Fail with clock errors and with odd trips if there is no floor.</li></ul><p><b>Order in practice.</b> Normalize first, because the other two build on its distances. Then gate by time and place, which is cheap and works online. Re-rank last, only on a shortlist and only if there are several images per identity.</p><p>All three can be combined, but report each separately, and check that the evidence is really independent.</p>",
+    must: ["States the source of evidence for each", "Names one requirement and one failure for each", "Gives a sensible order with a reason"],
+    nice: ["Knows that re-ranking helps mAP more than rank-1", "Mentions online against offline use"],
+    senior: ["Explains why normalization must come before re-ranking", "Separates benchmark gains from deployment gains"],
+    flags: ["Calls re-ranking free", "Multiplies by a time probability that can be zero"],
+    follow: ["Which would you keep for 5 million vectors a day?", "How do you set λ without labels?", "What if two cameras overlap?"] },
+  { id: "oesys", code: "S", label: "System design", diff: 3,
+    prompt: "Design a system that measures how visitors move between the zones of a large furniture store with 60 ceiling cameras: typical paths, time per zone, queue times. The store must not be able to identify visitors.",
+    model: "<p><b>Clarify.</b> The output is statistics: transitions between zones, dwell times, queue times. No single path is needed, no repeat visits. What accuracy must the numbers have, and how long may an identity live? Proposal: until 30 minutes after the last sighting.</p><p><b>On the camera.</b> Detect, track, choose 5 to 10 sharp crops, blur faces, embed with a small network (OSNet class: 2.2 million weights, about 1 billion multiply-adds per crop), average. Send vector, zone, times. No video leaves the device.</p><p><b>Linking service.</b> Subtract the running camera mean. Candidates only from adjacent cameras at plausible times, about 10 to 20. Combine appearance and transit time as likelihood ratios with a floor. Open-set threshold: false link rate below, say, 1%; otherwise a new random id. Vectors live in memory only.</p><p><b>Aggregation.</b> Write only counts and histograms per zone and hour, suppress cells with very few people. Delete vectors at expiry. Staff: detect the uniform and exclude.</p><p><b>Evaluation.</b> A few dozen volunteers walk scripted paths with consent. Measure link precision and recall per camera pair and the error of the <i>final statistics</i>. Missed links make paths look shorter, so estimate and correct that bias. Links at 0.97 give a complete ten-step path in only 74% of cases, so report transitions, not whole paths.</p><p><b>Operations.</b> Alerts on clock offset (median transit time), camera means, share of new ids. Re-tune after a camera moves.</p><p><b>Not possible by design.</b> No search by photo, no export of vectors, no join with payment or loyalty data, access logged. Signs at the entrance, a data protection review before launch.</p>",
+    must: ["Starts from the statistics needed and questions the need for identity", "Topology and time gating with an open-set threshold", "Expiry, minimization and no search by example"],
+    nice: ["Embedding on the device", "Excludes staff", "Per-camera normalization"],
+    senior: ["Evaluates the error of the final statistics, including the bias from missed links", "Monitors clocks and camera drift"],
+    flags: ["Stores embeddings for later use", "Uses face recognition because it is more accurate", "Reports Market-1501 rank-1 as the expected accuracy"],
+    follow: ["How would you answer a visitor's request for deletion?", "Marketing asks for repeat visits. What do you say?", "How do you handle families that walk close together?"] }
+];
+
+/* ================= boot ================= */
+Course.lesson({
+  id: "m08-l06",
+  setup() {
+    Cam.init(); Cm.init(); Kr.init(); Tr.init();
+    Course.onTheme(() => { Cam.render(); Cm.render(); Kr.render(); Tr.render(); });
+  },
+  cards: CARDS, questions: QS, openEnded: OES
+});
+})();
