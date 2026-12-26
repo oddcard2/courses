@@ -61,3 +61,9 @@ The outlines of 8.1 to 8.4 are as you approved them. The split of 8.5 into 8.5 a
 - **Widgets:** CMC, AP and INP on one ranked list (kept, moved from the old 8.5). New: k-reciprocal re-ranking step by step. New *(added for the split)*: the protocol and camera bias (the same gallery scored with and without same-camera matches).
 - **Math:** M1 CMC, AP and INP. M2 ID loss, triplet loss and the BNNeck. M3 the k-reciprocal set and the Jaccard distance. M4 camera bias and per-camera normalization *(added for the split)*. M5 combining appearance with time and place *(added for the split)*.
 - **Boundaries:** mining is 8.3; margin losses are 8.4; approximate search is 8.5; tracking is 14.4; distribution shift in general is 9.4.
+
+## Corrections after writing (2026-12-26)
+
+- 8.5: IVF and HNSW are two widgets on the same points, one per part, so the lesson has five widgets.
+- 8.6: a fourth widget (identical vans told apart by travel time) supports M5.
+- Other deviations are listed in `PLAN.md` → Decisions, 2026-12-26 (module 8 wrap-up).
