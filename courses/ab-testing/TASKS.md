@@ -30,9 +30,9 @@ What: read lesson 7.2 (marketplaces: switchbacks, budget-split and two-sided des
 Done when: 7.2 is `done` in `PLAN.md` or has entries in `FEEDBACK.md`.
 
 ## T-010 · Build the remaining lessons (8.2 … 13.2)
-Status: doing · Lessons: 8.2, 8.3, 9.1, 9.2, 10.1–10.4, 11.1, 12.1, 13.1, 13.2 · Owner: agent · From: chat request 2026-12-25
-What: one lesson per session, in plan order, each as its own unmerged PR, following `AGENTS.md` and the latest style (7.2, 8.1, 8.2). 8.3 is built (PR on top of #154); next is 9.1 (propensity scores, matching and IPW). Read the 7.1 to 8.3 notes in `PLAN.md` first.
-Progress: 8.1 built 2026-12-25; 8.2 and 8.3 built 2026-12-26; 10 lessons left.
+Status: doing · Lessons: 9.2, 10.1–10.4, 11.1, 12.1, 13.1, 13.2 · Owner: agent · From: chat request 2026-12-25
+What: one lesson per session, in plan order, each as its own unmerged PR, following `AGENTS.md` and the latest style (7.2, 8.1, 8.2, 8.3, 9.1). 9.1 is built (PR on top of #155); next is 9.2 (doubly robust estimation, overlap and sensitivity analysis). Read the 7.1 to 9.1 notes in `PLAN.md` first.
+Progress: 8.1 built 2026-12-25; 8.2, 8.3 and 9.1 built 2026-12-26; 9 lessons left.
 Done when: all 28 lessons are published and the hub shows 28/28.
 
 ## T-011 · Review lesson 8.1
@@ -64,6 +64,16 @@ Done when: 8.3 is `done` in `PLAN.md` or has entries in `FEEDBACK.md`.
 Status: todo · Lessons: 0.1, 1.1, 2.2, 5.1, 5.2, 6.1, 6.2, 8.1, 8.2 · Owner: agent · From: T-010
 What: those lessons mention "Lesson 8.3" as plain text (Bayesian testing, priors, shrinkage). Now that 8.3 is published, turn the mentions into relative links to `8-3.html`. 8.2's footer already links it.
 Done when: every mention of Lesson 8.3 in earlier lessons is a link, and the overflow check still passes.
+
+## T-017 · Review lesson 9.1
+Status: todo · Lesson: 9.1 · Owner: you · From: T-010
+What: read lesson 9.1 (propensity scores, matching and IPW), try its seven widgets on a phone, and check the rendered equations. It sits on top of PR #155 (8.3), which sits on #154, #153, #152 and #78: merge #78, #152, #153, #154, #155, then 9.1.
+Done when: 9.1 is `done` in `PLAN.md` or has entries in `FEEDBACK.md`.
+
+## T-018 · Link earlier lessons' "Module 9" mentions to Lesson 9.1
+Status: todo · Lessons: 1.1, 1.2, 4.1, 6.2 · Owner: agent · From: T-010
+What: those lessons point to "Module 9" as plain text (matching, weighting, estimated propensity scores, unconfoundedness). Now that 9.1 is published, link the mentions that are about propensity scores, matching or weighting to `9-1.html`; leave mentions of doubly robust estimation or sensitivity analysis for 9.2.
+Done when: those mentions are links, and the overflow check still passes.
 
 ## Done
 
