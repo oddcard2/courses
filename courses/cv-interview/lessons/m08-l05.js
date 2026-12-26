@@ -115,9 +115,9 @@ const Sr = (function () {
   function onClick(svg, fn) { svg.addEventListener("click", e => { const r = svg.getBoundingClientRect(); fn([Math.min(0.99, Math.max(0.01, (e.clientX - r.left) / r.width)), Math.min(0.99, Math.max(0.01, (e.clientY - r.top) / r.height))]); }); }
   function curve(sel, series, cur, xmax, ymin) {
     const svg = $(sel); svg.innerHTML = ""; const mu = css("--muted"), line = css("--line"), X0 = 40, X1 = 350, Y0 = 14, Y1 = 176, sx = v => X0 + (X1 - X0) * Math.min(1, v / xmax), sy = v => Y1 - (Y1 - Y0) * Math.max(0, (v - ymin) / (1 - ymin));
-    for (let i = 0; i <= 4; i++) { const v = ymin + (1 - ymin) * i / 4; svgEl("line", { x1: X0, x2: X1, y1: sy(v), y2: sy(v), stroke: line, "stroke-dasharray": i ? "2 3" : "0" }, svg); txt(svg, { x: X0 - 5, y: sy(v) + 4, "text-anchor": "end", "font-size": 11, fill: mu }, pct(v)); }
+    for (let i = 0; i <= 5; i++) { const v = ymin + (1 - ymin) * i / 5; svgEl("line", { x1: X0, x2: X1, y1: sy(v), y2: sy(v), stroke: line, "stroke-dasharray": i ? "2 3" : "0" }, svg); txt(svg, { x: X0 - 5, y: sy(v) + 4, "text-anchor": "end", "font-size": 11, fill: mu }, pct(v)); }
     for (let i = 0; i <= 5; i++) txt(svg, { x: sx(xmax * i / 5), y: Y1 + 16, "text-anchor": i === 5 ? "end" : "middle", "font-size": 11, fill: mu }, String(Math.round(xmax * i / 5)));
-    txt(svg, { x: X0, y: Y1 + 32, "font-size": 11, fill: mu }, `recall@5 against distances per query (exact: ${N})`);
+    txt(svg, { x: X0, y: Y1 + 32, "font-size": 11, fill: mu }, "recall@5 against distances per query");
     let lx = X0;
     for (const s of series) { const col = css(s.col), pts = s.pts.filter(p => p[0] <= xmax);
       svgEl("path", { d: pts.map((p, i) => (i ? "L" : "M") + sx(p[0]).toFixed(1) + " " + sy(p[1]).toFixed(1)).join(""), fill: "none", stroke: col, "stroke-width": 2, "stroke-dasharray": s.dash || "0" }, svg);
@@ -148,6 +148,7 @@ const Iv = (function () {
     $("#s85ivRes").innerHTML = resCells([
       ["This query", open ? `${hit} of 5 found` : "0 of 5 found", open ? `${open} cell${open > 1 ? "s" : ""} opened` : "only the centroids compared so far"],
       ["Distances", String(nd), `${nl} centroids + ${nd - nl} points; exact search: ${Sr.N}`],
+      ["Points scanned", pct((nd - nl) / Sr.N), open ? `an equal split would give ${pct(open / nl)}` : "no cell opened yet"],
       ["Average recall@5", avg ? pct(avg[1], 1) : "–", avg ? `with ${Math.round(avg[0])} distances, over 300 queries` : "open a cell"]
     ]);
   }
@@ -180,7 +181,7 @@ const Hn = (function () {
     svgEl("path", { d: up.map((v, i) => (i ? "L" : "M") + Sr.X(P[v][0]) + " " + Sr.X(P[v][1])).join(""), fill: "none", stroke: hot, "stroke-width": 2, "stroke-linejoin": "round", opacity: 0.8 }, svg);
     seen.forEach(v => Sr.dot(svg, P[v], 3.2, acc)); const best = c === 0 && end ? res.found : ev.W; best.forEach(v => Sr.dot(svg, P[v], 4, good));
     Sr.ring(svg, P[ev.at], 9, hot, 2); gt.forEach(i => Sr.ring(svg, P[i], 7, ink, 1.4)); Sr.cross(svg, q);
-    const cnt = G.lev.filter(l => l >= c).length; txt(svg, { x: 8, y: 18, "font-size": 13, "font-weight": 700, fill: ink }, `layer ${c}: ${cnt} points`);
+    const cnt = G.lev.filter(l => l >= c).length; txt(svg, { x: 8, y: 18, "font-size": 13, "font-weight": 700, fill: ink }, `layer ${c}: ${cnt} point${cnt === 1 ? "" : "s"}`);
     const cur = H.cur.find(p => p[2] === ef);
     Sr.curve("#s85hnCur", [{ name: `HNSW, M = ${M}`, col: "--good", pts: H.cur, w: 130 }, { name: "IVF, 16 cells", col: "--accent", pts: Sr.ivfIndex(16).cur, dash: "5 3" }], cur, 250, naive || M === 2 ? 0 : 0.5);
     const say = ev.start ? `Start at the entry point in layer ${c}, the top of ${G.top + 1} layers.` :
@@ -264,9 +265,9 @@ const PQ = (function () {
       svgEl("rect", { x, y: sy(v), width: w, height: Y1 - sy(v), fill: css(col), opacity: 0.85, rx: 3 }, svg);
       txt(svg, { x: x + w / 2, y: sy(v) - 5, "text-anchor": "middle", "font-size": 13, "font-weight": 700, fill: ink }, pct(v));
       txt(svg, { x: x + w / 2, y: Y1 + 18, "text-anchor": "middle", "font-size": 12, fill: mu }, lab); });
-    txt(svg, { x: X0, y: Y1 + 40, "font-size": 12, fill: mu }, `m = ${mSel} pieces of ${D / mSel} numbers · ${1 << bSel} centroids each · ${R.bytes} bytes per vector`);
+    txt(svg, { x: X0, y: Y1 + 40, "font-size": 12, fill: mu }, `${mSel} pieces of ${D / mSel} numbers, ${1 << bSel} centroids each: ${R.bytes} byte${R.bytes === 1 ? "" : "s"}`);
     $("#pqRes").innerHTML = resCells([
-      ["Code size", R.bytes + " bytes", `vs ${full} in FP32: ${(full / R.bytes).toFixed(full / R.bytes < 10 ? 1 : 0)}× smaller`],
+      ["Code size", R.bytes + (R.bytes === 1 ? " byte" : " bytes"), `vs ${full} in FP32: ${(full / R.bytes).toFixed(full / R.bytes < 10 ? 1 : 0)}× smaller`],
       ["Lost variance", pct(R.mse, R.mse < 0.1 ? 1 : 0), "quantization error / variance of the data"],
       ["Recall@1", pct(R.r1), `${pct(R.rr)} after re-ranking 100`],
       ["1 billion codes", bytes(R.bytes * 1e9), `${bytes(full * 1e9)} uncompressed`]
@@ -359,14 +360,14 @@ const Rs = (function () {
       svgEl("line", { x1: a[0], y1: a[1], x2: b[0], y2: b[1], stroke: col, "stroke-width": on ? 1.5 : 0.7, "stroke-dasharray": on ? "0" : "3 3", opacity: on ? 0.95 : 0.6 }, svg);
       [a, b].forEach(p => svgEl("circle", { cx: p[0], cy: p[1], r: on ? 2.8 : 1.8, fill: col }, svg)); }));
     if (R.T) svgEl("path", { d: "M" + [[0.03, 0.03], [0.97, 0.03], [0.97, 0.97], [0.03, 0.97]].map(p => ap(R.T, p)).map(p => (p[0] * S).toFixed(1) + " " + (p[1] * S).toFixed(1)).join("L") + "Z", fill: "none", stroke: good, "stroke-width": 2 }, gb);
-    txt(svg, { x: 180, y: 206, "text-anchor": "middle", "font-size": 12, "font-weight": 600, fill: ink }, `${R.best} of ${NM} matches agree (solid green); frame: the fitted map`);
+    txt(svg, { x: 180, y: 206, "text-anchor": "middle", "font-size": 12, "font-weight": 600, fill: ink }, `${R.best} of ${NM} matches agree (solid green)`);
     /* histogram */
     const H = hist(kind, w, it, tol), L = hist(1, 0, it, tol), hs = $("#s85rsHist"); hs.innerHTML = ""; const X0 = 30, X1 = 352, Y0 = 26, Y1 = 118, mx = Math.max(...H, ...L), bw = (X1 - X0) / (NM + 1);
     svgEl("line", { x1: X0, x2: X1, y1: Y1, y2: Y1, stroke: css("--line") }, hs);
     const bars = (h, col, off) => h.forEach((v, i) => { if (v) svgEl("rect", { x: X0 + i * bw + off, y: Y1 - (Y1 - Y0) * v / mx, width: bw * 0.46, height: (Y1 - Y0) * v / mx, fill: css(col) }, hs); });
     bars(L, "--bad", 0.5); if (kind !== 1) bars(H, "--good", bw * 0.5);
     for (let i = 0; i <= NM; i += 10) txt(hs, { x: X0 + (i + 0.5) * bw, y: Y1 + 14, "text-anchor": "middle", "font-size": 11, fill: mu }, String(i));
-    txt(hs, { x: X0, y: Y1 + 29, "font-size": 11, fill: mu }, `inliers of the best map, ${PAIRS} random pairs of each kind`);
+    txt(hs, { x: X0, y: Y1 + 29, "font-size": 11, fill: mu }, `inliers of the best map, ${PAIRS} random pairs`);
     txt(hs, { x: X0, y: 14, "font-size": 12, "font-weight": 600, fill: css("--bad") }, "■ look-alike"); if (kind !== 1) txt(hs, { x: X0 + 100, y: 14, "font-size": 12, "font-weight": 600, fill: good }, kind ? "■ same poster only" : "■ same building");
     let top = 0; L.forEach((v, i) => { if (v) top = i; }); const acc = H.slice(top + 1).reduce((a, b) => a + b, 0) / PAIRS, ws = kind === 0 ? 1 - w : kind === 2 ? NP / NM : 0;
     const I = M.filter((m, i) => inl[i]).map(m => m[0]), area = I.length ? (Math.max(...I.map(p => p[0])) - Math.min(...I.map(p => p[0]))) * (Math.max(...I.map(p => p[1])) - Math.min(...I.map(p => p[1]))) : 0;
