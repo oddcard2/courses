@@ -30,9 +30,9 @@ What: read lesson 7.2 (marketplaces: switchbacks, budget-split and two-sided des
 Done when: 7.2 is `done` in `PLAN.md` or has entries in `FEEDBACK.md`.
 
 ## T-010 · Build the remaining lessons (8.2 … 13.2)
-Status: doing · Lessons: 10.1–10.4, 11.1, 12.1, 13.1, 13.2 · Owner: agent · From: chat request 2026-12-25
-What: one lesson per session, in plan order, each as its own unmerged PR, following `AGENTS.md` and the latest style (7.2, 8.1, 8.2, 8.3, 9.1, 9.2). 9.2 is built (PR on top of #156); next is 10.1 (difference-in-differences and staggered adoption). Read the 7.1 to 9.2 notes in `PLAN.md` first.
-Progress: 8.1 built 2026-12-25; 8.2, 8.3, 9.1 and 9.2 built 2026-12-26; 8 lessons left.
+Status: doing · Lessons: 10.2–10.4, 11.1, 12.1, 13.1, 13.2 · Owner: agent · From: chat request 2026-12-25
+What: one lesson per session, in plan order, each as its own unmerged PR, following `AGENTS.md` and the latest style (7.2, 8.1, 8.2, 8.3, 9.1, 9.2, 10.1). 10.1 is built (PR on top of #157); next is 10.2 (synthetic control, interrupted time series and geo experiments). Read the 7.1 to 10.1 notes in `PLAN.md` first.
+Progress: 8.1 built 2026-12-25; 8.2, 8.3, 9.1, 9.2 and 10.1 built 2026-12-26; 7 lessons left.
 Done when: all 28 lessons are published and the hub shows 28/28.
 
 ## T-011 · Review lesson 8.1
@@ -83,6 +83,16 @@ Done when: 9.2 is `done` in `PLAN.md` or has entries in `FEEDBACK.md`.
 ## T-020 · Link earlier mentions of Lesson 9.2
 Status: todo · Lessons: 1.2, 9.1 (and the "Module 9" mentions in 1.1, 4.1, 6.2 left by T-018) · Owner: agent · From: T-010
 What: 1.2 and 9.1 mention "Lesson 9.2" as plain text (doubly robust estimation, sensitivity analysis, Rosenbaum bounds, E-values); 9.1's footer already links it. Turn those mentions into relative links to `9-2.html`, and link any "Module 9" mention about doubly robust estimation or sensitivity analysis the same way.
+Done when: those mentions are links, and the overflow check still passes.
+
+## T-021 · Review lesson 10.1
+Status: todo · Lesson: 10.1 · Owner: you · From: T-010
+What: read lesson 10.1 (difference-in-differences and staggered adoption), try its seven widgets on a phone, and check the rendered equations. It sits on top of PR #157 (9.2), which sits on #156, #155, #154, #153, #152 and #78: merge #78, #152, #153, #154, #155, #156, #157, then 10.1.
+Done when: 10.1 is `done` in `PLAN.md` or has entries in `FEEDBACK.md`.
+
+## T-022 · Link earlier mentions of Lesson 10.1
+Status: todo · Lessons: 3.2, 8.1, 9.1, 9.2 · Owner: agent · From: T-010
+What: these lessons mention "Lesson 10.1" (difference-in-differences) as plain text; 9.2's footer already links it. Turn those mentions into relative links to `10-1.html`.
 Done when: those mentions are links, and the overflow check still passes.
 
 ## Done
