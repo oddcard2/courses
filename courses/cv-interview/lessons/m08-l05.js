@@ -258,14 +258,14 @@ const PQ = (function () {
   }
   function render() {
     const R = run(mSel, bSel, vSel), full = D * 4, svg = $("#svgPq"); svg.innerHTML = "";
-    const mu = css("--muted"), line = css("--line"), ink = css("--ink"), X0 = 44, X1 = 510, Y0 = 20, Y1 = 180, sy = v => Y1 - (Y1 - Y0) * v;
+    const mu = css("--muted"), line = css("--line"), ink = css("--ink"), X0 = 40, X1 = 354, Y0 = 20, Y1 = 166, sy = v => Y1 - (Y1 - Y0) * v;
     [0, 0.25, 0.5, 0.75, 1].forEach(v => { svgEl("line", { x1: X0, x2: X1, y1: sy(v), y2: sy(v), stroke: line, "stroke-dasharray": v ? "2 3" : "0" }, svg); txt(svg, { x: X0 - 6, y: sy(v) + 4, "text-anchor": "end", "font-size": 12, fill: mu }, pct(v)); });
-    const bars = [["recall@1", R.r1, "--accent"], ["recall@10", R.r10, "--accent"], ["recall@100", R.r100, "--accent"], ["100 re-ranked, @1", R.rr, "--good"]], bw = (X1 - X0) / bars.length;
+    const bars = [["R = 1", R.r1, "--accent"], ["R = 10", R.r10, "--accent"], ["R = 100", R.r100, "--accent"], ["re-ranked", R.rr, "--good"]], bw = (X1 - X0) / bars.length;
     bars.forEach(([lab, v, col], i) => { const x = X0 + i * bw + bw * 0.18, w = bw * 0.64;
       svgEl("rect", { x, y: sy(v), width: w, height: Y1 - sy(v), fill: css(col), opacity: 0.85, rx: 3 }, svg);
       txt(svg, { x: x + w / 2, y: sy(v) - 5, "text-anchor": "middle", "font-size": 13, "font-weight": 700, fill: ink }, pct(v));
       txt(svg, { x: x + w / 2, y: Y1 + 18, "text-anchor": "middle", "font-size": 12, fill: mu }, lab); });
-    txt(svg, { x: X0, y: Y1 + 40, "font-size": 12, fill: mu }, `${mSel} pieces of ${D / mSel} numbers, ${1 << bSel} centroids each: ${R.bytes} byte${R.bytes === 1 ? "" : "s"}`);
+    txt(svg, { x: X0 - 34, y: Y1 + 40, "font-size": 11, fill: mu }, `${mSel} pieces of ${D / mSel} numbers, ${1 << bSel} centroids each: ${R.bytes} byte${R.bytes === 1 ? "" : "s"}`);
     $("#pqRes").innerHTML = resCells([
       ["Code size", R.bytes + (R.bytes === 1 ? " byte" : " bytes"), `vs ${full} in FP32: ${(full / R.bytes).toFixed(full / R.bytes < 10 ? 1 : 0)}× smaller`],
       ["Lost variance", pct(R.mse, R.mse < 0.1 ? 1 : 0), "quantization error / variance of the data"],
@@ -458,7 +458,7 @@ const QS = [
   { id: "s85filter", type: "numeric", diff: 2,
     stem: "<p>A filter passes 2% of the items, independently of the query. You post-filter the results of an approximate index and want 20 results on average after filtering. How long must the shortlist be?</p>",
     answer: 1000, tol: 1, unit: "candidates",
-    mistakes: { "40": "That is 20/0.5. The filter passes 2%, so divide by 0.02.", "400": "That is 20 × 20. Divide 20 by the pass rate 0.02.", "10": "That multiplies by 0.5; you need more candidates, not fewer." },
+    mistakes: { "40": "That is 20/0.5. The filter passes 2%, so divide by 0.02.", "400": "That is 20 × 20. Divide 20 by the pass rate 0.02.", "0.4": "That multiplies 20 by 0.02. You need more candidates than results, so divide." },
     explain: "<p>20/0.02 = 1,000. That is only the average: the count is roughly binomial with standard deviation √(1,000 · 0.02 · 0.98) ≈ 4.4, so about half of the queries get fewer than 20. And if the allowed items lie far from the query, far fewer.</p>" },
   { id: "s85opq", type: "single", diff: 2,
     stem: "<p>You reduce embeddings from 768 to 128 dimensions with PCA and then apply PQ with 16 pieces. Recall is much worse than for the same PQ after an additional random rotation. Why?</p>",
@@ -479,7 +479,7 @@ const QS = [
   { id: "s85ransac", type: "numeric", diff: 3,
     stem: "<p>40% of the matches between two photos are correct. You fit an affine map from 3 matches with RANSAC. How many iterations give a 99% chance of at least one draw with 3 correct matches?</p>",
     answer: 70, tol: 1.5, unit: "iterations",
-    mistakes: { "178": "That uses s = 4, as for a homography. An affine map needs 3 matches.", "16": "That is 1/0.4³, the expected number of draws until the first good one. For 99% you need about 4.6 times as many.", "19": "That uses 1 − 0.6³, the chance that not all three are wrong. All three must be correct.", "10": "That uses a single match, s = 1." },
+    mistakes: { "178": "That uses s = 4, as for a homography. An affine map needs 3 matches.", "16": "That is 1/0.4³, the expected number of draws until the first good one. For 99% you need about 4.6 times as many.", "19": "That uses 0.6, the share of <i>wrong</i> matches. The formula needs the share of correct ones.", "10": "That uses a single match, s = 1." },
     explain: "<p>0.4³ = 0.064. ln(0.01)/ln(1 − 0.064) = 4.605/0.0661 = 69.6, so 70. In practice draw more, because three correct but noisy or nearly collinear matches can still give a poor map.</p>" },
   { id: "s85qe", type: "single", diff: 3,
     stem: "<p>Query expansion with the first 50 results improves mAP on a landmark data set. The same setting lowers it on your product catalog, where each product has 2 or 3 photos. What is the best explanation?</p>",
