@@ -1,3 +1,9 @@
+## 2026-12-26 · Codex · branch python-interview/new-lesson-prompt · PR #165
+Done: T-008. Saved [NEW-LESSON-PROMPT.md](NEW-LESSON-PROMPT.md) and included the short launch prompt in [PLAN.md](PLAN.md).
+Checks: Checked the document references, role sequence, quality targets and review filenames against the course guide.
+Next: Use the short prompt in a new session when starting the next lesson.
+Open questions: None.
+
 ## 2026-12-26 · Codex · branch python-interview/lesson-authoring-guide · PR #164
 Done: T-007. Updated LESSON-GUIDE.md and AGENTS.md with the four-agent sequence, quality targets and review history for new lessons.
 Checks: Compared the criteria and report paths in both documents, verified local links and checked the unchanged rubric and scoring example.

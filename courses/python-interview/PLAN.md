@@ -73,3 +73,9 @@ Use [the lesson guide](LESSON-GUIDE.md) to plan new lessons, implement the Patte
 ## Decisions · Four-agent lesson reviews · 2026-12-26
 
 Follow the [four-agent workflow](LESSON-GUIDE.md#four-agent-workflow) for new lessons. One author owns both revisions. Three fresh reviewers independently assess the draft, first revision and final candidate. Keep per-lesson [review history](LESSON-GUIDE.md#review-history) and evaluate the [quality criteria](LESSON-GUIDE.md#quality-criteria) separately from learner evidence and human approval.
+
+## Decisions · Starting the next lesson · 2026-12-26
+
+Use [NEW-LESSON-PROMPT.md](NEW-LESSON-PROMPT.md) for the full instructions. To start a new agent session, paste the following prompt.
+
+> In `oddcard2/courses`, read and follow `courses/python-interview/NEW-LESSON-PROMPT.md` on the latest `main`. Create the next lesson, complete the four-agent review process, and open a PR for human approval.
