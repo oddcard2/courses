@@ -31,7 +31,7 @@ Done when: 7.2 is `done` in `PLAN.md` or has entries in `FEEDBACK.md`.
 
 ## T-010 · Build the remaining lessons (8.2 … 13.2)
 Status: doing · Lessons: 13.1, 13.2 · Owner: agent · From: chat request 2026-12-25
-What: one lesson per session, in plan order, each as its own unmerged PR, following `AGENTS.md` and the latest style (7.2, 8.1, 8.2, 8.3, 9.1, 9.2, 10.1, 10.2, 10.3, 10.4, 11.1). 12.1 is built (on top of PR #162); next is 13.1 (question bank and answer framework). Read the 7.1 to 12.1 notes in `PLAN.md` first.
+What: one lesson per session, in plan order, each as its own unmerged PR, following `AGENTS.md` and the latest style (7.2, 8.1, 8.2, 8.3, 9.1, 9.2, 10.1, 10.2, 10.3, 10.4, 11.1). 12.1 is built (PR #163, on top of #162); next is 13.1 (question bank and answer framework). Read the 7.1 to 12.1 notes in `PLAN.md` first.
 Progress: 8.1 built 2026-12-25; 8.2, 8.3, 9.1, 9.2, 10.1, 10.2, 10.3, 10.4, 11.1 and 12.1 built 2026-12-26; 2 lessons left.
 Done when: all 28 lessons are published and the hub shows 28/28.
 
@@ -137,7 +137,7 @@ Done when: those mentions are links, and the overflow check still passes.
 
 ## T-031 · Review lesson 12.1
 Status: todo · Lesson: 12.1 · Owner: you · From: T-010
-What: read lesson 12.1 (conflicting metrics, launch decisions and explaining uncertainty), try its seven widgets on a phone, and check the rendered equations. Two choices are worth your opinion: the running example's exchange rates ($40 per retained user, $6 per support contact) and the portfolio worlds in §5, which are teaching values. It sits on top of PR #162 (11.1), which sits on #161 … #152 and #78: merge #78, #152 to #162, then 12.1.
+What: read lesson 12.1 (conflicting metrics, launch decisions and explaining uncertainty), try its seven widgets on a phone, and check the rendered equations. Two choices are worth your opinion: the running example's exchange rates ($40 per retained user, $6 per support contact) and the portfolio worlds in §5, which are teaching values. It is PR #163, on top of PR #162 (11.1), which sits on #161 … #152 and #78: merge #78, #152 to #162, then 12.1.
 Done when: 12.1 is `done` in `PLAN.md` or has entries in `FEEDBACK.md`.
 
 ## Done
