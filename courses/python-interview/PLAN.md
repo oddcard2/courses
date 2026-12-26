@@ -69,3 +69,7 @@ The same local storage key preserves existing credit. The first recorded quiz ch
 ## Decisions · Lesson authoring · 2026-12-26
 
 Use [the lesson guide](LESSON-GUIDE.md) to plan new lessons, implement the PatternLab interactions and record reviews. [REVIEW.md](REVIEW.md) remains the source for question wording and weights. Keep new topic diagnostics separate from the weighted total. No pilot approval or catalog status changed.
+
+## Decisions · Four-agent lesson reviews · 2026-12-26
+
+Follow the [four-agent workflow](LESSON-GUIDE.md#four-agent-workflow) for new lessons. One author owns both revisions. Three fresh reviewers independently assess the draft, first revision and final candidate. Keep per-lesson [review history](LESSON-GUIDE.md#review-history) and evaluate the [quality criteria](LESSON-GUIDE.md#quality-criteria) separately from learner evidence and human approval.

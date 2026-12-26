@@ -2,7 +2,7 @@
 
 **Can the learner discover, implement and defend a solution to an unseen problem without its algorithm tag?** Design the lesson around one decision an experienced Python programmer must make under interview conditions. Use the same decision to plan the examples, lab, assignments and review.
 
-[Plan a lesson](#plan-a-lesson) · [Teach discovery](#teach-discovery) · [Build in PatternLab](#build-in-patternlab) · [Review procedure](#review-procedure) · [Scoring](#scoring) · [Question bank](#question-bank)
+[Plan a lesson](#plan-a-lesson) · [Teach discovery](#teach-discovery) · [Build in PatternLab](#build-in-patternlab) · [Four-agent workflow](#four-agent-workflow) · [Review procedure](#review-procedure) · [Quality criteria](#quality-criteria) · [Review history](#review-history) · [Scoring](#scoring) · [Question bank](#question-bank)
 
 ## Plan a lesson
 
@@ -119,19 +119,93 @@ Open `http://localhost:8000/courses/python-interview/`. Use the catalog ID with 
 - Assert the trace’s explanation is true at the exact step it appears. Include a regression for the first divergence. Exercise a failing repair option and a working one in both the simulator and Python.
 - Check every changed page at 390 and 1280 px in light and dark mode. Test keyboard use, input edits, reset, stepping, navigation, all hints, solutions, alternatives, retries, saved progress after reload and absence of console errors or page overflow. Record anything untested.
 
+## Four-agent workflow
+
+Use four distinct agents for every new lesson. Start a fresh author and commission one fresh reviewer at a time, after each lesson revision is committed. The author owns the lesson throughout both rounds of fixes. Reviewers evaluate the assigned revision without editing it.
+
+| Stage | Agent | Work and handoff |
+|---|---|---|
+| 1. Create | A · author | Write the lesson, tests and neutral topic questions. Run the [implementation checks](#verify-the-implementation) and record the draft commit. |
+| 2. Review 1 | B · fresh reviewer | Evaluate the draft using the [review procedure](#review-procedure). Save the baseline in `review-1.md`. |
+| 3. Revise 1 | A · author | Address B’s findings, starting with incorrect behavior. Record the disposition of each finding, rerun tests and commit the first revision. |
+| 4. Review 2 | C · fresh reviewer | Independently score the entire first revision. Save `review-2.md` before consulting B’s findings. |
+| 5. Revise 2 | A · author | Address C’s findings, retest, record changes and unresolved issues, then commit the candidate for approval. |
+| 6. Verify | D · fresh verifier | Independently score the entire candidate and save `final-review.md`. Then inspect both prior reviews, reproduce the reported failures against the candidate and document which fixes hold. Complete `comparison.md`. |
+
+The first two reviews guide revision even if the first score is high. D’s score describes the actual candidate. For a substantial rewrite, preserve the earlier lesson’s baseline before starting. Label it separately from the three new assessments.
+
+### Keep reviewers independent
+
+Start B, C and D in separate, empty contexts without inherited conversations. Pass the lesson ID, exact commit, neutral scope and prerequisites, rubric version, applicable topic questions, preview and test commands, and the assigned report path. Read this guide and [REVIEW.md](REVIEW.md). Keep the same questions and weights across rounds.
+
+Withhold prior reviews, scores, comparisons, author explanations, change summaries and hints about known weaknesses until the reviewer has saved their own item scores and evidence. For a reviewed pilot, keep its previous results and the worked scoring example out of the review packet. Keep interim tracking notes neutral. A reviewer who has already seen the lesson’s earlier ratings should be replaced with a fresh reviewer. If an independent review cannot run, mark it pending and record what remains.
+
+**Copy this reviewer brief** and fill in the placeholders.
+
+```text
+Review <lesson ID> at <commit> as <B, C or D>. Use <rubric revision> and
+<topic question set>. Preview with <command and route>. Run <tests>.
+Inspect the rendered lesson, code and exercises. Score each applicable
+question with evidence and a concrete remedy for every weakness.
+Save your independent assessment to <report path> before reading any
+earlier assessment or explanation of the changes. Leave lesson files alone.
+```
+
 ## Review procedure
 
-1. **Freeze the evidence.** Record lesson ID, reviewer, commit, rubric version and review date. For a rewrite, score the previous revision first. Preserve its item ratings. For a new lesson, record a first baseline without inventing a prior score.
-2. **Read as a first-time learner.** Start with help folded. At each decision, write down what the student can know before seeing the answer. Try the cold problem, lab, Python repair, assignments and an unlabeled case. A proof behind a solution counts toward solution quality. It cannot prepare a student for the first attempt.
-3. **Apply the [question bank](#question-bank).** Score Q1–Q50 once per lesson. Apply the matching topic set separately. For an uncovered topic, draft a labeled set with stable IDs in the review before rating it. Include recognition, a rejected alternative, state, correctness, boundary cases, cost and a changed constraint. Keep those questions stable across revisions. Never silently repurpose a pilot ID.
-4. **Record evidence and consequences.** Cite the section, problem, trace input and step or test. For a weakness, name the likely learner error and the smallest change that would expose or fix it. Rate what exists in the reviewed commit. Leave planned changes for the next round.
-5. **Check three requirements independently of the score.** Verify correctness with tests. Check understanding by asking for an explanation and counterexample. After a delay, ask a learner to solve and defend a fresh unseen variant without tags. Have an observer mark each interview stage **independent**, **prompted** or **missing**. Compare with self-ratings and record the earliest gap. Keep first attempts distinct from retries. If no learner was observed, mark transfer unverified.
-6. **Revise and compare.** Fix incorrect behavior first. Then address the earliest reasoning gap, rerun tests and rescore every item with the same weights. Show before, after, change and supporting evidence. Identify rubric or scope changes that limit comparisons. Save a new Markdown scorecard with the revision. Use [the three-round review](PILOT-REVIEW-V3.md) as the model.
-7. **Hand off.** Update [PLAN.md](PLAN.md), [TASKS.md](TASKS.md), [FEEDBACK.md](FEEDBACK.md) for handled feedback and [LOG.md](LOG.md). Include the scorecard, checks and open questions in the PR. Keep the lesson in `review` until a person approves it. A high editorial score cannot establish independent performance.
+1. **Identify the evidence.** Record the reviewer, date, lesson commit, rubric revision and scope. For a new topic, A supplies stable, clearly labeled diagnostics before B starts. Cover recognition, a rejected alternative, state, correctness, boundaries, cost and a changed constraint. Keep pilot question IDs intact.
+2. **Try the lesson as a learner.** Start with help folded. Inspect the rendered site, operate the lab, try the exit exercise and repair, follow the practice sequence, and attempt a fresh mixed problem. Record what a student can discover before each reveal. A proof behind a solution counts toward solution quality but cannot prepare a student for their first attempt.
+3. **Check correctness.** Inspect the Python solutions and run the [implementation checks](#verify-the-implementation). Compare intermediate states with the narration. Record failing inputs, expected and observed behavior, and any untested areas.
+4. **Score independently.** Apply [Q1–Q50](#question-bank) and the relevant topic checks. For each rating cite a section, problem, trace step or test. For each weakness explain the likely learner error and give a specific improvement. Calculate the [weighted score](#scoring), report topic means separately and assess every [quality criterion](#quality-criteria). Save this round’s report before looking at other rounds.
+5. **Check learning separately.** Ask for a correctness argument and a counterexample. After a delay, ask a learner to solve and defend an unfamiliar variant without tags. Have an observer record each interview stage as **independent**, **prompted** or **missing**. Compare with self-ratings and note the earliest gap. Keep first attempts distinct from retries. If no learner was observed, mark transfer unverified.
+6. **Hand off the reviewed commit.** Link the [review history](#review-history), tests and open issues in the PR. Update [PLAN.md](PLAN.md), [TASKS.md](TASKS.md), [FEEDBACK.md](FEEDBACK.md) for handled feedback and [LOG.md](LOG.md). Keep the lesson in `review` until a person approves it.
+
+## Quality criteria
+
+Check each target on the **unrounded** results for each lesson. Use the arithmetic mean of applicable item ratings for category targets. Apply the same criteria in every round.
+
+| Measure | Editorial target |
+|---|---|
+| Weighted overall score | ≥ 90/100 |
+| Theory and conceptual depth, Q1–Q8 | ≥ 3.5/4 |
+| Teaching how to think, Q9–Q17 | ≥ 3.5/4 |
+| Each of the other five categories | ≥ 3.0/4 |
+| Every applicable individual question, including topic diagnostics | ≥ 2/4 |
+| Unresolved critical correctness issues | 0 |
+
+Report **met**, **missed** or **unverified** for each criterion. A topic rating of 1 misses the individual target even if the weighted score is 95. A wrong solution or a trace that teaches an invalid transition is a critical correctness issue regardless of score. Flag incomplete checks explicitly.
+
+If D finds a missed target or a critical error, record the gap and return it to A for correction. Preserve D’s report. After any further lesson change, have a fresh verifier assess the new commit and append a dated or numbered follow-up. Never carry a score forward to changed content. A person makes the approval decision after reviewing the evidence, including delayed learner performance.
+
+## Review history
+
+Store the following files under `reviews/<catalog-id>/` in this course. Create them when the respective work is performed.
+
+```text
+reviews/m01-l01/
+  review-1.md       B’s assessment of the draft
+  review-2.md       C’s assessment after the first revision
+  final-review.md   D’s assessment after the second revision
+  comparison.md     Changes, score differences and remaining issues
+```
+
+Keep each independent report tied to its lesson commit. Append post-scoring verification notes separately. Retain the original ratings even when a reviewer disagrees with an earlier judgment. Use a new revision subdirectory for a later rewrite to preserve the earlier history.
+
+A records the response to each finding in `comparison.md` after each fix round. After independent scoring, D completes the comparison. Include each question, category mean, weighted contribution, total, separate topic mean and change across rounds. Show regressions as well as improvements. Identify scope or rubric changes that limit comparison. See the [pilot comparison](PILOT-REVIEW-V3.md) for the table format.
+
+```markdown
+| Question or measure | Draft B | Revision C | Candidate D | C − B | D − C | D − B |
+|---|---|---|---|---|---|---|
+| Q1 | | | | | | |
+
+| Finding and source | Change or reason deferred | Commit | Retest evidence | Remaining issue and owner |
+|---|---|---|---|---|
+| | | | | |
+```
 
 ### Example topic questions for a new lesson
 
-For the hash tables brief above, a reviewer could start with these draft diagnostics. Keep them separate from the approved pilot sets.
+For the hash tables brief above, A could propose these draft diagnostics before the first review. Keep them separate from the approved pilot sets.
 
 - **H1.** Can a student distinguish when a set, last index or frequency table is sufficient, using two histories that produce different answers?
 - **H2.** Does the lesson make learners predict the result of updating before looking up, then construct a failing input?
@@ -143,18 +217,19 @@ For the hash tables brief above, a reviewer could start with these draft diagnos
 
 ```markdown
 # <lesson ID> · <title> · <date>
-Reviewer and revisions under review
-Rubric revision and applicable topic set
+Reviewer identity, role, lesson commit and review round
+Rubric revision, topic questions, scope and any exclusions with reasons
 
-| ID | Before /4 | After /4 | Evidence available to learner | Likely error and next change |
-|---|---|---|---|---|
-| Q1 | — | | | |
+| ID | Rating /4 | Evidence available to learner | Likely error and next change |
+|---|---|---|---|
+| Q1 | | | |
 
-| Category | Weight | Applicable count | Sum / maximum | Points before | Points after | Change |
-|---|---|---|---|---|---|---|
+| Category | Weight | Applicable count | Sum / maximum | Mean /4 | Points |
+|---|---|---|---|---|---|
 
 Overall /100 and separate topic mean /4
-Correctness evidence and untested cases
+Each quality criterion, observed result and status
+Critical issues, correctness evidence and untested cases
 Conceptual explanation and counterexample
 Delayed attempt, prompts used, observer judgment and first missing step
 Remaining work, owner and human approval status
