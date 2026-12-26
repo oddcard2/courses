@@ -385,10 +385,10 @@ const QS = [
     stem: "<p>In the lab, a batch-hard run ends with its embeddings shrunk to 4% of their starting spread and a loss of exactly α, but Recall@1 on new classes has risen from 20% to 65%. How can both be true?</p>",
     options: [
       ["Recall@1 was computed on the training classes", "It is computed on 40 classes that were never trained on."],
-      ["Recall@1 depends only on the order of distances, so it does not notice that all of them are tiny", "Correct. Inside the small cloud the classes are better separated than before, relative to its size. A fixed threshold or an 8-bit index would notice."],
       ["The loss is stuck because the learning rate is zero", "The network is changing: recall more than triples. The loss sits at α because all distances are near 0."],
+      ["Recall@1 depends only on the order of distances, so it does not notice that all of them are tiny", "Correct. Inside the small cloud the classes are better separated than before, relative to its size. A fixed threshold or an 8-bit index would notice."],
       ["A loss of α means that every triplet meets the margin exactly", "Meeting the margin gives loss 0. A loss of α means d(a,p) ≈ d(a,n)."]
-    ], correct: [1], explain: "<p>Always pair a ranking metric with a scale-sensitive one: the spread, mean distances, or recall after quantization.</p>" },
+    ], correct: [2], explain: "<p>Always pair a ranking metric with a scale-sensitive one: the spread, mean distances, or recall after quantization.</p>" },
   { id: "noise", type: "numeric", diff: 2,
     stem: "<p>5% of the labels are wrong. In a batch with K = 8 images per class, what is the probability that at least one of the 8 images carrying an anchor's label is wrong, so that batch-hard is likely to build a wrong positive pair? Answer in percent.</p>",
     answer: 33.7, tol: 0.6, unit: "%",
@@ -398,26 +398,26 @@ const QS = [
     stem: "<p>Late in training 2% of the triplets in a batch violate the margin. You use batch-all. What does averaging over only the violating triplets change?</p>",
     options: [
       ["Nothing, because the zero terms have no gradient anyway", "They have no gradient, but they count in the denominator. The mean over all triplets is 50 times smaller."],
-      ["It keeps the gradient of the informative triplets about 50 times larger than a mean over all triplets would", "Correct. 1/0.02 = 50. Hermans et al. saw 60.5% → 64.3% mAP from this change at margin 0.2."],
       ["It turns batch-all into batch-hard", "Batch-hard keeps one triplet per anchor. Here all violating ones still count equally."],
-      ["It removes the effect of wrong labels", "It strengthens it: triplets with wrong labels stay violated to the end, so their share among the non-zero terms grows."]
-    ], correct: [1], explain: "<p>In the lab with 10% wrong labels, over half of the violating batch-all triplets contain a wrong label by the end of training.</p>" },
+      ["It removes the effect of wrong labels", "It strengthens it: triplets with wrong labels stay violated to the end, so their share among the non-zero terms grows."],
+      ["It keeps the gradient of the informative triplets about 50 times larger than a mean over all triplets would", "Correct. 1/0.02 = 50. Hermans et al. saw 60.5% → 64.3% mAP from this change at margin 0.2."]
+    ], correct: [3], explain: "<p>In the lab with 10% wrong labels, over half of the violating batch-all triplets contain a wrong label by the end of training.</p>" },
   { id: "sphere", type: "single", diff: 2,
     stem: "<p>Embeddings are 128-dimensional unit vectors, spread evenly. You draw negatives at random. What are they like?</p>",
     options: [
-      ["Their distances are uniform between 0 and 2", "In high dimension distances concentrate. Only in 3 dimensions is the spread wide (0.47)."],
       ["Almost all are at distance about 1.41 ± 0.06, so they are easy and nearly identical in difficulty", "Correct. The mean is close to √2 and the standard deviation about 1/√(2·128) = 0.0625."],
+      ["Their distances are uniform between 0 and 2", "In high dimension distances concentrate. Only in 3 dimensions is the spread wide (0.47)."],
       ["Most are close to the anchor, so random sampling is already hard mining", "Fewer than 1 in 1,000 is closer than 1.2."],
       ["Most are near distance 2, the opposite pole", "Opposite points are as rare as identical ones. Most directions are almost orthogonal."]
-    ], correct: [1], explain: "<p>This is the starting point of distance-weighted sampling: weight each negative by the inverse of how common its distance is.</p>" },
+    ], correct: [0], explain: "<p>This is the starting point of distance-weighted sampling: weight each negative by the inverse of how common its distance is.</p>" },
   { id: "npair", type: "single", diff: 3,
     stem: "<p>Which steps turn the N-pair loss \\(\\log(1 + \\sum_n e^{f_a^\\top f_n - f_a^\\top f_p})\\) into InfoNCE?</p>",
     options: [
       ["Replace the sum by a maximum and add a margin", "That goes back toward a batch-hard triplet loss."],
-      ["Normalize the embeddings to unit length and divide the similarities by a temperature", "Correct. The loss is already a softmax cross-entropy over the candidates; pull e^{−aᵀp} out of the sum to see it."],
       ["Replace the negatives by one learnable vector per class", "That gives a proxy loss or a normalized softmax classifier."],
+      ["Normalize the embeddings to unit length and divide the similarities by a temperature", "Correct. The loss is already a softmax cross-entropy over the candidates; pull e^{−aᵀp} out of the sum to see it."],
       ["Remove the positive from the denominator", "The 1 inside the log is the positive. InfoNCE keeps it. Proxy-NCA is the one that leaves it out."]
-    ], correct: [1], explain: "<p>Sohn did not normalize, because dot products of unit vectors without a temperature are too small as logits. The temperature solves that (lesson 11.2).</p>" },
+    ], correct: [2], explain: "<p>Sohn did not normalize, because dot products of unit vectors without a temperature are too small as logits. The temperature solves that (lesson 11.2).</p>" },
   { id: "code", type: "code", diff: 3,
     stem: "<p>This batch-hard loss gives a value, but the model does not improve. What is wrong?</p><pre><code>D = torch.cdist(emb, emb)                      # B x B\nsame = labels[:, None] == labels[None, :]\nd_pos = (D * same).max(dim=1).values\nd_neg = (D * ~same).min(dim=1).values\nloss = F.relu(d_pos - d_neg + 0.2).mean()</code></pre>",
     options: [
