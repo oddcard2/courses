@@ -31,7 +31,7 @@ Done when: 7.2 is `done` in `PLAN.md` or has entries in `FEEDBACK.md`.
 
 ## T-010 · Build the remaining lessons (8.2 … 13.2)
 Status: doing · Lessons: 11.1, 12.1, 13.1, 13.2 · Owner: agent · From: chat request 2026-12-25
-What: one lesson per session, in plan order, each as its own unmerged PR, following `AGENTS.md` and the latest style (7.2, 8.1, 8.2, 8.3, 9.1, 9.2, 10.1, 10.2, 10.3, 10.4). 10.4 is built (PR on top of #160); next is 11.1 (double machine learning and causal discovery). Read the 7.1 to 10.4 notes in `PLAN.md` first.
+What: one lesson per session, in plan order, each as its own unmerged PR, following `AGENTS.md` and the latest style (7.2, 8.1, 8.2, 8.3, 9.1, 9.2, 10.1, 10.2, 10.3, 10.4). 10.4 is built (PR #161, on top of #160); next is 11.1 (double machine learning and causal discovery). Read the 7.1 to 10.4 notes in `PLAN.md` first.
 Progress: 8.1 built 2026-12-25; 8.2, 8.3, 9.1, 9.2, 10.1, 10.2, 10.3 and 10.4 built 2026-12-26; 4 lessons left.
 Done when: all 28 lessons are published and the hub shows 28/28.
 
