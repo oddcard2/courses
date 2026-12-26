@@ -83,7 +83,7 @@ function mark(svg, shape, x, y, col, r) {
 /* ================= contrastive training toy ================= */
 const Ce = (function () {
   const N = 32, LR = 1, DX = 6, LRW = 0.12;
-  let P0 = [], Y = [], pairs = [], XS = [], W0 = [], model = "free";
+  let P0 = [], Y = [], pairs = [], XS = [], W0 = [], model = 0;
   function setup() {
     P0 = []; Y = []; pairs = []; XS = [];
     const r = mulberry32(5);
@@ -140,7 +140,7 @@ const Ce = (function () {
     for (let k = 0; k <= D.length; k++) { const acc = (tp / ni + 1 - fp / ne) / 2; if (acc > best) best = acc; if (k < D.length) { if (D[k][1]) tp++; else fp++; } }
     return { intra: intra / ni, inter: inter / ne, ni, ne, beyond: beyond / ne, best };
   }
-  const opts = () => ({ neg: $("#ceN").checked, hinge: $("#s81CeH").checked, norm: $("#s81CeU").checked, shared: model === "shared" });
+  const opts = () => ({ neg: $("#ceN").checked, hinge: $("#s81CeH").checked, norm: $("#s81CeU").checked, shared: model === 1 });
   function render() {
     const svg = $("#svgCe"); if (!svg) return;
     const T = +$("#ceT").value, m = +$("#ceM").value, o = opts();
@@ -156,7 +156,7 @@ const Ce = (function () {
     if (o.norm) svgEl("circle", { cx: X(0), cy: Yp(0), r: S, fill: "none", stroke: css("--line"), "stroke-width": 1.5 }, svg);
     svgEl("circle", { cx: X(P[0][0]), cy: Yp(P[0][1]), r: m * S, fill: "none", stroke: mu, "stroke-dasharray": "4 3", "clip-path": "url(#s81CeClip)" }, svg);
     P.forEach((p, i) => mark(svg, Y[i], X(p[0]), Yp(p[1]), css(PAL[Y[i]]), 5));
-    txt(svg, { x: 10, y: 18, "font-size": 12, fill: mu }, `embeddings · dashed circle: radius m = ${m.toFixed(1)}`);
+    txt(svg, { x: 10, y: 18, "font-size": 12, fill: mu }, `embeddings · dashed circle: m = ${m.toFixed(1)}`);
     const LX = 330, LW = 335, LY = 30, LH = 230, mx = Math.max(...hist, 1e-6);
     svgEl("rect", { x: LX, y: LY, width: LW, height: LH, fill: "none", stroke: css("--line") }, svg);
     let d = ""; hist.forEach((v, t) => { d += (t ? "L" : "M") + (LX + t / 400 * LW).toFixed(1) + "," + (LY + LH - v / mx * LH).toFixed(1); });
@@ -170,7 +170,7 @@ const Ce = (function () {
       ["Mean distance, same class", s.intra.toFixed(3), `${s.ni} positive pairs`],
       ["Mean distance, different", s.inter.toFixed(3), `${s.ne} negative pairs`],
       ["Negatives beyond m", (100 * s.beyond).toFixed(0) + "%", !o.neg ? "no negative term: nothing pushes apart" : o.hinge ? "these get no gradient" : "no hinge: these are pulled back to m"],
-      ["Balanced pair accuracy", (100 * s.best).toFixed(1) + "%", "best single threshold; 50% is chance"],
+      ["Balanced pair accuracy", (100 * s.best).toFixed(1) + "%", s.inter < 0.001 ? "all distances are below 0.001: a ranking of rounding-size numbers, useless in practice" : "best single threshold; 50% is chance"],
       ["Loss", hist[hist.length - 1].toFixed(4), `was ${hist[0].toFixed(3)} at step 0`]
     ]);
   }
@@ -181,7 +181,7 @@ const Ce = (function () {
 /* ================= ROC, DET and thresholds ================= */
 const Rc = (function () {
   const NG = 20000, NI = 200000, MG = 0.5, SD = 0.18, SHARE = [0, 0.001, 0.01];
-  let zg = null, zi = null, lk = null, si = 0, view = "roc"; const split = {};
+  let zg = null, zi = null, lk = null, si = 0, view = 0; const split = {};
   function setup() {
     const g = gaussFrom(mulberry32(81)); zg = new Float64Array(NG).map(() => g()).sort(); zi = new Float64Array(NI).map(() => g());
     const u = mulberry32(82); lk = new Float64Array(NI).map(() => u());
@@ -215,7 +215,7 @@ const Rc = (function () {
     [0, 0.8, 1.6, 2.4].forEach(v => txt(svg, { x: sx(v), y: HY + HH + 16, "text-anchor": v === 0 ? "start" : v === 2.4 ? "end" : "middle", "font-size": 11, fill: mu }, v.toFixed(1)));
     txt(svg, { x: HX, y: HY + HH + 34, "font-size": 12, fill: good }, "genuine"); txt(svg, { x: HX + 58, y: HY + HH + 34, "font-size": 12, fill: bad }, "impostor"); txt(svg, { x: HX + HW, y: HY + HH + 34, "text-anchor": "end", "font-size": 12, fill: mu }, "distance");
     const RX = 400, RW = 265, RY = 30, RH = 190; svgEl("rect", { x: RX, y: RY, width: RW, height: RH, fill: "none", stroke: line }, svg);
-    if (view === "roc") {
+    if (view === 0) {
       const lx = f => RX + (Math.log10(Math.max(f, 1e-5)) + 5) / 5 * RW, ly = t => RY + RH - t * RH;
       for (let e = -5; e <= 0; e++) { svgEl("line", { x1: lx(10 ** e), y1: RY, x2: lx(10 ** e), y2: RY + RH, stroke: line, "stroke-width": 0.5 }, svg); txt(svg, { x: lx(10 ** e), y: RY + RH + 16, "text-anchor": e === 0 ? "end" : "middle", "font-size": 11, fill: mu }, e === 0 ? "1" : "10" + sup(e)); }
       [0, 0.5, 1].forEach(t => txt(svg, { x: RX - 5, y: ly(t) + 4, "text-anchor": "end", "font-size": 11, fill: mu }, t.toFixed(1)));
@@ -278,7 +278,7 @@ const Np = (function () {
     $("#s81NpRes").innerHTML = resCells([
       ["Expected false accepts", n * al >= 10 ? comma(n * al) : +(n * al).toFixed(2) + "", `n × FAR = ${short(n)} × 10${sup(Math.round(Math.log10(al)))}`],
       ["95% interval at that count", k0 === 0 ? `0 to ${rate(c[1])}` : `${(c[0] / (k0 / n)).toFixed(2)}× to ${(c[1] / (k0 / n)).toFixed(2)}×`, k0 === 0 ? "zero false accepts, two-sided" : `of the measured rate, when ${comma(k0)} are counted`],
-      ["Chance of zero", zero > 0.9995 ? "> 99.9%" : zero < 0.0005 ? "< 0.1%" : (100 * zero).toFixed(1) + "%", "a test this small can look perfect"],
+      ["Chance of zero", zero > 0.9995 ? "> 99.9%" : zero < 0.0005 ? "< 0.1%" : (100 * zero).toFixed(1) + "%", zero > 0.05 ? "a test this small can look perfect" : "a test with no false accept at all"],
       ["Rule of three", rate(3 / n), "95% upper bound if zero are seen: 3/n"],
       ["Pairs for 30 errors", short(30 / al), "“rule of 30”: ±30% with 90% confidence"],
       ["Intervals that miss", `${miss} of ${T}`, "at most 1 in 20 on average"]
@@ -307,7 +307,7 @@ const Tc = (function () {
     const top = LG(Math.max((1 - pi), pi * C) * 0.4) + 0.3, bot = top - 7, Y0 = 26, Y1 = 142, Yt = v => Y1 - (Math.max(bot, LG(Math.max(v, 1e-300))) - bot) / (top - bot) * (Y1 - Y0);
     svgEl("line", { x1: X0, x2: X1, y1: Y1, y2: Y1, stroke: line }, svg);
     [[wg, good], [wi, bad]].forEach(([w, c]) => { let d = "", on = false; for (let k = 0; k <= 240; k++) { const z = -zr + 2 * zr * k / 240, v = w(z); if (LG(v) < bot) { on = false; continue; } d += (on ? "L" : "M") + X(z).toFixed(1) + " " + Yt(v).toFixed(1); on = true; } svgEl("path", { d, fill: "none", stroke: c, "stroke-width": 2 }, svg); });
-    txt(svg, { x: X0, y: 14, "font-size": 12, fill: mu }, "density × share of attempts × cost of the error (log scale, 7 decades):"); txt(svg, { x: 470, y: 14, "font-size": 12, fill: good }, "genuine"); txt(svg, { x: 524, y: 14, "font-size": 12, fill: bad }, "impostor");
+    txt(svg, { x: X0, y: 14, "font-size": 12, fill: mu }, "cost-weighted densities (log scale)"); txt(svg, { x: 520, y: 14, "text-anchor": "end", "font-size": 12, fill: good }, "genuine"); txt(svg, { x: X1, y: 14, "text-anchor": "end", "font-size": 12, fill: bad }, "impostor");
     /* bottom: expected cost */
     const Z0 = 172, Z1 = 276, cs = z => at(z, dp, pi, C).cost, cm = Math.min(Math.max(triv * 1.25, 1e-9), Math.max(cs(-zr), cs(zr)) * 1.05), Yc = v => Z1 - Math.min(1, v / cm) * (Z1 - Z0);
     const defs = svgEl("defs", {}, svg), cp = svgEl("clipPath", { id: "s81TcClip" }, defs); svgEl("rect", { x: X0, y: Z0, width: X1 - X0, height: Z1 - Z0 + 1 }, cp);
@@ -316,8 +316,8 @@ const Tc = (function () {
     svgEl("path", { d, fill: "none", stroke: acc, "stroke-width": 2.2, "clip-path": "url(#s81TcClip)" }, svg);
     txt(svg, { x: X0, y: 164, "font-size": 12, fill: acc }, "expected cost per attempt"); txt(svg, { x: X0 - 4, y: Z1 + 3, "text-anchor": "end", "font-size": 11, fill: mu }, "0");
     [[e, mu, "EER", "3 4", 0], [f, hot, "10⁻⁴", "6 3", 0], [o, ink, "best", "", 1]].forEach(([p, c, s, da, w]) => { const x = X(cl(p.z)), a = { x1: x, x2: x, y1: Y0, y2: Z1, stroke: c, "stroke-width": w ? 2 : 1.4 }; if (da) a["stroke-dasharray"] = da; svgEl("line", a, svg); svgEl("circle", { cx: x, cy: Yc(p.cost), r: w ? 5 : 4, fill: c }, svg); });
-    [-0.75, -0.25, 0.25, 0.75].forEach(q => txt(svg, { x: X(q * zr), y: Z1 + 16, "text-anchor": "middle", "font-size": 11, fill: mu }, tau(q * zr).toFixed(2))); txt(svg, { x: X1, y: Z1 + 32, "text-anchor": "end", "font-size": 12, fill: mu }, "distance threshold τ");
-    txt(svg, { x: X0, y: Z1 + 32, "font-size": 12, fill: ink }, "— best"); txt(svg, { x: X0 + 56, y: Z1 + 32, "font-size": 12, fill: mu }, "··· EER threshold"); txt(svg, { x: X0 + 172, y: Z1 + 32, "font-size": 12, fill: hot }, "- - FAR = 10⁻⁴");
+    for (let v = 0; v <= tau(zr); v += 0.4) { const x = X((v - tau(0)) / SD); if (x < X0) continue; svgEl("line", { x1: x, x2: x, y1: Z1, y2: Z1 + 4, stroke: mu }, svg); txt(svg, { x, y: Z1 + 16, "text-anchor": "middle", "font-size": 11, fill: mu }, v.toFixed(1)); } txt(svg, { x: X1, y: Z1 + 32, "text-anchor": "end", "font-size": 12, fill: mu }, "distance threshold τ");
+    txt(svg, { x: X0, y: Z1 + 32, "font-size": 12, fill: ink }, "— best"); txt(svg, { x: X0 + 74, y: Z1 + 32, "font-size": 12, fill: mu }, "··· EER threshold"); txt(svg, { x: X0 + 214, y: Z1 + 32, "font-size": 12, fill: hot }, "- - FAR = 10⁻⁴");
     const per = v => { const x = 1000 * v; return x >= 100 ? comma(x) : x >= 1 ? x.toFixed(1) : x >= 0.01 ? x.toFixed(3) : x.toExponential(1); };
     $("#s81TcRes").innerHTML = resCells([
       ["Best threshold", `τ = ${tau(o.z).toFixed(2)}`, `FAR ${rate(o.far)} · FRR ${rate(o.frr)}`],
