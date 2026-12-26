@@ -2,7 +2,7 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
-## 2026-12-26 · Claude · branch ab-testing/lesson-8-3 · PR #PRNUM
+## 2026-12-26 · Claude · branch ab-testing/lesson-8-3 · PR #155
 Done: lesson 8.3 (Bayesian A/B testing), all 16 sections, 13 math steps, 7 widgets (one test, three readings; ten-visitor toy; prior × likelihood explorer with a Student-t option; 14-day step-through with four stopping rules; five-rule Monte Carlo on 6,000 tests; same data, five analyses; fitting a prior from 150 past experiments), 14 quiz and 14 interview questions, 13 cards, 10 sorter items, 3 exercises, numpy reference in §8. Hub entry live, site front page 18 of 28, 8.2's footer links to 8.3. Branch starts from PR #154 (8.2, on #153, #152, #78): merge #78, #152, #153, #154, then this one.
 Review: an independent reviewer recomputed all 16 exercise keys, the quiz keys, prose numbers and widget outputs; keys were right. Fixed what was real: the "small test" preset ran at +30% because the slider stopped at 30, quiz 10 and card 10 said a prior fitted on winners is too wide (it collapses), a §1 callout sentence on expected loss at zero lift, quiz 11's mixed share/lift, the Eppo paraphrase, notation clashes (μ̃, k, c, r, ℓ, q, a/b renamed or written out) and drawer gaps, step 05 and 09 rounding.
 Checks: offline render at 390/1280 px, both themes, no console errors, no overflow, no NaN; widget numbers read back by script and matched to the text; `tools/check_ab_overflow.py` logic passes on all 18 lessons (72/72) with local Chromium and MathJax served from npm (cdnjs blocked in the sandbox).
