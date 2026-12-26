@@ -70,12 +70,12 @@ const Tm = (function () {
     txt(s2, { x: 4, y: 14, "font-size": 12.5 }, "all " + tot + " triplets of the batch, by type");
     [["easy", o.easy, "--muted"], ["semi-hard", o.semi, "--hot"], ["hard", o.hard, "--bad"]].forEach(([l, v, c], k) => {
       const y = 26 + k * 34; txt(s2, { x: 4, y: y + 15, "font-size": 12.5 }, l);
-      svgEl("rect", { x: 74, y, width: 200, height: 21, fill: "none", stroke: css("--line") }, s2);
-      svgEl("rect", { x: 74, y, width: Math.max(1, 200 * v / tot), height: 21, fill: css(c), "fill-opacity": 0.8 }, s2);
+      svgEl("rect", { x: 84, y, width: 192, height: 21, fill: "none", stroke: css("--line") }, s2);
+      svgEl("rect", { x: 84, y, width: Math.max(1, 192 * v / tot), height: 21, fill: css(c), "fill-opacity": 0.8 }, s2);
       txt(s2, { x: 280, y: y + 15, "font-size": 12.5 }, String(v)); });
     const ty = dn => dn >= hpD + al ? "easy" : dn > hpD ? "semi-hard" : "hard", an = NAME[pts[anchor].c] + (pts[anchor].k + 1);
-    [`anchor ${an}: farthest positive at ${hpD.toFixed(2)},`, `nearest negative at ${hnD.toFixed(2)}`, `batch-hard term: [${hpD.toFixed(2)} − ${hnD.toFixed(2)} + ${al.toFixed(2)}]₊ = ${o.sel[anchor][2].toFixed(2)} (${ty(hnD)})`]
-      .forEach((s, k) => txt(s2, { x: 4, y: 152 + k * 19, "font-size": 12 }, s));
+    [`anchor ${an}: farthest positive at ${hpD.toFixed(2)},`, `nearest negative at ${hnD.toFixed(2)}`, `batch-hard term, ${ty(hnD)}:`, `max(0, ${hpD.toFixed(2)} − ${hnD.toFixed(2)} + ${al.toFixed(2)}) = ${o.sel[anchor][2].toFixed(2)}`]
+      .forEach((s, k) => txt(s2, { x: 4, y: 146 + k * 18, "font-size": 12 }, s));
     $("#s83TmRes").innerHTML = resCells([
       ["Violating the margin", `${o.nAct} of ${tot}`, `${pct(o.nAct / tot)} have a non-zero loss`],
       ["Mean over violating triplets", o.nAct ? (o.sumAct / o.nAct).toFixed(3) : "0", "batch-all, the ≠0 version"],
@@ -308,7 +308,7 @@ const Sph = (function () {
     const dap = +$("#s83Dap").value, al = 0.2, S = sim(dap, al), tb = table(n), svg = $("#s83Sph"); $("#s83DapO").textContent = dap.toFixed(2); svg.innerHTML = "";
     const mu = css("--muted"), x0 = 14, x1 = 346, X = d => x0 + d / 2 * (x1 - x0), rows = ["random", "hardest", "semi", "dist"], H = 46, B = 80;
     svgEl("rect", { x: X(dap), y: 20, width: Math.max(0, X(Math.min(2, dap + al)) - X(dap)), height: rows.length * (H + 13) + 4, fill: css("--hot"), "fill-opacity": 0.14 }, svg);
-    txt(svg, { x: Math.min(X(dap), 200), y: 14, "font-size": 11.5, fill: css("--hot") }, "semi-hard band: d(a, p) to d(a, p) + α");
+    txt(svg, { x: Math.min(346, Math.max(120, X(dap + al))), y: 14, "text-anchor": "end", "font-size": 11.5, fill: css("--hot") }, "semi-hard band");
     rows.forEach((r, k) => { const y1 = 24 + H + k * (H + 13), h = new Float64Array(B); S[r].forEach(d => { h[Math.min(B - 1, Math.floor(d / 2 * B))]++; }); const mx = Math.max(1, ...h), w = (x1 - x0) / B;
       svgEl("line", { x1: x0, x2: x1, y1, y2: y1, stroke: css("--line") }, svg);
       h.forEach((v, i) => { if (v) svgEl("rect", { x: x0 + i * w, y: y1 - v / mx * (H - 6), width: w - 0.4, height: v / mx * (H - 6), fill: css(COL[r]), "fill-opacity": 0.85 }, svg); });
