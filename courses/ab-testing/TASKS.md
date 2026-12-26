@@ -29,12 +29,6 @@ Status: todo · Lesson: 7.2 · Owner: you · From: chat request 2026-12-25 ("cre
 What: read lesson 7.2 (marketplaces: switchbacks, budget-split and two-sided designs), try its seven widgets on a phone, and check the rendered equations. It sits on top of PR #78 (7.1), so merge #78 first.
 Done when: 7.2 is `done` in `PLAN.md` or has entries in `FEEDBACK.md`.
 
-## T-010 · Build the remaining lessons (8.2 … 13.2)
-Status: doing · Lessons: 13.2 · Owner: agent · From: chat request 2026-12-25
-What: one lesson per session, in plan order, each as its own unmerged PR, following `AGENTS.md` and the latest style (7.2, 8.1, 8.2, 8.3, 9.1, 9.2, 10.1, 10.2, 10.3, 10.4, 11.1). 13.1 is built (on main); next is 13.2 (timed mock cases and a take-home analysis), the last lesson. Read the 7.1 to 13.1 notes in `PLAN.md` first.
-Progress: 8.1 built 2026-12-25; 8.2, 8.3, 9.1, 9.2, 10.1, 10.2, 10.3, 10.4, 11.1, 12.1 and 13.1 built 2026-12-26; 1 lesson left.
-Done when: all 28 lessons are published and the hub shows 28/28.
-
 ## T-011 · Review lesson 8.1
 Status: todo · Lesson: 8.1 · Owner: you · From: T-010
 What: read lesson 8.1 (long-term effects, surrogates and holdouts), try its seven widgets on a phone, and check the rendered equations. It sits on top of PR #152 (7.2), which sits on PR #78 (7.1): merge #78, then #152, then 8.1.
@@ -145,7 +139,18 @@ Status: todo · Lesson: 13.1 · Owner: you · From: T-010
 What: read lesson 13.1 (question bank and answer framework), try its seven widgets on a phone, especially the practice mode, and check the rendered equations. Two choices are worth your opinion: the six question types and their frames (§1), and the 42-question bank (§12), which leans toward concept and Senior questions (only 2 diagnosis and 4 readout questions). It is based on main.
 Done when: 13.1 is `done` in `PLAN.md` or has entries in `FEEDBACK.md`.
 
+## T-033 · Review lesson 13.2
+Status: todo · Lesson: 13.2 · Owner: you · From: T-010
+What: read lesson 13.2 (timed mock cases and a take-home analysis), try its seven widgets on a phone, especially the case runner in §12, and check the rendered equations. Worth your opinion: the five mock cases and their time budgets, and whether the take-home dataset (downloadable from §5's step-through) is a fair exercise. It sits on top of PR #174 (13.1): merge #174 first, then 13.2.
+Done when: 13.2 is `done` in `PLAN.md` or has entries in `FEEDBACK.md`.
+
 ## Done
+
+## T-010 · Build the remaining lessons (8.2 … 13.2)
+Status: done (2026-12-26, PR #174 and the 13.2 PR) · Lessons: 7.2 … 13.2 · Owner: agent · From: chat request 2026-12-25
+What: one lesson per session, in plan order, each as its own unmerged PR, following `AGENTS.md` and the latest style.
+Done when: all 28 lessons are published and the hub shows 28/28.
+Result: 8.1 built 2026-12-25; 8.2 to 13.2 built 2026-12-26. With 13.2 merged, the hub shows 28 of 28. Reviews are T-011 … T-033.
 
 ## T-003 · Build lesson 7.1: Network effects and cluster randomization
 Status: done (2026-12-10, PR #78) · Lesson: 7.1 · Owner: agent · From: —
