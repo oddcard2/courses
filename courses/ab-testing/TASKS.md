@@ -24,6 +24,16 @@ Status: todo · Lesson: 1.1 · Owner: agent · From: T-003
 What: 1.1 (§ on SUTVA, "Positive spillover") says that in a LinkedIn experiment the cluster-randomized estimate was about 2.6 times the user-randomized one, with no mention of significance. In Saveski et al. (2017), Table 4, the post-treatment comparisons were not significant (p = 0.15 and 0.26); only a change-from-previous-period outcome was. Check which comparison 2.6× is and say whether it was significant, as 7.1 §1 now does.
 Done when: 1.1's sentence matches the paper and links its source.
 
+## T-009 · Review lesson 7.2
+Status: todo · Lesson: 7.2 · Owner: you · From: chat request 2026-12-25 ("create missing lessons")
+What: read lesson 7.2 (marketplaces: switchbacks, budget-split and two-sided designs), try its seven widgets on a phone, and check the rendered equations. It sits on top of PR #78 (7.1), so merge #78 first.
+Done when: 7.2 is `done` in `PLAN.md` or has entries in `FEEDBACK.md`.
+
+## T-010 · Build the remaining 13 lessons (8.1 … 13.2)
+Status: todo · Lessons: 8.1, 8.2, 8.3, 9.1, 9.2, 10.1–10.4, 11.1, 12.1, 13.1, 13.2 · Owner: agent · From: chat request 2026-12-25
+What: one lesson per session, in plan order, each as its own unmerged PR, following `AGENTS.md` and the latest style (7.2). Start with 8.1 (long-term effects, surrogates and holdouts); read the 7.1 and 7.2 notes in `PLAN.md` first.
+Done when: all 28 lessons are published and the hub shows 28/28.
+
 ## Done
 
 ## T-003 · Build lesson 7.1: Network effects and cluster randomization
