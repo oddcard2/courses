@@ -15,3 +15,20 @@
 | B7 · Q48 | Replaced the chooser's closest-pair prompt with reporting sorted run counts. Kept Field calibration and its saved slot unchanged. | 47cb3ae | Tried every chooser option. Reopened mixed case 11 with labels and help hidden. Checked its minimum against exhaustive pairs on short inputs. | Addressed. Delayed transfer still requires a learner. |
 
 The revision passed 11,324 solution checks on 26 problems plus trace, repair, interview and snippet tests. The additional independent script passed 2,047 trace and witness cases, 75,791 problem checks and 39,056 mixed checks. Local Chrome passed 390 and 1280 px in light and dark themes. No external submissions or learner observations were performed.
+
+## Second revision · Agent A · 2026-12-26
+
+[Independent second review](review-2.md) at 47cb3ae. The same rubric and topic checks apply to the candidate. These are author retests.
+
+| Finding and source | Change or reason deferred | Commit | Retest evidence | Remaining issue and owner |
+|---|---|---|---|---|
+| C1 · Q3 | Added a folded table comparing value-only counts with sensor-and-value counts after each morning reading. | cf32a13 | Chrome confirmed the table starts folded and shows two candidates versus one red match. Direct enumeration found one red match. | Addressed |
+| C2 · Q15 | Asked for the least information needed per ID. The chooser acknowledges that frequency lookup also works and asks which information can be dropped. | cf32a13 | Chrome selected both frequency lookup and set membership and checked each explanation. | Addressed |
+| C3 · Q20 | Moved the ticket search question ahead of the four sums, lookup and cost. | cf32a13 | Chrome verified that the prompt appears before the result. Enumerating all triples gave four valid choices. | Addressed |
+| C4 · Q23 | Added a pre-hint grouping variant to 49 with batch identity, a minimal counterexample and a second rule ignoring batch. | cf32a13 | Chrome opened the separate check with the main solution closed. Empty words from batches 7 and 8 produced two compound keys in Python. | Addressed |
+| C5 · Q29 | The singleton note asks which state diverges first. The corresponding steps explain the result. | cf32a13 | Chrome loaded A and stepped the trace. Assertions confirmed the first table difference at step 3 and the first difference in totals at step 4. | Addressed |
+| C6 · Q36 | Moved invariant assertions into the instrumented pair counter and identified the exact two lines to exchange. | cf32a13 | Reversing those updates in the displayed snippet failed with `j=0 old=0 added=1 total=1 expected=0`. The unchanged version passed all tiny inputs. | Addressed |
+| C7 · Q37 | Added a separate five-counter implementation exercise and folded Python model. | cf32a13 | Ran the model on all seven presets and all 1,093 streams of length 0–6 over −1, 0 and 1 against pair enumeration. Opened the rewrite on phone and desktop. | Addressed |
+| C8 · H7 | Asked learners to distinguish temporary key builds from retained groups for two contrasting workloads. | cf32a13 | Two 1,000-word workloads retained 2 versus 100,000 sorted characters and 26 versus 26,000 tuple slots. Both grouped outputs matched the reference. | Addressed |
+
+The candidate passed 11,326 solution checks on 26 problems plus the trace, repair, interview, snippet and mutation tests. The additional independent script passed 2,047 trace and witness cases, 75,791 practice checks and 39,056 mixed checks. Local Chrome passed 390 and 1280 px in both themes. JavaScript syntax and `git diff --check origin/main` passed. No learner or observer took part. Conceptual understanding and delayed transfer remain unverified.
