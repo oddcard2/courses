@@ -30,9 +30,9 @@ What: read lesson 7.2 (marketplaces: switchbacks, budget-split and two-sided des
 Done when: 7.2 is `done` in `PLAN.md` or has entries in `FEEDBACK.md`.
 
 ## T-010 · Build the remaining lessons (8.2 … 13.2)
-Status: doing · Lessons: 10.3, 10.4, 11.1, 12.1, 13.1, 13.2 · Owner: agent · From: chat request 2026-12-25
-What: one lesson per session, in plan order, each as its own unmerged PR, following `AGENTS.md` and the latest style (7.2, 8.1, 8.2, 8.3, 9.1, 9.2, 10.1, 10.2). 10.2 is built (PR on top of #158); next is 10.3 (regression discontinuity). Read the 7.1 to 10.2 notes in `PLAN.md` first.
-Progress: 8.1 built 2026-12-25; 8.2, 8.3, 9.1, 9.2, 10.1 and 10.2 built 2026-12-26; 6 lessons left.
+Status: doing · Lessons: 10.4, 11.1, 12.1, 13.1, 13.2 · Owner: agent · From: chat request 2026-12-25
+What: one lesson per session, in plan order, each as its own unmerged PR, following `AGENTS.md` and the latest style (7.2, 8.1, 8.2, 8.3, 9.1, 9.2, 10.1, 10.2, 10.3). 10.3 is built (PR on top of #159); next is 10.4 (instrumental variables). Read the 7.1 to 10.3 notes in `PLAN.md` first.
+Progress: 8.1 built 2026-12-25; 8.2, 8.3, 9.1, 9.2, 10.1, 10.2 and 10.3 built 2026-12-26; 5 lessons left.
 Done when: all 28 lessons are published and the hub shows 28/28.
 
 ## T-011 · Review lesson 8.1
@@ -103,6 +103,16 @@ Done when: 10.2 is `done` in `PLAN.md` or has entries in `FEEDBACK.md`.
 ## T-024 · Link earlier mentions of Lesson 10.2
 Status: todo · Lessons: 2.1, 7.1, 7.2, 10.1 · Owner: agent · From: T-010
 What: these lessons mention "Lesson 10.2" (synthetic control, geo experiments) as plain text; 10.1's footer already links it. Turn those mentions into relative links to `10-2.html` (7.2's note in `PLAN.md` asks for the switchback and geo fallback link).
+Done when: those mentions are links, and the overflow check still passes.
+
+## T-025 · Review lesson 10.3
+Status: todo · Lesson: 10.3 · Owner: you · From: T-010
+What: read lesson 10.3 (regression discontinuity), try its seven widgets on a phone, and check the rendered equations. It sits on top of PR #159 (10.2), which sits on #158, #157, #156, #155, #154, #153, #152 and #78: merge #78, #152 to #159, then 10.3.
+Done when: 10.3 is `done` in `PLAN.md` or has entries in `FEEDBACK.md`.
+
+## T-026 · Link earlier mentions of Lesson 10.3
+Status: todo · Lessons: 9.1, 9.2, 10.1 · Owner: agent · From: T-010
+What: these lessons mention regression discontinuity "(10.3)" or "Lesson 10.3" as plain text (9.1's and 9.2's relatives sections, 10.1's step on extensions and its sorter); 10.2's footer already links it. Turn those mentions into relative links to `10-3.html`.
 Done when: those mentions are links, and the overflow check still passes.
 
 ## Done
