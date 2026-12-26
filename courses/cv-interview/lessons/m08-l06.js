@@ -219,7 +219,7 @@ const Tr = (function () {
     const pl = []; o.r.slice().sort((a, b) => a.dt - b.dt).forEach(c => { if (c.dt < 0 || c.dt > W) return; let row = 0; while (pl.some(q => q[1] === row && Math.abs(q[0] - X(c.dt)) < 11)) row++; pl.push([X(c.dt), row]); const col = css(c.n === "A" ? "--good" : "--bad"); svgEl("line", { x1: X(c.dt), x2: X(c.dt), y1: 118, y2: 126 + row * 11, stroke: col, "stroke-width": 1.6 }, s); txt(s, { x: X(c.dt), y: 137 + row * 11, "text-anchor": "middle", "font-size": 12, "font-weight": 700, fill: col }, c.n); });
     const bar = (v, c) => `<span class="s86-bar"><i style="width:${(100 * v).toFixed(1)}%;background:var(${c})"></i></span>${v >= 0.995 ? "100%" : v < 0.005 ? "0%" : pct(v)}`;
     const f = v => v >= 10 ? v.toFixed(0) : v >= 0.095 ? v.toFixed(1) : v >= 0.005 ? v.toFixed(2) : "0.00";
-    $("#s86TrTab").innerHTML = `<thead><tr><th>Van</th><th class="num">similarity</th><th class="num">× appearance</th><th class="num">seconds</th><th class="num">× time</th><th>P, appearance</th><th>P, both</th></tr></thead><tbody>${o.r.map(c => `<tr${c.n === "A" ? ' class="s86-true"' : ""}><td>${c.n}${c.n === "A" ? " (true)" : ""}</td><td class="num">${c.s.toFixed(2)}</td><td class="num">${f(c.la)}</td><td class="num">${c.dt}</td><td class="num">${f(c.lt)}</td><td>${bar(c.pa, "--muted")}</td><td>${bar(c.p, "--accent")}</td></tr>`).join("")}<tr><td>none</td><td></td><td></td><td></td><td></td><td>${bar(o.na, "--muted")}</td><td>${bar(o.no, "--accent")}</td></tr></tbody>`;
+    $("#s86TrTab").innerHTML = `<thead><tr><th>Van</th><th>P, both</th><th>P, appearance</th><th class="num">similarity</th><th class="num">× appearance</th><th class="num">seconds</th><th class="num">× time</th></tr></thead><tbody>${o.r.map(c => `<tr${c.n === "A" ? ' class="s86-true"' : ""}><td>${c.n}${c.n === "A" ? " (true)" : ""}</td><td>${bar(c.p, "--accent")}</td><td>${bar(c.pa, "--muted")}</td><td class="num">${c.s.toFixed(2)}</td><td class="num">${f(c.la)}</td><td class="num">${c.dt}</td><td class="num">${f(c.lt)}</td></tr>`).join("")}<tr><td>none</td><td>${bar(o.no, "--accent")}</td><td>${bar(o.na, "--muted")}</td><td></td><td></td><td></td><td></td></tr></tbody>`;
     const best = o.r.slice().sort((a, b) => b.p - a.p)[0], ba = o.r.slice().sort((a, b) => b.pa - a.pa)[0], link = best.p > 0.5;
     $("#s86TrRes").innerHTML = resCells([
       ["Appearance alone", `${ba.n}, ${pct(ba.pa)}`, "best candidate and its probability"],
@@ -264,7 +264,7 @@ const QS = [
   { id: "ap", type: "numeric", diff: 1,
     stem: "<p>A query has G = 3 correct images in the gallery, at ranks 1, 4 and 10 (after removing same-camera images). What is its AP?</p>",
     answer: 0.6, tol: 0.003, unit: "",
-    mistakes: { "0.3": "That is INP: 3/10.", "1": "That is rank-1.", "0.2": "The mean of i/rᵢ, not of 1/G … check the numerators: they count the correct images so far, 1, 2 and 3." },
+    mistakes: { "0.3": "That is INP: 3/10.", "1": "That is rank-1.", "0.45": "That averages 1/rank. The numerator counts the correct images so far: 1, 2, then 3." },
     explain: "<p>(1/1 + 2/4 + 3/10)/3 = 1.8/3 = 0.60.</p>" },
   { id: "disagree", type: "single", diff: 2,
     stem: "<p>Model A has higher rank-1 than model B, but clearly lower mAP. What is the most likely reading?</p>",
