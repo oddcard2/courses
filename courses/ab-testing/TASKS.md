@@ -147,7 +147,7 @@ Done when: 13.2 is `done` in `PLAN.md` or has entries in `FEEDBACK.md`.
 ## Done
 
 ## T-010 · Build the remaining lessons (8.2 … 13.2)
-Status: done (2026-12-26, PR #174 and the 13.2 PR) · Lessons: 7.2 … 13.2 · Owner: agent · From: chat request 2026-12-25
+Status: done (2026-12-26, PRs #174 and #175) · Lessons: 7.2 … 13.2 · Owner: agent · From: chat request 2026-12-25
 What: one lesson per session, in plan order, each as its own unmerged PR, following `AGENTS.md` and the latest style.
 Done when: all 28 lessons are published and the hub shows 28/28.
 Result: 8.1 built 2026-12-25; 8.2 to 13.2 built 2026-12-26. With 13.2 merged, the hub shows 28 of 28. Reviews are T-011 … T-033.
