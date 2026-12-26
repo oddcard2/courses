@@ -250,7 +250,7 @@ const Gr = (function () {
     const mx = Math.max(...f), wi = f.indexOf(mx);
     $("#s82grRes").innerHTML = resCells([
       ["FMR, worst ÷ best", (mx / Math.min(...f)).toFixed(mx / Math.min(...f) < 9.95 ? 1 : 0) + "×", "false matches"],
-      ["FMR, worst ÷ geometric mean", (mx / gm).toFixed(1) + "×", "the summary NIST prefers"],
+      ["FMR, worst ÷ geometric mean", (mx / gm).toFixed(1) + "×", "summary measure favoured in NIST IR 8429"],
       ["FNMR, worst ÷ best", (Math.max(...q) / Math.min(...q)).toFixed(1) + "×", "false rejections"],
       ["Worst group against target", (mx / al).toFixed(mx / al < 9.95 ? 1 : 0) + "×", `group ${gs[wi].n}: FMR ${sciT(mx)}, target ${sciT(al)}`]
     ]);
@@ -262,7 +262,170 @@ const Gr = (function () {
   return { init, render };
 })();
 
-//__DATA__
+/* ================= cheat sheet ================= */
+const CARDS = [
+  ["Pipeline", "Detect with five landmarks → check quality and liveness → align to 112 × 112 → embed (often 512-D, unit length) → template → cosine → threshold."],
+  ["Alignment", "Least-squares similarity (Umeyama): 4 parameters, removes in-plane rotation, scale and shift, keeps the shape. Cannot undo a turned head."],
+  ["Landmark noise", "Angle error ≈ σ / √S, with S the spread of the points. Average landmark error: 0.89 σ with five points, 2.02 σ with two eyes."],
+  ["Template", "Mean of unit vectors, normalized again. Genuine score rises from ρ to at most √ρ. Diversity beats count; drop very bad photos."],
+  ["Why not the maximum?", "Every stored photo is another chance for a stranger, and bad photos match other bad photos. On IJB-A at FMR 0.1%: closest pair 3.8% TAR, mean 77.1%, learned weights 86.0%."],
+  ["LFW", "6,000 pairs, half impostor. Zero false matches in 3,000 only proves FMR < 1 in 1,000. Full since about 2015."],
+  ["1:N budget", "FPIR = 1 − (1 − FMR)^N ≈ N · FMR. For 1% at N = 10⁶: FMR ≈ 10⁻⁸. Daily alarms F: FMR ≤ F / (Q · N)."],
+  ["FRTE and FATE", "NIST's evaluations since 2023 (before: FRVT). FRTE: recognition, 1:1 and 1:N. FATE: spoofs, morphs, quality, age."],
+  ["Group differences", "NIST IR 8280 (2019): false positives differ by 10× to over 100×, even in good photos. False negatives mostly below 3×, driven by photo quality."],
+  ["PAD metrics", "APCER: attacks accepted as live, per attack type, never averaged. BPCER: real users refused. IAPAR: attack success against the complete system."],
+  ["Morph and injection", "Morph: one document photo matches two people; best defence is trusted live capture. Injection: fake video behind the camera; best defence is a trusted capture path."],
+  ["Law (Dec 2026)", "GDPR Art. 9: identifying biometrics prohibited without an exception. AI Act: face scraping banned since Feb 2025; remote identification high-risk from 2 Dec 2027; pure 1:1 verification is outside that list."]
+];
+
+/* ================= questions ================= */
+const QS = [
+  { id: "align", type: "single", diff: 1,
+    stem: "<p>Why are faces aligned with a <i>similarity</i> transform before embedding, and not with an affine one?</p>",
+    options: [
+      ["An affine transform cannot be computed from five points", "It can: five points give ten equations for six unknowns."],
+      ["A similarity removes only rotation, scale and position, which say nothing about identity; an affine fit could also stretch the face towards the template and remove proportions that identify the person", "Correct. The aim is to remove nuisance, not to fit the points as closely as possible."],
+      ["A similarity also corrects heads that are turned sideways", "No 2-D transform does that. With a 45° turn and perfect landmarks, the widget still shows an average error of 6.6 pixels."],
+      ["An affine transform would change the colours of the crop", "Neither transform touches colours; both only move pixels."]
+    ], correct: [1], explain: "<p>Four parameters, exactly the ones that belong to the camera and not to the face.</p>" },
+  { id: "dof", type: "numeric", diff: 1,
+    stem: "<p>How many free parameters does a 2-D similarity transform have?</p>",
+    answer: 4, tol: 0.1, unit: "",
+    mistakes: { 6: "That is an affine transform.", 3: "That is a rigid transform, which has no scale.", 8: "That is a homography." },
+    explain: "<p>One rotation, one scale, two for the shift. Two point pairs determine it exactly, so with only the eyes no noise is averaged out.</p>" },
+  { id: "pad", type: "single", diff: 1,
+    stem: "<p>A door system matches a printed photo of an employee to that employee's template and opens. Which component failed, and which metric describes it?</p>",
+    options: [
+      ["The recognizer; its FMR is too high", "The recognizer was right: the photo does show the enrolled person. FMR counts different people who match by chance."],
+      ["The threshold was too strict", "A stricter threshold would make acceptance harder, and a good print would still pass."],
+      ["Presentation attack detection is missing or failed; its miss rate for one attack type is the APCER", "Correct. APCER is reported per kind of attack. For the complete system, detection plus matching, the rate is IAPAR."],
+      ["Alignment; the metric is the landmark error", "The face was aligned well enough to match."]
+    ], correct: [2], explain: "<p>A better recognizer makes this worse, if anything. Whether the input is a live face is a separate question with its own test.</p>" },
+  { id: "order", type: "order", diff: 1,
+    stem: "<p>Put these milestones in order, earliest first.</p>",
+    items: ["Eigenfaces: PCA on aligned faces", "Labeled Faces in the Wild", "DeepFace reaches 97.35% on LFW", "FaceNet's triplet-trained embedding", "MS-Celeb-1M is taken down", "NIST splits FRVT into FRTE and FATE"],
+    start: [3, 0, 5, 2, 4, 1],
+    explain: "<p>1991, 2007, 2014, 2015, 2019, 2023.</p>" },
+  { id: "pipe", type: "multi", diff: 1,
+    stem: "<p>Which statements about a modern face pipeline are correct? Select all that apply.</p>",
+    options: [
+      ["Replacing only the face detector can change recognition accuracy", "Correct. RetinaFace in place of MTCNN raised an ArcFace system from 98.37% to 99.49% on CFP-FP, through better landmarks."],
+      ["New users are added by computing a template, with no training", "Correct. That is the reason to learn an embedding and not a classifier over users."],
+      ["A cosine of 0.87 means an 87% probability of being the same person", "No. The scale of the scores depends on the model, and a probability also needs a prior."],
+      ["A stricter quality gate can lower FNMR while the user is rejected just as often", "Correct. Refused images move from FNMR to 'failure to acquire'. Report both."],
+      ["3-D frontalization is a standard step today", "No. DeepFace used it. With more data, networks learned to handle pose, and 2-D alignment stayed."]
+    ], correct: [0, 1, 3], explain: "<p>The stages before the network decide much of the accuracy, and an error rate is only meaningful together with what was refused before it.</p>" },
+  { id: "noise", type: "numeric", diff: 2,
+    stem: "<p>A face in an image has its eye centres 60 pixels apart. A detector places each eye with independent noise of standard deviation 2 pixels per coordinate. You align with the two eyes only. What is the standard deviation of the rotation error, in degrees? (Hint: only the noise perpendicular to the line between the eyes matters.)</p>",
+    answer: 2.7, tol: 0.1, unit: "°",
+    mistakes: { "1.91": "That is the noise of one eye, 2/60. Both ends of the line move, so their variances add.", "3.82": "The two noises are independent: add variances, not standard deviations.", "0.047": "That is the answer in radians. Multiply by 57.3.", "0.05": "That is roughly the answer in radians. Multiply by 57.3." },
+    explain: "<p>The difference of two independent errors has standard deviation \\(2\\sqrt2 = 2.83\\) pixels. Over a baseline of 60 pixels: \\(2.83/60 = 0.047\\) rad = 2.7°. The formula from M2 agrees: \\(S = 2 \\cdot 30^2 = 1{,}800\\) and \\(2/\\sqrt{1800} = 0.047\\).</p>" },
+  { id: "fpir", type: "numeric", diff: 2,
+    stem: "<p>A system with an FMR of 10⁻⁵ searches a gallery of 100,000 people. If comparisons are independent, what is the probability that a person who is <i>not</i> enrolled causes a false match? Answer in percent.</p>",
+    answer: 63.2, tol: 0.7, unit: "%",
+    mistakes: { 100: "N · FMR = 1 is the expected number of false matches, not the probability of at least one. Use 1 − (1 − FMR)^N.", "0.001": "That is a single comparison. This search makes 100,000 of them.", "36.8": "That is the probability of no false match." },
+    explain: "<p>\\(1 - (1 - 10^{-5})^{100000} \\approx 1 - e^{-1} = 63.2\\%\\). When N · FMR reaches 1, the approximation FPIR ≈ N · FMR no longer holds.</p>" },
+  { id: "lfw", type: "single", diff: 2,
+    stem: "<p>Model A scores 99.78% on LFW, model B 99.83%. A colleague wants to choose B for a building's access system. What is the best reply?</p>",
+    options: [
+      ["Agree: B makes 23% fewer errors", "13 errors against 10. A difference of 3 in 6,000 pairs is well within chance."],
+      ["Disagree: LFW is too easy because all its faces are frontal", "The photos vary in pose and light. The problem is the size of the test and where it measures."],
+      ["The difference is about three pairs, and with 3,000 impostor pairs LFW says nothing about FMR below 10⁻³; compare both at the FMR you need, on your own kind of images", "Correct. LFW accuracy is measured near the equal error rate, and access control lives in the tail."],
+      ["Take the average of both models' accuracies", "That does not make the measurement more relevant or more precise."]
+    ], correct: [2], explain: "<p>With zero false matches in 3,000 impostor pairs, the 95% upper bound on FMR is still about 1 in 1,000.</p>" },
+  { id: "demo", type: "single", diff: 2,
+    stem: "<p>What did NIST's 2019 report on demographic effects (IR 8280) find about most algorithms at one fixed threshold?</p>",
+    options: [
+      ["False positive rates differed much more between groups than false negative rates, often by a factor of 10 to over 100", "Correct. False negatives usually differed by less than a factor of 3 and depended strongly on photo quality."],
+      ["False negatives differed most; false positives were nearly equal", "The other way round."],
+      ["Women with darker skin had an error rate of 34.7%", "That number is from Gender Shades (2018), which tested gender <i>classification</i>, not recognition."],
+      ["All algorithms showed the same pattern", "No. Several algorithms developed in China did not show raised false positives on East Asian faces, and some 1:N algorithms showed no detectable difference in false positives."]
+    ], correct: [0], explain: "<p>Two errors, two causes: false negatives come largely from capture, false positives from how the embedding places people. Always say which error you mean.</p>" },
+  { id: "law", type: "multi", diff: 2,
+    stem: "<p>Which statements about EU law are correct as of 26 December 2026? Select all that apply.</p>",
+    options: [
+      ["Building a recognition database by untargeted scraping of faces from the web is prohibited under the AI Act", "Correct. Article 5, applicable since 2 February 2025."],
+      ["The duties for high-risk remote biometric identification systems have applied since August 2026", "No longer true. Regulation (EU) 2026/1744 moved them to 2 December 2027."],
+      ["A system whose sole purpose is 1:1 verification is outside the AI Act's high-risk biometric category", "Correct. Annex III, point 1 excludes it. The GDPR still applies."],
+      ["Since phone unlock is not high-risk, a central database of its templates needs no legal basis", "Wrong. The GDPR prohibits processing biometric data to identify people unless an exception applies, whatever the AI Act's risk class."],
+      ["For high-risk remote identification, a match must in general be verified by two people before anyone acts on it", "Correct. Article 14(5), with an exception for some law enforcement and border uses."]
+    ], correct: [0, 2, 4], explain: "<p>The line between verification and identification is a technical and a legal one. Dates move, so check them before you rely on them.</p>" },
+  { id: "norm", type: "code", diff: 3,
+    stem: "<p>After users were asked to enrol five photos and no longer one, the average genuine score stayed at 0.50, although theory promised about 0.65. The code:</p><pre><code>E = F.normalize(net(photos), dim=1)   # 5 x 512\ntemplate = E.mean(0)\nscore = template @ F.normalize(net(probe), dim=1)[0]</code></pre><p>What is wrong?</p>",
+    options: [
+      ["The five photos should be averaged before the network", "Averaging pixels of different photos gives a ghost image."],
+      ["The template is not normalized again; the mean of five unit vectors has length of about 0.775 here, and every score is multiplied by it", "Correct. 0.645 × 0.775 = 0.50. Without the second normalization the score is only the average of the five single scores."],
+      ["The photos should not be normalized before averaging", "Then photos with long vectors would dominate. That can act as a quality weight, but it does not explain the score of 0.50."],
+      ["Five photos are too few; the gain starts at about twenty", "Most of the gain comes early: 0.577 with two photos, 0.645 with five, at most 0.707."]
+    ], correct: [1], explain: "<p>\\(\\lVert \\bar e\\rVert = \\sqrt{\\rho + (1-\\rho)/k} = \\sqrt{0.5 + 0.1} = 0.775\\). The factor differs from person to person, so one threshold means a different FMR for each template.</p>" },
+  { id: "maxf", type: "single", diff: 3,
+    stem: "<p>A gate stores ten video frames per employee and accepts a visitor if <i>any</i> frame matches. At the design threshold the FMR is far above plan, and most false matches involve blurred visitors. What is the best explanation and fix?</p>",
+    options: [
+      ["The network is overfitted to the employees; retrain it", "The network has not been trained on the employees at all; they were only enrolled."],
+      ["Ten comparisons per person multiply the chances, and blurred images of different people resemble each other; reject poor frames and compare with one quality-weighted mean", "Correct. Unrecognizable faces form their own cluster in the embedding space, and the maximum finds exactly those pairs."],
+      ["Use the minimum score over the ten frames", "Then a single bad frame blocks the employee. FNMR would explode."],
+      ["Store a hundred frames for a better maximum", "More frames, more chances for a stranger, and more bad frames."]
+    ], correct: [1], explain: "<p>On IJB-A at an FMR of 0.1%, taking the closest pair of frames gave a TAR of 3.8%, averaging 77.1%, learned weights 86.0%.</p>" },
+  { id: "thr", type: "multi", diff: 3,
+    stem: "<p>At one threshold, group C has 136 times the FMR of group A, with nearly equal FNMR. Which statements are correct? Select all that apply.</p>",
+    options: [
+      ["Setting the threshold on a pooled test set guarantees every group the target FMR", "No. The pooled average is dominated by the large groups. In the widget, C is still 17 times above the target."],
+      ["Setting it on the worst group keeps every group at or below the target, at the price of more rejections for all", "Correct. In the widget, A's FNMR rises from 0.25% to 4.83%."],
+      ["Separate thresholds can equalize FMR, but then FNMR differs, and the system must know each person's group", "Correct. 0.25% against 6.66% in the widget, plus processing of sensitive data and different treatment for equal scores."],
+      ["Brighter lighting at the camera is the most direct remedy", "Capture quality mainly drives false negatives. False positives differ even between excellent portraits."],
+      ["Training data with more <i>people</i> from group C is a direct remedy", "Correct. The network must learn what separates people within the group. More photos of the same few people do not teach that."]
+    ], correct: [1, 2, 4], explain: "<p>A threshold decides who carries the error. A better embedding makes the error smaller.</p>" },
+  { id: "watch", type: "numeric", diff: 3,
+    stem: "<p>A venue searches 40,000 visitors a day against a watch list of 500 people and accepts at most 2 false alarms a day. What per-comparison FMR is needed? Give the answer in units of 10⁻⁷.</p>",
+    answer: 1, tol: 0.03, unit: "×10⁻⁷",
+    mistakes: { 500: "That is 2/40,000 = 5 × 10⁻⁵, the FPIR per visitor. Divide by the 500 comparisons each visitor causes.", 40000: "That is 2/500. The budget must also be divided by the number of visitors.", "0.5": "The budget is 2 alarms a day, not 1." },
+    explain: "<p>\\(\\alpha = F/(Q N) = 2/(40{,}000 \\cdot 500) = 10^{-7}\\). If five listed people visit and are found 90% of the time, 4.5 of 6.5 alarms are right. Then ask how many impostor comparisons it would take to <i>verify</i> 10⁻⁷ on your own cameras: tens of millions.</p>" }
+];
+
+/* ================= open-ended ================= */
+const OES = [
+  { id: "pipe", code: "W", label: "Why / mechanism", diff: 1,
+    prompt: "Walk me through a face verification system from the camera frame to the decision. What does each stage contribute, and where do errors come from?",
+    model: "<ul><li><b>Detection and landmarks:</b> boxes and five points. Missed faces never reach the matcher; they count as failure to acquire, and the user sees a rejection.</li><li><b>Quality and liveness:</b> refuse blur, darkness and extreme pose, because bad images cause false matches as well as rejections. Check that the input is a live face, which the matcher cannot know.</li><li><b>Alignment:</b> a least-squares similarity to a 112 × 112 template removes rotation, scale and position. Landmark noise and small faces turn into rotation errors; turned heads remain.</li><li><b>Embedding:</b> a network trained on many identities gives a unit vector. Weak where the training data was thin: ages, poses, cameras, groups.</li><li><b>Template:</b> normalized, quality-weighted mean of several different photos.</li><li><b>Decision:</b> cosine against a threshold that was set for a target FMR on data like the deployment's, and set again after every change of model or preprocessing.</li></ul><p>In the field I would expect most rejections to come from capture and only a minority from the embedding, so I would look at the failures stage by stage before changing the model.</p>",
+    must: ["Names the stages in order with the purpose of each", "Alignment: what it removes and what it cannot", "Threshold set for a target FMR on representative data"],
+    nice: ["Failure to acquire counted separately", "Template fusion and renormalization"],
+    senior: ["Per-camera and per-group monitoring; threshold belongs to the model version"],
+    flags: ["Trains a classifier with one class per user", "Never mentions a threshold or an error rate"],
+    follow: ["What changes for 1:N?", "How do you find out which stage fails most?", "What do you do when the model is upgraded?"] },
+  { id: "umeyama", code: "M", label: "Derivation", diff: 3,
+    prompt: "Derive the least-squares similarity transform between two sets of 2-D landmarks. Then explain how landmark noise propagates with two and with five points.",
+    model: "<p>Minimize \\(\\sum\\lVert sRp_i + t - q_i\\rVert^2\\). The derivative in \\(t\\) gives \\(t = \\bar q - sR\\bar p\\), so centre both sets. Expanding, only the cross term depends on the rotation: \\(A\\cos\\varphi + B\\sin\\varphi\\) with \\(A = \\sum q'\\cdot p'\\) and \\(B = \\sum (q'_y p'_x - q'_x p'_y)\\). The maximum is at \\(\\varphi = \\operatorname{atan2}(B, A)\\), and then \\(s = \\sqrt{A^2+B^2}/\\sum\\lVert p'\\rVert^2\\). In general dimension: SVD of the covariance, with a sign correction by \\(\\det(UV^\\top)\\) to exclude reflections (Umeyama, 1991).</p><p><b>Noise.</b> With complex numbers the fit is a linear regression, so the errors of angle and relative scale have standard deviation \\(\\sigma/\\sqrt S\\), where \\(S\\) is the sum of squared distances from the centre. A point at distance \\(r\\) from the centre moves by \\(\\sigma\\sqrt{2(1/n + r^2/S)}\\). For the usual template S is 621 for two eyes and 2,702 for five points: 2.3° against 1.1° per pixel of noise, and 2.0σ against 0.89σ on average over the landmarks. The mouth is worst with eyes only, because it is far from the short baseline. In the crop σ is the detector's noise divided by the face size, so small faces suffer most.</p>",
+    must: ["Shift from the centroids", "Rotation from the cross term with atan2, then the scale", "Noise shrinks with the spread of the points"],
+    nice: ["Reflection check in the SVD form", "The lever-arm formula for a distant point"],
+    senior: ["Total squared error equals σ² times the number of parameters; effect of face size; why a similarity and not an affine fit"],
+    flags: ["Fits an affine transform and calls it a similarity", "Does not centre the points"],
+    follow: ["What happens if left and right eye are swapped?", "How would you weight landmarks with different confidence?", "What would you do for profile faces?"] },
+  { id: "dbg", code: "D", label: "Debug scenario", diff: 2,
+    prompt: "An access system's rejections double after the cameras move from the lobby to a corridor with ceiling lights and steeper angles. False accepts look unchanged. What do you do?",
+    model: "<ul><li><b>Locate the loss.</b> Split the rejections: face not found, refused by the quality gate, refused by liveness, or scored below the threshold. Compare each with the lobby numbers, and look at fifty failed captures.</li><li><b>Likely causes.</b> Steep pitch (landmarks and embedding suffer, and a 2-D alignment cannot fix it), shadows from ceiling lights, smaller faces and motion blur.</li><li><b>Fix capture first.</b> Lower the camera or add a second one, add frontal light, use the best of several frames or a fused template of the pass.</li><li><b>Then enrolment.</b> Let users add a photo in the corridor under supervision, so that the template covers the new conditions.</li><li><b>Threshold last.</b> Genuine scores moved down. A lower threshold hides that by raising the FMR. 'False accepts look unchanged' means little, since they are rarely noticed: measure impostor scores in the corridor and decide with intervals.</li><li><b>Model.</b> If pitch remains a problem, fine-tune or switch to a network trained with more pose variation, then set the threshold again.</li><li><b>Prevent it.</b> Score distributions, quality and failure to acquire per camera on a dashboard; acceptance test before a camera goes live. Check whether some groups or body heights are hit harder.</li></ul>",
+    must: ["Splits failures by stage before acting", "Improves capture or uses several frames", "Measures FMR on corridor data before touching the threshold"],
+    nice: ["Enrolment under the new conditions", "Quality gate can move errors out of sight"],
+    senior: ["Points out that unchanged false accepts are not evidence; per-camera monitoring and per-group check"],
+    flags: ["Lowers the threshold at once", "Starts by retraining the network"],
+    follow: ["How many impostor comparisons do you need to verify FMR 10⁻⁴?", "What are the risks of updating templates automatically?", "How would you choose the best frame?"] },
+  { id: "missing", code: "S", label: "System design", diff: 3,
+    prompt: "A city in the EU asks you to design a system that finds missing people in live camera feeds. Outline the design, the numbers and the conditions under which you would refuse. Assume it is the end of 2026.",
+    model: "<ul><li><b>Law first.</b> This is real-time remote biometric identification in public places. For law enforcement the AI Act prohibits it except for narrow aims, and a targeted search for missing persons is one of them. It then needs national law that allows it, prior authorization for each use (in urgent cases requested within 24 hours), limits in time and place, a fundamental rights impact assessment and registration. The GDPR or the police data protection rules apply as well. High-risk duties start on 2 December 2027; I would build to them now. Counsel confirms all of this.</li><li><b>Design.</b> A small gallery: only authorized cases, good photos, an expiry date. Detection and quality check at the edge; faces that do not match are discarded at once and never stored. Search against the gallery, link detections of the same person over several frames before alerting, and show two trained reviewers both images, the time gap and the quality. Two independent confirmations before anyone is approached.</li><li><b>Budget.</b> 100 cameras, 5,000 people each per day: 500,000 searches; 20 missing people: 10 million comparisons a day. For 5 false alerts a day FMR must be 5 × 10⁻⁷, on crowd images. With perhaps one true sighting a day, most alerts will be false; staff must know that.</li><li><b>Special difficulties.</b> Children and old photos: ageing lowers genuine scores, and FMR is higher for children. Test on such cases and per group.</li><li><b>Safeguards.</b> Encrypted templates, logged searches, independent audit, public figures on alerts and outcomes, deletion when a case is closed.</li><li><b>Refuse if</b> the gallery may grow to other purposes, there is no authorization process, alerts trigger action without review, or tests cannot reach the budget. Offer alternatives: searching recorded video for one authorized case, public appeals.</li></ul>",
+    must: ["Legal conditions before architecture", "Error budget with numbers", "Human review before action"],
+    nice: ["Discards non-matching faces at once", "Link several frames before alerting"],
+    senior: ["Names children and ageing as the hard cases; gives concrete criteria for refusing"],
+    flags: ["Treats legality as somebody else's problem", "Automatic action on a match", "Quotes accuracy on LFW"],
+    follow: ["What share of alerts will be correct?", "How do you stop the watch list from growing?", "How would you test it without filming the public?"] },
+  { id: "nist", code: "P", label: "Paper discussion", diff: 2,
+    prompt: "Summarize NIST's 2019 report on demographic effects (IR 8280) for a product team that is about to buy a face recognition system. What did it show, what did it not show, and what should the team do?",
+    model: "<p><b>What it did.</b> 189 mostly commercial algorithms from 99 developers, 18.27 million images of 8.49 million people, with errors broken down by sex, age, and race or country of birth, in 1:1 and 1:N.</p><p><b>What it showed.</b> At a fixed threshold, false positive rates differ between groups often by a factor of 10 to more than 100, even with good photos. False negative rates usually differ by less than a factor of 3 and are tied to image quality. Pairing impostors by sex, age and country raises the false match rate by more than ten times compared with random pairs. The size of the effect depends on the algorithm: some identification algorithms had no detectable difference in false positives.</p><p><b>What it did not show.</b> That every system has the same bias; how today's versions behave; the cause, since the training data is not public; or the error rates on your cameras. It is also not the Gender Shades study, which tested gender classification.</p><p><b>What to do.</b> Ask for the FRTE results of the exact version on offer, including its demographic table. Test on your own images, per group, at your threshold, with impostors matched by group. Set the threshold for the worst group and budget the extra rejections. Track both errors per group after launch, and write a limit into the contract. In 1:1, a high false match rate for one group is a security hole for those users; in 1:N, it means more wrongful stops.</p>",
+    must: ["Separates false positives from false negatives", "Says that it depends on the algorithm", "Recommends testing the exact version per group at the operating threshold"],
+    nice: ["Scale of the study", "Matched impostors raise FMR"],
+    senior: ["States limits: closed algorithms, no proof of cause, date; different harm in 1:1 and 1:N"],
+    flags: ["Quotes one overall 'bias percentage'", "Confuses it with gender classification studies"],
+    follow: ["How large must a group be in your test set?", "Would you use one threshold per group?", "How do FMR differences show up in a 1:N system?"] }
+];
+
 /* ================= boot ================= */
 Course.lesson({
   id: "m08-l02",
