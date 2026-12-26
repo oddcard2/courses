@@ -2,65 +2,188 @@
 (function () {
 "use strict";
 const { $, css, svgEl, segInit } = Course.util;
-const txt = (svg, attrs, s) => { const t = svgEl("text", attrs, svg); t.textContent = s; return t; };
+const txt = (svg, attrs, s) => {
+  const a = Object.assign({}, attrs), st = [];
+  if (a.fill) { st.push("fill:" + a.fill); delete a.fill; }
+  st.push("font-size:" + (a["font-size"] || 12) + "px"); delete a["font-size"];
+  if (a["font-weight"]) { st.push("font-weight:" + a["font-weight"]); delete a["font-weight"]; }
+  a.style = st.join(";");
+  const t = svgEl("text", a, svg); t.textContent = s; return t;
+};
 const resCells = (cells) => cells.map(c => `<div class="res"><span class="k">${c[0]}</span><span class="v">${c[1]}</span><span class="s">${c[2]}</span></div>`).join("");
-function mulberry32(a) { return function () { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
-function gaussFrom(r) { return () => { let u = 0, v = 0; while (u === 0) u = r(); v = r(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); }; }
-const fmtE = v => { if (v === 0) return "0"; const e = Math.floor(Math.log10(v)), m = v / 10 ** e; return Math.abs(m - 1) < 0.01 ? `1e${e}` : `${m.toFixed(1)}e${e}`; };
+const comma = (n) => Math.round(n).toLocaleString("en-US");
+function rngU(seed) { let a = seed >>> 0; return () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+function gaussOf(u) { let spare = null; return () => { if (spare !== null) { const s = spare; spare = null; return s; } let a, b, r; do { a = 2 * u() - 1; b = 2 * u() - 1; r = a * a + b * b; } while (r >= 1 || r === 0); const f = Math.sqrt(-2 * Math.log(r) / r); spare = b * f; return a * f; }; }
+/* upper tail of the standard normal, accurate far into the tail (continued fraction beyond 3, series below) */
+function Qn(z) {
+  if (z < 0) return 1 - Qn(-z);
+  const ph = Math.exp(-z * z / 2) / Math.sqrt(2 * Math.PI);
+  if (z > 3) { let f = 0; for (let k = 60; k >= 1; k--) f = k / (z + f); return ph / (z + f); }
+  let t = z, s = z; for (let k = 1; k < 80; k++) { t *= z * z / (2 * k + 1); s += t; } return 0.5 - ph * s;
+}
+function zOf(p) { let lo = -10, hi = 40; for (let i = 0; i < 90; i++) { const m = (lo + hi) / 2; if (Qn(m) > p) lo = m; else hi = m; } return (lo + hi) / 2; }
+const SUP = { "-": "⁻", 0: "⁰", 1: "¹", 2: "²", 3: "³", 4: "⁴", 5: "⁵", 6: "⁶", 7: "⁷", 8: "⁸", 9: "⁹" };
+const pow10 = (e) => "10" + String(e).split("").map(c => SUP[c]).join("");
+const sciT = (v, d = 1) => { if (v === 0) return "0"; let e = Math.floor(Math.log10(v)), m = v / 10 ** e; if (+m.toFixed(d) >= 10) { m /= 10; e++; } return Math.abs(m - 1) < 0.5 * 10 ** -d ? pow10(e) : `${m.toFixed(d)}×${pow10(e)}`; };
+const pctT = (p) => { const v = 100 * p; return (v === 0 ? "0" : v >= 99.95 ? v.toFixed(2) : v >= 10 ? v.toFixed(1) : v >= 0.1 ? v.toFixed(2) : v >= 0.001 ? v.toFixed(4) : sciT(v)) + "%"; };
+
+/* ================= schematic face (drawn, not a real person): polylines in template coordinates plus a rough depth z ================= */
+const TPL = [[38.2946, 51.6963], [73.5318, 51.5014], [56.0252, 71.7366], [41.5493, 92.3655], [70.7299, 92.2041]];
+const DEPTH = [0, 0, 20, 4, 4];
+const FACE = (function () {
+  const ell = (cx, cy, rx, ry, z, a0 = 0, a1 = 2 * Math.PI) => Array.from({ length: 41 }, (_, k) => { const a = a0 + (a1 - a0) * k / 40; return [cx + rx * Math.cos(a), cy + ry * Math.sin(a), z]; });
+  return [
+    { p: ell(56, 64, 40, 54, -14), w: 2, fill: true },
+    { p: ell(38.3, 51.6, 7, 3.6, 0), w: 1.4 }, { p: ell(73.5, 51.5, 7, 3.6, 0), w: 1.4 },
+    { p: [[28, 42, 1], [38, 38, 3], [47, 41, 3]], w: 2 }, { p: [[65, 41, 3], [74, 38, 3], [84, 42, 1]], w: 2 },
+    { p: [[54, 53, 6], [55, 62, 13], [56, 71.7, 20], [51, 76, 11], [61, 76, 11]], w: 1.4 },
+    { p: [[41.5, 92.4, 4], [49, 90, 8], [56, 91.5, 9], [63, 90, 8], [70.7, 92.2, 4], [63, 97, 8], [56, 98.5, 9], [49, 97, 8], [41.5, 92.4, 4]], w: 1.6 }
+  ];
+})();
+function drawFace(svg, map, ink, skin) {
+  FACE.forEach(f => svgEl("path", { d: f.p.map((q, i) => { const r = map(q); return (i ? "L" : "M") + r[0].toFixed(1) + "," + r[1].toFixed(1); }).join(" "), fill: f.fill ? skin : "none", stroke: ink, "stroke-width": f.w, "stroke-linejoin": "round", "stroke-linecap": "round" }, svg));
+}
 
 /* ================= five-point alignment ================= */
 const Al = (function () {
-  const TPL = [[38.2946, 51.6963], [73.5318, 51.5014], [56.0252, 71.7366], [41.5493, 92.3655], [70.7299, 92.2041]];
-  const NAMES = ["left eye", "right eye", "nose", "left mouth", "right mouth"], COL = ["#2f6fdb", "#2f6fdb", "#2a9d6f", "#d9822b", "#d9822b"];
-  let noise = [], npts = 5;
-  function umeyama(P, Q) {
-    const n = P.length, mp = [0, 0], mq = [0, 0];
-    P.forEach(p => { mp[0] += p[0] / n; mp[1] += p[1] / n; }); Q.forEach(q => { mq[0] += q[0] / n; mq[1] += q[1] / n; });
-    let a = 0, b = 0, c = 0, d = 0, vp = 0;
-    for (let i = 0; i < n; i++) { const px = P[i][0] - mp[0], py = P[i][1] - mp[1], qx = Q[i][0] - mq[0], qy = Q[i][1] - mq[1]; a += qx * px; b += qx * py; c += qy * px; d += qy * py; vp += px * px + py * py; }
-    /* for 2D similarity: rotation angle and scale from the cross-covariance */
-    const ang = Math.atan2(c - b, a + d), s = Math.hypot(a + d, c - b) / vp;
-    const R = [[Math.cos(ang), -Math.sin(ang)], [Math.sin(ang), Math.cos(ang)]];
-    const t = [mq[0] - s * (R[0][0] * mp[0] + R[0][1] * mp[1]), mq[1] - s * (R[1][0] * mp[0] + R[1][1] * mp[1])];
-    return { s, R, t, ang };
+  const NAMES = ["left eye", "right eye", "nose tip", "left mouth corner", "right mouth corner"], COL = ["--accent", "--accent", "--good", "--hot", "--hot"];
+  const NMC = 2000;
+  let npts = 5, draw = 0, noise = [], mc = null;
+  /* least-squares similarity P -> Q (Umeyama; in 2-D a complex ratio) */
+  function fit(P, Q) {
+    const n = P.length; let mx = 0, my = 0, nx = 0, ny = 0;
+    for (let i = 0; i < n; i++) { mx += P[i][0] / n; my += P[i][1] / n; nx += Q[i][0] / n; ny += Q[i][1] / n; }
+    let a = 0, b = 0, v = 0;
+    for (let i = 0; i < n; i++) { const px = P[i][0] - mx, py = P[i][1] - my, qx = Q[i][0] - nx, qy = Q[i][1] - ny; a += qx * px + qy * py; b += qy * px - qx * py; v += px * px + py * py; }
+    a /= v; b /= v;
+    return { a, b, tx: nx - a * mx + b * my, ty: ny - b * mx - a * my };
   }
-  const apply = (T, p) => [T.s * (T.R[0][0] * p[0] + T.R[0][1] * p[1]) + T.t[0], T.s * (T.R[1][0] * p[0] + T.R[1][1] * p[1]) + T.t[1]];
+  const ap = (T, p) => [T.a * p[0] - T.b * p[1] + T.tx, T.b * p[0] + T.a * p[1] + T.ty];
+  const inv = (T, q) => { const x = q[0] - T.tx, y = q[1] - T.ty, d = T.a * T.a + T.b * T.b; return [(T.a * x + T.b * y) / d, (T.a * y - T.b * x) / d]; };
+  const idxOf = (n) => n === 5 ? [0, 1, 2, 3, 4] : [0, 1];
+  function toImage(roll, sc, yaw) {
+    const th = roll * Math.PI / 180, ps = yaw * Math.PI / 180, c = Math.cos(th), s = Math.sin(th);
+    return (q) => { const x = (q[0] - 56) * Math.cos(ps) + (q[2] || 0) * Math.sin(ps), y = q[1] - 64; return [150 + sc * (c * x - s * y), 150 + sc * (s * x + c * y)]; };
+  }
+  function meanErr(truth, sg, n) {
+    const idx = idxOf(n), Q = idx.map(i => TPL[i]); let s = 0;
+    for (let k = 0; k < NMC; k++) {
+      const T = fit(idx.map(i => [truth[i][0] + sg * mc[10 * k + 2 * i], truth[i][1] + sg * mc[10 * k + 2 * i + 1]]), Q);
+      for (let i = 0; i < 5; i++) { const r = ap(T, truth[i]); s += (r[0] - TPL[i][0]) ** 2 + (r[1] - TPL[i][1]) ** 2; }
+    }
+    return Math.sqrt(s / NMC / 5);
+  }
+  function newNoise() { const g = gaussOf(rngU(41 + draw)); noise = TPL.map(() => [g(), g()]); }
   function render() {
-    const roll = +$("#alR").value, sc = +$("#alS").value, sg = +$("#alN").value;
-    $("#alROut").textContent = roll; $("#alSOut").textContent = sc.toFixed(1); $("#alNOut").textContent = sg.toFixed(1);
-    const th = roll * Math.PI / 180, C = [160, 150];
-    const det = TPL.map((q, i) => { const x = q[0] - 56, y = q[1] - 56; return [C[0] + sc * (Math.cos(th) * x - Math.sin(th) * y) + sg * noise[i][0], C[1] + sc * (Math.sin(th) * x + Math.cos(th) * y) + sg * noise[i][1]]; });
-    const idx = npts === 5 ? [0, 1, 2, 3, 4] : [0, 1];
-    const T = umeyama(idx.map(i => det[i]), idx.map(i => TPL[i]));
-    const aligned = det.map(p => apply(T, p));
-    const err = aligned.map((p, i) => Math.hypot(p[0] - TPL[i][0], p[1] - TPL[i][1]));
-    const rmse = Math.sqrt(err.reduce((a, e) => a + e * e, 0) / 5);
-    const svg = $("#svgAl"); svg.innerHTML = "";
-    svgEl("rect", { x: 10, y: 10, width: 300, height: 270, fill: css("--sunk") }, svg);
-    /* crop square mapped back to the image */
-    const inv = q => { const x = (q[0] - T.t[0]) / T.s, y = (q[1] - T.t[1]) / T.s; return [T.R[0][0] * x + T.R[1][0] * y, T.R[0][1] * x + T.R[1][1] * y]; };
-    const corners = [[0, 0], [112, 0], [112, 112], [0, 112]].map(inv);
-    svgEl("polygon", { points: corners.map(p => p.map(v => v.toFixed(1)).join(",")).join(" "), fill: css("--accent"), "fill-opacity": 0.08, stroke: css("--accent"), "stroke-width": 1.6 }, svg);
-    svgEl("ellipse", { cx: C[0], cy: C[1] + 4 * sc, rx: 34 * sc, ry: 46 * sc, transform: `rotate(${roll} ${C[0]} ${C[1]})`, fill: "none", stroke: css("--muted"), "stroke-dasharray": "4 3" }, svg);
-    det.forEach((p, i) => svgEl("circle", { cx: p[0], cy: p[1], r: idx.includes(i) ? 4 : 3, fill: COL[i], "fill-opacity": idx.includes(i) ? 1 : 0.45 }, svg));
-    txt(svg, { x: 14, y: 26 }, "image: detected landmarks and crop region").style.fontSize = "10px";
-    const X0 = 380, Y0 = 20, K = 2.3;
-    svgEl("rect", { x: X0, y: Y0, width: 112 * K, height: 112 * K, fill: css("--surface"), stroke: css("--line") }, svg);
-    TPL.forEach(q => svgEl("circle", { cx: X0 + q[0] * K, cy: Y0 + q[1] * K, r: 7, fill: "none", stroke: css("--muted"), "stroke-width": 1.5 }, svg));
-    aligned.forEach((p, i) => { const x = X0 + p[0] * K, y = Y0 + p[1] * K; if (x > X0 - 20 && x < X0 + 280 && y > 0 && y < 290) svgEl("circle", { cx: x, cy: y, r: 4, fill: COL[i] }, svg); });
-    txt(svg, { x: X0, y: 14 }, "112 × 112 template: gray = target, dots = aligned").style.fontSize = "10px";
-    const rec = -T.ang * 180 / Math.PI;
-    $("#alRes").innerHTML = resCells([
-      ["Recovered roll", rec.toFixed(1) + "°", `true ${roll}°`],
-      ["Scale to template", T.s.toFixed(3), `true ${(1 / sc).toFixed(3)}`],
-      ["Residual (RMSE)", rmse.toFixed(2) + " px", "template pixels, all 5 landmarks"],
-      ["Worst landmark", `${Math.max(...err).toFixed(2)} px`, NAMES[err.indexOf(Math.max(...err))]]
+    const A = $("#s82alA"), B = $("#s82alB"); if (!A) return;
+    const roll = +$("#s82alR").value, sc = +$("#s82alS").value, sg = +$("#s82alN").value, yaw = +$("#s82alY").value;
+    $("#s82alRo").textContent = roll + "°"; $("#s82alSo").textContent = sc.toFixed(1) + "×"; $("#s82alNo").textContent = sg.toFixed(1) + " px"; $("#s82alYo").textContent = yaw + "°";
+    const map = toImage(roll, sc, yaw), truth = TPL.map((q, i) => map([q[0], q[1], DEPTH[i]]));
+    const det = truth.map((p, i) => [p[0] + sg * noise[i][0], p[1] + sg * noise[i][1]]), idx = idxOf(npts);
+    const T = fit(idx.map(i => det[i]), idx.map(i => TPL[i]));
+    const ink = css("--muted"), skin = css("--surface"), acc = css("--accent");
+    A.innerHTML = ""; B.innerHTML = "";
+    svgEl("rect", { x: 0, y: 0, width: 300, height: 300, fill: css("--sunk") }, A);
+    drawFace(A, map, ink, skin);
+    svgEl("polygon", { points: [[0, 0], [112, 0], [112, 112], [0, 112]].map(q => inv(T, q).map(v => v.toFixed(1)).join(",")).join(" "), fill: "none", stroke: acc, "stroke-width": 1.8 }, A);
+    det.forEach((p, i) => svgEl("circle", { cx: p[0], cy: p[1], r: idx.includes(i) ? 4 : 2.6, fill: css(COL[i]), opacity: idx.includes(i) ? 1 : 0.45 }, A));
+    txt(A, { x: 8, y: 18 }, "image: detected points, crop");
+    const K = 300 / 112;
+    svgEl("rect", { x: 0, y: 0, width: 300, height: 300, fill: css("--sunk") }, B);
+    drawFace(B, (q) => { const r = ap(T, map(q)); return [r[0] * K, r[1] * K]; }, ink, skin);
+    TPL.forEach((q, i) => svgEl("circle", { cx: q[0] * K, cy: q[1] * K, r: 9, fill: "none", stroke: css(COL[i]), "stroke-width": 1.8 }, B));
+    truth.forEach((p, i) => { const r = ap(T, p); svgEl("circle", { cx: r[0] * K, cy: r[1] * K, r: 3.4, fill: css(COL[i]) }, B); });
+    txt(B, { x: 8, y: 18 }, "aligned 112 × 112 crop");
+    const err = truth.map((p, i) => { const r = ap(T, p); return Math.hypot(r[0] - TPL[i][0], r[1] - TPL[i][1]); }), w = err.indexOf(Math.max(...err));
+    const ang = Math.atan2(T.b, T.a) * 180 / Math.PI + roll, s = Math.hypot(T.a, T.b) * sc - 1;
+    const e5 = meanErr(truth, sg, 5), e2 = meanErr(truth, sg, 2);
+    $("#s82alRes").innerHTML = resCells([
+      ["Roll error, this draw", ang.toFixed(1) + "°", "angle left over after alignment"],
+      ["Scale error, this draw", (s >= 0 ? "+" : "") + (100 * s).toFixed(1) + "%", "size of the face in the crop"],
+      ["Worst true landmark", err[w].toFixed(1) + " px", NAMES[w] + ", in crop pixels"],
+      ["Average error, 5 points", e5.toFixed(2) + " px", "RMS over 2,000 noise draws"],
+      ["Average error, eyes only", e2.toFixed(2) + " px", "same noise draws"]
     ]);
   }
   function init() {
-    const g = gaussFrom(mulberry32(12)); noise = TPL.map(() => [g(), g()]);
-    segInit("alP", npts, v => { npts = v; render(); });
-    ["#alR", "#alS", "#alN"].forEach(s => $(s).addEventListener("input", render));
+    const g = gaussOf(rngU(7)); mc = Float64Array.from({ length: 10 * NMC }, () => g());
+    newNoise();
+    segInit("s82alP", npts, v => { npts = v; render(); });
+    ["#s82alR", "#s82alS", "#s82alN", "#s82alY"].forEach(s => $(s).addEventListener("input", render));
+    $("#s82alD").addEventListener("click", () => { draw++; newNoise(); render(); });
+    render();
+  }
+  return { init, render };
+})();
+
+/* ================= template builder: simulated embeddings ================= */
+const Tp = (function () {
+  const D = 64, P = 1500, IMP = 20, WBAD = 0.15;
+  /* a good photo = identity direction + 1.1 of noise; the bad photo = weak identity + a direction shared by all bad photos + noise */
+  const GOOD = { m: 1, b: 0, s: 1.1 }, BAD = { m: 0.5, b: 0.7, s: 0.8 };
+  let on = [true, true, false, false, true], fus = "mean", pb = 0.02, S = null, cache = null;
+  function build() {
+    const g = gaussOf(rngU(1)), u = rngU(101);
+    const unit = () => { const v = new Float32Array(D); let s = 0; for (let i = 0; i < D; i++) { v[i] = g(); s += v[i] * v[i]; } s = 1 / Math.sqrt(s); for (let i = 0; i < D; i++) v[i] *= s; return v; };
+    const badDir = unit();
+    const img = (mu, q) => { const n = unit(), v = new Float32Array(D); let s = 0; for (let i = 0; i < D; i++) { v[i] = q.m * mu[i] + q.b * badDir[i] + q.s * n[i]; s += v[i] * v[i]; } s = 1 / Math.sqrt(s); for (let i = 0; i < D; i++) v[i] *= s; return v; };
+    const mus = Array.from({ length: P }, unit);
+    S = { enrol: mus.map(m => [img(m, GOOD), img(m, GOOD), img(m, GOOD), img(m, GOOD), img(m, BAD)]), probe: mus.map(m => img(m, GOOD)), impG: [], impB: [], ub: [] };
+    for (let i = 0; i < P; i++) { const m = unit(); S.impG.push(img(m, GOOD)); S.impB.push(img(m, BAD)); S.ub.push(u()); }
+  }
+  const dot = (a, b) => { let s = 0; for (let i = 0; i < D; i++) s += a[i] * b[i]; return s; };
+  function scores(kind) {
+    const G = new Float32Array(P), I = new Float32Array(P * IMP), sel = on.map((v, i) => v ? i : -1).filter(i => i >= 0), t = new Float32Array(D);
+    const imp = S.ub.map((r, i) => r < pb ? S.impB[i] : S.impG[i]);
+    for (let p = 0; p < P; p++) {
+      const E = S.enrol[p]; let f;
+      if (kind === "max") f = (x) => { let m = -2; for (const i of sel) m = Math.max(m, dot(x, E[i])); return m; };
+      else {
+        t.fill(0); for (const i of sel) { const w = kind === "qual" && i === 4 ? WBAD : 1; for (let k = 0; k < D; k++) t[k] += w * E[i][k]; }
+        const n = 1 / Math.sqrt(dot(t, t)); for (let k = 0; k < D; k++) t[k] *= n; f = (x) => dot(x, t);
+      }
+      G[p] = f(S.probe[p]);
+      for (let j = 0; j < IMP; j++) I[p * IMP + j] = f(imp[(p * 7 + j * 131 + 13) % P]);
+    }
+    const si = Float32Array.from(I).sort(), th = si[si.length - 1 - Math.floor(0.001 * si.length)];
+    let ok = 0, mg = 0; for (const x of G) { if (x > th) ok++; mg += x / P; }
+    return { G, I, th, tar: ok / P, mg };
+  }
+  function compute() { cache = { mean: scores("mean"), qual: scores("qual"), max: scores("max") }; }
+  const BLUR = [0, 0, 0, 0, 1], ROT = [0, -8, 6, -3, 14], TAG = ["photo 1", "photo 2", "photo 3", "photo 4", "bad photo"];
+  function cards() {
+    const host = $("#s82tpI"); host.innerHTML = "";
+    on.forEach((v, i) => {
+      const b = document.createElement("button"); b.type = "button"; b.className = "s82-card" + (v ? " on" : ""); b.setAttribute("aria-pressed", String(v));
+      b.setAttribute("aria-label", `${TAG[i]}, ${v ? "used" : "not used"} for enrolment`);
+      const svg = svgEl("svg", { viewBox: "0 0 112 128", "aria-hidden": "true" }, b), th = ROT[i] * Math.PI / 180;
+      const map = (q) => { const x = q[0] - 56, y = q[1] - 64; return [56 + Math.cos(th) * x - Math.sin(th) * y, 64 + Math.sin(th) * x + Math.cos(th) * y]; };
+      if (BLUR[i]) for (let k = 0; k < 5; k++) { const g = svgEl("g", { transform: `translate(${(k - 2) * 5} ${(k - 2) * 2})`, opacity: 0.32 }, svg); drawFace(g, map, css("--ink"), "none"); }
+      else drawFace(svg, map, css("--ink"), css("--surface"));
+      const wt = !v ? "off" : fus === "max" ? "compared alone" : "weight " + (fus === "qual" && i === 4 ? WBAD.toFixed(2) : "1.00");
+      const s = document.createElement("span"); s.innerHTML = `<b>${TAG[i]}</b><br>${wt}`; b.appendChild(s);
+      b.addEventListener("click", () => { if (on[i] && on.filter(Boolean).length === 1) return; on[i] = !on[i]; compute(); render(); const n = $("#s82tpI").children[i]; if (n) n.focus(); });
+      host.appendChild(b);
+    });
+  }
+  function render() {
+    const svg = $("#s82tpSvg"); if (!svg) return; cards(); svg.innerHTML = "";
+    const R = cache[fus], X = (c) => 14 + (c + 0.4) / 1.4 * 392, Y0 = 168, bins = 70, h = (A) => { const c = new Float64Array(bins); for (const x of A) c[Math.max(0, Math.min(bins - 1, Math.floor((x + 0.4) / 1.4 * bins)))] += 1 / A.length; return c; };
+    const hg = h(R.G), hi = h(R.I), m = Math.max(...hg, ...hi), bw = 392 / bins;
+    [[hi, "--hot"], [hg, "--good"]].forEach(([c, col]) => c.forEach((v, k) => { if (v) svgEl("rect", { x: 14 + k * bw, y: Y0 - 130 * v / m, width: bw - 0.6, height: 130 * v / m, fill: css(col), opacity: 0.6 }, svg); }));
+    svgEl("line", { x1: 14, x2: 406, y1: Y0, y2: Y0, stroke: css("--line") }, svg);
+    [-0.4, -0.2, 0, 0.2, 0.4, 0.6, 0.8, 1].forEach(c => txt(svg, { x: X(c), y: Y0 + 16, "text-anchor": "middle", fill: css("--muted") }, c.toFixed(1)));
+    txt(svg, { x: 210, y: Y0 + 34, "text-anchor": "middle", fill: css("--muted") }, "cosine score of a probe against the enrolment");
+    svgEl("line", { x1: X(R.th), x2: X(R.th), y1: 22, y2: Y0, stroke: css("--ink"), "stroke-width": 1.6, "stroke-dasharray": "5 3" }, svg);
+    txt(svg, { x: X(R.th) + (R.th > 0.55 ? -5 : 5), y: 32, "text-anchor": R.th > 0.55 ? "end" : "start", fill: css("--ink") }, "FMR 0.1%: τ = " + R.th.toFixed(2));
+    txt(svg, { x: 14, y: 14, fill: css("--hot"), "font-weight": 600 }, "other people"); txt(svg, { x: 406, y: 14, "text-anchor": "end", fill: css("--good"), "font-weight": 600 }, "the enrolled person");
+    const c = (k, n) => [n, (100 * cache[k].tar).toFixed(1) + "%", `accepted at FMR 0.1% · τ = ${cache[k].th.toFixed(2)}`];
+    $("#s82tpRes").innerHTML = resCells([c("mean", "Plain mean"), c("qual", "Quality-weighted"), c("max", "Max over photos")]);
+  }
+  function init() {
+    build(); compute();
+    segInit("s82tpF", 0, v => { fus = ["mean", "qual", "max"][v]; render(); });
+    segInit("s82tpB", pb, v => { pb = v; compute(); render(); });
     render();
   }
   return { init, render };
@@ -68,234 +191,84 @@ const Al = (function () {
 
 /* ================= 1:N false alarms ================= */
 const Ns = (function () {
+  const fp = (a, n) => -Math.expm1(n * Math.log1p(-a));
   function render() {
-    const a = Math.pow(10, +$("#nsF").value), N = Math.round(Math.pow(10, +$("#nsN").value)), Q = Math.round(Math.pow(10, +$("#nsQ").value));
-    $("#nsFOut").textContent = fmtE(a); $("#nsNOut").textContent = N.toLocaleString("en-US"); $("#nsQOut").textContent = Q.toLocaleString("en-US");
-    const fp = (al, n) => -Math.expm1(n * Math.log1p(-al));
-    const svg = $("#svgNs"); svg.innerHTML = "";
-    const X0 = 60, X1 = 640, Y0 = 210, Y1 = 20, lx = n => X0 + Math.log10(n) / 8 * (X1 - X0), ly = p => Y0 - p * (Y0 - Y1);
-    for (let e = 0; e <= 8; e++) { svgEl("line", { x1: lx(10 ** e), y1: Y1, x2: lx(10 ** e), y2: Y0, stroke: css("--line"), "stroke-width": 0.5 }, svg); txt(svg, { x: lx(10 ** e), y: Y0 + 16, "text-anchor": "middle" }, e === 0 ? "1" : `1e${e}`).style.fontSize = "10px"; }
-    [0, 0.25, 0.5, 0.75, 1].forEach(p => txt(svg, { x: X0 - 6, y: ly(p) + 4, "text-anchor": "end" }, p.toFixed(2)));
-    txt(svg, { x: (X0 + X1) / 2, y: Y0 + 34, "text-anchor": "middle" }, "gallery size N (log)");
-    [[a, "--accent", 2.6, fmtE(a)], [a / 10, "--muted", 1.4, fmtE(a / 10)], [a / 100, "--muted", 1, fmtE(a / 100)]].forEach(([al, c, w, lab]) => {
-      let d = ""; for (let k = 0; k <= 160; k++) { const n = Math.pow(10, 8 * k / 160); d += (k ? "L" : "M") + lx(n).toFixed(1) + "," + ly(fp(al, n)).toFixed(1); }
-      svgEl("path", { d, fill: "none", stroke: css(c), "stroke-width": w }, svg);
-      const nHalf = Math.log(2) / al; if (nHalf < 1e8) txt(svg, { x: lx(nHalf) + 4, y: ly(0.5) - 4 }, "FAR " + lab).style.fontSize = "10px";
+    const svg = $("#s82nsSvg"); if (!svg) return;
+    const a = Math.pow(10, +$("#s82nsF").value), N = Math.round(Math.pow(10, +$("#s82nsN").value)), Q = Math.round(Math.pow(10, +$("#s82nsQ").value)), d = +$("#s82nsD").value;
+    $("#s82nsFo").textContent = sciT(a); $("#s82nsNo").textContent = comma(N); $("#s82nsQo").textContent = comma(Q); $("#s82nsDo").textContent = d.toFixed(1);
+    svg.innerHTML = "";
+    const X0 = 40, X1 = 408, Y0 = 196, Y1 = 22, lx = n => X0 + Math.log10(n) / 8 * (X1 - X0), ly = p => Y0 - p * (Y0 - Y1), mu = css("--muted");
+    for (let e = 0; e <= 8; e += 2) { svgEl("line", { x1: lx(10 ** e), y1: Y1, x2: lx(10 ** e), y2: Y0, stroke: css("--line"), "stroke-width": 0.7 }, svg); txt(svg, { x: lx(10 ** e), y: Y0 + 17, "text-anchor": "middle", fill: mu }, e === 0 ? "1" : pow10(e)); }
+    [0, 0.5, 1].forEach(p => { svgEl("line", { x1: X0, y1: ly(p), x2: X1, y2: ly(p), stroke: css("--line"), "stroke-width": 0.7 }, svg); txt(svg, { x: X0 - 6, y: ly(p) + 4, "text-anchor": "end", fill: mu }, 100 * p + "%"); });
+    txt(svg, { x: (X0 + X1) / 2, y: Y0 + 36, "text-anchor": "middle", fill: mu }, "gallery size N (log scale)");
+    txt(svg, { x: X0 - 34, y: 13, fill: mu }, "FPIR: chance of a false alarm per unenrolled visitor");
+    [[a, "--accent", 2.8], [a / 10, "--muted", 1.6], [a / 100, "--muted", 1.1]].forEach(([al, c, w], j) => {
+      let s = ""; for (let k = 0; k <= 160; k++) { const n = Math.pow(10, k / 20); s += (k ? "L" : "M") + lx(n).toFixed(1) + "," + ly(fp(al, n)).toFixed(1); }
+      svgEl("path", { d: s, fill: "none", stroke: css(c), "stroke-width": w }, svg);
+      const yy = [0.72, 0.5, 0.28][j], n = -Math.log(1 - yy) / al; if (lx(n) < X1 - 66) txt(svg, { x: lx(n) + 7, y: ly(yy) + 4, fill: css(c) }, sciT(al));
     });
-    svgEl("circle", { cx: lx(N), cy: ly(fp(a, N)), r: 6, fill: css("--hot") }, svg);
-    const p = fp(a, N), need = -Math.log1p(-0.01) / N;
-    $("#nsRes").innerHTML = resCells([
-      ["False match per probe", (100 * p).toFixed(p < 0.001 ? 4 : 1) + "%", `1 − (1 − ${fmtE(a)})^${N.toLocaleString("en-US")}`],
-      ["False alarms per day", (Q * p).toFixed(Q * p < 10 ? 1 : 0), `${Q.toLocaleString("en-US")} unenrolled probes`],
-      ["Expected false candidates", (N * a).toPrecision(2), "impostor scores above threshold per probe"],
-      ["FAR for 1% false matches", fmtE(need), `at N = ${N.toLocaleString("en-US")}`]
+    const p = fp(a, N), need = -Math.expm1(Math.log1p(-0.01) / N), z = zOf(need);
+    svgEl("circle", { cx: lx(N), cy: ly(p), r: 6, fill: css("--hot") }, svg);
+    const fa = Q * p;
+    $("#s82nsRes").innerHTML = resCells([
+      ["FPIR", pctT(p), `1 − (1 − ${sciT(a)})^${comma(N)}`],
+      ["False alarms per day", fa < 10 ? fa.toFixed(fa < 0.1 ? 3 : 1) : comma(fa), `from ${comma(Q)} unenrolled visitors`],
+      ["Miss rate at this FMR", pctT(Qn(d - zOf(a))), `equal-variance Gaussians, d′ = ${d.toFixed(1)}`],
+      ["FMR needed for FPIR 1%", sciT(need), `at N = ${comma(N)}`],
+      ["Miss rate at that FMR", pctT(Qn(d - z)), `threshold ${z.toFixed(2)} σ above the impostor mean`]
     ]);
   }
-  function init() { ["#nsF", "#nsN", "#nsQ"].forEach(s => $(s).addEventListener("input", render)); render(); }
+  function init() { ["#s82nsF", "#s82nsN", "#s82nsQ", "#s82nsD"].forEach(s => $(s).addEventListener("input", render)); render(); }
   return { init, render };
 })();
 
-/* ================= cheat sheet ================= */
-const CARDS = [
-  ["Pipeline", "Detect (+5 landmarks) → similarity-align to 112 × 112 → embed (512-D, L2-normalized) → cosine → threshold."],
-  ["Alignment", "Least-squares similarity transform (Umeyama) from 5 landmarks to a fixed template; 2 points = exact, noise-sensitive."],
-  ["Templates", "Normalized mean of a person's embeddings; quality weighting helps."],
-  ["LFW", "13,233 images, 5,749 people, 6,000 pairs; humans ≈ 97.5% (tight crops); saturated at 99.8%."],
-  ["DeepFace (2014)", "3D frontalization, 4.4 M images / 4,030 ids; 97.35% LFW."],
-  ["DeepID2 (2014)", "Identification + verification (contrastive) signals; 99.15% LFW."],
-  ["FaceNet (2015)", "128-D, triplet loss, semi-hard mining, 100–200 M images / 8 M ids; 99.63% LFW, 95.12% YTF."],
-  ["Modern benchmarks", "IJB-B/C: TAR @ FAR 1e-4…1e-6 on templates; MegaFace: 1 M distractors; NIST FRVT."],
-  ["1:N budget", "FPIR = 1 − (1 − FAR)^N ≈ N·FAR; 1% at N = 10⁶ needs FAR ≈ 1e-8."],
-  ["Demographic effects", "NIST 2019: false positive rates differ by 10× to >100× across groups for many algorithms."],
-  ["Presentation attacks", "Photos, replays, masks, deepfakes: need liveness / PAD, evaluated separately."],
-  ["Data and law", "Biometric data is specially protected; scraped sets (MS-Celeb-1M) withdrawn; EU AI Act restricts real-time public 1:N."]
-];
+/* ================= one threshold, several groups: simulated normal scores ================= */
+const Gr = (function () {
+  const G = [{ n: "A", im: 0, is: 0.075, gm: 0.6, gs: 0.1, w: 0.8, c: "--accent" }, { n: "B", im: 0.02, is: 0.082, gm: 0.595, gs: 0.102, w: 0.15, c: "--hot" }, { n: "C", im: 0.05, is: 0.09, gm: 0.59, gs: 0.104, w: 0.05, c: "--w3" }];
+  let pol = "A";
+  function groups() { const k = +$("#s82grS").value / 100, L = (a, b) => a + k * (b - a); return G.map(g => ({ n: g.n, w: g.w, c: g.c, im: L(G[0].im, g.im), is: L(G[0].is, g.is), gm: L(G[0].gm, g.gm), gs: L(G[0].gs, g.gs) })); }
+  const fmr = (g, t) => Qn((t - g.im) / g.is), fnmr = (g, t) => Qn((g.gm - t) / g.gs);
+  const solve = (f, v) => { let lo = -1, hi = 2; for (let i = 0; i < 80; i++) { const m = (lo + hi) / 2; if (f(m) > v) lo = m; else hi = m; } return (lo + hi) / 2; };
+  function render() {
+    const svg = $("#s82grSvg"); if (!svg) return;
+    const al = Math.pow(10, +$("#s82grF").value), gs = groups();
+    $("#s82grFo").textContent = sciT(al); $("#s82grSo").textContent = $("#s82grS").value + "%";
+    const own = gs.map(g => solve(t => fmr(g, t), al)), pool = solve(t => gs.reduce((s, g) => s + g.w * fmr(g, t), 0), al);
+    const th = gs.map((g, i) => pol === "A" ? own[0] : pol === "pool" ? pool : pol === "worst" ? Math.max(...own) : own[i]);
+    svg.innerHTML = "";
+    const X0 = 40, X1 = 408, X = v => X0 + (v + 0.05) / 0.8 * (X1 - X0), mu = css("--muted"), Y1 = 20, Y0 = 200, Y = p => Y1 + (Y0 - Y1) * Math.min(1, -Math.log10(Math.max(p, 1e-8)) / 7);
+    [0, -2, -4, -6].forEach(e => { const y = Y(10 ** e); svgEl("line", { x1: X0, x2: X1, y1: y, y2: y, stroke: css("--line"), "stroke-width": 0.7 }, svg); txt(svg, { x: X0 - 5, y: y + 4, "text-anchor": "end", fill: mu }, e === 0 ? "1" : pow10(e)); });
+    [0, 0.2, 0.4, 0.6].forEach(v => txt(svg, { x: X(v), y: Y0 + 17, "text-anchor": "middle", fill: mu }, v.toFixed(1)));
+    txt(svg, { x: (X0 + X1) / 2, y: Y0 + 35, "text-anchor": "middle", fill: mu }, "decision threshold τ (cosine)");
+    const curve = (f, col, dash) => { let d = "", pen = false; for (let k = 0; k <= 200; k++) { const t = -0.05 + 0.8 * k / 200, p = f(t); if (p < 1e-7) { pen = false; continue; } d += (pen ? "L" : "M") + X(t).toFixed(1) + "," + Y(p).toFixed(1); pen = true; } svgEl("path", { d, fill: "none", stroke: css(col), "stroke-width": dash ? 1.3 : 2.4, "stroke-dasharray": dash || "none" }, svg); };
+    gs.forEach(g => { curve(t => fmr(g, t), g.c); curve(t => fnmr(g, t), g.c, "4 3"); });
+    gs.forEach((g, i) => { if (pol !== "own" && i) return; svgEl("line", { x1: X(th[i]), x2: X(th[i]), y1: Y1, y2: Y0, stroke: pol === "own" ? css(g.c) : css("--ink"), "stroke-width": 1.5, "stroke-dasharray": "2 2" }, svg); });
+    gs.forEach((g, i) => { const p = fmr(g, th[i]); if (p > 1e-7) svgEl("circle", { cx: X(th[i]), cy: Y(p), r: 5, fill: css(g.c) }, svg); });
+    txt(svg, { x: X0 - 34, y: 12, fill: mu }, "error rate (log) · solid FMR, dashed FNMR");
+    const f = gs.map((g, i) => fmr(g, th[i])), q = gs.map((g, i) => fnmr(g, th[i])), gm = Math.exp(f.reduce((s, x) => s + Math.log(x), 0) / 3);
+    $("#s82grT").innerHTML = `<table class="s82-gt"><thead><tr><th>Group</th><th class="num">τ</th><th class="num">FMR</th><th class="num">1 in</th><th class="num">FNMR</th></tr></thead><tbody>${gs.map((g, i) => `<tr><td><span class="s82-key" style="background:${css(g.c)}"></span>${g.n}</td><td class="num">${th[i].toFixed(3)}</td><td class="num">${sciT(f[i])}</td><td class="num">${comma(+(1 / f[i]).toPrecision(2))}</td><td class="num">${pctT(q[i])}</td></tr>`).join("")}</tbody></table>`;
+    const mx = Math.max(...f), wi = f.indexOf(mx);
+    $("#s82grRes").innerHTML = resCells([
+      ["FMR, worst ÷ best", (mx / Math.min(...f)).toFixed(mx / Math.min(...f) < 9.95 ? 1 : 0) + "×", "false matches"],
+      ["FMR, worst ÷ geometric mean", (mx / gm).toFixed(1) + "×", "the summary NIST prefers"],
+      ["FNMR, worst ÷ best", (Math.max(...q) / Math.min(...q)).toFixed(1) + "×", "false rejections"],
+      ["Worst group against target", (mx / al).toFixed(mx / al < 9.95 ? 1 : 0) + "×", `group ${gs[wi].n}: FMR ${sciT(mx)}, target ${sciT(al)}`]
+    ]);
+  }
+  function init() {
+    segInit("s82grP", 0, v => { pol = ["A", "pool", "worst", "own"][v]; render(); });
+    ["#s82grF", "#s82grS"].forEach(s => $(s).addEventListener("input", render)); render();
+  }
+  return { init, render };
+})();
 
-/* ================= questions ================= */
-const QS = [
-  { id: "align", type: "single", diff: 1,
-    stem: "<p>Why are faces aligned with a similarity transform before embedding?</p>",
-    options: [
-      ["To make the image larger", "Scale is normalized, not just enlarged."],
-      ["So the network always sees eyes, nose and mouth at the same positions, removing in-plane rotation, scale and translation it would otherwise have to learn", "Correct."],
-      ["To remove the background completely", "Some background remains in the crop."],
-      ["Because the network cannot handle color", "Unrelated."]
-    ], correct: [1],
-    explain: "Out-of-plane pose remains; DeepFace's 3D frontalization addressed it, but large networks and data made it unnecessary." },
-  { id: "dof", type: "numeric", diff: 1,
-    stem: "<p>How many parameters does a 2D similarity transform have (rotation, uniform scale, translation)?</p>",
-    answer: 4, tol: 0.1, unit: "",
-    mistakes: { 6: "That is an affine transform.", 3: "That is a rigid transform (no scale).", 8: "That is a homography." },
-    explain: "1 rotation + 1 scale + 2 translation = 4; two point correspondences determine it exactly." },
-  { id: "pts", type: "single", diff: 2,
-    stem: "<p>Why use five landmarks rather than just the two eye centers for alignment?</p>",
-    options: [
-      ["Two points cannot define a similarity transform.", "They define it exactly."],
-      ["With five points the transform is a least-squares fit, which averages landmark noise; with two, any noise in an eye goes directly into the rotation and scale", "Correct."],
-      ["Five points allow a full 3D model.", "Still a 2D similarity."],
-      ["Mouth corners are more accurate than eyes.", "Not the reason."]
-    ], correct: [1],
-    explain: "The widget shows the residual on the nose and mouth grow when only the eyes are used." },
-  { id: "deepface", type: "single", diff: 1,
-    stem: "<p>Which system reached 99.63% on LFW with a 128-dimensional embedding trained with a triplet loss?</p>",
-    options: [
-      ["DeepFace", "97.35%, classification features with 3D alignment."],
-      ["DeepID2", "99.15%, identification + verification."],
-      ["FaceNet", "Correct."],
-      ["Eigenfaces", "No."]
-    ], correct: [2],
-    explain: "Trained on 100–200 million images of about 8 million identities." },
-  { id: "fpir", type: "numeric", diff: 2,
-    stem: "<p>A system with per-comparison FAR = 10⁻⁵ searches a gallery of 100,000 people. Assuming independence, what is the probability that an unenrolled probe falsely matches someone? Percent, nearest integer.</p>",
-    answer: 63, tol: 0.6, unit: "%",
-    mistakes: { 100: "Use 1 − (1 − α)^N, not N·α (which equals 1 here).", 1: "That is the 1:1 picture; N comparisons multiply the chance." },
-    explain: "1 − (1 − 10⁻⁵)^100000 ≈ 1 − e⁻¹ ≈ 63%." },
-  { id: "need", type: "single", diff: 2,
-    stem: "<p>To keep false matches below 1% of unenrolled probes in a 1-million-person gallery, roughly what per-comparison FAR is needed?</p>",
-    options: [
-      ["10⁻⁴", "Gives near-certain false matches."],
-      ["10⁻⁶", "Gives about 63%."],
-      ["10⁻⁸", "Correct: N·α ≈ 0.01."],
-      ["10⁻²", "Far too high."]
-    ], correct: [2],
-    explain: "α ≈ β / N = 0.01 / 10⁶." },
-  { id: "lfw", type: "single", diff: 2,
-    stem: "<p>Why can't LFW distinguish modern face recognition models for security use?</p>",
-    options: [
-      ["Its images are too small.", "Not the main reason."],
-      ["It has only 3,000 impostor pairs, so it cannot measure FAR below about 10⁻³–10⁻⁴, and top models differ by a handful of pairs, some mislabeled", "Correct."],
-      ["It contains only frontal faces.", "It is \"in the wild\", with varied poses."],
-      ["It has no genuine pairs.", "It has 3,000."]
-    ], correct: [1],
-    explain: "IJB-C, MegaFace and NIST FRVT measure TAR at 10⁻⁵–10⁻⁶ and identification at scale." },
-  { id: "templ", type: "single", diff: 2,
-    stem: "<p>A person is enrolled with five photos. What is a simple, robust way to compare a probe against them?</p>",
-    options: [
-      ["Use only the first photo.", "Wastes information."],
-      ["Average the five L2-normalized embeddings, renormalize, and compute cosine similarity with the probe embedding", "Correct."],
-      ["Concatenate the five embeddings.", "Dimension mismatch with the probe."],
-      ["Average the five images pixel-wise before embedding.", "Produces a blurry, misaligned face."]
-    ], correct: [1],
-    explain: "Quality-weighted averaging is a common refinement." },
-  { id: "demo", type: "single", diff: 2,
-    stem: "<p>What did NIST's 2019 demographic study (FRVT Part 3) find?</p>",
-    options: [
-      ["All algorithms performed identically across groups.", "No."],
-      ["For many algorithms, false positive rates at a fixed threshold differed across demographic groups by factors of 10 to over 100, more than false negative rates did", "Correct."],
-      ["Only false negatives differed.", "False positives differed more."],
-      ["Demographic effects disappear at low FAR.", "No."]
-    ], correct: [1],
-    explain: "Thresholds set on one population can produce very different FARs on another; evaluate per group." },
-  { id: "pad", type: "single", diff: 1,
-    stem: "<p>A recognizer correctly matches a printed photo of the enrolled user to their template. What is missing from the system?</p>",
-    options: [
-      ["A bigger embedding network", "The match is correct, but the input is fake."],
-      ["Presentation attack detection (liveness): deciding whether the input is a live face rather than a photo, screen replay or mask", "Correct."],
-      ["A lower threshold", "Would make it accept more."],
-      ["Face alignment", "Irrelevant here."]
-    ], correct: [1],
-    explain: "Phones use infrared/depth sensors; software-only PAD is harder and must be evaluated on attack sets." },
-  { id: "multi", type: "multi", diff: 2,
-    stem: "<p>Which are standard parts of a modern face recognition embedding pipeline? Select all that apply.</p>",
-    options: [
-      ["Five-landmark similarity alignment to a 112 × 112 crop", "Correct."],
-      ["L2-normalized embeddings compared by cosine similarity", "Correct."],
-      ["Explicit 3D frontalization in every system", "Dropped after DeepFace."],
-      ["Flip-test augmentation (adding the embedding of the mirrored crop)", "Correct, common."],
-      ["Training a new classifier for each new user", "Users are enrolled by embedding."]
-    ], correct: [0, 1, 3],
-    explain: "Quality assessment and PAD typically surround this core." },
-  { id: "code", type: "code", diff: 2,
-    stem: "<p>A verification service gives inconsistent scores: the same pair scores 0.62 one day and 0.81 after a library update that changed the crop. The code:</p><pre>e1 = model(align(img1)); e2 = model(align(img2))\nscore = (e1 * e2).sum()</pre><p>What is the first fix?</p>",
-    options: [
-      ["Use Euclidean distance instead.", "Doesn't address scale changes."],
-      ["Normalize the embeddings (e / e.norm()) before the dot product: unnormalized dot products depend on feature norms, which vary with crop and image quality; then re-validate the threshold after any preprocessing change", "Correct."],
-      ["Average the scores of several days.", "No."],
-      ["Increase the embedding size.", "Unrelated."]
-    ], correct: [1],
-    explain: "Preprocessing (template, crop size, color order) must match training; any change requires re-calibrating thresholds." },
-  { id: "privacy", type: "single", diff: 2,
-    stem: "<p>Why was MS-Celeb-1M withdrawn in 2019?</p>",
-    options: [
-      ["It was too small.", "It had about 10 million images."],
-      ["Concerns about consent and privacy: images of many people were scraped from the web without their knowledge", "Correct."],
-      ["Its labels were perfect, making benchmarks too easy.", "Its labels were noisy."],
-      ["It was replaced by LFW.", "LFW is older and smaller."]
-    ], correct: [1],
-    explain: "Provenance and consent are now part of dataset due diligence." },
-  { id: "order", type: "order", diff: 1,
-    stem: "<p>Put these in chronological order, earliest first.</p>",
-    items: ["Eigenfaces", "LFW benchmark", "DeepFace", "FaceNet", "ArcFace"],
-    start: [2, 4, 0, 3, 1],
-    explain: "1991 → 2007 → 2014 → 2015 → 2019." }
-];
-
-/* ================= open-ended ================= */
-const OES = [
-  { id: "pipe", code: "W", label: "Why / mechanism", diff: 2,
-    prompt: "Walk through a modern face verification system from camera frame to decision. What does each stage contribute, and where do errors come from?",
-    model: `<ul>
-<li><b>Detection + landmarks:</b> RetinaFace/MTCNN-style detector returns boxes and 5 landmarks; errors: missed small/occluded faces, landmark jitter.</li>
-<li><b>Quality/PAD:</b> reject blur, extreme pose, occlusion; liveness checks against photos/replays/masks.</li>
-<li><b>Alignment:</b> least-squares similarity transform to a 112 × 112 template; normalizes rotation/scale/translation; errors grow with landmark noise and small faces.</li>
-<li><b>Embedding:</b> ResNet trained with margin-based softmax (ArcFace) on millions of identities; 512-D, L2-normalized; flip augmentation.</li>
-<li><b>Comparison:</b> cosine similarity, templates for multiple enrollment images.</li>
-<li><b>Decision:</b> threshold chosen for target FAR on a deployment-like evaluation set; for 1:N, much lower FAR or candidate lists with human review.</li>
-<li><b>Error sources:</b> capture quality, pose, age gap, demographic differentials, domain shift (camera, IR vs RGB), preprocessing mismatches, spoofing.</li>
-</ul>`,
-    must: ["All pipeline stages", "Alignment purpose", "Threshold for target FAR"],
-    nice: ["Templates", "PAD and quality gates"],
-    senior: ["Demographic evaluation", "Preprocessing consistency and threshold recalibration"],
-    flags: ["Classifier per user", "No mention of thresholds/FAR"],
-    follow: ["How do you choose the threshold?", "What changes for 1:N?", "How do you handle model upgrades?"] },
-  { id: "umeyama", code: "M", label: "Derivation", diff: 3,
-    prompt: "Derive the least-squares 2D similarity transform between landmark sets, and explain how landmark noise propagates when using two versus five points.",
-    model: `<p>Minimize Σ‖sRpᵢ + t − qᵢ‖². Setting the gradient w.r.t. t to zero gives t = q̄ − sRp̄; substitute centered points p'ᵢ, q'ᵢ: minimize Σ‖sRp'ᵢ − q'ᵢ‖².</p>
-<p>In 2D, write R by angle φ. Expanding: Σ s²‖p'‖² − 2s Σ q'ᵢᵀRp'ᵢ + const. The cross term Σ q'ᵀRp' = cos φ·A + sin φ·B with A = Σ(q'ₓp'ₓ + q'ᵧp'ᵧ), B = Σ(q'ᵧp'ₓ − q'ₓp'ᵧ); maximized at φ = atan2(B, A), value √(A² + B²). Then s = √(A² + B²)/Σ‖p'‖². (General D: Umeyama with SVD of the cross-covariance and a reflection check.)</p>
-<p><b>Noise:</b> with 2 points the system is exactly determined: a noise ε on one eye changes the inter-eye vector directly, perturbing angle by ~ε/d_eyes and scale by ~ε/d_eyes, which then moves the mouth by about (distance to mouth)×(angle error), amplifying the error. With n points, the least-squares estimate averages independent noise: errors in angle/scale shrink roughly with 1/√n and with the spread of the points; the residual on each landmark stays near the noise level. Small faces (small d_eyes in pixels) make the relative error larger.</p>`,
-    must: ["Translation from centroids", "Rotation/scale from cross-covariance", "Noise propagation argument"],
-    nice: ["Explicit 2D formulas", "Reflection handling in general case"],
-    senior: ["Effect of face size", "Why alignment errors hurt recognition"],
-    flags: ["Uses an affine fit and calls it similarity", "Ignores centering"],
-    follow: ["When would you use an affine or 3D alignment?", "How does landmark jitter in video affect scores?", "How to align profile faces?"] },
-  { id: "dbg", code: "D", label: "Debug scenario", diff: 2,
-    prompt: "An access-control system's false rejects double after moving cameras from the lobby to a corridor with overhead lighting and steeper viewing angles, while false accepts look unchanged. What do you do?",
-    model: `<ul>
-<li><b>Data:</b> collect corridor captures; inspect failures: pose (pitch from overhead mounting), shadows, motion blur, resolution of faces.</li>
-<li><b>Quality gating:</b> check whether the quality model rejects poor frames; use multiple frames per pass and take the best-quality or fused template.</li>
-<li><b>Alignment:</b> landmark detector accuracy at steep pitch; consider re-mounting cameras lower or adding a second camera.</li>
-<li><b>Threshold:</b> re-estimate genuine/impostor score distributions on corridor data; FAR may be unchanged but genuine scores shifted down; any threshold change must be validated on impostor data to keep FAR.</li>
-<li><b>Model:</b> fine-tune or use a model robust to pose/lighting (more varied training data), enroll users with additional corridor-like images.</li>
-<li><b>Monitoring:</b> per-camera score distributions and FRR alerts.</li>
-</ul>`,
-    must: ["Root-cause via capture conditions", "Multi-frame/quality strategy", "Re-validate threshold on new impostor data"],
-    nice: ["Camera placement", "Enrollment augmentation"],
-    senior: ["Per-camera monitoring", "Separating FAR and FRR effects"],
-    flags: ["Lowers threshold without measuring FAR", "Retrains on the corridor data only"],
-    follow: ["How many frames per pass?", "How would you measure FAR on site?", "What does template update risk?"] },
-  { id: "ethics", code: "S", label: "System design", diff: 2,
-    prompt: "A city asks you to design a system that finds missing persons in live camera feeds. Outline the technical design and the risks you would raise.",
-    model: `<ul>
-<li><b>Scope and law first:</b> live remote biometric identification in public spaces is prohibited or tightly restricted in several jurisdictions (EU AI Act exceptions for targeted searches with authorization); require legal review, purpose limitation, data retention limits, audit logs.</li>
-<li><b>Technical design:</b> small watchlist (missing persons with consent from families/authorities), edge detection and quality filtering, embeddings compared against the watchlist, candidate alerts reviewed by humans, never automatic action.</li>
-<li><b>Error budget:</b> N cameras × faces per day × watchlist size; per-comparison FAR must be tiny to keep alerts manageable; estimate alerts/day from FPIR math.</li>
-<li><b>Fairness:</b> evaluate FPIR/FNIR per demographic group on representative data; thresholds per group are legally and ethically fraught; prefer improving data/model.</li>
-<li><b>Security:</b> encrypted templates, access control, deletion after case closure.</li>
-<li><b>Accountability:</b> independent audits, public reporting, redress mechanisms.</li>
-</ul>`,
-    must: ["Legal/consent constraints", "Human-in-the-loop alerts", "Error budget arithmetic"],
-    nice: ["Watchlist design", "Data retention"],
-    senior: ["Fairness evaluation per group", "Audits and accountability"],
-    flags: ["Ignores legal context", "Automatic enforcement on matches"],
-    follow: ["How many alerts per day would you expect?", "How do you evaluate demographic effects?", "When would you refuse the project?"] }
-];
-
+//__DATA__
 /* ================= boot ================= */
 Course.lesson({
   id: "m08-l02",
   setup() {
-    Al.init(); Ns.init();
-    Course.onTheme(() => { Al.render(); Ns.render(); });
+    Al.init(); Tp.init(); Ns.init(); Gr.init();
+    Course.onTheme(() => { Al.render(); Tp.render(); Ns.render(); Gr.render(); });
   },
   cards: CARDS, questions: QS, openEnded: OES
 });
