@@ -35,7 +35,7 @@ const Cm = (function () {
     const o = calc(), { M, list, ranks, miss } = o; $("#s86CmMissO").textContent = miss;
     $$("#s86CmRow button").forEach((b, i) => { const s = st[i + 1] || 0; b.className = "s86-rk" + (s === 1 ? " hit" : s === 2 ? " junk" : ""); b.querySelector("span").textContent = NAME[s]; b.setAttribute("aria-label", `Position ${i + 1}: ${["another person", "correct match from another camera", "same person, same camera"][s]}. Press to change.`); });
     const svg = $("#s86CmSvg"); svg.innerHTML = "";
-    const mu = css("--muted"), line = css("--line"), X0 = 30, W = 25.5, Y0 = 26, Y1 = 142, sy = v => Y1 - (Y1 - Y0) * v, cx = k => X0 + (k - 0.5) * W;
+    const mu = css("--muted"), line = css("--line"), X0 = 30, W = 25.5, Y0 = 38, Y1 = 142, sy = v => Y1 - (Y1 - Y0) * v, cx = k => X0 + (k - 0.5) * W;
     txt(svg, { x: 4, y: 12, "font-size": 11.5, fill: mu }, "precision after each scored rank; dots enter AP");
     [0, 0.5, 1].forEach(v => { svgEl("line", { x1: X0, x2: X0 + L * W, y1: sy(v), y2: sy(v), stroke: line, "stroke-dasharray": v ? "2 3" : "0" }, svg); txt(svg, { x: X0 - 4, y: sy(v) + 4, "text-anchor": "end", "font-size": 11, fill: mu }, v.toFixed(1)); });
     let d = "", c = 0; const dots = [];
@@ -94,11 +94,13 @@ const Cam = (function () {
     const sb = +$("#s86CbB").value, ni = NS[+$("#s86CbN").value], o = calc(sb, on ? ni : 0), mu = css("--muted");
     $("#s86CbBo").textContent = sb.toFixed(1); $("#s86CbNo").textContent = ni; $("#s86CbN").disabled = !on; $("#s86CbC").disabled = !on;
     const a = $("#s86CbMap"); a.innerHTML = "";
-    const pick = [], seen = {}; S.G.forEach((r, j) => { const key = r.p + "|" + r.c; if (r.p < 8 && !seen[key]) { seen[key] = 1; pick.push(j); } });
-    const Z = pca(pick.map(j => o.GF[j])), mx = Math.max(...Z.map(z => Math.max(Math.abs(z[0]), Math.abs(z[1]) * 1.25))), X = v => 165 + v / mx * 150, Y = v => 128 + v / mx * 125;
-    txt(a, { x: 4, y: 13, "font-size": 11.5, fill: mu }, "8 people (A–H), colour = camera");
-    for (let p = 0; p < 8; p++) { const m = pick.map((j, k) => k).filter(k => S.G[pick[k]].p === p), cxy = [0, 1].map(t => meanOf(m.map(k => Z[k][t]))); m.forEach(k => svgEl("line", { x1: X(cxy[0]), y1: Y(cxy[1]), x2: X(Z[k][0]), y2: Y(Z[k][1]), stroke: css("--line"), "stroke-width": 1 }, a)); }
-    pick.forEach((j, k) => txt(a, { x: X(Z[k][0]), y: Y(Z[k][1]) + 4, "text-anchor": "middle", "font-size": 13, "font-weight": 700, fill: css(COL[S.G[j].c]) }, "ABCDEFGH"[S.G[j].p]));
+    /* one image per person and camera; the axes are the first two principal components of all of them */
+    const pick = S.G.map((_, j) => j).filter(j => !j || S.G[j].c !== S.G[j - 1].c || S.G[j].p !== S.G[j - 1].p), Z = pca(pick.map(j => o.GF[j])), mx = Math.max(...Z.map(z => Math.max(Math.abs(z[0]), Math.abs(z[1]) * 1.3))), X = v => 165 + v / mx * 156, Y = v => 136 + v / mx * 144, SHOW = [0, 5, 10];
+    txt(a, { x: 4, y: 13, "font-size": 11.5, fill: mu }, "each dot: one image, colour = camera");
+    pick.forEach((j, k) => svgEl("circle", { cx: X(Z[k][0]), cy: Y(Z[k][1]), r: 2.6, fill: css(COL[S.G[j].c]), "fill-opacity": 0.55 }, a));
+    SHOW.forEach((p, n) => { const m = pick.map((_, k) => k).filter(k => S.G[pick[k]].p === p), cxy = [0, 1].map(t => meanOf(m.map(k => Z[k][t])));
+      m.forEach(k => svgEl("line", { x1: X(cxy[0]), y1: Y(cxy[1]), x2: X(Z[k][0]), y2: Y(Z[k][1]), stroke: css("--ink"), "stroke-width": 0.9 }, a));
+      m.forEach(k => { svgEl("circle", { cx: X(Z[k][0]), cy: Y(Z[k][1]), r: 7.5, fill: css(COL[S.G[pick[k]].c]), stroke: css("--surface") }, a); txt(a, { x: X(Z[k][0]), y: Y(Z[k][1]) + 3.8, "text-anchor": "middle", "font-size": 11, "font-weight": 700, fill: css("--surface") }, "ABC"[n]); }); });
     COL.forEach((c, i) => { svgEl("rect", { x: 8 + i * 54, y: 263, width: 10, height: 10, rx: 2, fill: css(c) }, a); txt(a, { x: 22 + i * 54, y: 272, "font-size": 11, fill: mu }, "cam " + (i + 1)); });
     const s = $("#s86CbHist"); s.innerHTML = "";
     const rows = [["same person, same camera", o.h.gs, "--muted"], ["same person, other camera", o.h.g, "--good"], ["other person, same camera", o.h.is, "--bad"], ["other person, other camera", o.h.ic, "--accent"]], HX = 18, x0 = 10, x1 = 322, H = 46, B = 72, SX = v => x0 + Math.min(v, HX) / HX * (x1 - x0);
@@ -125,9 +127,9 @@ const Cam = (function () {
 /* ================= k-reciprocal re-ranking, the real algorithm on toy points ================= */
 const Kr = (function () {
   const SETS = [
-    { P: [[0.9, 0.3], [-0.27, -0.75], [-0.41, -0.12], [-1.34, 0.11], [0.07, -0.02], [-0.44, 0.32], [-1.36, 0.81], [2.13, 0.3], [2.3, 0.68], [2.71, 0.91], [3.07, 0.68], [1.82, -0.3], [2.51, 1.39], [-2.56, -1.83], [-0.94, -2.99], [0.06, -2.56], [-1.57, -2.08], [-0.48, -3.1], [-3.81, 1.8], [-3.73, 0.8], [-4.46, 1.92], [-4.45, 2.59], [-3.52, 1.41]], n: [6, 6, 5, 5] },
-    { P: [[0.9, 0.3], [-0.61, 0.19], [3.41, 0.74], [3.08, 0.12], [2.05, -0.12], [2.54, 0.9], [2.7, 0.37], [3.06, 1.04], [0.65, -2.08], [-2.13, -1.3], [-0.85, -1.52], [-1.89, -2.36], [-2.33, -2.43], [-0.83, -2.42], [-0.4, -2.11], [-2.46, 0.42], [-2.51, 0.85], [-3.15, 2.42], [-3.74, 0.56], [-2.86, 1.88], [-3.37, 1.33], [-3.81, 3.15]], n: [1, 6, 7, 7] }];
-  const COL = ["--good", "--bad", "--muted", "--w3"], X = v => 14 + (v + 4.9) / 8.8 * 332, Y = v => 258 - (v + 3.5) / 6.6 * 236;
+    { P: [[1, 0.3], [-0.05, 1.22], [-0.54, 0.49], [1.92, 1.9], [-1.21, 1.29], [-1.41, 0.77], [-2.24, 0.69], [2.48, 1.07], [3.88, 0.69], [3.31, -0.11], [2.97, 0.32], [2.98, 1.38], [3.13, 0.88], [-3.02, -2.38], [-1.58, -2.97], [-2.51, -2.56], [-3.64, -2.32], [-1.21, -2.43], [-3.62, 2.53], [-3.98, -0.17], [-3.05, 1.02], [-3.39, 2.03], [-3.34, 0.33]], n: [6, 6, 5, 5] },
+    { P: [[1, 0.3], [-0.57, 0.2], [3.03, 0.67], [1.42, -1.26], [2.37, -0.3], [3.05, -0.56], [2.51, 1.51], [4.02, 0.69], [-1.37, -1.37], [0.14, -1.53], [-2.95, -2.77], [-0.48, -2.02], [-1.28, -2.79], [0.34, -2.4], [-1.69, -0.78], [-3.33, 1.81], [-3.06, 0.79], [-2.63, 1.85], [-4.07, 2.51], [-2.8, 2.9], [-3.82, 3.28], [-2.35, 1.29]], n: [1, 6, 7, 7] }];
+  const COL = ["--good", "--bad", "--muted", "--w3"], X = v => 14 + (v + 4.3) / 8.6 * 332, Y = v => 258 - (v + 3.1) / 6.5 * 246;
   let cur = 0, step = 1, sel = 1, grp = [], lab = [], setSel;
   const half = k => { const f = Math.floor(k / 2); return k % 2 ? (f % 2 ? f + 1 : f) : f; }; /* numpy rounds .5 to the even number, as the usual implementation does */
   /* index 0 is the query. Same conventions as the common Python implementation: squared distances divided by each
@@ -155,9 +157,9 @@ const Kr = (function () {
     if (step === 3) o.add[0].forEach(([c, x]) => ln(c, x, "--hot", "0", 2.2));
     const Sg = new Set(o.RS[sel]); if (step === 4) { Rs.forEach(j => j && ln(0, j, "--accent")); Sg.forEach(j => j !== sel && ln(sel, j, "--hot", "4 3")); }
     P.forEach((p, i) => { const inA = step === 1 ? N.includes(i) : step === 2 ? Rq.has(i) : step === 5 ? o.last.slice(0, SETS[cur].n[0]).includes(i) : Rs.has(i), q = i === 0;
-      svgEl("circle", { cx: X(p[0]), cy: Y(p[1]), r: q ? 9 : 7.5, fill: css(q ? "--surface" : COL[grp[i]]), stroke: q ? css("--good") : inA ? ink : css("--surface"), "stroke-width": q ? 3 : inA ? 2 : 1, style: "cursor:pointer" }, s);
-      if (step === 4 && i === sel) svgEl("circle", { cx: X(p[0]), cy: Y(p[1]), r: 12, fill: "none", stroke: css("--hot"), "stroke-width": 2 }, s);
-      txt(s, { x: X(p[0]), y: Y(p[1]) - (q ? 13 : 11), "text-anchor": "middle", "font-size": q ? 13 : 11, "font-weight": 600, fill: q ? css("--good") : css(COL[grp[i]]) }, lab[i]); });
+      if (step === 4 && i === sel) svgEl("circle", { cx: X(p[0]), cy: Y(p[1]), r: 14, fill: "none", stroke: css("--hot"), "stroke-width": 2.5 }, s);
+      svgEl("circle", { cx: X(p[0]), cy: Y(p[1]), r: 9.5, fill: css(q ? "--surface" : COL[grp[i]]), "fill-opacity": q || inA ? 1 : 0.72, stroke: q ? css("--good") : inA ? ink : css("--surface"), "stroke-width": q ? 3 : inA ? 2.4 : 1, style: "cursor:pointer" }, s);
+      const t = txt(s, { x: X(p[0]), y: Y(p[1]) + 3.7, "text-anchor": "middle", "font-size": q ? 13 : 10.5, "font-weight": 700, fill: q ? css("--good") : css("--surface") }, lab[i]); t.style.pointerEvents = "none"; });
     txt(s, { x: 4, y: 274, "font-size": 11, fill: mu }, "q: query · green a: same person · others: look-alikes");
     const box = $("#s86KrSide"), a = score(o.first), b = score(o.last), T = ["", `The ${k1} nearest neighbours of q`, "Keep only the mutual ones", "Expand through close friends", `Compare the lists of q and ${lab[sel]}`, "The new ranking"];
     $("#s86KrT").textContent = `Step ${step}. ${T[step]}`;
@@ -166,7 +168,7 @@ const Kr = (function () {
     else if (step === 3) { const h = half(k1); box.innerHTML = `<p>For each mutual neighbour, take its own mutual list with k = ${h}. If more than two thirds of that list is already in q's list, add the rest.</p><p>Added: ${o.add[0].length ? o.add[0].map(([c, x]) => `${nm(x)} (through ${nm(c)})`).join(", ") : "nothing with these settings"}.</p><p>q's list now: ${o.RS[0].filter(j => j).map(nm).join(", ") || "empty"}.</p>`; }
     else if (step === 4) {
       const ix = P.map((_, j) => j).filter(j => o.V[0][j] > 0 || o.V[sel][j] > 0), m = Math.max(...ix.map(j => Math.max(o.V[0][j], o.V[sel][j]))); let mn = 0; ix.forEach(j => { mn += Math.min(o.V[0][j], o.V[sel][j]); });
-      box.innerHTML = `<svg class="diag" viewBox="0 0 330 ${ix.length * 19 + 26}" role="img" aria-label="Weights of the two neighbour lists"></svg><p>Shared weight ${mn.toFixed(2)}, so the Jaccard distance is 1 − ${mn.toFixed(2)}/(2 − ${mn.toFixed(2)}) = <b>${o.J[sel].toFixed(2)}</b>.</p>`;
+      box.innerHTML = `<svg class="diag" viewBox="0 0 330 ${ix.length * 19 + 26}" role="img" aria-label="Weights of the two neighbour lists"></svg><p>${k2 > 1 ? `Each list is averaged over its ${k2} nearest points, itself included. ` : ""}Shared weight ${mn.toFixed(2)}, so the Jaccard distance is 1 − ${mn.toFixed(2)}/(2 − ${mn.toFixed(2)}) = <b>${o.J[sel].toFixed(2)}</b>.</p>`;
       const v = box.querySelector("svg"); txt(v, { x: 30, y: 12, "font-size": 11.5, fill: css("--accent") }, "weight in q's list"); txt(v, { x: 180, y: 12, "font-size": 11.5, fill: css("--hot") }, `in ${lab[sel]}'s list`);
       ix.forEach((j, r) => { const y = 20 + r * 19; txt(v, { x: 2, y: y + 12, "font-size": 11.5, "font-weight": 600, fill: css(COL[grp[j]]) }, lab[j]); [[30, o.V[0][j], "--accent"], [180, o.V[sel][j], "--hot"]].forEach(([x, w, c]) => { svgEl("rect", { x, y, width: Math.max(0.5, w / m * 105), height: 14, fill: css(c), "fill-opacity": 0.8 }, v); txt(v, { x: x + w / m * 105 + 4, y: y + 12, "font-size": 11, fill: mu }, w ? w.toFixed(2) : "0"); }); });
     } else {
