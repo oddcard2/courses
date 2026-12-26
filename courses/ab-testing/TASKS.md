@@ -31,8 +31,8 @@ Done when: 7.2 is `done` in `PLAN.md` or has entries in `FEEDBACK.md`.
 
 ## T-010 · Build the remaining lessons (8.2 … 13.2)
 Status: doing · Lessons: 8.2, 8.3, 9.1, 9.2, 10.1–10.4, 11.1, 12.1, 13.1, 13.2 · Owner: agent · From: chat request 2026-12-25
-What: one lesson per session, in plan order, each as its own unmerged PR, following `AGENTS.md` and the latest style (7.2, 8.1, 8.2). 8.2 is built (PR on top of #153); next is 8.3 (Bayesian A/B testing). Read the 7.1, 7.2, 8.1 and 8.2 notes in `PLAN.md` first.
-Progress: 8.1 built 2026-12-25; 8.2 built 2026-12-26; 11 lessons left.
+What: one lesson per session, in plan order, each as its own unmerged PR, following `AGENTS.md` and the latest style (7.2, 8.1, 8.2). 8.3 is built (PR on top of #154); next is 9.1 (propensity scores, matching and IPW). Read the 7.1 to 8.3 notes in `PLAN.md` first.
+Progress: 8.1 built 2026-12-25; 8.2 and 8.3 built 2026-12-26; 10 lessons left.
 Done when: all 28 lessons are published and the hub shows 28/28.
 
 ## T-011 · Review lesson 8.1
@@ -54,6 +54,16 @@ Done when: 8.2 is `done` in `PLAN.md` or has entries in `FEEDBACK.md`.
 Status: todo · Lessons: 2.1, 2.2, 5.1, 6.2, 7.2 · Owner: agent · From: T-010
 What: those lessons mention "Lesson 8.2" as plain text (bandits, interleaving). Now that 8.2 is published, turn the mentions into relative links to `8-2.html`. 8.1's footer already links it.
 Done when: every mention of Lesson 8.2 in earlier lessons is a link, and the overflow check still passes.
+
+## T-015 · Review lesson 8.3
+Status: todo · Lesson: 8.3 · Owner: you · From: T-010
+What: read lesson 8.3 (Bayesian A/B testing), try its seven widgets on a phone, and check the rendered equations. It sits on top of PR #154 (8.2), which sits on #153, #152 and #78: merge #78, #152, #153, #154, then 8.3.
+Done when: 8.3 is `done` in `PLAN.md` or has entries in `FEEDBACK.md`.
+
+## T-016 · Link earlier lessons' plain-text mentions of Lesson 8.3
+Status: todo · Lessons: 0.1, 1.1, 2.2, 5.1, 5.2, 6.1, 6.2, 8.1, 8.2 · Owner: agent · From: T-010
+What: those lessons mention "Lesson 8.3" as plain text (Bayesian testing, priors, shrinkage). Now that 8.3 is published, turn the mentions into relative links to `8-3.html`. 8.2's footer already links it.
+Done when: every mention of Lesson 8.3 in earlier lessons is a link, and the overflow check still passes.
 
 ## Done
 
