@@ -1,3 +1,9 @@
+## 2026-12-26 · Codex · branch python-interview/lesson-authoring-guide · PR #164
+Done: T-006. Added [LESSON-GUIDE.md](LESSON-GUIDE.md) and linked it from the course AGENTS.md. The three pilot examples include an authoring brief, review record and scoring procedure.
+Checks: Matched all 87 approved questions and recalculated all nine pilot scores. Local links, scoring edge cases and python3 test_course.py passed.
+Next: Use the guide for T-002 after pilot review. Check the renderer’s three-lesson assumptions before adding another slot.
+Open questions: None for this documentation change.
+
 ## 2026-12-25 · Codex · branch python-interview/discovery-lessons · PR #151
 Done: T-004. Catalog version 3 adds causal voucher traces, three exit exercises, repair tasks, nine mixed interviews and spaced retries. All pilots remain in review.
 Checks: 2,847 LeetCode solution cases, 900 randomized interview comparisons, 6,825 budget inputs per method, 36 voucher pairs and Chrome at 390 and 1280 px in both themes passed.

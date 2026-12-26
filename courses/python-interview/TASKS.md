@@ -25,3 +25,8 @@ Done when: Compare independent, prompted and missing steps against the learner鈥
 Status: done (2026-12-25, PR #151) 路 Lesson: m01-l05, m04-l03, m06-l04 路 Owner: agent 路 From: F-002
 What: Correct the voucher trace and add exit exercises, mixed interviews and independent retries.
 Done when: The course tests and browser checks pass and PILOT-REVIEW-V3.md compares all 187 judgments across three rounds.
+
+## T-006 路 Document the lesson and review process
+Status: done (2026-12-26, PR #164) 路 Lesson: course-wide 路 Owner: agent
+What: Make the three pilots reusable as examples for future lessons and link the procedure from the course instructions.
+Done when: The guide reproduces the approved questions, explains scoring and matches all nine published pilot scores.
