@@ -2,7 +2,7 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
-## 2026-12-26 · Claude · branch ab-testing/lesson-9-1 · PR (this branch)
+## 2026-12-26 · Claude · branch ab-testing/lesson-9-1 · PR #156
 Done: lesson 9.1 (propensity scores, matching and IPW), all 16 sections, 13 math steps, 7 widgets (what the adopters' gap is made of; twelve-user toy; overlap/model/hidden-confounder explorer; greedy matching step-through; eight estimators on 400 datasets in five worlds; same data, three estimands; love plot), 14 quiz and 14 interview questions, 13 cards, 10 sorter items, 3 exercises, numpy reference in §8. Hub entry live, site front page 19 of 28, 8.3's footer links to 9.1. Branch starts from PR #155 (8.3, on #154, #153, #152, #78): merge #78, #152, #153, #154, #155, then this one.
 Review: an independent reviewer recomputed all 15 exercise keys, the 14 quiz keys, the sorter and every prose and callout number against the engine; all keys were right. Fixed what was real: the step-through callout had the matching order backwards (high-score adopters go first and get the far matches), a love-plot variance ratio, "sandwich SE is conservative" now says only with good overlap, step 11's formula labeled as the efficiency bound, matching-bias attribution, a reversed analogy sentence, drawer gaps and an `s` clash (spreads now var_T, var_C), several roundings.
 Checks: offline render at 390/1280 px, both themes, no console errors, no overflow, no NaN, MathJax renders (Chromium from npm `@sparticuz/chromium`, MathJax served from npm `mathjax@3.2.2`; cdnjs blocked in the sandbox); `tools/check_ab_overflow.py` logic run on all 19 lessons with the same setup.
