@@ -162,7 +162,7 @@ Done when: the module 8 lessons are `done` in `PLAN.md`, or have feedback entrie
 
 ## T-051 · Lesson 11.2 is 2 px wider than a phone
 Status: todo · Lesson: m11-l02 · Owner: agent · From: T-023
-What: at 390 px the page of 11.2 scrolls sideways by 2 px. The cause is the inline formula in the heading of derivation M2 ("I(X; Y) ≥ log N − L, and why it caps at log N"). Shorten the heading or move the formula into the text. For information: at 390 px, 45 of the 66 published lessons outside module 8 have display equations wider than their column; the engine gives each its own sideways-scrolling line, so nothing is lost.
+What: at 390 px the page of 11.2 scrolls sideways by 2 px. The cause is the inline formula in the heading of derivation M2 ("I(X; Y) ≥ log N − L, and why it caps at log N"). Shorten the heading or move the formula into the text. For information: at 390 px, 45 of the 61 published lessons outside module 8 have display equations wider than their column; the engine gives each its own sideways-scrolling line, so nothing is lost.
 Done when: 11.2's `scrollWidth` is 390 at a 390 px viewport with MathJax loaded.
 
 ## T-052 · Keep the lesson checker that renders equations in the repo

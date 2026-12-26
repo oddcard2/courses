@@ -2,6 +2,7 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+<<<<<<< HEAD
 ## 2026-12-26 · Claude · branch cv-interview/module-08-wrapup · PR #NNN
 Done: T-023 done. Six agents wrote module 8, one PR each (#168 8.1, #167 8.2, #169 8.3, #172 8.4, #170 8.5, #171 8.6 new); this wrap-up adds their catalog lines, 8.5's new title and 8.6 (version 28; module hours 5 → 12 h), `review` rows and decisions in `PLAN.md`, outline corrections, T-050 (your module review, with the open questions) and T-051 to T-054 (small follow-ups).
 Checks: CHECKS
@@ -10,6 +11,9 @@ Next: T-050 (your review); then T-020 (module 12) or the small fixes.
 Open questions: see T-050.
 
 ## 2026-12-26 · Claude · branch cv-interview/module-08-outlines · PR #NNN
+=======
+## 2026-12-26 · Claude · branch cv-interview/module-08-outlines · PR #166
+>>>>>>> cv-interview/module-08-outlines
 Done: at your request module 8 (T-023, now `doing`) runs before modules 12 and 16; you approved its outlines and answered the three decisions: live labs in 8.3 and 8.4, work after 2019 covered, re-identification as a new lesson 8.6. Recorded in `outlines/module-08.md` (the topics added for the 8.5/8.6 split are marked) with a decision in `PLAN.md`; empty `cv.css` groups 8.1–8.6 added so parallel lesson branches do not conflict; added T-049 (stale line in the course rules).
 Next: you merge this PR; six lesson agents, three at a time (branches `cv-interview/rewrite-8-1` … `-8-6`, one pull request each); then the module 8 wrap-up pull request.
 Open questions: none.
