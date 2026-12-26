@@ -2,7 +2,7 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
-## 2026-12-26 · Claude · branch cv-interview/module-08-outlines · PR #NNN
+## 2026-12-26 · Claude · branch cv-interview/module-08-outlines · PR #166
 Done: at your request module 8 (T-023, now `doing`) runs before modules 12 and 16; you approved its outlines and answered the three decisions: live labs in 8.3 and 8.4, work after 2019 covered, re-identification as a new lesson 8.6. Recorded in `outlines/module-08.md` (the topics added for the 8.5/8.6 split are marked) with a decision in `PLAN.md`; empty `cv.css` groups 8.1–8.6 added so parallel lesson branches do not conflict; added T-049 (stale line in the course rules).
 Next: you merge this PR; six lesson agents, three at a time (branches `cv-interview/rewrite-8-1` … `-8-6`, one pull request each); then the module 8 wrap-up pull request.
 Open questions: none.
