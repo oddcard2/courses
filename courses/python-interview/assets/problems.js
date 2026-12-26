@@ -561,7 +561,14 @@ class Solution:
 "Four copies of [0, 0] as the four arrays give 16 choices. A set of left sums would count only four. Four arrays [1] give zero.",
 "What if you cannot afford a table of pair sums?")
 
+problems[49].variant={
+  prompt:"Every label now comes from a numbered batch. Rearrangements belong together only within the same batch. Give the smallest pair that the original word key would wrongly merge, then design a replacement. What if batch IDs are for display only?",
+  label:"Check your grouping rule",
+  check:"Even (7, empty word) and (8, empty word) must separate under the new rule. Use (batch, word_key) so equality enforces both conditions. If batches are only metadata, exclude them from the key and append the original records to preserve them."
+}
+
 problems[1].variant={
+  label:"Check the index pairs",
   prompt:"Now drop the unique-solution promise. For [3, 3, 3] at target 6, list every valid index pair i &lt; j. Design a one-pass solution for arbitrary integers. Price the work and separate working memory from the cost of collecting the results.",
   check:"Expect (0, 1), (0, 2) and (1, 2). One saved index per value would miss (0, 2) or (1, 2). Check your bounds against the interview follow-up after solving."
 }

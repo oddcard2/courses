@@ -175,7 +175,9 @@ function exitMarkup(){
     <h3>Repair the Python</h3><p>${x.notice}</p>
     <div id="broken"></div><label>Replacement <select id="repair">${x.options.map(op=>"<option>"+op+"</option>").join("")}</select></label>
     <button class="primary" id="testPatch">Run checks</button><p id="verdict" role="status"></p>
-    <p>These checks simulate the selected lines in JavaScript. Copy the snippet to run it in Python.</p></div></div>`
+    <p>These checks simulate the selected lines in JavaScript. Copy the snippet to run it in Python.</p>
+    ${x.rewrite?`<h3>Optional rewrite · No extra credit</h3><p>${x.rewrite.ask}</p>
+      ${reveal("Compare your rewrite",x.rewrite.answer,snippet(x.rewrite.code))}`:""}</div></div>`
 }
 
 function wireExit(){
@@ -233,8 +235,9 @@ function chooser(){
 }
 function wireChoices(){
   document.querySelectorAll("[data-pick]").forEach(el=>el.onchange=()=>{
-    const [,answer,why]=decisions[li][el.dataset.pick]
-    el.parentElement.nextElementSibling.textContent=el.value?(el.value===answer?"Correct. ":"Try again. ")+why:""
+    const [,answer,why,alternatives]=decisions[li][el.dataset.pick]
+    const feedback=alternatives?.[el.value]??((el.value===answer?"Correct. ":"Try again. ")+why)
+    el.parentElement.nextElementSibling.textContent=el.value?feedback:""
   })
 }
 const extensions=[
@@ -320,7 +323,22 @@ exits.push({
     ][choice]
   },
   notice:"Run the displayed line, then try the others. The checks compare all seven presets with explicit pairs. The trace above marks the selected line. On [1, 6, 4, 1] step through each arrival. Which incorrect line still gets the final count right?",
-  extra:`<h3>Try a fixed array</h3><p>Allocate five zeros and access counts[(-x) % 5]. For any integer x, Python’s remainder by 5 lies in 0 through 4. A direct table removes collisions entirely. If five becomes a billion and only a thousand parcels arrive, a dictionary avoids allocating almost a billion unused slots.</p>`
+  extra:"",
+  rewrite:{
+    ask:"Replace the dictionary with a list of exactly five counters. Without looking at the model, run your version in Python on [−1, 1], [0, 0, 0] and []. Explain why every index is in bounds. Would you still choose this representation with a divisor of one billion and only a thousand parcels?",
+    answer:"With a positive divisor 5, Python puts even a negative dividend’s remainder in 0 through 4. Index directly by that remainder. The same prefix invariant holds because the storage changes while the key stays the same. This takes O(n) time and constant space with no collisions. A billion slots for a thousand inputs would waste memory, so switch to a dictionary for that sparse domain.",
+    code:`def direct_parcels(weights):
+    counts = [0] * 5
+    total = 0
+    for x in weights:
+        total += counts[(-x) % 5]
+        counts[x % 5] += 1
+    return total
+
+assert direct_parcels([-1, 1]) == 1
+assert direct_parcels([0, 0, 0]) == 3
+assert direct_parcels([]) == 0`
+  }
 })
 
 function auditParcels() {
@@ -360,10 +378,11 @@ function auditParcels() {
 
 decisions.push([
   ["Count by badge number 0 to 99 with worst-case constant lookup","Direct array","Index 100 counters directly. No collision can lengthen a lookup."],
-  ["Find a repeated ID in one pass over a sparse stream","Set membership","Only the fact that a key has appeared matters. A huge direct array wastes memory."],
+  ["Do any IDs repeat in a sparse stream? Keep the least information per ID in one pass.","Set membership","Only the fact that a key has appeared matters. A huge direct array wastes memory.",
+    {"Frequency lookup":"Counts also work, but a yes/no answer only needs presence. Which method lets you discard the multiplicity?"}],
   ["For unordered IDs, report each ID and its count in increasing ID order without hashing","Sort and scan runs","Sorting brings equal IDs together in the requested order. Count each run, including the final one. A frequency table alone needs another step to order the keys."],
   ["Sorted numbers, target sum, constant extra space","Two pointers","Start at both ends. A sum below target rules out this left value with every remaining right value. A sum above target rules out the right one."],
-  ["Count matching scans anywhere among earlier positions","Frequency lookup","One successful hit may represent many legal earlier choices."]
+  ["Report the running pair count after every scan of sparse IDs, storing only observed keys","Frequency lookup","One successful hit may represent many legal earlier choices."]
 ])
 
 extensions.push({

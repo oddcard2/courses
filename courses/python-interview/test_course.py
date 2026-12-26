@@ -186,6 +186,19 @@ for lesson in data['lessons']:
     exec(lesson['guide']['debug'][2])
 for _,_,code in data["lessons"][3]["tricks"]:
     exec(code)
+# Change the exact statements the learner edits, in the displayed implementation.
+debug_code=data["lessons"][3]["guide"]["debug"][2]
+updates="        total += counts[x]\n        counts[x] += 1"
+assert debug_code.count(updates)==1
+broken=debug_code.replace(updates,"\n".join(updates.splitlines()[::-1]))
+try:
+    exec(broken,{"reference":reference})
+except AssertionError as err:
+    assert str(err)=="j=0 old=0 added=1 total=1 expected=0"
+else:
+    raise AssertionError("Debug snippet missed the first bad prefix")
+exec(data["exits"][3]["rewrite"]["code"])
+assert [direct_parcels(xs) for xs in data["parcelTests"]]==data["patchResults"][2]
 assert len(methods)==26
 checks=Counter()
 def check(n, expected, *args):
@@ -356,7 +369,7 @@ for n in range(7):
         assert pairs(xs)==reference(xs)==len(matches)
         assert list(matching_positions(xs))==matches
         assert closest_repeat(xs)==min((j-i for i,j in matches),default=None)
-        assert parcels(xs)==sum((xs[i]+xs[j])%5==0 for i,j in ij)
+        assert direct_parcels(xs)==parcels(xs)==sum((xs[i]+xs[j])%5==0 for i,j in ij)
         assert mixed[9](xs)==sum(xs[j]-xs[i]==j-i for i,j in ij)
         if n:
             check(217,bool(matches),xs)
@@ -402,6 +415,17 @@ def check_board(board):
         units.append([v for row in board[r:r+3] for v in row[c:c+3]])
     check(36,all(row.count(d)<=1 for row in units for d in "123456789"),board)
 
+# Check worked examples and retained-key budgets independently of the prose.
+assert sum(sensor=="red" and x+3==4 for sensor,x in [("red",1),("blue",1)])==1
+assert sum(a+b==c for a,b,c in product([1,1],[2,3],[4,4]))==4
+assert len({(batch,signature("")) for batch in [7,8]})==2
+short=["ab","ba"]*500
+long=["a"*a+"b"*b+"c"*(100-a-b) for a in range(20) for b in range(50)]
+for words,chars,slots in [(short,2,26),(long,100000,26000)]:
+    assert len(words)==1000
+    assert sum(map(len,{"".join(sorted(w)) for w in words}))==chars
+    assert sum(map(len,{signature(w) for w in words}))==slots
+    check_groups(words)
 check_groups(["tea","ate","tea","tat"])
 check_groups(["","aab","aba","abb","","z"*100])
 for i,j in product(range(81),repeat=2):

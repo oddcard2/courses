@@ -34,10 +34,11 @@ function theory() {
         <p>${s.ask}</p>
         ${s.bug ? snippet(s.bug) : ""}
         ${s.widget ? '<div id="workbench"></div>' : ""}
-        ${reveal("Show reasoning",s.answer)}
+        ${reveal("Show reasoning",s.answer,s.answerDiagram?matrix(s.answerDiagram):"")}
       </div>
       <p>${s.after}</p>
       ${s.extra ? reveal("See the reconstruction code","The tie rule skips an item whenever the row above already explains the best value.",snippet(s.extra)) : ""}
+      ${s.extensionPrompt?"<h3>Try a variation</h3><p>"+s.extensionPrompt+"</p>":""}
       ${s.deeper ? reveal(...s.deeper) : ""}
       ${s.lab ? `<div class="experiment"><p>${s.lab}</p><a class="border" href="${link(li,0)}">${icon("lab")} Try in the lab</a></div>` : ""}
     </article>`).join("")}

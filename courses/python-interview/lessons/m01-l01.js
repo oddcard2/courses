@@ -87,7 +87,9 @@ total += counts[x]`,
       widget:"keys",
       ask:"Which representations pass both tests? Can you distinguish a bad grouping rule from a harmless hash collision?",
       answer:"The raw word splits aba and baa. A frozenset merges aba and abb because it retains presence alone. This error survives perfect hashing because the keys themselves are equal. Sorting yields aab versus abb. A vector with one count per letter gives (2, 1) versus (1, 2) over a and b. Rearranging preserves every count. Conversely, equal counts let us pair every occurrence of each letter one-to-one, so a rearrangement exists. The sorted spelling lists exactly those copies in a fixed order.",
-      after:"For length k, sorting costs O(k log k) comparisons for k ≥ 2 plus O(k) to join and hash a new string. Equality can inspect k characters. For an alphabet of size σ, zero σ counters, process k letters and freeze a tuple. Copying, first hashing and a full comparison each cost O(σ). Expect O(k + σ) work with small counts, and σ slots per retained key versus k characters. For tiny words in a huge alphabet, sorting may be cheaper. For lowercase a–z, σ stays 26. Try the signature function in Python tricks."
+      after:"For length k, sorting costs O(k log k) comparisons for k ≥ 2 plus O(k) to join and hash a new string. Equality can inspect k characters. For an alphabet of size σ, zero σ counters, process k letters and freeze a tuple. Copying, first hashing and a full comparison each cost O(σ). Expect O(k + σ) work with small counts, and σ slots per retained key versus k characters. For tiny words in a huge alphabet, sorting may be cheaper. For lowercase a–z, σ stays 26. Try the signature function in Python tricks.",
+      extensionPrompt:"A program keeps one key per group. Compare two batches of 1,000 words. The first repeats ab or ba. The second has 1,000 different rearrangement groups, each represented by one 100-letter word. Price all key builds, then count only the key contents retained after grouping. What else stays in memory?",
+      deeper:["Compare the storage budgets","In the first batch we build 1,000 keys but keep one. Sorted keys contain 2,000 characters across all builds and retain two. Count tuples copy 26,000 slots across builds and retain 26. In the second batch every key survives. Sorted keys retain 100,000 characters, compared with 26,000 tuple slots. Sorting costs O(k log k) per word of length k here. Counting takes O(k + 26). Both approaches still keep 1,000 output references and a list per group. Characters and tuple slots have different byte costs. A tuple holds references to integer objects. Measure actual memory before declaring a winner."]
     },
     {
       title:"Build the lookup from the rule",
@@ -96,8 +98,15 @@ total += counts[x]`,
       ],
       ask:"For each evening reading, write down the required morning value and the number of matches. Now require the same sensor as well. Morning has (red, 1) and (blue, 1). Evening has (red, 4). Which fact must the key carry?",
       answer:"For a reading y the equation y − x = 3 leaves just one eligible morning value x = y − 3. The keys are 1, 4, 1. Each evening 4 contributes two choices and 7 contributes one, giving 2 + 1 + 2 = 5. A set would give just three hits. With disjoint shifts we may index the entire morning first. Each pair belongs to one evening index. For lengths m and n we replace mn comparisons with m inserts and n lookups, expected O(m + n) time and O(u + 1) space for u distinct morning readings. An empty shift gives zero.</p><p>For the sensor example, the value alone predicts two. Use a tuple (sensor, reading), then query (red, 1) for one match. Tag different kinds of rules too. For example, a bay numbered 2 and a truck numbered 2 are unrelated. For closest values there may be no single lookup. With 1 and 9 around 6, the winner is 9. Sort once, then search for the insertion point and compare the neighbors on either side. All further values on each side are at least as far away.",
+      answerDiagram:[
+        ["Morning data indexed","Value only","Sensor and value"],
+        ["After (red, 1)","1 → 1","(red, 1) → 1"],
+        ["After (blue, 1)","1 → 2","(red, 1) → 1<br>(blue, 1) → 1"],
+        ["Partners for (red, 4)","2 including blue","1 from red"]
+      ],
       after:"Use equality when the equation identifies a key. For a sorted range and a threshold, moving pointers may eliminate many candidates at once. For a contiguous block you may need to expire old keys. See Two pointers and k-sum (1.2, planned) and <a href='#m01-l05/1'>Variable windows</a>.",
-      deeper:["What if the objects are themselves pairs?", "Count ways to choose a red and a blue ticket whose combined price matches a printed voucher. Red [1, 1] and blue [2, 3] generate four distinct choices with prices 3, 4, 3, 4. Two vouchers worth 4 each give four triples. Generate each ticket pair once, tally by sum and query per voucher. For lengths r, b and v the work is O(rb + v) expected for nonempty lists. At most rb distinct totals survive. A set of prices would report just two triples."]
+      extensionPrompt:"Choose one red ticket, one blue ticket and one voucher. The ticket prices must sum to the voucher value. Equal prices still identify different tickets. With red [1, 1], blue [2, 3] and vouchers [4, 4], count the triples. Which search would you repeat for each voucher? What could you prepare once?",
+      deeper:["Compare your ticket search", "For each voucher a direct search checks every red and blue combination. Both vouchers trigger the same four sums, 3, 4, 3, 4. Each 4 matches two ticket pairs, so the two vouchers give four triples. Generate each ticket pair once, tally by sum and query per voucher. For lengths r, b and v the work is O(rb + v) expected for nonempty lists. At most rb distinct totals survive. A set of prices would report just two triples."]
     },
     {
       title:"Charge each scan to a distinct event",
@@ -118,18 +127,29 @@ total += counts[x]`,
   challenge:"Up to 100,000 login events have small integer account IDs. Count pairs from the same account with at least one intervening event. Give the answer for A A B A A. Change the rule to at least k intervening events, k ≥ 0. How would you handle a stream?",
   solution:"The pairs are (0, 3), (0, 4), (1, 3), (1, 4). Counting every matching pair gives six. Comparing all indices costs quadratic time. At j admit exactly the newly eligible index j − k − 1 if nonnegative, then query the current ID. Initially none qualify. Each update extends the eligible prefix by one, so the tally covers all and only valid earlier indices. With k = 0 even adjacent copies qualify. With k ≥ n there are no pairs. Expect O(n) time and O(u + 1) extra space for indexed input. For a stream, keep a FIFO queue of waiting labels. Before querying, release the oldest if more than k are waiting. Enqueue the current one afterward. A deque adds O(min(n, k + 1)) space and supports constant-time removal from the front.",
   recap:"When a scan keeps asking about exact matches, solve for the lookup key. Test which histories it merges. Save presence, a position, a count or every witness according to the output. For i &lt; j read before inserting j. Test a singleton and three repeats. Charge for key construction, collisions and output. For ordered neighbors, reconsider sorting.",
-  debug:["Find the first bad prefix","Run this with pairs from the lab and reference from part 2. Slicing is deliberate here, so keep inputs tiny. Swap the two lab updates and try again. Stop on the first failing prefix and compare its previous tally with the value you actually added.",
+  debug:["Find the first bad prefix","Copy reference from part 2, then run this instrumented version of the lab function. Swap only the two update lines inside checked_pairs. Predict the first failed assertion and inspect its numbers. Restore the lines and retest. Slicing here is deliberately slow, so keep the test inputs tiny.",
     `from itertools import product
 from collections import Counter
 
+def checked_pairs(labels):
+    counts, total = Counter(), 0
+    for j, x in enumerate(labels):
+        old = counts[x]
+        before = total
+        assert old == labels[:j].count(x)
+        # Swap these two updates to reproduce the bug
+        total += counts[x]
+        counts[x] += 1
+        prefix = labels[:j+1]
+        expected = reference(prefix)
+        assert total == expected, (
+            f"{j=} {old=} added={total-before} "
+            f"{total=} {expected=}"
+        )
+        assert counts == Counter(prefix)
+    return total
+
 for n in range(6):
     for xs in product("ABC", repeat=n):
-        counts, total = Counter(), 0
-        for j, x in enumerate(xs):
-            assert counts[x] == xs[:j].count(x)
-            total += counts[x]
-            counts[x] += 1
-            assert counts == Counter(xs[:j+1])
-            assert total == reference(xs[:j+1])
-        assert pairs(xs) == reference(xs), xs`]
+        assert checked_pairs(xs) == reference(xs)`]
 }
