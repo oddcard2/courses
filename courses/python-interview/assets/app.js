@@ -186,6 +186,7 @@ function detail(){
  <button class="border" id="solved" data-act="complete"></button></div>
  <div id="past"></div><button class="border" data-act="retry" id="retry">Start fresh</button>
  ${pair?`<p class="pair"><a href="${link(li,3,pair)}">${pair===l.swap[0]?"Free":"Premium"} alternative · ${problems[pair].title}</a></p>`:""}</section>
+ ${p.variant?`<section class="card reading" id="variant"><h2>Optional challenge · No extra credit</h2><p>${p.variant.prompt}</p>${reveal("Check the index pairs",p.variant.check)}</section>`:""}
  <section class="card reading" id="hints"><h2>Progressive hints</h2><div id="reveals"></div><button class="border" data-act="hint" id="more">${icon("bulb")} Reveal hint 1 of 3</button></section>
  <details class="card reading" id="solution"><summary>Full Python solution ${icon("down")}</summary><h3>Why it works</h3><p>${p.reasoning}</p>${snippet(p.code)}<h3>Complexity</h3><p>${p.cost}</p><h3>Test your reasoning</h3><p>${p.test}</p><h3>Interview follow-up</h3><p>${p.follow}</p>${reveal("Discuss the follow-up",interviews[pid][1])}</details>
  <div class="foot"><a class="border" href="${link(li,3)}">All problems</a>${index<5?'<a class="primary" href="'+link(li,3,l.ids[index+1])+'">Next problem</a>':nextLesson!==undefined?'<a class="primary" href="'+link(nextLesson)+'">Next lesson</a>':''}</div>`

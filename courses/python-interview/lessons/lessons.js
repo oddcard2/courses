@@ -78,7 +78,7 @@ lessons.push({
   intro:"Choose what to remember about each key and what you can safely forget.",
   icon:"hash", ids:[217,1,49,36,128,454],
   lab:"Count matching pairs",
-  aim:"Count i &lt; j with equal labels. Predict how many pairs the last A adds. Compare the highlighted Python with the same two statements reversed.",
+  aim:"Count i &lt; j with equal labels. On the ABAA preset, predict how many pairs the last A adds. Try an empty stream as a boundary test. Compare the highlighted Python with the same two statements reversed.",
   input:"ABAA",label:"Labels",hint:"Use up to 12 uppercase letters A–Z without separators. Clear the field for an empty stream.",
   presets:["ABAA","A","AAA","ABCD"],
   code:`from collections import Counter

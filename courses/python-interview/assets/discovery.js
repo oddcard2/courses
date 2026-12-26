@@ -139,13 +139,19 @@ function firstAttempt(clips) {
   update()
 }
 
-function setupDemo(controls, note, render) {
+function setupDemo(controls, note, render, buttonLabel) {
   $("workbench").innerHTML = `<div class="choices row">${controls}</div>
     <div id="output" aria-live="polite"></div>
     <p class="note"><b>What to notice.</b> ${note}</p>`
   function update() { $("output").innerHTML = render() }
-  $("workbench").oninput = update
-  update()
+  if (buttonLabel) {
+    $("workbench").querySelector(".choices").insertAdjacentHTML("beforeend", `<button class="border" id="showKeys">${buttonLabel}</button>`)
+    $("showKeys").onclick = update
+    $("workbench").oninput = () => { $("output").textContent="" }
+  } else {
+    $("workbench").oninput = update
+    update()
+  }
 }
 
 function windowDemo() {
@@ -269,7 +275,7 @@ function pairAttempt() {
 
 function keyDemo() {
   setupDemo(["A","B"].map((id,i)=>`<label>Word ${id}<input class="key-word" id="word${id}" maxlength="12" autocapitalize="none" spellcheck="false" value="${i?"baa":"aba"}"></label>`).join(""),
-    "Start with aba and baa. Predict which keys still agree if you change baa to abb. The same letters survive, but the extra copy changes sides. Try two empty words.",
+    "Use up to 12 lowercase letters a–z in each field. Compare aba with baa, then replace baa with abb and predict again. Find the key that misses the change in multiplicity. Try two empty words.",
     ()=>{
       const words=[$("wordA").value,$("wordB").value]
       if(words.some(w=>!/^[a-z]{0,12}$/.test(w)))return "<p>Use up to 12 lowercase English letters in each field.</p>"
@@ -282,5 +288,5 @@ function keyDemo() {
       ]
       return matrix([["Key","A","B","Same?"],...keys.map(([name,[a,b]])=>[name,a||"∅",b||"∅",a===b?"Yes":"No"])])+
         `<p>Count columns in alphabetical order · ${letters.join(", ")||"none"}. Omitted letters have zero counts in both words. ∅ means empty.</p>`
-    })
+    }, 'Compare keys')
 }

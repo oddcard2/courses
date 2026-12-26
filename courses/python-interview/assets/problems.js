@@ -454,7 +454,7 @@ problem(217,"Contains Duplicate","contains-duplicate",
                 return True
             seen.add(x)
         return False`,
-"At most n probes and n insertions. Expected O(n) time and O(u) space for u distinct integers. Sorting a copy takes O(n log n) time and O(n) additional space, then equal neighbors expose duplicates.",
+"At most n membership checks and n insertions. A single check or insertion can probe several slots when keys collide. Expected O(n) time and O(u) space for u distinct integers. Sorting a copy takes O(n log n) time and O(n) additional space, then equal neighbors expose duplicates.",
 "[−4] is False. [−4, 0, −4] is True. Which test catches inserting before probing?",
 "If duplicates must be at most k positions apart, which fact does this set lose?")
 
@@ -473,7 +473,7 @@ problem(1,"Two Sum","two-sum",
                 return [last[need], j]
             last[x] = j
         return []`,
-"One lookup and at most one assignment per position. Expected O(n) time and O(u) extra space for u distinct values. The fallback handles a missing solution outside the stated contract.",
+"One membership check per position, then one retrieval on a hit or one assignment on a miss. For [3, 3] at 6, first check and store index 0, then check and retrieve 0. Each operation can probe several slots. Expected O(n) time and O(u) extra space for u distinct values. The fallback handles a missing solution outside the stated contract.",
 "[3, 3] at 6 returns [0, 1]. [3, 2, 4] at 6 must skip a tempting self-match at 0 and return [1, 2].",
 "What if several solutions exist and you need all index pairs?")
 
@@ -540,7 +540,7 @@ problem(128,"Longest Consecutive Sequence","longest-consecutive-sequence",
                 y += 1
             best = max(best, y - x)
         return best`,
-"n insertions, u predecessor probes, u successful walk probes and at most u failed ones for u distinct values. Expected O(n) time and O(u) space.",
+"n insertions, u predecessor checks, u successful walk membership checks and at most u failed ones for u distinct values. Expected O(n) time and O(u) space.",
 "[] gives 0. [−1, −1, 0, 1, 4] gives 3. Repeat −1 many times and extend the run to stress a loop over the wrong collection.",
 "Return the endpoints as well, choosing the smallest start on ties. What do you save?")
 
@@ -561,16 +561,21 @@ class Solution:
 "Four copies of [0, 0] as the four arrays give 16 choices. A set of left sums would count only four. Four arrays [1] give zero.",
 "What if you cannot afford a table of pair sums?")
 
+problems[1].variant={
+  prompt:"Now drop the unique-solution promise. For [3, 3, 3] at target 6, list every valid index pair i &lt; j. Design a one-pass solution for arbitrary integers. Price the work and separate working memory from the cost of collecting the results.",
+  check:"Expect (0, 1), (0, 2) and (1, 2). One saved index per value would miss (0, 2) or (1, 2). Check your bounds against the interview follow-up after solving."
+}
+
 Object.assign(interviews,{
   217:["When is the earliest moment you can stop? What would you have to see to certify a negative answer?",
     "You need the nearest previous position. Save last[x], compare j − last[x] with k before updating and replace it with j. If that copy is too far away, every older one is too. See <a href='#m01-l05/3/219'>Contains Duplicate II</a>."],
   1:["Trace a single 3 with target 6 before the rest of the input arrives. What would count as evidence for a legal answer?",
     "Keep a list of prior positions per value. Emit (i, j) for each i under target − x before appending j under x. Expect O(n + P) time and O(n) working space plus O(P) if collecting P pairs. For counts alone keep frequencies."],
-  49:["Give one pair of words that must be together and another that must stay apart even though they use the same letters.",
+  49:["For [“tea”, “ate”, “tea”, “tat”], draw the groups. How will you turn pairwise equivalence into a grouping operation that keeps both copies of “tea”? Give a pair that uses the same letters yet belongs in different groups.",
     "Use ''.join(sorted(word)) as a code point key. Alternatively use frozenset(Counter(word).items()) to preserve counts without imposing order. For k characters and d distinct points, expect O(k + d) work and O(d) space for the sparse key. Agree on normalization first if different spellings of the same visible text should match."],
   36:["Can two equal digits in different rows and different columns still conflict? Sketch two examples with opposite answers.",
     "Give each unit a nine-bit integer. For digit d, test mask &amp; (1 &lt;&lt; (d − 1)) and reject a set bit. Then set it with bitwise OR. This stores 27 small masks instead of many tuple objects."],
-  128:["What is the answer for [2, 4, 3, 2]? Which repeated work might still give the right answer but exceed the time limit?",
+  128:["What is the answer for [2, 4, 3, 2]? If you can test for either neighbor, which values warrant a full walk? Which repeated work might still give the right answer but exceed the time limit?",
     "When a walk of length y − x sets a record, store (x, y − 1). Also replace on an equal length with smaller x because set iteration is unordered. Return None for an empty input. This takes constant additional space."],
   454:["How many answers come from four arrays of two zeros each? Which choices must stay distinguishable?",
     "Count the fourth array by value. For every triple from the first three arrays add the frequency of the negated sum. This raises expected time to O(n³) and lowers extra space to O(n). For unequal lengths compare the products of the array sizes before choosing a split."]

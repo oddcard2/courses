@@ -170,7 +170,8 @@ function exitMarkup(){
     ${li===2?'<label>Job indices, separated by commas<input id="jobs" required placeholder="e.g. 0, 2"></label>':""}
     <button class="primary">Check your prediction</button></form>
     <p role="status" id="response"></p>
-    <div id="debrief" hidden><p>${x.proof}</p><div class="decision" id="experimentArea"></div>${x.extra}
+    <div id="debrief" hidden>${li===3?"":"<p>"+x.proof+"</p>"}<div class="decision" id="experimentArea"></div>
+    ${li===3?reveal("Compare your prediction",x.proof):""}${x.extra}
     <h3>Repair the Python</h3><p>${x.notice}</p>
     <div id="broken"></div><label>Replacement <select id="repair">${x.options.map(op=>"<option>"+op+"</option>").join("")}</select></label>
     <button class="primary" id="testPatch">Run checks</button><p id="verdict" role="status"></p>
@@ -192,10 +193,11 @@ function wireExit(){
       if(!msg.startsWith("Optimal"))return
     }
     $("debrief").hidden=false
-    ;[auditWindow,auditRoute,auditPack,auditParcels][li]()
+    const refresh=[auditWindow,auditRoute,auditPack,auditParcels][li]()
     $("repair").onchange=()=>{
       $("broken").innerHTML=snippet(x.code.replace("@",$("repair").value))
       $("verdict").textContent=""
+      if(refresh)refresh()
     }
     $("repair").onchange()
     $("testPatch").onclick=()=>{$("verdict").textContent=x.test($("repair").selectedIndex)}
@@ -273,7 +275,7 @@ for p in adj:
   }
 ]
 
-const parcelTests=[[1,6,4,5,10],[-1,1],[5],[1,1],[],[0,0,0]]
+const parcelTests=[[1,6,4,5,10],[-1,1],[5],[1,1],[],[0,0,0],[1,6,4,1]]
 
 function parcelSteps(xs,choice) {
   const counts=new Map()
@@ -311,47 +313,62 @@ exits.push({
       for(let j=0;j<xs.length;j++)for(let i=0;i<j;i++)if((xs[i]+xs[j])%5===0)expected++
       if(actual!==expected)failures.push(`[${xs}] returned ${actual}, expected ${expected}`)
     }
-    return (failures.length?failures.join(". ")+". ":"All six passed. ")+[
+    return (failures.length?failures.join(". ")+". ":"All seven passed. ")+[
       "Equal remainders make the difference divisible by five. Which remainders make the sum divisible?",
       "Membership loses the second valid partner. What quantity should each successful lookup contribute?",
       "Each pair is counted at its second position. Five possible remainders bound the space, so the scan takes linear time."
     ][choice]
   },
-  notice:"Run the displayed line, then try the others. Compare with all pairs for the sample, [−1, 1], [5], [1, 1], [] and [0, 0, 0]. Even when the final answer matches by accident, trace the first two weights.",
+  notice:"Run the displayed line, then try the others. The checks compare all seven presets with explicit pairs. The trace above marks the selected line. On [1, 6, 4, 1] step through each arrival. Which incorrect line still gets the final count right?",
   extra:`<h3>Try a fixed array</h3><p>Allocate five zeros and access counts[(-x) % 5]. For any integer x, Python’s remainder by 5 lies in 0 through 4. A direct table removes collisions entirely. If five becomes a billion and only a thousand parcels arrive, a dictionary avoids allocating almost a billion unused slots.</p>`
 })
 
 function auditParcels() {
-  const xs=parcelTests[0]
-  const runs=[1,2].map(i=>parcelSteps(xs,i))
-  $("experimentArea").innerHTML=`<label>Parcels processed <input id="arrivals" type="range" min="0" max="5" value="0"></label>
+  $("experimentArea").innerHTML=`<label>Weights <select id="parcelCase">${parcelTests.map((xs,i)=>`<option value="${i}">[${xs.join(", ")}]</option>`).join("")}</select></label>
+    <label>Parcels processed <input id="arrivals" type="range" min="0"></label>
     <div id="paired" aria-live="polite"></div>
-    <p><b>What to notice.</b> At two arrivals, predict the contribution of 4. Step forward once. Both rules find remainder 1, but only one gives both earlier positions credit.</p>`
-  function draw(){
-    const n=+$("arrivals").value
-    $("paired").innerHTML=`<h3>After ${n} of 5 · [${xs.slice(0,n).join(", ")}]</h3><div class="twins">`+runs.map((run,i)=>{
-      const s=run[n]
-      return `<div><b>${i?"Frequency":"Presence"}</b>
-        <p>${n?`Read ${s.x} · Need ${s.key} · Add ${s.add}`:"No arrivals"}</p>
-        Total ${s.total}<div class="tiles">${s.counts.map(([r,v])=>`<span class="good">${r} × ${i?v:1}</span>`).join("")||"Empty"}</div>
-        Remainders after insertion</div>`
-    }).join("")+"</div>"
+    <p><b>What to notice.</b> On the first preset pause before 4. Predict how much each rule will add. On [1, 6, 4, 1] compare the second and final totals. Can a false match and a missed match cancel out?</p>`
+  const slider=$("arrivals")
+  function draw() {
+    const xs=parcelTests[+$("parcelCase").value]
+    const n=+slider.value
+    const names=["Equal residue","Presence","Frequency"]
+    const rows=names.map((name,i)=>{
+      const s=parcelSteps(xs,i)[n]
+      const mark=i===$("repair").selectedIndex?" ←":""
+      return [name+mark,s.key??"–",s.add??"–",s.total]
+    })
+    const current=parcelSteps(xs,2)[n]
+    const counts=current.counts.map(([r,v])=>`<span class="good">${r} × ${v}</span>`).join("")
+    $("paired").innerHTML=`<h3>After ${n} of ${xs.length} · [${xs.slice(0,n).join(", ")}]</h3>
+      <p>${n?`Read ${current.x} · Remainder ${current.r}`:"No arrivals"}</p>`+
+      matrix([["Rule","Key","+","Total"],...rows])+
+      `<p>← marks the selected Python line below. Each rule queries the old table, then inserts the weight’s remainder.</p>
+      <div class="tiles">${counts||"Empty table"}</div>Remainder × count after ${n} arrivals`
   }
-  $("arrivals").oninput=draw
-  draw()
+  function reset() {
+    slider.max=parcelTests[+$("parcelCase").value].length
+    slider.value=0
+    slider.disabled=slider.max==="0"
+    draw()
+  }
+  slider.oninput=draw
+  $("parcelCase").onchange=reset
+  reset()
+  return draw
 }
 
 decisions.push([
   ["Count by badge number 0 to 99 with worst-case constant lookup","Direct array","Index 100 counters directly. No collision can lengthen a lookup."],
   ["Find a repeated ID in one pass over a sparse stream","Set membership","Only the fact that a key has appeared matters. A huge direct array wastes memory."],
-  ["Closest pair of values in an unordered batch with no bound on gaps","Sort and compare neighbors","A distinct intervening value would give a smaller gap. Duplicates give zero."],
+  ["For unordered IDs, report each ID and its count in increasing ID order without hashing","Sort and scan runs","Sorting brings equal IDs together in the requested order. Count each run, including the final one. A frequency table alone needs another step to order the keys."],
   ["Sorted numbers, target sum, constant extra space","Two pointers","Start at both ends. A sum below target rules out this left value with every remaining right value. A sum above target rules out the right one."],
   ["Count matching scans anywhere among earlier positions","Frequency lookup","One successful hit may represent many legal earlier choices."]
 ])
 
 extensions.push({
   ask:"A colleague adds hash(word) to a set to save space when detecting duplicate labels. Can a collision change the answer? Run the code below after predicting the number of entries. How would you handle an unhashable list of integer readings as a label?",
-  answer:"Both labels deliberately return the same hash. A set of hash codes therefore has size one. A set of the actual labels checks equality and retains both. A tuple of integers captures list order and remains hashable. Charge linear time to copy and first hash the readings and allow linear work for an equality comparison.",
+  answer:"All three labels deliberately return the same hash. A set of hash codes therefore has size one. The labels named a and b compare unequal and occupy separate entries. Another instance named a compares equal to the first and shares its entry. A tuple of integers captures list order and remains hashable. Charge linear time to copy and first hash the readings and allow linear work for an equality comparison.",
   code:`from dataclasses import dataclass
 
 @dataclass(frozen=True)
@@ -361,7 +378,11 @@ class Label:
     def __hash__(self):
         return 7
 
-a, b = Label("a"), Label("b")
-assert len({hash(a), hash(b)}) == 1
-assert len({a, b}) == 2`
+a, b, again = Label("a"), Label("b"), Label("a")
+assert a is not again and a == again
+assert len({hash(a), hash(b), hash(again)}) == 1
+assert len({a, b, again}) == 2
+counts = {a: 1, b: 2}
+counts[again] = 3
+assert len(counts) == 2 and counts[a] == 3`
 })

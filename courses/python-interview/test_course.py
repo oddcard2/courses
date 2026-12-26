@@ -68,9 +68,24 @@ for(let n=0;n<=6;n++)for(let k=0;k<3**n;k++){
   }
 }
 const patchResults=exits[3].options.map((_,i)=>parcelTests.map(xs=>parcelSteps(xs,i).at(-1).total))
-assert.deepEqual(patchResults[2],[3,1,0,0,0,3])
+assert.deepEqual(patchResults[2],[3,1,0,0,0,3,3])
 assert.deepEqual(parcelSteps(parcelTests[0],1).slice(1).map(s=>s.add),[0,0,1,0,1])
 assert.deepEqual(parcelSteps(parcelTests[0],2).slice(1).map(s=>s.add),[0,0,2,0,1])
+const hiddenError=parcelTests.at(-1)
+assert.deepEqual(hiddenError,[1,6,4,1])
+for(const [i,expected] of [[0,[0,1,0,2]],[1,[0,0,1,1]],[2,[0,0,2,1]]]){
+  const run=parcelSteps(hiddenError,i)
+  assert.deepEqual(run.slice(1).map(s=>s.add),expected)
+  assert.equal(run.at(-1).total,i===1?2:3)
+}
+for(const xs of parcelTests){
+  const steps=parcelSteps(xs,2)
+  for(const [j,x] of xs.entries()){
+    const prior=xs.slice(0,j)
+    assert.equal(steps[j+1].add,prior.filter(y=>(x+y)%5===0).length)
+    assert.equal(steps[j+1].counts.reduce((a,[,v])=>a+v,0),j+1)
+  }
+}
 for(let x=1;x<=6;x++)for(let y=1;y<=6;y++){
  const steps=dpSteps(x+","+y)
  for(const [i,s] of steps.entries()){
@@ -155,7 +170,7 @@ for i,x in enumerate(data["exits"]):
         else:
             actual=[parcels(xs) for xs in data["parcelTests"]]
             assert actual==data["patchResults"][j]
-            assert (actual==[3,1,0,0,0,3])==(j==2)
+            assert (actual==[3,1,0,0,0,3,3])==(j==2)
 methods={}
 for pid, p in data['problems'].items():
     ns={}
@@ -360,6 +375,13 @@ for n in range(7):
         check(128,expected,xs)
 check(128,5,[10**9,-3,-2,-1,0,1]+[-3]*100)
 check(1,[1,2],[3,2,4],6)
+check(1,[0,1],[3,3],6)
+# Validate the optional challenge's full set of ordered endpoints.
+challenge=[3,3,3]
+witnesses=[(i,j) for i in range(3) for j in range(i+1,3)
+           if challenge[i]+challenge[j]==6]
+assert all(str(pair) in data['problems']['1']['variant']['check'] for pair in witnesses)
+assert len(witnesses)==3
 assert pairs("A"*100_000)==4_999_950_000
 assert mixed[9]([4,5,1,7])==3
 assert mixed[10]([0,10,1])==1
@@ -380,6 +402,7 @@ def check_board(board):
         units.append([v for row in board[r:r+3] for v in row[c:c+3]])
     check(36,all(row.count(d)<=1 for row in units for d in "123456789"),board)
 
+check_groups(["tea","ate","tea","tat"])
 check_groups(["","aab","aba","abb","","z"*100])
 for i,j in product(range(81),repeat=2):
     if i>j:
