@@ -24,11 +24,6 @@ Status: todo · Lesson: m16-l01 to m16-l07 · Owner: agent · From: T-004
 What: step 7 of the rewrite order (phase 4), see `PLAN.md` → Decisions. Start after T-020. First propose outlines for all 7 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. New lessons: add them to `ready` in the catalog when they reach `review`.
 Done when: all 7 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
 
-## T-023 · Rewrite module 8 (Metric learning, faces and retrieval), 6 lessons
-Status: doing · Lesson: m08-l01 to m08-l06 · Owner: agent · From: T-004
-What: step 9 of the rewrite order (phase 5), see `PLAN.md` → Decisions. Brought forward before T-020 and T-021 on 2026-12-26 at your request. Outlines approved 2026-12-26, recorded in `outlines/module-08.md`; re-identification becomes a new lesson, 8.6 (add its title and `ready` line to the catalog in the wrap-up, and retitle 8.5). Write each lesson in the 3.2 style, one branch and pull request per lesson.
-Done when: all 6 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
-
 ## T-024 · Rewrite module 9 (Interpretability, robustness and failure modes), 4 lessons
 Status: todo · Lesson: m09-l01 to m09-l04 · Owner: agent · From: T-004
 What: step 10 of the rewrite order (phase 5), see `PLAN.md` → Decisions. Start after T-023. First propose outlines for all 4 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson.
@@ -160,7 +155,38 @@ Status: todo · Lesson: — · Owner: agent · From: T-023
 What: the last line of this course's `AGENTS.md` says "Module 1 and modules 11 to 17 are not written yet", but module 11 was written on 2026-12-21. Correct it, or point to `PLAN.md` instead so it cannot go stale.
 Done when: the line matches `PLAN.md`.
 
+## T-050 · Review module 8
+Status: todo · Lesson: m08-l01 to m08-l06 · Owner: you · From: T-023
+What: read the six lessons of module 8 (PRs #168 8.1, #167 8.2, #169 8.3, #172 8.4, #170 8.5, #171 8.6, merged with the wrap-up PR #173) and approve the module or write feedback in `FEEDBACK.md`. Open questions (recommendations in brackets): 8.2 cites a November 2026 preprint on train–test overlap in face benchmarks, labelled as not peer reviewed (keep); 8.3's lab has six mining settings instead of the four in the outline (keep: the two extra ones are the usual remedies, and they fail too when labels are wrong); 8.4 says in its main text that the margin's lead disappears with longer training (keep it there); 8.6 quotes published results on DukeMTMC, a dataset withdrawn in 2019, and explains the withdrawal (keep); 8.2 (law) and 8.5 (software versions, a leaderboard, preprints) will age: add a yearly task to refresh them (yes). You will also check the live labs of 8.3 (2 to 13 s per run on the agents' machine) and 8.4 (4 to 7 s) on a real phone. For information: 8.2 quotes no NIST leaderboard values, because the page's text did not contain them, and its status of the planned GDPR changes rests on two secondary sites; 8.6 says AGW starts from ImageNet weights, which could not be confirmed in the part of the paper that was readable; paper values were read through a web tool's summaries, and the coordinator checked a sample of them against a second reading.
+Done when: the module 8 lessons are `done` in `PLAN.md`, or have feedback entries.
+
+## T-051 · Lesson 11.2 is 2 px wider than a phone
+Status: todo · Lesson: m11-l02 · Owner: agent · From: T-023
+What: at 390 px the page of 11.2 scrolls sideways by 2 px. The cause is the inline formula in the heading of derivation M2 ("I(X; Y) ≥ log N − L, and why it caps at log N"). Shorten the heading or move the formula into the text. For information: at 390 px, 45 of the 61 published lessons outside module 8 have display equations wider than their column; the engine gives each its own sideways-scrolling line, so nothing is lost.
+Done when: 11.2's `scrollWidth` is 390 at a 390 px viewport with MathJax loaded.
+
+## T-052 · Keep the lesson checker that renders equations in the repo
+Status: todo · Lesson: — · Owner: agent · From: T-023
+What: module 8 was checked with a script that serves MathJax 3.2.2 from a local copy (`npm pack mathjax@3.2.2`), patches the catalog in flight so an unpublished lesson can be opened, and reports page errors, sideways scroll, equation errors, small SVG text and element counts at 390 and 1280 px. It lived outside the repo. Add it as `tools/check_lesson.py` and point the "Checks before the pull request" part of `PARALLEL.md` to it (the brief still blocks MathJax).
+Done when: the script is in `tools/`, documented in its header, and `PARALLEL.md` uses it.
+
+## T-053 · Document that segInit passes numbers
+Status: todo · Lesson: — · Owner: agent · From: T-023
+What: the engine's `segInit` calls its callback with `Number(button value)`, so a segmented control with text values (`data-v="roc"`) gets `NaN`. `shared/COMPONENTS.md` does not say so. Add a sentence there.
+Done when: `shared/COMPONENTS.md` states it.
+
+## T-054 · Three-line timeline entries touch the next row on phones
+Status: todo · Lesson: — · Owner: agent · From: T-023
+What: at 390 px, a `timeline` entry that wraps to three lines touches the marker of the next row (seen in 8.4). The style is in the shared engine, so check every course with `tools/screens.py`.
+Done when: three-line entries keep a clear gap at 390 px and no other page changes.
+
 ## Done
+
+## T-023 · Rewrite module 8 (Metric learning, faces and retrieval), 6 lessons
+Status: done (2026-12-26, PR #173) · Lesson: m08-l01 to m08-l06 · Owner: agent · From: T-004
+What: step 9 of the rewrite order (phase 5), see `PLAN.md` → Decisions. Brought forward before T-020 and T-021 on 2026-12-26 at your request. Outlines approved 2026-12-26, recorded in `outlines/module-08.md`; re-identification becomes a new lesson, 8.6 (add its title and `ready` line to the catalog in the wrap-up, and retitle 8.5). Write each lesson in the 3.2 style, one branch and pull request per lesson.
+Done when: all 6 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
+Result: 8.1–8.5 rewritten and 8.6 written, all in two parts (PRs #168 8.1, #167 8.2, #169 8.3, #172 8.4, #170 8.5, #171 8.6; outlines PR #166) and set to `review`; catalog version 28; module hours 5 → 12 h. Review task: T-050.
 
 ## T-019 · Write module 11 (Self-supervised representation learning), 5 lessons
 Status: done (2026-12-21, PR #136) · Lesson: m11-l01 to m11-l05 · Owner: agent · From: T-004

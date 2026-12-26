@@ -6,7 +6,7 @@ Prepare engineers for senior computer vision engineer interviews of any kind: ap
 ## Status
 Statuses: `planned` → `draft` → `review` → `done`; `rework` = published in the old, shorter style and must be rewritten to match lesson 3.2.
 
-**Totals:** 116 lessons in 18 modules, target about 220 study hours (raised 2026-12-05; new-style lessons run about 2 hours each). 7 done, 40 review, 19 rework, 50 planned.
+**Totals:** 116 lessons in 18 modules, target about 220 study hours (raised 2026-12-05; new-style lessons run about 2 hours each). 7 done, 46 review, 14 rework, 49 planned.
 
 ### Module 0 · From Dense Networks to Images (1960s–1980s · Core · 5 h)
 
@@ -98,16 +98,16 @@ Statuses: `planned` → `draft` → `review` → `done`; `rework` = published in
 | m07-l06 | 7.6 Unified mask classification | review | Rewritten 2026-12-06 in the new style (two parts), awaiting module review |
 | m07-l07 | 7.7 Promptable segmentation foundation models | review | Rewritten 2026-12-06 in the new style (two parts), awaiting module review |
 
-### Module 8 · Metric Learning, Faces and Retrieval (2006–2019 · Important · 5 h)
+### Module 8 · Metric Learning, Faces and Retrieval (2006–2019 · Important · 12 h)
 
 | Id | Lesson | Status | Notes |
 |---|---|---|---|
-| m08-l01 | 8.1 Siamese networks and contrastive loss | rework | Old, shorter style |
-| m08-l02 | 8.2 Deep face recognition | rework | Old, shorter style |
-| m08-l03 | 8.3 Triplet loss and hard mining | rework | Old, shorter style |
-| m08-l04 | 8.4 Margin-based softmax losses | rework | Old, shorter style |
-| m08-l05 | 8.5 Image retrieval at scale | rework | Old, shorter style; loses re-identification to 8.6 |
-| m08-l06 | 8.6 Person and vehicle re-identification | planned | New lesson, split from 8.5 on 2026-12-26 |
+| m08-l01 | 8.1 Siamese networks and contrastive loss | review | Rewritten 2026-12-26 in the new style (two parts), awaiting module review |
+| m08-l02 | 8.2 Deep face recognition | review | Rewritten 2026-12-26 in the new style (two parts), awaiting module review |
+| m08-l03 | 8.3 Triplet loss and hard mining | review | Rewritten 2026-12-26 in the new style (two parts), awaiting module review |
+| m08-l04 | 8.4 Margin-based softmax losses | review | Rewritten 2026-12-26 in the new style (two parts), awaiting module review |
+| m08-l05 | 8.5 Image retrieval at scale | review | Rewritten 2026-12-26 in the new style (two parts), awaiting module review |
+| m08-l06 | 8.6 Person and vehicle re-identification | review | Written 2026-12-26 in the new style (two parts), awaiting module review |
 
 ### Module 9 · Interpretability, Robustness and Failure Modes (2013–2021 · Important · 5 h)
 
@@ -253,3 +253,4 @@ Statuses: `planned` → `draft` → `review` → `done`; `rework` = published in
 - 2026-12-21: module 11 outlines approved (T-019), recorded in `outlines/module-11.md`. Module 11 had no old lessons; all five are new. Two live training labs (11.2 a toy contrastive encoder varying temperature and batch size; 11.3 a collapse lab: plain MSE, stop-gradient, SimSiam, BYOL, VICReg); 11.4 has computed widgets instead of a tiny MAE lab, which would be slow on phones. I-JEPA is taught in 11.4, LeJEPA's SIGReg in 11.3, V-JEPA 2 at map level (video is 14.3). 11.5 teaches RADIO's multi-teacher distillation and Web-SSL's same-data comparison with CLIP; DINOv3's text alignment is only named and every image–text objective stays in module 12. Pretext tasks from 2014–2018 are covered as history in 11.1, and 2025 work (DINOv3, Web-SSL, LeJEPA) although outside the module's era. The five lessons are written by parallel agents following `PARALLEL.md`, three at a time; in the wrap-up, module 11's hours become the sum of its lessons.
 - 2026-12-21: module 11 written by five parallel agents (PRs #131–#135) and wrapped up; all five lessons are new, in `review`; module hours 7 → 10 h (585 minutes; catalog `min` is the whole lesson, both parts). Deviations from the outlines, all reported by the agents: 11.1's rank explorer adds ADE20k and COCO columns, so dense and global protocols can be compared; 11.2's live lab uses a tiny CNN (two convolutions and global pooling) instead of an MLP, which learned worse shape features than raw pixels, with colour jitter stronger than SimCLR's (hue up to ±180°) and toggles for jitter and training budget; the toy does best at τ = 0.05 and shows no large-batch benefit at a fixed number of pairs, which the lesson teaches as measured and explains; 11.3's collapse lab probes with ridge regression (a k-NN probe ignores scale and hides the shrinking), collapse is gradual in the toy, and a probe on the raw inputs already reaches 65–79%, so only VICReg clearly beats it; 11.4 teaches the ViT paper's masked-patch experiment itself (10.3 does not cover it) and links the autoencoder history to 0.4 and 3.3; 11.5 gives DINOv2's engineering its own section, and its backbone chooser shows AM-RADIOv2.5 (non-commercial licence) and no Perception Encoder rows. After your review in chat, 11.3's Barlow Twins calculator preset "Complete collapse" was renamed "Weak shared signal, fixed view noise" and its text and quiz corrected: a uniform shrink leaves the batch correlation unchanged; the rise came from the lower signal-to-noise ratio (F-002).
 - 2026-12-26: module 8 brought forward ahead of modules 12 and 16 (T-023 now runs before T-020 and T-021) at your request. Module 8 outlines approved (T-023), recorded in `outlines/module-08.md`. Two live training labs (8.3 mining strategies with label noise; 8.4 softmax against margin losses, scored on held-out identities). Work after 2019 (Partial FC, AdaFace, foundation-model embeddings, RaBitQ, ILIAS and others) is covered although outside the module's 2006–2019 era. You chose a separate lesson 8.6 for re-identification instead of one long 8.5: 8.5 is retitled "Image retrieval at scale", 8.6 is "Person and vehicle re-identification", and the course has 116 lessons. The split was drawn up after your answer; the topics added for it are marked in the outline file. The six lessons are written by parallel agents following `PARALLEL.md`, three at a time; in the wrap-up, module 8's hours become the sum of its lessons.
+- 2026-12-26: module 8 written by six parallel agents (PRs #167 8.2, #168 8.1, #169 8.3, #170 8.5, #171 8.6, #172 8.4) and wrapped up; module hours 5 → 12 h (705 minutes; catalog `min` is the whole lesson, both parts). Results of the two live labs, taught as measured: in 8.3's toy, 10% wrong labels collapse all three batch-hard variants in all five seeds while semi-hard mining barely suffers, against the good results Hermans et al. report for batch-hard; in 8.4's toy, normalization is the largest step and margins add less, and with four times longer training the margin's lead disappears. Deviations from the outlines, all reported by the agents: 8.1 derives the cost-optimal threshold in a Why block and adds a simulation of confidence intervals when pairs share people; 8.2 adds failure to acquire and a dated law section, and moves DeepID2's loss to a Why block; 8.3's lab has six mining settings instead of four, and M3's collapse criterion is our own argument (the lesson says so); 8.4 puts "Choosing s and m" before the lab and adds wrong labels and margin warm-up to it; 8.5 shows IVF and HNSW as two panels on the same points; 8.6 adds a widget on travel time. This module is the first whose equations were checked rendered (MathJax served from a local copy).
