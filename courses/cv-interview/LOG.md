@@ -2,6 +2,11 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-12-26 · Claude · branch cv-interview/module-08-outlines · PR #166
+Done: at your request module 8 (T-023, now `doing`) runs before modules 12 and 16; you approved its outlines and answered the three decisions: live labs in 8.3 and 8.4, work after 2019 covered, re-identification as a new lesson 8.6. Recorded in `outlines/module-08.md` (the topics added for the 8.5/8.6 split are marked) with a decision in `PLAN.md`; empty `cv.css` groups 8.1–8.6 added so parallel lesson branches do not conflict; added T-049 (stale line in the course rules).
+Next: you merge this PR; six lesson agents, three at a time (branches `cv-interview/rewrite-8-1` … `-8-6`, one pull request each); then the module 8 wrap-up pull request.
+Open questions: none.
+
 ## 2026-12-21 · Claude · branch cv-interview/module-11-wrapup · PR #136
 Done: T-019 done. Five agents wrote the new module 11 lessons, one PR each (#131 11.1, #132 11.2, #133 11.3, #134 11.4, #135 11.5); this wrap-up adds their catalog lines (version 27; module hours 7 → 10 h), `review` rows and decisions in `PLAN.md`, outline corrections, T-047 (your module review, with the agents' open questions), T-048 (4.5's probe-ranking claim) and F-002. Your chat review of 11.3's Barlow Twins preset was confirmed and fixed in #133.
 Checks: all lesson branches and this wrap-up merge without conflicts; `css_ids.py` 0 shared ids; every module 11 lesson loads at 1280 light and 390 dark with no errors and no sideways scroll; `screens.py` against `main` differs only on the course map, the new lessons, pages whose bridges now link to published 11.x lessons, and live-animation noise; spot-checked DINOv3, DINO and BYOL numbers against the papers.

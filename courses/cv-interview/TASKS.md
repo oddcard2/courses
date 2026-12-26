@@ -24,10 +24,10 @@ Status: todo · Lesson: m16-l01 to m16-l07 · Owner: agent · From: T-004
 What: step 7 of the rewrite order (phase 4), see `PLAN.md` → Decisions. Start after T-020. First propose outlines for all 7 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. New lessons: add them to `ready` in the catalog when they reach `review`.
 Done when: all 7 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
 
-## T-023 · Rewrite module 8 (Metric learning, faces and retrieval), 5 lessons
-Status: todo · Lesson: m08-l01 to m08-l05 · Owner: agent · From: T-004
-What: step 9 of the rewrite order (phase 5), see `PLAN.md` → Decisions. Start after T-021 (module 5, T-022, was brought forward before T-019 on 2026-12-19). First propose outlines for all 5 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson.
-Done when: all 5 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
+## T-023 · Rewrite module 8 (Metric learning, faces and retrieval), 6 lessons
+Status: doing · Lesson: m08-l01 to m08-l06 · Owner: agent · From: T-004
+What: step 9 of the rewrite order (phase 5), see `PLAN.md` → Decisions. Brought forward before T-020 and T-021 on 2026-12-26 at your request. Outlines approved 2026-12-26, recorded in `outlines/module-08.md`; re-identification becomes a new lesson, 8.6 (add its title and `ready` line to the catalog in the wrap-up, and retitle 8.5). Write each lesson in the 3.2 style, one branch and pull request per lesson.
+Done when: all 6 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
 
 ## T-024 · Rewrite module 9 (Interpretability, robustness and failure modes), 4 lessons
 Status: todo · Lesson: m09-l01 to m09-l04 · Owner: agent · From: T-004
@@ -154,6 +154,11 @@ Done when: the module 11 lessons are `done` in `PLAN.md`, or have feedback entri
 Status: todo · Lesson: m04-l05 · Owner: agent · From: T-019
 What: 4.5 ("Choosing a backbone") says a linear probe "usually ranks the candidates as fine-tuning would". Across objective families this fails: MAE ranks below MoCo v3 under a linear probe and above it after fine-tuning (lesson 11.1 shows the published numbers). Add a short caveat and a link to 11.1.
 Done when: 4.5 states when probe and fine-tune rankings agree (same objective family) and when they do not, with a link to 11.1.
+
+## T-049 · Update the list of unwritten modules in the course rules
+Status: todo · Lesson: — · Owner: agent · From: T-023
+What: the last line of this course's `AGENTS.md` says "Module 1 and modules 11 to 17 are not written yet", but module 11 was written on 2026-12-21. Correct it, or point to `PLAN.md` instead so it cannot go stale.
+Done when: the line matches `PLAN.md`.
 
 ## Done
 
