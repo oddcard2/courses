@@ -2,6 +2,11 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-12-27 · Claude · branch cv-interview/module-00-outlines · PR #185
+Done: you approved the module 0 outlines as proposed (T-028, now `doing`) and the three decisions: one live lab, in 0.2; work after the 1980s covered where it answers interview questions; 0.3 and 0.4 at about 85 minutes, the others 110 to 120. Recorded in `outlines/module-00.md` with a decision in `PLAN.md`; empty `cv.css` groups 0.1–0.5 added so parallel lesson branches do not conflict. Branched from #184's branch, because both change the tracking files.
+Next: you merge this PR after #184; five lesson agents, three at a time (branches `cv-interview/rewrite-0-1` … `-0-5`, one pull request each); then the module 0 wrap-up pull request.
+Open questions: none.
+
 ## 2026-12-27 · Claude · branch cv-interview/module-09-wrapup · PR #184
 Done: T-024 done. Five agents wrote module 9, one PR each (#179 9.1, #180 9.2, #181 9.3, #183 9.4, #182 9.5 new); this wrap-up adds their catalog lines, 9.4's new title and 9.5 (version 29; module hours 5 → 10 h), `review` rows, totals (117 lessons) and decisions in `PLAN.md`, T-055 (your module review, with the open questions) and T-056 (browser checks, not possible on this machine); 8.3's sentence on label noise now points to 9.5, and the bridges in 4.5, 4.6 and 8.6 use 9.4's new title. `TASKS.md` start lines follow the new order (9, 0, 2, then 12, 16, 13, 15, 14, 1, 17).
 Checks: #177, all five lesson branches and this wrap-up merge without conflicts; `css_ids.py` 0 shared ids; `node --check` on every module 9 script; the agents ran every widget's computation and the quiz data in Node. No browser checks: browser downloads are blocked on this machine (T-056). A separate check of 68 claims in 9.1–9.3 against the papers fixed one sentence in 9.3.

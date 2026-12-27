@@ -40,8 +40,8 @@ What: step 13 of the rewrite order (phase 6), see `PLAN.md` → Decisions. Start
 Done when: all 5 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
 
 ## T-028 · Rewrite module 0 (From dense networks to images), 5 lessons
-Status: todo · Lesson: m00-l01 to m00-l05 · Owner: agent · From: T-004
-What: step 14 of the rewrite order (phase 7), see `PLAN.md` → Decisions. Start after T-024 (order changed 2026-12-27). First propose outlines for all 5 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson.
+Status: doing · Lesson: m00-l01 to m00-l05 · Owner: agent · From: T-004
+What: step 14 of the rewrite order (phase 7), see `PLAN.md` → Decisions. Start after T-024 (order changed 2026-12-27). First propose outlines for all 5 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. Outlines approved 2026-12-27, recorded in `outlines/module-00.md`.
 Done when: all 5 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
 
 ## T-029 · Rewrite module 2 (The birth and breakthrough of CNNs), 5 lessons

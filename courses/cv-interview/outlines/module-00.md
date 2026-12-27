@@ -1,6 +1,6 @@
-# Module 0 · From Dense Networks to Images: proposed outlines
+# Module 0 · From Dense Networks to Images: approved outlines
 
-**Status: proposed, waiting for your approval (T-028).** When you approve them, this line changes to the date and your decisions, and the lessons are written from this file.
+Approved by you in chat on 2026-12-27 (T-028), as proposed, with all three decisions below.
 
 The old module has five short lessons (about 60 minutes each, 1 to 5 widgets, 4 to 6 derivations, 4 or 5 domain cards and no Why blocks). Each lesson is rewritten in the style of lesson 3.2 (see the course `AGENTS.md`) by a separate agent following `PARALLEL.md`, one branch and pull request per lesson; the module is reviewed as a whole when all lessons are in `review`.
 
@@ -54,8 +54,8 @@ The old module has five short lessons (about 60 minutes each, 1 to 5 widgets, 4 
 - **Math:** M1 definitions (convolution, cross-correlation, multi-channel). M2 output size, with dilation. M3 translation equivariance, and exactly where it fails with stride and padding. M4 convolution is a structured matrix multiply. M5 backpropagation through a conv layer: the weight gradient is a correlation and the input gradient is the transposed matrix. (Old M6, parameters, compute and receptive field, moves into the topic sections with Why blocks.)
 - **Boundaries:** pooling and aliasing are 2.2; the effective receptive field is 3.1; 1×1 convolutions are 3.2; grouped and depthwise convolutions are 3.6 and 5.1; fast algorithms are 5.1 and 5.5; transposed convolution as an upsampler is 7.2; dilated convolution in segmentation is 7.4.
 
-## Decisions for you
+## Decisions (approved in chat, 2026-12-27)
 
-1. **Live training lab:** one, in 0.2 (MLP against CNN by training-set size, with shifted and permuted test sets), its numbers measured over 5 seeds. 0.4's winner-take-all widget already learns in the browser and stays as it is; 0.1, 0.3 and 0.5 have computed widgets only. *Recommended.*
-2. **Work after the module's era (1960s–1980s)** is covered where it answers today's interview questions: RAW-input networks and resize bugs (0.1), MLP-Mixer, Neyshabur 2020 and "Scaling MLPs" (0.2), Yamins et al. and Brain-Score (0.3), layer-wise pretraining and its end (0.4), group-equivariant CNNs and the shift-invariance papers (0.5). *Recommended.*
-3. **Length:** 0.1, 0.2 and 0.5 at the usual 110 to 120 minutes; 0.3 and 0.4, which are mostly history and biology and come up less in interviews, at about 85 minutes, still in two parts. Module 0 then goes from 5 h to about 8 h. The alternative is the usual length for all five (about 10 h). *Recommended: the shorter 0.3 and 0.4.*
+1. **Live training lab:** one, in 0.2 (MLP against CNN by training-set size, with shifted and permuted test sets), its numbers measured over 5 seeds. 0.4's winner-take-all widget already learns in the browser and stays as it is; 0.1, 0.3 and 0.5 have computed widgets only.
+2. **Work after the module's era (1960s–1980s)** is covered where it answers today's interview questions: RAW-input networks and resize bugs (0.1), MLP-Mixer, Neyshabur 2020 and "Scaling MLPs" (0.2), Yamins et al. and Brain-Score (0.3), layer-wise pretraining and its end (0.4), group-equivariant CNNs and the shift-invariance papers (0.5).
+3. **Length:** 0.1, 0.2 and 0.5 at the usual 110 to 120 minutes; 0.3 and 0.4, which are mostly history and biology and come up less in interviews, at about 85 minutes, still in two parts. Module 0 then goes from 5 h to about 8 h. (The usual length for all five, about 10 h, was the alternative.)
