@@ -1,0 +1,500 @@
+    <!-- ===================== PERTURBATION ===================== -->
+    <section class="sec" id="perturb" data-title="Perturbation methods">
+      <div class="slide">
+        <h2>Perturbation methods: remove parts and watch the output</h2>
+        <div class="prose">
+          <p>Perturbation methods never look inside the model. They change the input, run the model forward and record what happens. That makes them work on anything (a model behind an API, a pipeline with non-differentiable steps, an ensemble) and easy to explain to non-specialists. Their two costs are compute, because every perturbed image is a forward pass, and the question of what "removed" means.</p>
+          <ul>
+            <li><b>Occlusion</b> (Zeiler and Fergus): slide a gray patch over the image and record the drop in the class score at each position. The map's resolution is the stride; its blur is the patch size. A 32 × 32 patch with stride 16 on a 224 × 224 image takes \(13^2 = 169\) occluded images plus the original: 170 forward passes.</li>
+            <li><b>RISE</b> (Petsiuk et al.): draw \(N\) random binary masks on a coarse grid (7 × 7, each cell kept with probability 0.5), upsample them bilinearly with a random shift so the soft edges fall anywhere, multiply each into the image and record the class probability. The map is the probability-weighted average of the masks: a pixel that was visible when the score was high gets credit. The paper used \(N = 8{,}000\) masks for ResNet-50 and 4,000 for VGG-16.</li>
+          </ul>
+        </div>
+        <details class="why"><summary data-k="Why">Why does a probability-weighted average of random masks measure importance?</summary><div class="why-body">
+          <p>RISE's map at pixel \(i\) is \(S_i = \frac{1}{N p}\sum_k f(x \odot M_k)\, M_k(i)\), with \(p\) the keep probability.</p>
+          <ol>
+            <li><b>As \(N\) grows, the sum becomes an expectation:</b> \(S_i \to \frac{1}{p}\mathbb E[f(x \odot M)\, M(i)]\). With binary masks, \(M(i)\) is 1 with probability \(p\), so this is \(\mathbb E[f(x \odot M) \mid M(i) = 1]\): the average score over all random maskings in which pixel \(i\) stays visible.</li>
+            <li><b>Important pixels raise that conditional average.</b> If the score is high mainly when pixel \(i\) is visible, its conditional mean is above the overall mean; for an irrelevant pixel the two are equal.</li>
+            <li><b>So only differences between pixels mean something.</b> Every pixel's value contains the overall mean score. The widget below subtracts the map's mean so that positive means "above average", which is how the maps are usually displayed after min-max scaling.</li>
+            <li><b>Why a coarse grid.</b> Masking single pixels barely changes a CNN's output; masking 7 × 7 cells removes whole parts. The random shift and bilinear upsampling avoid a blocky map tied to fixed cell borders.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "RISE estimates, for each pixel, the expected score given that the pixel is visible under random masking. It needs only forward passes, thousands of them, and its noise falls like one over the square root of the number of masks."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>LIME</b> (Ribeiro et al., 2016) explains one prediction with a simple model that is only valid nearby. For images:</p>
+          <ol>
+            <li>Split the image into superpixels (the library's default is quickshift segmentation). Each superpixel is one "interpretable feature".</li>
+            <li>Sample random on/off patterns of the superpixels; an "off" superpixel is grayed out (the library fills it with its mean colour by default). The library's default is 1,000 samples.</li>
+            <li>Run the classifier on each perturbed image and fit a sparse linear model from the on/off pattern to the class probability, weighting each sample by its closeness to the original image with an exponential kernel.</li>
+            <li>The largest coefficients are the explanation: typically the top 10 superpixels shown, the rest grayed.</li>
+          </ol>
+          <p>The paper's best-known experiment trained a deliberately bad husky-or-wolf classifier on 20 images in which every wolf stood on snow. Shown predictions without explanations, 10 of 27 graduate students trusted it; after seeing LIME's explanations, which highlighted the snow, 3 did, and 25 named snow as a feature the model used (12 before). Explaining one Inception prediction took about 10 minutes on their machine.</p>
+          <p><b>The catch.</b> The answer depends on the superpixel algorithm, the kernel width, the number of samples and the gray value. Run LIME twice with different seeds and the top superpixels can change. SHAP's analysis (below) shows that with LIME's default choices the coefficients are not Shapley values.</p>
+        </div>
+      </div>
+      <div class="slide">
+        <h3>Shapley values and KernelSHAP</h3>
+        <div class="prose">
+          <p><b>The idea from game theory.</b> Treat each feature (a superpixel) as a player in a cooperative game. A coalition \(S\) of players "plays" by being present in the image while the others are removed; the game's value \(v(S)\) is the model's output on that image. The Shapley value of player \(i\) is its marginal contribution \(v(S \cup \{i\}) - v(S)\), averaged over all orders in which the players could have joined (M4).</p>
+          <p>It is the only attribution with four properties together: <b>efficiency</b> (the values add up to \(v(\text{all}) - v(\text{none})\), the same as IG's completeness), <b>symmetry</b> (interchangeable players get equal values), <b>dummy</b> (a player that never changes the value gets zero) and <b>additivity</b> (for a sum of two games, the values add). Lundberg and Lee's SHAP paper stated equivalent properties for explanations (local accuracy, missingness, consistency) and showed that only Shapley values satisfy them; LIME, DeepLIFT and LRP are approximations within the same family of additive explanations.</p>
+          <p><b>The cost.</b> Exact Shapley values need \(v\) on all \(2^M\) coalitions: \(2^{50} \approx 1.1\times10^{15}\) forward passes for 50 superpixels. <b>KernelSHAP</b> samples coalitions and fits a weighted linear regression, like LIME, but with a specific weight for each coalition size (the Shapley kernel) that makes the regression's solution converge to the Shapley values. The shap library's default sample count is \(2M + 2048\): 2,148 forward passes for 50 superpixels.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why the Shapley kernel puts nearly all its weight on very small and very large coalitions</summary><div class="why-body">
+          <p>The kernel weight of a coalition of size \(s\) out of \(M\) is \(\pi(s) = \frac{M - 1}{\binom{M}{s}\, s\, (M - s)}\).</p>
+          <ol>
+            <li><b>For \(M = 50\):</b> \(\pi(1) = \pi(49) = 0.02\), \(\pi(2) \approx 4.2\times10^{-4}\), \(\pi(25) \approx 6.2\times10^{-16}\).</li>
+            <li><b>Why.</b> A coalition of one feature (or of all but one) isolates that feature's effect: it tells you most about a single Shapley value. Mid-size coalitions mix many features' effects, and there are astronomically many of them (\(\binom{50}{25} \approx 1.3\times10^{14}\)), each telling you little.</li>
+            <li><b>The infinite weights at \(s = 0\) and \(s = M\)</b> enforce efficiency: the fitted model must match \(v(\text{none})\) and \(v(\text{all})\) exactly. Implementations remove those two constraints analytically.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "KernelSHAP is LIME with the Shapley kernel instead of a heuristic one, and with no regularization; with that kernel the weighted least-squares solution is the Shapley values. Its cost is thousands of forward passes, and its answer depends on how 'absent' features are filled in."</p>
+        </div></details>
+        <details class="why"><summary data-k="Detail">What "absent" means: the value function hides the real choice</summary><div class="why-body">
+          <p>A model cannot run on an image with a hole in it, so every perturbation method replaces absent features with something: gray, a blur, the mean colour, samples from other images. The SHAP paper defines the value as the expected output given the present features, and approximates it by assuming features are independent, which means filling absent features from the data distribution regardless of the present ones. For pixels, independence is false (neighbouring pixels are strongly correlated), so the filled images are unlike any real image. This is the same problem as the integrated-gradients baseline, and the same advice applies: state the fill, try more than one, and distrust conclusions that change with it.</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="gc">
+          <header><h3>Grad-CAM, occlusion and RISE on a small CNN</h3><span class="eyebrow">Toy CNN · real computation</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Explain class</span><div class="seg" id="gcC"><button type="button" data-v="0">Checkered</button><button type="button" data-v="1">Striped</button></div></div>
+              <div class="ctl"><span>Method</span><div class="seg" id="gcM"><button type="button" data-v="0">Grad-CAM</button><button type="button" data-v="1">Occlusion</button><button type="button" data-v="2">RISE</button></div></div>
+              <div class="ctl"><label for="gcP">Occlusion patch: <output id="gcPOut">8</output> px</label><input type="range" id="gcP" min="4" max="16" step="2" value="8"></div>
+              <div class="ctl"><label for="gcN">RISE masks: <output id="gcNOut">500</output></label><input type="range" id="gcN" min="50" max="2000" step="50" value="500"></div>
+              <div class="ctl"><span>Classifier weights</span><div class="seg" id="gcR"><button type="button" data-v="0">Trained</button><button type="button" data-v="1">Randomized</button></div></div>
+            </div>
+            <div class="scroll-x"><svg class="diag" id="svgGc" viewBox="0 0 680 270" role="img" aria-label="Input image, explanation heatmap, class scores and classifier weights"></svg></div>
+            <div class="results" id="gcRes"></div>
+            <p class="figcap">A 32 × 32 image with a checkered patch (top left) and a striped patch (bottom right) on a noisy background. The CNN has three hand-set 3 × 3 filters (checker, horizontal stripe, brightness), ReLU, 2 × 2 average pooling to 15 × 15 feature maps, global average pooling and a linear layer with two classes. Grad-CAM weights the maps by averaged gradients and is upsampled to the image; occlusion replaces patches with gray (stride half the patch) and records the score drop; RISE multiplies the image by random 4 × 4 masks (p = 0.5, bilinear upsampling with a random shift) and averages the masks weighted by the score, minus the map's mean. "Randomized" replaces the classifier weights with random values: a faithful method should change.</p>
+          </div>
+        </div>
+        <div class="note"><b>What to notice.</b> Grad-CAM is class-discriminative: 99% of its positive mass lies on the checkered patch for "Checkered" and 90% on the stripes for "Striped", from a single backward pass. Occlusion finds the same patch but needs 50 forward passes at 8 px and 226 at 4 px, and larger patches smear the map onto the background: the share on the patch falls from 77–79% at 4 px to 35–36% at 16 px. RISE also finds the right patch, with 44% (checkered) and 53% (striped) of its positive mass there at 500 masks; with 50 masks the map is visibly noisier (38% and 49%), and beyond 1,000 the shares stop moving (46% and 54% at 2,000). Its grid cells are 8 pixels wide, so its map is as coarse as occlusion's at 8 px. With randomized classifier weights, all three methods move their mass to the other patch (Grad-CAM 91% and 84% there, RISE 54% and 57%): they depend on the weights, as they should.</div>
+      </div>
+      <div class="slide">
+        <h3>What each method costs</h3>
+        <div class="scroll-x">
+          <table class="wrap">
+            <thead><tr><th>Method</th><th>Passes per explanation</th><th>Example (224 × 224, ResNet-50)</th><th>Resolution</th></tr></thead>
+            <tbody>
+              <tr><td>Saliency, gradient × input</td><td class="num">1 fwd + 1 bwd</td><td>milliseconds on a GPU</td><td>pixel</td></tr>
+              <tr><td>Grad-CAM</td><td class="num">1 fwd + 1 partial bwd</td><td>about one training step</td><td>7 × 7 cells</td></tr>
+              <tr><td>SmoothGrad</td><td class="num">n fwd + bwd</td><td>n = 50</td><td>pixel, smoothed</td></tr>
+              <tr><td>Integrated gradients</td><td class="num">m fwd + bwd</td><td>m = 50 (Captum default), 20–300 in the paper</td><td>pixel</td></tr>
+              <tr><td>Occlusion</td><td class="num">positions + 1 fwd</td><td>170 (32-px patch, stride 16)</td><td>the stride</td></tr>
+              <tr><td>LIME</td><td class="num">samples fwd</td><td>1,000 (library default)</td><td>superpixels</td></tr>
+              <tr><td>KernelSHAP</td><td class="num">2M + 2048 fwd</td><td>2,148 for 50 superpixels</td><td>superpixels</td></tr>
+              <tr><td>RISE</td><td class="num">N fwd</td><td>8,000 in the paper</td><td>soft 7 × 7 grid</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="prose">
+          <p>A factor of a thousand between Grad-CAM and RISE matters as soon as explanations are computed online for every prediction, or offline for a whole test set. That is one reason Grad-CAM remains the default first look, and why perturbation methods are often reserved for black-box models or for checking a few cases.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== EVALUATING ===================== -->
+    <section class="sec" id="evaluate" data-title="Evaluating explanations">
+      <div class="slide">
+        <h2>Evaluating explanations</h2>
+        <div class="prose">
+          <p>There is no ground truth for "which pixels the model used", so every evaluation tests a consequence of faithfulness instead. Four tests are standard, and each checks something different:</p>
+          <ul>
+            <li><b>Deletion and insertion</b> (RISE paper): if the map is faithful, removing its top pixels should destroy the prediction quickly, and adding them back to a blank image should restore it quickly.</li>
+            <li><b>ROAR</b> (Hooker et al.): the same idea, but retrain the model on the damaged images, so that what is measured is lost information, not surprise.</li>
+            <li><b>Randomization tests</b> (Adebayo et al.): if the map depends on the model, it must change when the model's weights or training labels are randomized.</li>
+            <li><b>Localization against human boxes</b> (the pointing game): measures agreement with people, that is plausibility, not faithfulness.</li>
+          </ul>
+        </div>
+      </div>
+      <div class="slide">
+        <h3>Deletion and insertion curves</h3>
+        <div class="prose">
+          <p><b>Deletion:</b> rank the pixels by attribution, then remove them in that order, a few at a time, setting them to a constant, and plot the class probability against the fraction removed. A faithful map makes the probability fall fast: a small area under the curve (AUC). <b>Insertion:</b> start from a blurred copy of the image and restore the original pixels in the same order; the probability should rise fast: a large AUC. Petsiuk et al. chose a constant for deletion and a blur for insertion, and rejected blurring for deletion. On ResNet-50 (their table 1), deletion / insertion AUCs were: Grad-CAM 0.123 / 0.677, sliding-window occlusion 0.142 / 0.662, LIME 0.122 / 0.694, RISE 0.108 / 0.727.</p>
+          <p><b>The catch is the fill.</b> A partly deleted image is unlike anything the model saw in training. Its output on that image can drop because information is gone, or because the image is strange, and the metric cannot tell which. The widget below shows how far this goes.</p>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="bench" id="v91del">
+          <header><h3>Deletion and insertion curves for six methods on one model</h3><span class="eyebrow">Small trained CNN · real computation</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Image</span><div class="seg" id="v91dImg"><button type="button" data-v="0">Plus 1</button><button type="button" data-v="1">Cross 1</button><button type="button" data-v="2">Plus 2</button><button type="button" data-v="3">Cross 2</button></div></div>
+              <div class="ctl"><span>Removed pixels become</span><div class="seg" id="v91dFill"><button type="button" data-v="0">Blurred</button><button type="button" data-v="1">Black</button><button type="button" data-v="2">Gray</button></div></div>
+              <div class="ctl"><span>Curve</span><div class="seg" id="v91dMode"><button type="button" data-v="0">Deletion</button><button type="button" data-v="1">Insertion</button></div></div>
+              <label class="check"><input type="checkbox" id="v91dZoom"> First 64 pixels only</label>
+            </div>
+            <div class="scroll-x"><svg class="diag v91-narrow" id="v91dSvg" viewBox="0 0 360 232" role="img" aria-label="Class probability as pixels are deleted or inserted in the order given by each attribution method"></svg></div>
+            <div class="readout wrap" id="v91dInfo"></div>
+            <div class="scroll-x" id="v91dTab"></div>
+            <p class="figcap">The plus / cross / no-sign network from part 1. Pixels are removed (deletion: set to the fill image's value) or restored (insertion: start from the fill image) one at a time in decreasing order of signed attribution; ties are broken at random. "Random" averages three random orders. Attributions are of the class logit: gradient, integrated gradients (black baseline, 32 steps), guided backprop, Grad-CAM (on the 12 × 12 maps), occlusion (3 × 3 gray patch at every position, 196 forward passes). The curve shows the softmax probability of the true class; AUC is the mean of the curve over all 256 pixels.</p>
+          </div>
+        </div>
+        <div class="note"><b>What to notice.</b> On Plus 1 with a blurred fill, every method beats random by far: deletion AUC 0.021 for the gradient and for integrated gradients, 0.026 guided backprop, 0.045 occlusion, 0.057 Grad-CAM, against 0.44 for random orders. The probability falls below 0.5 after 5 pixels for integrated gradients and 6 for the gradient, but 12 for occlusion and 15 for Grad-CAM, whose 12 × 12 map cannot rank pixels inside a cell. On Cross 1 the spread is wider (integrated gradients 0.031, gradient 0.064, Grad-CAM 0.152). Now choose a gray fill on Plus 1: the network scores a plain gray image as "plus" with probability 0.986, so deletion stops working as a test. Random deletion's AUC is 0.947, the gradient's 0.960, and occlusion, which made its map with gray patches, looks best at 0.789; the gradient's insertion AUC falls from 0.970 to 0.241. Same maps, same model: the verdict depends on the fill.</div>
+        <details class="why"><summary data-k="Why">Why does a gray fill make the test say the opposite?</summary><div class="why-body">
+          <ol>
+            <li><b>The training images never contained gray.</b> Their backgrounds were 0.1 to 0.3 with noise, and the signs were bright lines. A large uniform area at 0.5 is outside the training distribution, and nothing constrained what the network does there.</li>
+            <li><b>The network happens to call gray "plus".</b> Its probability for a uniform 0.5 image is 0.986. So deleting pixels from a plus image moves it towards something the network also calls plus: the probability stays high whatever order is used.</li>
+            <li><b>Occlusion is favoured because it was built with the same gray.</b> Its map records exactly which gray patches lower the score, so its order is tuned to the gray fill. The metric rewards agreement with its own removal scheme.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> Plus 1, deletion AUC: blurred fill, gradient 0.021 and occlusion 0.045; gray fill, gradient 0.960 and occlusion 0.789. The ranking of the two methods flips.</p></div>
+          <p class="tip"><b>In an interview:</b> "Deletion metrics measure faithfulness and out-of-distribution sensitivity at the same time. I report them with more than one fill, compare against a random order, and use ROAR when I need to separate the two."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <h3>ROAR: remove and retrain</h3>
+        <div class="prose">
+          <p>Hooker, Erhan, Kindermans and Kim's fix for the distribution problem: for each method, replace its top \(t\)% of pixels in every training and test image with the per-channel mean (\(t\) = 10, 30, 50, 70, 90), <b>retrain</b> the model from scratch on the modified images, and measure test accuracy. If the method found the informative pixels, accuracy drops more than when the same fraction of random pixels is removed. Retraining means the model has seen images with holes, so a drop reflects lost information, not surprise.</p>
+          <p><b>The numbers that make the point.</b> With 90% of pixels removed at random and no retraining, ResNet-50's ImageNet accuracy fell to about 0.5%; with retraining, it was 63.5%. Most of the "drop" in an unretrained deletion test is the distribution shift.</p>
+          <p><b>The result.</b> On ImageNet, Birdsnap and Food-101 with ResNet-50 (five models trained per setting), plain gradients, integrated gradients and guided backpropagation removed pixels that were <i>no more informative</i> than random ones, and sometimes less. Classic SmoothGrad did not help. Two variants did, by far: SmoothGrad-Squared (average the squared gradients) and VarGrad (their variance over noise samples). ROAR's cost is its limitation: dozens of full training runs per method and dataset.</p>
+        </div>
+        <details class="why"><summary data-k="Why">How can the gradient do worse than random in ROAR, when it beats random by far in deletion?</summary><div class="why-body">
+          <ol>
+            <li><b>Deletion without retraining rewards finding pixels whose removal surprises the model.</b> A method that highlights edges (as gradients often do) removes the edges, which creates unusual images, and the probability drops.</li>
+            <li><b>ROAR rewards finding pixels whose information cannot be recovered.</b> After retraining, the model can often recover the class from what remains: the object's colour, texture or context. If the removed pixels were redundant (edges whose position is predictable from the surrounding region), little information was lost.</li>
+            <li><b>Random removal spreads damage evenly</b>, which destroys more distinct information per removed pixel than removing a thin, redundant structure.</li>
+            <li><b>Squaring helps</b> plausibly because it removes sign noise: gradients flip sign from one noise sample to the next, and averaging signed values cancels them, while averaging squares keeps their magnitude. The ROAR paper reports the effect; this explanation is a hypothesis.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Without retraining, a deletion test confounds missing information with out-of-distribution inputs. ROAR retrains to remove that confound; under ROAR, plain gradients and IG were no better than random on ImageNet, and SmoothGrad-Squared and VarGrad were much better."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <h3>The sanity checks</h3>
+        <div class="prose">
+          <p>Adebayo et al. proposed two tests that any method meant to explain a model must pass:</p>
+          <ul>
+            <li><b>Model-parameter randomization.</b> Re-initialize the trained network's weights, layer by layer from the top (the "cascading" version), and compare each map with the original by rank correlation (with and without absolute values), SSIM and histogram-of-gradients similarity. A method that depends on what the model learned must change.</li>
+            <li><b>Data randomization.</b> Train the same architecture on randomly permuted labels until it memorizes them (above 95% training accuracy, chance on test). Its explanations should differ from those of a model trained on real labels, because the two models learned different things.</li>
+          </ul>
+          <p><b>Their findings.</b> The gradient and Grad-CAM passed. Guided backpropagation and guided Grad-CAM were invariant to the higher layers' weights: they failed. Gradient × input and integrated gradients were in between: their maps stayed visually similar and their rank correlation of absolute values stayed high, while the signs were scrambled. The paper traced this to the input: the product with \(x\) is dominated by the input's structure even when the gradient is noise. An edge detector, which uses no model at all, gave maps strikingly similar to some methods'.</p>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="bench" id="v91san">
+          <header><h3>The sanity check: randomize the network from the top down</h3><span class="eyebrow">Small trained CNN · real computation</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Image</span><div class="seg" id="v91sImg"><button type="button" data-v="0">Plus 1</button><button type="button" data-v="1">Cross 1</button><button type="button" data-v="2">Plus 2</button><button type="button" data-v="3">Cross 2</button></div></div>
+              <div class="ctl"><span>Compare</span><div class="seg" id="v91sSig"><button type="button" data-v="0">|map|</button><button type="button" data-v="1">Signed map</button></div></div>
+              <button class="btn sm" type="button" id="v91sNew">New random weights</button>
+            </div>
+            <div class="scroll-x"><svg class="diag v91-narrow" id="v91sSvg" viewBox="0 0 360 528" role="img" aria-label="Grid of attribution maps for seven methods, for the trained network and after randomizing the head, the second convolution and the first convolution, with the rank correlation to the trained map under each"></svg></div>
+            <div class="results" id="v91sRes"></div>
+            <p class="figcap">The same plus / cross / no-sign network. Columns: the trained network; then its linear head re-initialized; then also the second convolution; then every layer (He-normal weights and zero biases, as at the start of training). Each map is scaled to its own maximum; "r" is the Spearman rank correlation of the 256 pixel values with the trained network's map. "Edges r" compares the trained map with a Sobel edge detector run on the input, which uses no model. Integrated gradients uses a black baseline and 32 steps; SmoothGrad 30 samples with σ = 0.15; Grad-CAM the 12 × 12 maps of the second convolution, upsampled.</p>
+          </div>
+        </div>
+        <div class="note"><b>What to notice.</b> On Plus 1 (first random draw), Grad-CAM changes at once when only the head is randomized (r = −0.79): it reads the head's weights directly. Integrated gradients seems almost unchanged on |map| (r = 0.94), but switch to "Signed map": r = −0.81, the signs flipped. With every layer random, gradient × input and integrated gradients still correlate at 0.64 with the trained maps, against 0.33 for the gradient and 0.13 for Grad-CAM: the multiplication by the input keeps the input's bright pixels on top whatever the weights are, the input dominance Adebayo et al. reported. Click "New random weights": over five draws, the fully randomized correlation stays between 0.64 and 0.68 for integrated gradients and 0.32–0.40 for the gradient, and ranges from 0.03 to 0.54 for Grad-CAM. One finding of the paper does not appear at this scale: guided backprop (0.33 here) changes about as much as the gradient. A two-layer toy is not Inception v3, so treat that row as a caution, not a contradiction.</div>
+        <details class="why"><summary data-k="Why">Why would gradient × input pass a visual check and fail a numerical one?</summary><div class="why-body">
+          <ol>
+            <li><b>The map is a product</b>, \(g_i x_i\). Its magnitude is large where either factor is large.</li>
+            <li><b>The input factor does not change with the weights.</b> After randomization, \(g\) is noise, but \(x\) still has its bright sign on a dark background. \(|g_i x_i|\) is then large on the sign, as before: the picture survives.</li>
+            <li><b>The sign of \(g\) is what randomization destroys.</b> A random network has no reason to say that brightening the sign raises the score. So the signed rank correlation falls towards zero while the absolute one stays high.</li>
+            <li><b>Integrated gradients has the same factor</b>, \(x_i - x'_i\), so with a black baseline it inherits the same behaviour.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Absolute-value maps of gradient × input and IG keep the input's structure even for random weights, so they look fine after randomization; the signed maps decorrelate. I check sign-sensitive metrics and use the randomization test before trusting a method on a new model."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <h3>Plausibility tests and their place</h3>
+        <div class="prose">
+          <p><b>The pointing game</b> (Zhang et al., 2016): for each image and a ground-truth class, take the maximum of the map; it is a hit if it falls on an annotated instance of that class (bounding boxes on VOC, masks on COCO, with a tolerance of 15 pixels). Accuracy is hits over hits plus misses, averaged over classes. In the RISE paper, ResNet-50 on VOC scored 88.9% with RISE and 90.6% with CAM. Grad-CAM's paper used a variant with a rejection option for top-5 predictions and reported 70.6% against 60.3% for c-MWP.</p>
+          <p><b>What these numbers mean.</b> They measure whether the map's peak lands on the object a person would point at. A model that uses the background can be perfectly explained by a faithful method and score badly. Use localization metrics to evaluate a method's use as a weak localizer (getting boxes from image labels), not to evaluate faithfulness.</p>
+          <p><b>Why "it looks right" is not evidence.</b> Three findings together: the sanity checks (some methods draw the image), ROAR (some methods rank pixels no better than chance), and Ghorbani, Abid and Zou (2019), who showed that small perturbations that do not change the prediction can move saliency maps a lot, and that targeted perturbations can move a map to a chosen region (a cloud above a truck) while the label stays the same. A map is a measurement with a method's biases, not an observation of the model's reasoning.</p>
+        </div>
+        <details class="why"><summary data-k="How">A minimal evaluation protocol before trusting a method on your model</summary><div class="why-body">
+          <ol>
+            <li><b>Randomization:</b> re-initialize the head, then the last block. Compare maps by signed and absolute rank correlation on 50 to 100 images. A method whose maps barely change is not explaining this model.</li>
+            <li><b>Deletion and insertion with two fills</b> (blur and the training mean), against random orders. Report AUCs with their spread over images.</li>
+            <li><b>A known-cause test:</b> plant a cue (a small watermark correlated with one class) in a copy of the training set, train, and check that the method finds it. This is the closest thing to ground truth you can get, and lesson 9.3's first widget does exactly this.</li>
+            <li><b>Stability:</b> add small noise that does not change the prediction; a map that changes a lot is fragile.</li>
+            <li><b>Only then</b> look at the maps for the cases you care about, and treat what you see as hypotheses to test with interventions (crop, inpaint, swap backgrounds).</li>
+          </ol>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== TRANSFORMERS ===================== -->
+    <section class="sec" id="vit-expl" data-title="Explaining transformers">
+      <div class="slide">
+        <h2>Explaining vision transformers</h2>
+        <div class="prose">
+          <p><b>Raw attention is not an explanation.</b> A ViT's [CLS] token attends to patch tokens in every layer, and its attention weights are easy to show as a map. But a single layer's attention says how that layer mixed already-mixed tokens, not which input patches the output depends on: after the first layer, every token contains information from many patches. Attention also ignores the size of the value vectors being mixed, the MLPs, and the residual stream that carries most of the signal.</p>
+          <p><b>Attention rollout</b> (Abnar and Zuidema, 2020; derived in lesson <a href="#m10-l03">10.3</a>): average each layer's heads, add the identity for the residual connection and renormalize, \(\hat A_\ell = \tfrac12 A_\ell + \tfrac12 I\), then multiply through the layers; the [CLS] row of the product estimates how much each input patch flows into the output. In the original text experiments, rollout's correlation with input-gradient and blank-out importance was higher than raw attention's in the upper layers (for example 0.71 against blank-out at the last layer). Two limits: it ignores everything but attention, and it is <b>class-agnostic</b>: the same map whatever class you ask about.</p>
+          <p><b>Gradient-weighted relevance</b> (Chefer, Gur and Wolf, CVPR 2021): for each layer, compute a relevance score for each attention entry by LRP, multiply it by the gradient of the target class with respect to that attention map, keep the positive part and average over heads; then add the identity and multiply through the layers as rollout does. The gradient makes the map class-specific. On ImageNet with a ViT, their method improved on rollout in perturbation tests (positive-perturbation AUC 17.0 against 20.1, lower is better) and in segmentation of the object (mIoU 62.0 against 55.4 on ImageNet-Segmentation).</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does a class-agnostic map fail exactly where explanations are most needed?</summary><div class="why-body">
+          <p>The interesting cases are images with more than one plausible class: a dog and a cat, a pedestrian next to a sign, a lesion next to a ruler. The question is "what made it say <i>this</i> class?". Rollout depends only on the attention weights, which are computed before the class is chosen, so it gives one map for all classes: it shows where information flowed, not what supported a given decision. Chefer et al.'s gradient term, like Grad-CAM's channel weights, injects the class: entries whose change would raise the target class's score get weight, the others do not.</p>
+          <p class="tip"><b>In an interview:</b> "Raw attention shows routing in one layer. Rollout composes layers but ignores MLPs and value norms and is class-agnostic. Gradient-weighted relevance multiplies attention relevance by class gradients, so it is class-specific; perturbation tests show it is more faithful than rollout."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Other options for ViTs.</b> Grad-CAM works on the patch tokens of the last block (reshape the tokens to a grid; the gradient with respect to each token's features gives the channel weights), though the [CLS] token's output in the last block does not depend on the patch tokens after the last attention, so the layer has to be chosen with care. Perturbation methods work unchanged and are natural for ViTs, which tolerate dropped tokens well (lesson 10.3). Integrated gradients works on the pixels as for CNNs.</p>
+          <p><b>Self-supervised attention maps are a different thing.</b> DINO's [CLS] attention segments objects without labels (lesson <a href="#m11-l03">11.3</a>): with 60% of the attention mass kept, its overlap with the VOC masks was 45.9 Jaccard for ViT-S/16, against 27.3 for the same ViT trained with labels. That is a statement about what the features encode, and it makes DINO features useful for unsupervised segmentation. It is not an explanation of a downstream classifier's decision, which may use other tokens and other features.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== CONCEPTS ===================== -->
+    <section class="sec" id="concepts" data-title="Concepts instead of pixels">
+      <div class="slide">
+        <h2>Concepts instead of pixels</h2>
+        <div class="prose">
+          <p>A heatmap says where; it does not say what. "The model looked at the left half of the lung" leaves open whether it saw an opacity, a rib, a chest drain or the scanner's label. Concept methods describe the evidence in terms people can name.</p>
+          <ul>
+            <li><b>Network dissection</b> (Bau et al., 2017): run a dataset with pixel-level labels for 1,376 concepts (Broden: objects, parts, scenes, materials, textures, colours) through the network; for each unit, threshold its upsampled activation map at its top 0.5% of values and compute the intersection over union with each concept's mask; a unit with IoU above 0.04 for some concept is called a detector for it. One finding matters for interviews: after a random rotation of a layer's feature space, which keeps its discriminative power, the number of unique concept detectors dropped by 80%. Interpretability of single units is a property of the basis, not of the information.</li>
+            <li><b>TCAV</b> (Kim et al., 2018): collect examples of a concept ("striped") and random examples, train a linear classifier between their activations at a layer, and take the normal to its boundary as the concept activation vector (CAV). The conceptual sensitivity of an input is the directional derivative of the class logit along the CAV; the TCAV score is the fraction of the class's inputs with positive sensitivity. To avoid reading meaning into noise, repeat against many random sets (typically 500) and keep only concepts whose scores differ significantly from random ones (two-sided t-test). The paper found "striped" was the most important of the tested concepts for "zebra".</li>
+          </ul>
+        </div>
+        <details class="why"><summary data-k="Why">Why does a directional derivative along a CAV measure a concept's influence?</summary><div class="why-body">
+          <ol>
+            <li><b>The CAV points from "no concept" to "concept" in activation space</b>, because it is the normal of a linear boundary separating the two sets of activations.</li>
+            <li><b>The directional derivative</b> \(\nabla h_c(a) \cdot v_C\) says how the class logit would change if the activations moved slightly towards "more concept". Positive means more stripes would make it more zebra.</li>
+            <li><b>The TCAV score aggregates over a class:</b> the fraction of zebra images for which that derivative is positive. It is a global, class-level statement, which is what an auditor usually wants.</li>
+            <li><b>The statistics matter</b> because a linear classifier can separate almost any two small sets of activations in a high-dimensional space; a random "concept" will also get a CAV, and comparing against many random ones is what shows the concept is real.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "TCAV tests a concept that people define with examples, at a chosen layer, for a whole class, with a significance test against random concepts. It answers 'does this model use stripes for zebras?', which no heatmap can."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Discovering concepts the model uses.</b> TCAV needs people to guess the concepts. Recent methods find them in the activations themselves by <b>dictionary learning</b>: write each activation vector as a sparse, non-negative combination of a few learned directions, and treat each direction as a concept.</p>
+          <ul>
+            <li><b>CRAFT</b> (Fel et al., CVPR 2023): take many crops of images the model assigns to a class, factorize their activations with non-negative matrix factorization into a concept bank and per-crop coefficients, rank concepts by their importance for the class (Sobol indices, from randomly masking concept coefficients), and show each concept with the image crops that express it most; implicit differentiation of the factorization gives pixel maps for each concept. Recursively factorizing at earlier layers splits a concept into sub-concepts.</li>
+            <li><b>Sparse autoencoders</b>: train a wide autoencoder with a sparsity penalty to reconstruct a layer's activations; each of its many hidden units tends to respond to one recognisable feature. Stevens et al. (2025) trained one with 24,576 features on layer 11 of ViT-B/16 models (CLIP and DINOv2) and tested the features by intervention: suppressing a "blue feathers" feature in a blue jay image changed the classifier's answer to Clark's nutcracker, and suppressing a "sand" feature relabelled sand patches in a segmentation.</li>
+          </ul>
+          <p>The appeal is that interventions on concepts are tests, not pictures: if turning a concept off changes the decision, the model used it. The open questions are whether the dictionary's concepts are the model's or the method's, and how many of thousands of features anyone can review.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why a sparse, wide dictionary rather than the network's own units?</summary><div class="why-body">
+          <ol>
+            <li><b>Units are not concepts.</b> Network dissection's rotation result shows that the basis matters: a layer can carry a concept spread across many units, and one unit can respond to several unrelated things ("polysemantic" units).</li>
+            <li><b>A layer can represent more concepts than it has units</b> if each image uses only a few of them at a time: many directions can be nearly orthogonal in a high-dimensional space, as long as few are active together.</li>
+            <li><b>Sparse dictionary learning looks for exactly that structure:</b> many directions (24,576 for a 768-dimensional layer, a 32× expansion), each used rarely. If the hypothesis is right, each direction is cleaner than any single unit.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "I would use concept discovery to find what a model relies on without guessing first, then validate each important concept by intervening on it and checking the prediction changes."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== IN PRACTICE ===================== -->
+    <section class="sec" id="stakeholders" data-title="Explaining to people">
+      <div class="slide">
+        <h2>"Why did it decide that?"</h2>
+        <div class="prose">
+          <p><b>In regulated domains</b>, explanation is partly a legal requirement. The EU AI Act (Regulation 2024/1689) requires high-risk systems to be transparent enough for deployers to interpret their output and use it appropriately (Article 13), and gives a person affected by a decision based on certain high-risk systems the right to "clear and meaningful explanations" of the system's role in the decision and its main elements (Article 86). Neither prescribes a heatmap; both ask for something a person can use. Rudin (2019) argued that for high-stakes decisions one should prefer models that are interpretable by design over explaining black boxes after the fact; in vision this usually means outputs that carry their own evidence: a detection box or a segmentation mask instead of an image-level score with a heatmap.</p>
+          <p><b>What to say when a stakeholder asks why.</b> A good answer has four parts:</p>
+          <ol>
+            <li><b>What the model saw:</b> the region or concept the evidence came from, shown with a method you have validated on this model, and labelled as model evidence, not as a diagnosis.</li>
+            <li><b>How sure it was:</b> a calibrated score (lesson <a href="#m04-l06">4.6</a>), and whether this input is like the training data (lesson 9.4).</li>
+            <li><b>How it behaves on cases like this:</b> accuracy on the relevant slice (this site, this device, this subgroup) from the evaluation, which is usually more informative than any map.</li>
+            <li><b>What would change the decision:</b> a counterfactual ("without the opacity in the lower lobe, the score would fall below the threshold"), tested by actually editing the input.</li>
+          </ol>
+        </div>
+        <details class="why"><summary data-k="Why">Why can showing explanations to users make decisions worse?</summary><div class="why-body">
+          <ol>
+            <li><b>Automation bias.</b> People tend to accept a system's output, and an explanation that looks reasonable strengthens that, also when the output is wrong.</li>
+            <li><b>Maps look right for wrong reasons.</b> A map that outlines the lesion while the model used a ruler next to it still looks reasonable to the user.</li>
+            <li><b>So the test is the decision, not the satisfaction.</b> Measure, in a user study, whether users with explanations make better decisions than users without: catch more model errors, accept fewer wrong outputs. LIME's husky experiment is a positive example: explanations helped users <i>distrust</i> a bad model (10 of 27 trusted it before, 3 after).</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "An explanation feature should be evaluated by how it changes users' decisions, including on cases where the model is wrong; trust that rises on wrong predictions is a failure."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== MATH ===================== -->
+    <section class="sec" id="math" data-title="Math deep-dive">
+      <div class="slide">
+        <h2>Math deep-dive</h2>
+        <div class="prose"><p>Saliency as a Taylor term, integrated gradients and the error of its Riemann sum, CAM against Grad-CAM, Shapley values and KernelSHAP, and the metrics that test faithfulness.</p></div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M1</span> Saliency as a first-order Taylor term</h3>
+          <ol class="steps">
+            <li><div><p>Expand the class score around the input \(x_0\):</p>
+              \[ f_c(x) = f_c(x_0) + g^\top (x - x_0) + O(\|x - x_0\|^2), \]
+              \[ g = \nabla_x f_c(x_0). \]
+              <p>\(g\) is the weight vector of the best linear approximation of \(f_c\) near \(x_0\); \(|g_i|\) is the sensitivity to pixel \(i\).</p></div></li>
+            <li><div><p>For a linear model \(f(x) = w^\top x + b\), \(g = w\) and</p>
+              \[ f(x) - f(0) = \textstyle\sum_i w_i x_i = \sum_i g_i x_i , \]
+              <p>so gradient × input is an exact decomposition of the output relative to a zero input. For a nonlinear model it decomposes only the linear approximation.</p></div></li>
+            <li><div><p>Saturation. Take \(f(x) = \sigma(z)\) with \(z = a x\). Then \(g = a\,\sigma(z)(1 - \sigma(z))\). At \(z = 7.8\), \(\sigma = 0.99959\) and \(\sigma(1-\sigma) = 4.1\times10^{-4}\), which is 0.16% of its peak value \(1/4\). The first-order term is tiny although \(f\) rose from 0.5 (at \(z = 0\)) to almost 1: the linear approximation is accurate only in a neighbourhood that the change from a reference to \(x_0\) has long left.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M2</span> Integrated gradients: completeness and the Riemann error</h3>
+          <ol class="steps">
+            <li><div><p>Path \(\gamma(\alpha) = x' + \alpha(x - x')\), \(\alpha \in [0, 1]\). By the chain rule,</p>
+              \[ \tfrac{d}{d\alpha} f(\gamma(\alpha)) = \nabla f(\gamma(\alpha))^\top (x - x'). \]</div></li>
+            <li><div><p>Integrate from 0 to 1 (fundamental theorem of calculus):</p>
+              \[ f(x) - f(x') = \textstyle\sum_i (x_i - x'_i) \int_0^1 \partial_i f(\gamma(\alpha))\, d\alpha \]
+              \[ = \textstyle\sum_i \text{IG}_i . \]
+              <p>This is completeness. It needs \(f\) to be differentiable almost everywhere along the path, which holds for ReLU networks.</p></div></li>
+            <li><div><p>The sum with \(m\) steps. Write \(h(\alpha) = \nabla f(\gamma(\alpha))^\top (x - x')\). The right-endpoint rule \(\frac1m \sum_{k=1}^m h(k/m)\) has error</p>
+              \[ \Big|\tfrac1m \textstyle\sum_k h(\tfrac km) - \int_0^1 h\Big| \le \frac{\max|h'|}{2m}, \]
+              <p>and the midpoint rule \(\frac1m\sum_k h(\frac{k - 1/2}{m})\) has error at most \(\max|h''|/(24 m^2)\).</p></div></li>
+            <li><div><p>Example: \(f(x) = x^2\), \(x' = 0\), \(x = 3\). Exact IG \(= 3\int_0^1 2(3\alpha)\, d\alpha = 9 = f(3) - f(0)\). The right-endpoint sum gives \(3 \cdot \frac1m \sum_k 6k/m = 9(m+1)/m\): 18 with one step, 11.25 with four, an error of \(9/m\). The midpoint sum is exact for every \(m\), because \(h\) is linear in \(\alpha\) (\(h'' = 0\)). When the gradient changes sharply along the path (a saturating unit), \(\max|h'|\) is large and many steps are needed: the reason for checking completeness numerically.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M3</span> CAM equals Grad-CAM for a global-pooling linear head</h3>
+          <ol class="steps">
+            <li><div><p>Last feature maps \(A^k\), \(Z\) positions, a GAP-linear head:</p>
+              \[ y_c = \textstyle\sum_k w_{ck}\, \frac1Z \sum_{i,j} A^k_{ij} + b_c . \]
+              <p>CAM is \(M_c(i,j) = \sum_k w_{ck} A^k_{ij}\); it averages to \(y_c - b_c\).</p></div></li>
+            <li><div><p>Grad-CAM's weights: \(\partial y_c / \partial A^k_{ij} = w_{ck}/Z\) at every position, so</p>
+              \[ \alpha_k^c = \tfrac1Z \textstyle\sum_{i,j} \tfrac{w_{ck}}{Z} = \tfrac{w_{ck}}{Z}. \]</div></li>
+            <li><div><p>Therefore</p>
+              \[ L^c = \text{ReLU}\Big(\textstyle\sum_k \tfrac{w_{ck}}{Z} A^k\Big) = \tfrac1Z\,\text{ReLU}(M_c), \]
+              <p>CAM up to the constant \(1/Z\) and the ReLU. Maps are usually normalized for display, so the constant disappears.</p></div></li>
+            <li><div><p>With a nonlinear head \(y_c = \phi(\bar A)\), \(\bar A_k = \frac1Z \sum A^k_{ij}\), the gradient is \(\partial y_c/\partial A^k_{ij} = \frac1Z \partial\phi/\partial \bar A_k\), still constant over positions: Grad-CAM is CAM for the head's linearization at the current input. If the head is not applied after global pooling (for example dense layers on the flattened map), the gradient varies over positions and averaging it is a genuine approximation.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M4</span> Shapley values and the cost of KernelSHAP</h3>
+          <ol class="steps">
+            <li><div><p>Players \(N\) (\(|N| = M\)), value function \(v\). The Shapley value of player \(i\) averages its marginal contribution over coalitions \(S\) of the others:</p>
+              \[ \phi_i = \textstyle\sum_{S \subseteq N\setminus\{i\}} w_S \,\big(v(S\cup\{i\}) - v(S)\big), \]
+              \[ w_S = \frac{|S|!\,(M - |S| - 1)!}{M!}. \]
+              <p>\(w_S\) is the probability that, in a random order of the \(M\) players, exactly the players of \(S\) come before \(i\).</p></div></li>
+            <li><div><p>Example with three superpixels: head \(h\), body \(b\), background \(g\). The model's probability: \(v(\emptyset) = 0.1\), \(v(h) = 0.5\), \(v(b) = 0.3\), \(v(hb) = 0.9\), and adding \(g\) never changes anything. For \(M = 3\), \(w_S = 1/3, 1/6, 1/3\) for \(|S| = 0, 1, 2\).</p>
+              \[ \phi_h = \tfrac13(0.4) + \tfrac16(0.6) + \tfrac16(0.4) + \tfrac13(0.6) = 0.5, \]
+              \[ \phi_b = \tfrac13(0.2) + \tfrac16(0.4) + \tfrac16(0.2) + \tfrac13(0.4) = 0.3, \quad \phi_g = 0. \]
+              <p>Efficiency: \(0.5 + 0.3 + 0 = 0.9 - 0.1\). The interaction (head and body together add 0.2 beyond their separate effects) is split equally; the background is a dummy.</p></div></li>
+            <li><div><p>Exact computation evaluates \(v\) on all \(2^M\) coalitions: \(2^{50} \approx 1.1\times10^{15}\) for 50 superpixels. KernelSHAP samples coalitions \(z \in \{0,1\}^M\) and solves the weighted least squares</p>
+              \[ \min_\phi \textstyle\sum_z \pi(z)\big(v(z) - \phi_0 - \sum_i \phi_i z_i\big)^2, \]
+              \[ \pi(z) = \frac{M-1}{\binom{M}{|z|}\,|z|\,(M-|z|)}, \]
+              <p>whose solution, with all coalitions, is exactly the Shapley values. The library default uses \(2M + 2048\) samples.</p></div></li>
+            <li><div><p>Integrated gradients is the continuous analogue: players become pixel intensities that can be partly present, and IG is the Aumann–Shapley value of the game "\(f\) along the path from \(x'\)". Efficiency becomes completeness.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M5</span> Faithfulness metrics: deletion AUC and why ROAR retrains</h3>
+          <ol class="steps">
+            <li><div><p>Order pixels by attribution: \(\pi_1, \pi_2, \dots, \pi_n\). Let \(x^{(k)}\) be the image with the first \(k\) pixels replaced by the fill. The deletion curve is \(p_k = p_c(x^{(k)})\) and</p>
+              \[ \text{AUC}_\text{del} = \frac1n \textstyle\sum_{k=1}^{n} \tfrac{p_{k-1} + p_k}{2}, \]
+              <p>the trapezoid area with the horizontal axis scaled to [0, 1]. Insertion uses \(x^{(k)}\) = the fill image with the first \(k\) pixels restored.</p></div></li>
+            <li><div><p>A random order gives a reference. Random deletion removes the important pixels at the same rate as all others. If the class disappears once a fraction \(q\) of its \(s\) important pixels is gone, a random order needs about \(q\,n\) deleted pixels and a perfect order \(q\,s\). With \(s \approx 15\) sign pixels out of \(n = 256\) and \(q\) around 0.4, that is about 100 against 6, close to what the widget shows (random orders cross \(p = 0.5\) after about a hundred pixels, integrated gradients after 5).</p></div></li>
+            <li><div><p>The confound: \(p_c(x^{(k)})\) can fall because information was removed or because \(x^{(k)}\) is outside the training distribution. Write the observed drop as</p>
+              \[ \Delta_\text{obs} = \Delta_\text{info} + \Delta_\text{shift}. \]
+              <p>The metric only wants \(\Delta_\text{info}\), and \(\Delta_\text{shift}\) depends on the fill and on how unusual the pattern of removed pixels is.</p></div></li>
+            <li><div><p>ROAR removes \(\Delta_\text{shift}\) by retraining on images modified the same way, so that the test images come from the training distribution. The ImageNet numbers show how large \(\Delta_\text{shift}\) is: with 90% of pixels removed at random, ResNet-50 kept about 0.5% accuracy without retraining and 63.5% after retraining. The cost: a full training run for each method, removal fraction and repeat (5 fractions × 5 repeats = 25 runs per method and dataset in the paper).</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== DOMAINS ===================== -->
+    <section class="sec" id="domains" data-title="Domain lens">
+      <div class="slide">
+        <h2>Domain lens</h2>
+        <div class="domains">
+          <article class="domain">
+            <span class="code">MED · Radiology and ophthalmology</span>
+            <h4>Audit first, display second</h4>
+            <p class="small">Maps on chest X-rays have exposed models that used hospital markers, devices or scanner text instead of pathology (lesson 9.3). The useful practice is aggregate: the share of Grad-CAM mass outside the lungs over a test set, per site. Concepts help clinicians: TCAV on a diabetic-retinopathy model showed it gave high importance to aneurysms for level 1, a concept doctors associate with a higher level, and the doctor asked for it to be de-emphasized.</p>
+          </article>
+          <article class="domain">
+            <span class="code">IND · Inspection</span>
+            <h4>Weak localization, then masks</h4>
+            <p class="small">With only image-level "defect / no defect" labels, CAM-style maps give rough defect locations: a cheap way to seed annotation and to check that the model looks at the part, not the fixture or the lighting. At a 32-pixel stride a hairline crack is one cell; teams move to a segmentation head once masks exist.</p>
+          </article>
+          <article class="domain">
+            <span class="code">AV · Perception</span>
+            <h4>Explaining detections, not classes</h4>
+            <p class="small">A detector outputs boxes, so "the class score" must be replaced by a score for one detection. D-RISE (Petsiuk et al., CVPR 2021) masks the image at random and scores each masked output by its similarity to the target detection (location and class), black-box, on YOLOv3 and Faster R-CNN. On a missed pedestrian, such a map can help separate "context hid it" from "the object itself was not recognized".</p>
+          </article>
+          <article class="domain">
+            <span class="code">REG · Compliance</span>
+            <h4>Explanations someone can use</h4>
+            <p class="small">The EU AI Act asks for output deployers can interpret and for meaningful explanations of decisions; neither is satisfied by a heatmap alone. Documentation of which method, which baseline, which validation, plus slice-level performance and calibrated scores, is what an auditor can check.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== SENIOR ===================== -->
+    <section class="sec" id="senior" data-title="Senior discussion">
+      <div class="slide">
+        <h2>Senior discussion points</h2>
+        <div class="senior">
+          <div><h4>Plausible is not faithful</h4><p>A map that matches the object reassures people and may say nothing about the model. Before trusting a method on a new model, run the randomization test and deletion/insertion with two fills against random orders. Methods that fail (guided backprop, guided Grad-CAM) are for illustrations, not debugging.</p></div>
+          <div><h4>Maps generate hypotheses; interventions test them</h4><p>The value of a map is the question it raises: "is it using the ruler?". The answer comes from cropping, inpainting or swapping backgrounds and measuring the change, and from slicing the evaluation by the suspected cue (lesson 9.3).</p></div>
+          <div><h4>Match the method to the question</h4><p>Which region supports this class (Grad-CAM)? What did each pixel contribute relative to a reference (integrated gradients, with a stated baseline)? What happens if this part is missing (occlusion, RISE)? Which human concept does the class use (TCAV)? Different questions, different answers; disagreement between methods is information.</p></div>
+          <div><h4>Aggregate, do not anecdote</h4><p>One heatmap per image is an anecdote. Statistics over a test set (mass outside the region of interest, per site or device) turn explanations into a monitoring and audit tool.</p></div>
+          <div><h4>Cost and latency</h4><p>Grad-CAM costs one backward pass; integrated gradients tens; RISE and KernelSHAP thousands of forward passes. Serving explanations for every prediction changes the compute budget and the latency, so decide who needs them and when.</p></div>
+          <div><h4>Prefer evidence the model produces</h4><p>A detection box or a segmentation mask is an output you can evaluate directly; a post-hoc map on top of an image-level score is not. In high-stakes settings, design the output to carry its own evidence where you can.</p></div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="optional">
+          <span class="eyebrow">Optional practice</span>
+          <p>With a pretrained ResNet-50 and Captum (or your own code), compute gradient, SmoothGrad, integrated gradients (black and blurred baselines, check completeness with <code>return_convergence_delta=True</code>) and Grad-CAM for twenty validation images. Plot deletion and insertion curves with a blurred and with a mean-colour fill, against a random order. Then re-initialize the last block and the classifier and compute signed and absolute Spearman correlations between the maps before and after. Which method's ranking of the four changes with the fill, and which maps survive randomization?</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== CHEATS ===================== -->
+    <section class="sec" id="cheats" data-title="Cheat sheet">
+      <div class="slide">
+        <h2>Cheat sheet</h2>
+        <p class="muted">Click a card to flip it. Try to answer before flipping.</p>
+        <div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div>
+        <div class="cards" id="cards"></div>
+      </div>
+    </section>
+
+    <!-- ===================== QUIZ ===================== -->
+    <section class="sec" id="quiz" data-title="Check yourself">
+      <div class="slide">
+        <h2>Check yourself</h2>
+        <div class="quiz-summary">
+          <div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div>
+          <div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div>
+          <p class="muted small" style="flex:1 1 240px">Multiple-choice, numeric, code-reading and ordering questions. Every option has an explanation, shown after you check. Results are saved in this browser.</p>
+          <button class="btn sm" type="button" id="qsReset">Reset answers</button>
+        </div>
+      </div>
+      <div class="qlist" id="qlist"></div>
+    </section>
+
+    <!-- ===================== PRACTICE ===================== -->
+    <section class="sec" id="practice" data-title="Interview practice">
+      <div class="slide">
+        <h2>Interview practice</h2>
+        <div class="prose"><p>Answer out loud or in writing first, as you would in an interview. Then reveal the model answer, tick the checklist items your answer covered, and read the follow-up questions an interviewer would ask next.</p></div>
+      </div>
+      <div class="qlist" id="oelist"></div>
+    </section>
+
+    <!-- ===================== NEXT ===================== -->
+    <section class="sec" id="next" data-title="What comes next">
+      <div class="slide">
+        <h2>What comes next</h2>
+        <div class="prose"><p>This lesson asked what the model looks at. The same gradients that explain a prediction can be used to change it: a perturbation too small for a person to see, aligned with the gradient, flips the class. Lesson 9.2 asks what a worst-case input does. Lesson 9.3 then uses this lesson's tools for their most valuable job: finding the shortcuts a model learned instead of the rule we meant.</p></div>
+        <div class="bridge">
+          <a href="#m09-l02"><span class="eyebrow">9.2 · 2013–2023</span><b>Adversarial examples</b><span class="muted small">FGSM, PGD, adversarial training, certificates</span></a>
+          <a href="#m09-l03"><span class="eyebrow">9.3 · 2011–2022</span><b>Shortcut learning and texture bias</b><span class="muted small">Using attributions to find shortcuts</span></a>
+          <a href="#m16-l04"><span class="eyebrow">16.4 · Applied</span><b>Evaluation beyond mAP</b><span class="muted small">Slices and error analysis</span></a>
+        </div>
+      </div>
+    </section>
