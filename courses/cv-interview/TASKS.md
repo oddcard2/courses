@@ -24,8 +24,8 @@ Status: todo · Lesson: m16-l01 to m16-l07 · Owner: agent · From: T-004
 What: step 7 of the rewrite order (phase 4), see `PLAN.md` → Decisions. Start after T-020. First propose outlines for all 7 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. New lessons: add them to `ready` in the catalog when they reach `review`.
 Done when: all 7 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
 
-## T-024 · Rewrite module 9 (Interpretability, robustness and failure modes), 4 lessons
-Status: todo · Lesson: m09-l01 to m09-l04 · Owner: agent · From: T-004
+## T-024 · Rewrite module 9 (Interpretability, robustness and failure modes), 5 lessons
+Status: doing (outlines approved 2026-12-27; 9.4 split, new lesson 9.5) · Lesson: m09-l01 to m09-l05 · Owner: agent · From: T-004
 What: step 10 of the rewrite order (phase 5), see `PLAN.md` → Decisions. Start after T-023. First propose outlines for all 4 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson.
 Done when: all 4 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
 
