@@ -2,6 +2,13 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-12-27 · Claude · branch cv-interview/module-09-wrapup · PR #WRAP
+Done: T-024 done. Five agents wrote module 9, one PR each (#179 9.1, #180 9.2, #181 9.3, #183 9.4, #182 9.5 new); this wrap-up adds their catalog lines, 9.4's new title and 9.5 (version 29; module hours 5 → 10 h), `review` rows, totals (117 lessons) and decisions in `PLAN.md`, T-055 (your module review, with the open questions) and T-056 (browser checks, not possible on this machine); 8.3's sentence on label noise now points to 9.5, and the bridges in 4.5, 4.6 and 8.6 use 9.4's new title. `TASKS.md` start lines follow the new order (9, 0, 2, then 12, 16, 13, 15, 14, 1, 17).
+Checks: #177, all five lesson branches and this wrap-up merge without conflicts; `css_ids.py` 0 shared ids; `node --check` on every module 9 script; the agents ran every widget's computation and the quiz data in Node. No browser checks: browser downloads are blocked on this machine (T-056). A separate check of 68 claims in 9.1–9.3 against the papers fixed one sentence in 9.3.
+Merge order: #177 first, then #179–#183 (any order), this PR last.
+Next: T-055 (your review) and T-056; then T-028 (module 0 outlines).
+Open questions: see T-055.
+
 ## 2026-12-27 · Claude · branch cv-interview/module-09-outlines · PR #177
 Done: you asked to finish the course: rewrite the old modules and write the missing ones. Left: 14 old lessons to rewrite (modules 0, 2 and 9) and 49 new ones (modules 1 and 12–17), plus the new 9.5. Order, rewrites first: 9 (T-024), 0 (T-028), 2 (T-029), then 12 (T-020), 16 (T-021), 13 (T-025), 15 (T-026), 14 (T-027), 1 (T-030), 17 (T-031). You approved the module 9 outlines as proposed and the three decisions (live labs in 9.2, 9.3 and 9.5; work after 2021 covered; 9.4 split, new lesson 9.5 on label noise); recorded in `outlines/module-09.md` with a decision in `PLAN.md`; T-024 is `doing`; empty `cv.css` groups 9.1–9.5 added so parallel lesson branches do not conflict.
 Next: you merge this PR; five lesson agents, three at a time (branches `cv-interview/rewrite-9-1` … `-9-5`, one pull request each); then the module 9 wrap-up pull request (catalog lines including the new 9.5, PLAN rows and totals, 8.3's pointer to 9.5).

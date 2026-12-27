@@ -16,7 +16,7 @@ Done when: every widget's text is readable at 390 px, and `tools/screens.py` sho
 
 ## T-020 · Write module 12 (Vision–language and open-vocabulary models), 6 lessons
 Status: todo · Lesson: m12-l01 to m12-l06 · Owner: agent · From: T-004
-What: step 6 of the rewrite order (phase 3), see `PLAN.md` → Decisions. Start after T-019. First propose outlines for all 6 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. New lessons: add them to `ready` in the catalog when they reach `review`. SAM 3 is taught in full in 7.7 (decision 2026-12-06): 12.6 links back to it, and open-vocabulary segmentation in 12.3 builds on 7.6's mask classification. 10.3 teaches NaViT's packing and any-resolution ViTs and names SoViT-400m as SigLIP's encoder (decision 2026-12-07): 12.2 and 12.4 link back to it.
+What: step 6 of the rewrite order (phase 3), see `PLAN.md` → Decisions. Start after T-029 (order changed 2026-12-27: modules 9, 0 and 2 first). First propose outlines for all 6 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. New lessons: add them to `ready` in the catalog when they reach `review`. SAM 3 is taught in full in 7.7 (decision 2026-12-06): 12.6 links back to it, and open-vocabulary segmentation in 12.3 builds on 7.6's mask classification. 10.3 teaches NaViT's packing and any-resolution ViTs and names SoViT-400m as SigLIP's encoder (decision 2026-12-07): 12.2 and 12.4 link back to it.
 Done when: all 6 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
 
 ## T-021 · Write module 16 (CV system design and production), 7 lessons
@@ -24,14 +24,9 @@ Status: todo · Lesson: m16-l01 to m16-l07 · Owner: agent · From: T-004
 What: step 7 of the rewrite order (phase 4), see `PLAN.md` → Decisions. Start after T-020. First propose outlines for all 7 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. New lessons: add them to `ready` in the catalog when they reach `review`.
 Done when: all 7 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
 
-## T-024 · Rewrite module 9 (Interpretability, robustness and failure modes), 5 lessons
-Status: doing (outlines approved 2026-12-27; 9.4 split, new lesson 9.5) · Lesson: m09-l01 to m09-l05 · Owner: agent · From: T-004
-What: step 10 of the rewrite order (phase 5), see `PLAN.md` → Decisions. Start after T-023. First propose outlines for all 4 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson.
-Done when: all 4 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
-
 ## T-025 · Write module 13 (Generative models for vision), 11 lessons
 Status: todo · Lesson: m13-l01 to m13-l11 · Owner: agent · From: T-004
-What: step 11 of the rewrite order (phase 6), see `PLAN.md` → Decisions. Start after T-024. First propose outlines for all 11 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. New lessons: add them to `ready` in the catalog when they reach `review`. Full depth (course rules).
+What: step 11 of the rewrite order (phase 6), see `PLAN.md` → Decisions. Start after T-021. First propose outlines for all 11 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. New lessons: add them to `ready` in the catalog when they reach `review`. Full depth (course rules).
 Done when: all 11 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
 
 ## T-026 · Write module 15 (3D vision, depth and scene reconstruction), 10 lessons
@@ -46,17 +41,17 @@ Done when: all 5 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `
 
 ## T-028 · Rewrite module 0 (From dense networks to images), 5 lessons
 Status: todo · Lesson: m00-l01 to m00-l05 · Owner: agent · From: T-004
-What: step 14 of the rewrite order (phase 7), see `PLAN.md` → Decisions. Start after T-027. First propose outlines for all 5 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson.
+What: step 14 of the rewrite order (phase 7), see `PLAN.md` → Decisions. Start after T-024 (order changed 2026-12-27). First propose outlines for all 5 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson.
 Done when: all 5 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
 
 ## T-029 · Rewrite module 2 (The birth and breakthrough of CNNs), 5 lessons
 Status: todo · Lesson: m02-l01 to m02-l05 · Owner: agent · From: T-004
-What: step 15 of the rewrite order (phase 7), see `PLAN.md` → Decisions. Start after T-028. First propose outlines for all 5 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson.
+What: step 15 of the rewrite order (phase 7), see `PLAN.md` → Decisions. Start after T-028. First propose outlines for all 5 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. Since module 9 (decision 2026-12-27), 9.1 teaches attribution methods in full (Grad-CAM, integrated gradients, sanity checks): 2.5 keeps feature visualization and receptive fields and links to 9.1.
 Done when: all 5 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
 
 ## T-030 · Write module 1 (Classical computer vision), 4 lessons
 Status: todo · Lesson: m01-l01 to m01-l04 · Owner: agent · From: T-004
-What: step 16 of the rewrite order (phase 7), see `PLAN.md` → Decisions. Start after T-029. First propose outlines for all 4 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. New lessons: add them to `ready` in the catalog when they reach `review`. Awareness level: keep lessons short (the course rules keep module 1 brief).
+What: step 16 of the rewrite order (phase 7), see `PLAN.md` → Decisions. Start after T-027. First propose outlines for all 4 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. New lessons: add them to `ready` in the catalog when they reach `review`. Awareness level: keep lessons short (the course rules keep module 1 brief).
 Done when: all 4 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
 
 ## T-031 · Write module 17 (Final review and mock interviews), 6 lessons
@@ -180,7 +175,23 @@ Status: todo · Lesson: — · Owner: agent · From: T-023
 What: at 390 px, a `timeline` entry that wraps to three lines touches the marker of the next row (seen in 8.4). The style is in the shared engine, so check every course with `tools/screens.py`.
 Done when: three-line entries keep a clear gap at 390 px and no other page changes.
 
+## T-055 · Review module 9
+Status: todo · Lesson: m09-l01 to m09-l05 · Owner: you · From: T-024
+What: read the five lessons of module 9 (PRs #179 9.1, #180 9.2, #181 9.3, #183 9.4, #182 9.5, merged with the wrap-up PR #WRAP) and approve the module or write feedback in `FEEDBACK.md`. No browser could be installed on the writing agents' machine, so nobody has looked at these pages yet (T-056): please open a few on a phone and a laptop, including the three live labs (9.2, 9.3, 9.5; their phone times of up to about 15 s are estimates) and the rendered equations. Open questions from the agents: 9.1's deletion curves take about 0.5 s per image in Node, perhaps 2 s on a phone (acceptable?); 9.2 compares DiffPure with adversarial training under different attacks and labels the comparison rough (keep?); 9.3's lab uses a fixed JTT upweight λ_up = 20, which collapses at weak correlation (tune it per setting, or keep it as a lesson about tuning?); 9.3 takes the Waterbirds group counts (3,498 / 184 / 56 / 1,057) from Kirichenko et al., because Sagawa et al. give only the total and the smallest group; 9.5's confident-learning widget is less precise on one-way noise (67–90%), kept as a teaching point.
+Done when: you approve the module (its lessons become `done`) or your feedback is in `FEEDBACK.md`.
+
+## T-056 · Browser checks for module 9
+Status: todo · Lesson: m09-l01 to m09-l05 · Owner: agent · From: T-024
+What: the module 9 agents could not run a browser (downloads were blocked on their machine). On a machine with Playwright and Chromium, load every module 9 lesson (both parts) at 1280 px light and 390 px dark: no page errors, `scrollWidth` equal to the viewport, equations rendered and no wider than their column, every control exercised and every live lab run to the end; fix what is wrong; run `tools/screens.py` on the course against the commit before module 9.
+Done when: all five lessons pass those checks, with fixes in one pull request.
+
 ## Done
+
+## T-024 · Rewrite module 9 (Interpretability, robustness and failure modes), 5 lessons
+Status: done (2026-12-27, PR #WRAP) · Lesson: m09-l01 to m09-l05 · Owner: agent · From: T-004
+What: step 10 of the rewrite order (phase 5), see `PLAN.md` → Decisions. Start after T-023. First propose outlines for all the lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson.
+Done when: all 5 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
+Result: outlines approved 2026-12-27 (9.4 split, new lesson 9.5); lessons in PRs #179–#183; wrap-up PR #WRAP. Review task T-055.
 
 ## T-023 · Rewrite module 8 (Metric learning, faces and retrieval), 6 lessons
 Status: done (2026-12-26, PR #173) · Lesson: m08-l01 to m08-l06 · Owner: agent · From: T-004
