@@ -4,7 +4,7 @@
  * Lesson ids are m<module, 2 digits>-l<lesson, 2 digits>, e.g. m03-l05 is lesson 3.5.
  */
 window.COURSE = {
-  version: "28",
+  version: "29",
   title: "CV Interview Prep",
   storeKey: "cvprep",
   home: {
@@ -46,9 +46,9 @@ window.COURSE = {
     { n: 8, title: "Metric Learning, Faces and Retrieval", era: "2006–2019", pri: "important", hours: 12, lessons: [
       "Siamese networks and contrastive loss", "Deep face recognition", "Triplet loss and hard mining",
       "Margin-based softmax losses", "Image retrieval at scale", "Person and vehicle re-identification"] },
-    { n: 9, title: "Interpretability, Robustness and Failure Modes", era: "2013–2021", pri: "important", hours: 5, lessons: [
+    { n: 9, title: "Interpretability, Robustness and Failure Modes", era: "2013–2021", pri: "important", hours: 10, lessons: [
       "Visual explanations", "Adversarial examples", "Shortcut learning and texture bias",
-      "Distribution shift and label noise"] },
+      "Distribution shift and out-of-distribution detection", "Label noise and dataset errors"] },
     { n: 10, title: "Attention and Transformers in Vision", era: "2015–2022", pri: "core", hours: 12, lessons: [
       "Attention from scratch", "Attention inside CNNs", "Vision Transformer", "Data-efficient ViTs",
       "Hierarchical transformers", "CNNs strike back, and beyond attention"] },
@@ -133,10 +133,11 @@ window.COURSE = {
     "m08-l04": { q: 14, min: 120, html: 2 },
     "m08-l05": { q: 14, min: 120, html: 2 },
     "m08-l06": { q: 14, min: 115, html: 2 },
-    "m09-l01": { q: 14, min: 60 },
-    "m09-l02": { q: 14, min: 60 },
-    "m09-l03": { q: 14, min: 60 },
-    "m09-l04": { q: 14, min: 60 },
+    "m09-l01": { q: 14, min: 120, html: 2 },
+    "m09-l02": { q: 14, min: 115, html: 2 },
+    "m09-l03": { q: 14, min: 115, html: 2 },
+    "m09-l04": { q: 14, min: 115, html: 2 },
+    "m09-l05": { q: 14, min: 120, html: 2 },
     "m10-l01": { q: 14, min: 115, html: 2 },
     "m10-l02": { q: 14, min: 115, html: 2 },
     "m10-l03": { q: 14, min: 120, html: 2 },
