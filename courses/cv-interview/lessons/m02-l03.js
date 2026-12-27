@@ -320,7 +320,7 @@ const QS = [
       ["The search engine's ranking decided, so no votes were needed for the top results", "No. Only about 10% of raw search results were correct."]
     ], correct: [1],
     explain: "<p>Five workers may be needed for \"Burmese cat\", far fewer for \"cat\". The confidence table measures how hard a synset is.</p>" },
-  { id: "order", type: "order", diff: 1,
+  { id: "order2", type: "order", diff: 1,
     stem: "<p>Put these in chronological order, earliest first.</p>",
     items: ["Caltech-101", "First PASCAL VOC challenge", "Tiny Images (80 M)", "ImageNet paper at CVPR", "AlexNet wins ILSVRC", "Last ILSVRC classification challenge", "ImageNetV2"],
     start: [3, 0, 5, 1, 6, 4, 2],
@@ -467,7 +467,7 @@ const OES = [
     follow: ["How big should the fresh test set be?", "Users report errors mostly at night. What does that tell you?", "How would you keep the benchmark from going stale?"] },
   { id: "paper", code: "P", label: "Paper discussion", diff: 2,
     prompt: "Summarize \"Do ImageNet Classifiers Generalize to ImageNet?\" (Recht et al., 2019): what did they do, what did they find, and what does it mean for how you evaluate your own models?",
-    model: `<p><b>What they did.</b> They built a new test set, ImageNetV2, by following ImageNet's original collection procedure as closely as possible: new candidate images from the same kind of search, verified by crowd workers with the same kind of task, and sampled so that the selection statistics matched the original validation set. Then they evaluated a broad range of published models on it.</p>
+    model: `<p><b>What they did.</b> They built a new test set, ImageNetV2, by following ImageNet's original collection procedure as closely as possible: new candidate images from a similar source, verified by crowd workers with the same kind of task, and sampled so that the workers' selection statistics matched those of the original validation set. Then they evaluated a broad range of published models on it.</p>
 <p><b>What they found.</b> Accuracy dropped by 11 to 14 points on ImageNet (3 to 15 on CIFAR-10). But the ranking of models largely held, and gains on the original test set translated into larger gains on the new one. If the field had overfitted the test set by reusing it, the most tuned, newest models would have gained least, which is not what happened. Their reading is that models fail to generalize to slightly "harder" images than those in the original test set: a small, unintended distribution shift in how the images were collected.</p>
 <p><b>What it means.</b> (1) A test set measures one sample from one collection process; even a careful repeat of the process is a distribution shift. (2) Rankings are more trustworthy than absolute numbers. (3) For your own models: keep a test set collected later, or from production, as well as the original split, and expect the absolute number to drop. (4) Do not over-read it either: it does not show that test-set reuse is harmless in every setting, and a team tuning on a small test set for months can still overfit it. Lesson 9.4 covers shift in depth.</p>`,
     must: ["Describes the replication of the collection procedure", "Quotes the drop (11 to 14 points) and the preserved ranking", "Interprets: shift in collection, not adaptive overfitting"],
