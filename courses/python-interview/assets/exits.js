@@ -170,11 +170,14 @@ function exitMarkup(){
     ${li===2?'<label>Job indices, separated by commas<input id="jobs" required placeholder="e.g. 0, 2"></label>':""}
     <button class="primary">Check your prediction</button></form>
     <p role="status" id="response"></p>
-    <div id="debrief" hidden><p>${x.proof}</p><div class="decision" id="experimentArea"></div>${x.extra}
+    <div id="debrief" hidden>${li===3?"":"<p>"+x.proof+"</p>"}<div class="decision" id="experimentArea"></div>
+    ${li===3?reveal("Compare your prediction",x.proof):""}${x.extra}
     <h3>Repair the Python</h3><p>${x.notice}</p>
     <div id="broken"></div><label>Replacement <select id="repair">${x.options.map(op=>"<option>"+op+"</option>").join("")}</select></label>
     <button class="primary" id="testPatch">Run checks</button><p id="verdict" role="status"></p>
-    <p>These checks simulate the selected lines in JavaScript. Copy the snippet to run it in Python.</p></div></div>`
+    <p>These checks simulate the selected lines in JavaScript. Copy the snippet to run it in Python.</p>
+    ${x.rewrite?`<h3>Optional rewrite · No extra credit</h3><p>${x.rewrite.ask}</p>
+      ${reveal("Compare your rewrite",x.rewrite.answer,snippet(x.rewrite.code))}`:""}</div></div>`
 }
 
 function wireExit(){
@@ -192,10 +195,11 @@ function wireExit(){
       if(!msg.startsWith("Optimal"))return
     }
     $("debrief").hidden=false
-    ;[auditWindow,auditRoute,auditPack][li]()
+    const refresh=[auditWindow,auditRoute,auditPack,auditParcels][li]()
     $("repair").onchange=()=>{
       $("broken").innerHTML=snippet(x.code.replace("@",$("repair").value))
       $("verdict").textContent=""
+      if(refresh)refresh()
     }
     $("repair").onchange()
     $("testPatch").onclick=()=>{$("verdict").textContent=x.test($("repair").selectedIndex)}
@@ -231,8 +235,9 @@ function chooser(){
 }
 function wireChoices(){
   document.querySelectorAll("[data-pick]").forEach(el=>el.onchange=()=>{
-    const [,answer,why]=decisions[li][el.dataset.pick]
-    el.parentElement.nextElementSibling.textContent=el.value?(el.value===answer?"Correct. ":"Try again. ")+why:""
+    const [,answer,why,alternatives]=decisions[li][el.dataset.pick]
+    const feedback=alternatives?.[el.value]??((el.value===answer?"Correct. ":"Try again. ")+why)
+    el.parentElement.nextElementSibling.textContent=el.value?feedback:""
   })
 }
 const extensions=[
@@ -272,3 +277,131 @@ for p in adj:
     answer:"Every collision expands into a signed sum of disjoint original weights. Its absolute final value is at least the minimum partition difference. Start from an optimal split and collide across the two sides. Put the remainder on the heavier stone’s side. Each side loses the same amount. If a side empties with two or more positive stones on the other, moving any one across in this reduced split strictly improves the difference. Flipping that entire stone’s original group would improve the original split, a contradiction. Thus at most one stone remains. For 8 against 3 and 4, first leave 5, then 1. Try the equal case [4, 2, 2] and explain the empty result."
   }
 ]
+
+const parcelTests=[[1,6,4,5,10],[-1,1],[5],[1,1],[],[0,0,0],[1,6,4,1]]
+
+function parcelSteps(xs,choice) {
+  const counts=new Map()
+  const steps=[{counts:[],total:0}]
+  let total=0
+  for(const x of xs) {
+    // Python's remainder with a positive divisor is nonnegative.
+    const r=((x%5)+5)%5
+    const key=choice===0?r:(5-r)%5
+    const add=choice===1?Number(counts.has(key)):counts.get(key)??0
+    total+=add
+    counts.set(r,(counts.get(r)??0)+1)
+    steps.push({counts:[...counts],x,key,r,add,total})
+  }
+  return steps
+}
+
+exits.push({
+  title:"Pack two parcels",
+  ask:"Each pair of distinct positions qualifies if its two weights sum to a multiple of five. For [1, 6, 4, 5, 10], predict every qualifying pair of indices i &lt; j. Find the first weight where a yes/no test for any earlier partner loses a pair. Explain how to avoid trying all pairs, including two multiples of five.",
+  proof:"The pairs are (0, 2), (1, 2) and (3, 4). At index 2, both 1 and 6 work with 4. Their remainders are identical. Keep how many earlier weights have each remainder. For x, an earlier y works exactly when y % 5 equals (−x) % 5. That includes remainder zero matching itself. Query before writing to exclude self-pairs.",
+  code:`def parcels(weights):
+    counts, total = {}, 0
+    for x in weights:
+        total += @
+        r = x % 5
+        counts[r] = counts.get(r, 0) + 1
+    return total`,
+  options:["counts.get(x % 5, 0)","int((-x) % 5 in counts)","counts.get((-x) % 5, 0)"],
+  test:choice=>{
+    const failures=[]
+    for(const xs of parcelTests) {
+      const actual=parcelSteps(xs,choice).at(-1).total
+      let expected=0
+      for(let j=0;j<xs.length;j++)for(let i=0;i<j;i++)if((xs[i]+xs[j])%5===0)expected++
+      if(actual!==expected)failures.push(`[${xs}] returned ${actual}, expected ${expected}`)
+    }
+    return (failures.length?failures.join(". ")+". ":"All seven passed. ")+[
+      "Equal remainders make the difference divisible by five. Which remainders make the sum divisible?",
+      "Membership loses the second valid partner. What quantity should each successful lookup contribute?",
+      "Each pair is counted at its second position. Five possible remainders bound the space, so the scan takes linear time."
+    ][choice]
+  },
+  notice:"Run the displayed line, then try the others. The checks compare all seven presets with explicit pairs. The trace above marks the selected line. On [1, 6, 4, 1] step through each arrival. Which incorrect line still gets the final count right?",
+  extra:"",
+  rewrite:{
+    ask:"Replace the dictionary with a list of exactly five counters. Without looking at the model, run your version in Python on [−1, 1], [0, 0, 0] and []. Explain why every index is in bounds. Would you still choose this representation with a divisor of one billion and only a thousand parcels?",
+    answer:"With a positive divisor 5, Python puts even a negative dividend’s remainder in 0 through 4. Index directly by that remainder. The same prefix invariant holds because the storage changes while the key stays the same. This takes O(n) time and constant space with no collisions. A billion slots for a thousand inputs would waste memory, so switch to a dictionary for that sparse domain.",
+    code:`def direct_parcels(weights):
+    counts = [0] * 5
+    total = 0
+    for x in weights:
+        total += counts[(-x) % 5]
+        counts[x % 5] += 1
+    return total
+
+assert direct_parcels([-1, 1]) == 1
+assert direct_parcels([0, 0, 0]) == 3
+assert direct_parcels([]) == 0`
+  }
+})
+
+function auditParcels() {
+  $("experimentArea").innerHTML=`<label>Weights <select id="parcelCase">${parcelTests.map((xs,i)=>`<option value="${i}">[${xs.join(", ")}]</option>`).join("")}</select></label>
+    <label>Parcels processed <input id="arrivals" type="range" min="0"></label>
+    <div id="paired" aria-live="polite"></div>
+    <p><b>What to notice.</b> On the first preset pause before 4. Predict how much each rule will add. On [1, 6, 4, 1] compare the second and final totals. Can a false match and a missed match cancel out?</p>`
+  const slider=$("arrivals")
+  function draw() {
+    const xs=parcelTests[+$("parcelCase").value]
+    const n=+slider.value
+    const names=["Equal residue","Presence","Frequency"]
+    const rows=names.map((name,i)=>{
+      const s=parcelSteps(xs,i)[n]
+      const mark=i===$("repair").selectedIndex?" ←":""
+      return [name+mark,s.key??"–",s.add??"–",s.total]
+    })
+    const current=parcelSteps(xs,2)[n]
+    const counts=current.counts.map(([r,v])=>`<span class="good">${r} × ${v}</span>`).join("")
+    $("paired").innerHTML=`<h3>After ${n} of ${xs.length} · [${xs.slice(0,n).join(", ")}]</h3>
+      <p>${n?`Read ${current.x} · Remainder ${current.r}`:"No arrivals"}</p>`+
+      matrix([["Rule","Key","+","Total"],...rows])+
+      `<p>← marks the selected Python line below. Each rule queries the old table, then inserts the weight’s remainder.</p>
+      <div class="tiles">${counts||"Empty table"}</div>Remainder × count after ${n} arrivals`
+  }
+  function reset() {
+    slider.max=parcelTests[+$("parcelCase").value].length
+    slider.value=0
+    slider.disabled=slider.max==="0"
+    draw()
+  }
+  slider.oninput=draw
+  $("parcelCase").onchange=reset
+  reset()
+  return draw
+}
+
+decisions.push([
+  ["Count by badge number 0 to 99 with worst-case constant lookup","Direct array","Index 100 counters directly. No collision can lengthen a lookup."],
+  ["Do any IDs repeat in a sparse stream? Keep the least information per ID in one pass.","Set membership","Only the fact that a key has appeared matters. A huge direct array wastes memory.",
+    {"Frequency lookup":"Counts also work, but a yes/no answer only needs presence. Which method lets you discard the multiplicity?"}],
+  ["For unordered IDs, report each ID and its count in increasing ID order without hashing","Sort and scan runs","Sorting brings equal IDs together in the requested order. Count each run, including the final one. A frequency table alone needs another step to order the keys."],
+  ["Sorted numbers, target sum, constant extra space","Two pointers","Start at both ends. A sum below target rules out this left value with every remaining right value. A sum above target rules out the right one."],
+  ["Report the running pair count after every scan of sparse IDs, storing only observed keys","Frequency lookup","One successful hit may represent many legal earlier choices."]
+])
+
+extensions.push({
+  ask:"A colleague adds hash(word) to a set to save space when detecting duplicate labels. Can a collision change the answer? Run the code below after predicting the number of entries. How would you handle an unhashable list of integer readings as a label?",
+  answer:"All three labels deliberately return the same hash. A set of hash codes therefore has size one. The labels named a and b compare unequal and occupy separate entries. Another instance named a compares equal to the first and shares its entry. A tuple of integers captures list order and remains hashable. Charge linear time to copy and first hash the readings and allow linear work for an equality comparison.",
+  code:`from dataclasses import dataclass
+
+@dataclass(frozen=True)
+class Label:
+    name: str
+
+    def __hash__(self):
+        return 7
+
+a, b, again = Label("a"), Label("b"), Label("a")
+assert a is not again and a == again
+assert len({hash(a), hash(b), hash(again)}) == 1
+assert len({a, b, again}) == 2
+counts = {a: 1, b: 2}
+counts[again] = 3
+assert len(counts) == 2 and counts[a] == 3`
+})

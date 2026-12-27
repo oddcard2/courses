@@ -34,10 +34,11 @@ function theory() {
         <p>${s.ask}</p>
         ${s.bug ? snippet(s.bug) : ""}
         ${s.widget ? '<div id="workbench"></div>' : ""}
-        ${reveal("Show reasoning",s.answer)}
+        ${reveal("Show reasoning",s.answer,s.answerDiagram?matrix(s.answerDiagram):"")}
       </div>
       <p>${s.after}</p>
       ${s.extra ? reveal("See the reconstruction code","The tie rule skips an item whenever the row above already explains the best value.",snippet(s.extra)) : ""}
+      ${s.extensionPrompt?"<h3>Try a variation</h3><p>"+s.extensionPrompt+"</p>":""}
       ${s.deeper ? reveal(...s.deeper) : ""}
       ${s.lab ? `<div class="experiment"><p>${s.lab}</p><a class="border" href="${link(li,0)}">${icon("lab")} Try in the lab</a></div>` : ""}
     </article>`).join("")}
@@ -64,7 +65,8 @@ function theory() {
     </section></div>`
   wireExit()
   wireChoices()
-  if ($("trial")) firstAttempt(li===0)
+  if (li===3) pairAttempt()
+  else if ($("trial")) firstAttempt(li===0)
   $("chapter").onchange = e => {
     const target = $(e.target.value)
     if (target) {
@@ -105,7 +107,7 @@ function theory() {
     mark()
   }
   mark()
-  const widgets = {windows: windowDemo, routes: routeDemo, table: tableDemo}
+  const widgets = {windows: windowDemo, routes: routeDemo, table: tableDemo, keys: keyDemo}
   widgets[guide.sections.find(s=>s.widget).widget]()
 }
 
@@ -138,13 +140,19 @@ function firstAttempt(clips) {
   update()
 }
 
-function setupDemo(controls, note, render) {
+function setupDemo(controls, note, render, buttonLabel) {
   $("workbench").innerHTML = `<div class="choices row">${controls}</div>
     <div id="output" aria-live="polite"></div>
     <p class="note"><b>What to notice.</b> ${note}</p>`
   function update() { $("output").innerHTML = render() }
-  $("workbench").oninput = update
-  update()
+  if (buttonLabel) {
+    $("workbench").querySelector(".choices").insertAdjacentHTML("beforeend", `<button class="border" id="showKeys">${buttonLabel}</button>`)
+    $("showKeys").onclick = update
+    $("workbench").oninput = () => { $("output").textContent="" }
+  } else {
+    $("workbench").oninput = update
+    update()
+  }
 }
 
 function windowDemo() {
@@ -250,4 +258,36 @@ function tableDemo() {
       return matrix([["Items",0,1,2,3,4,5,6],...cells])+
         `<p>F(${i}, ${c}) · Skip ${rows[i-1][c]??"unreachable"} · Take ${take} · Best ${rows[i][c]??"unreachable"}</p>`
     })
+}
+
+function pairAttempt() {
+  $("trial").innerHTML=`<form><label>Pair count for ABAA <input type="number" id="pairGuess" required min="0" step="1"></label>
+    <button class="border">Check count</button></form><p role="status" id="outcome"></p>
+    <p class="note"><b>What to notice.</b> Cover the last A. Predict the change when you uncover it. Each earlier A supplies a different partner.</p>`
+  $("pairGuess").oninput=()=>{$("outcome").textContent=""}
+  $("trial").querySelector("form").onsubmit=e=>{
+    e.preventDefault()
+    const n=+$("pairGuess").value
+    $("outcome").textContent=n===3?"Yes. (0, 2), (0, 3) and (2, 3) each count once.":
+      n<3?"Look again at index 3. Can you pair it with more than one earlier index?":
+      "Check both conditions. Labels must match and the first index must be strictly smaller."
+  }
+}
+
+function keyDemo() {
+  setupDemo(["A","B"].map((id,i)=>`<label>Word ${id}<input class="key-word" id="word${id}" maxlength="12" autocapitalize="none" spellcheck="false" value="${i?"baa":"aba"}"></label>`).join(""),
+    "Use up to 12 lowercase letters a–z in each field. Compare aba with baa, then replace baa with abb and predict again. Find the key that misses the change in multiplicity. Try two empty words.",
+    ()=>{
+      const words=[$("wordA").value,$("wordB").value]
+      if(words.some(w=>!/^[a-z]{0,12}$/.test(w)))return "<p>Use up to 12 lowercase English letters in each field.</p>"
+      const letters=[...new Set(words.join(""))].sort()
+      const keys=[
+        ["Original",words],
+        ["Letter set",words.map(w=>[...new Set(w)].sort().join(""))],
+        ["Sorted",words.map(w=>[...w].sort().join(""))],
+        ["Counts",words.map(w=>letters.map(ch=>[...w].filter(c=>c===ch).length).join(", "))]
+      ]
+      return matrix([["Key","A","B","Same?"],...keys.map(([name,[a,b]])=>[name,a||"∅",b||"∅",a===b?"Yes":"No"])])+
+        `<p>Count columns in alphabetical order · ${letters.join(", ")||"none"}. Omitted letters have zero counts in both words. ∅ means empty.</p>`
+    }, 'Compare keys')
 }

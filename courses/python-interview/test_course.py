@@ -9,7 +9,7 @@ import subprocess, json, random
 js = """
 const fs=require('fs')
 const source = ['assets/problems','lessons/lessons','assets/traces','assets/discovery','assets/exits','assets/interviews','assets/attempts',
-                'lessons/m01-l05','lessons/m04-l03','lessons/m06-l04']
+                'lessons/m01-l01','lessons/m01-l05','lessons/m04-l03','lessons/m06-l04']
 eval(source.map(n=>fs.readFileSync(n+'.js','utf8')).join('\\n')+String.raw`
 const assert=require('assert/strict')
 for (const [i,l] of lessons.entries()) {
@@ -26,7 +26,65 @@ for (const [i,l] of lessons.entries()) {
     assert(interviews[n].length===2 && interviews[n].every(Boolean))
     assert(p.code && p.reasoning && p.test && p.cost && p.follow)
   }
-  for(const step of [windowSteps,gridSteps,dpSteps][i](l.input))assert(step.line<=l.code.split("\\n").length)
+  for(const step of [windowSteps,gridSteps,dpSteps,pairSteps][i](l.input))assert(step.line<=l.code.split("\\n").length)
+}
+const catalog=JSON.parse(fs.readFileSync("assets/catalog.js","utf8").split("=")[1].split(";")[0])
+assert.equal(catalog.storeKey,"patternlab.course.v1")
+for(const [i,id] of ["m01-l05","m04-l03","m06-l04","m01-l01"].entries()){
+  assert.deepEqual(catalog.ready[id],{pilot:i+1,q:4})
+}
+assert.deepEqual(lessons[3].ids,[217,1,49,36,128,454])
+assert.deepEqual(pairSteps("ABAA").filter(s=>s.line===6).map(s=>s.add),[0,0,1,2])
+const first=pairSteps("A")
+assert.equal(first[2].counts.A,undefined)
+assert.equal(first[2].early.A,1)
+assert.equal(first[2].wrong,0)
+assert.equal(first[3].wrong,1)
+assert.equal(first[3].total,0)
+for(let n=0;n<=6;n++)for(let k=0;k<3**n;k++){
+  const labels=n?k.toString(3).padStart(n,"0"):""
+  const trace=pairSteps(labels)
+  assert.equal(trace.length,3*n+2)
+  assert.equal(trace[0].line,4)
+  assert.equal(trace.at(-1).line,8)
+  for(const [t,s] of trace.entries()){
+    const before=s.j??(t?n:0)
+    const length=before+Number(s.line===7)
+    const other=before+Number(s.line===6||s.line===7)
+    const histogram=end=>Object.fromEntries([...new Set(labels.slice(0,end))].map(x=>[x,[...labels.slice(0,end)].filter(y=>x===y).length]))
+    assert.deepEqual(s.counts,histogram(length))
+    assert.deepEqual(s.early,histogram(other))
+    const total=end=>Object.values(histogram(end)).reduce((a,v)=>a+v*(v-1)/2,0)
+    assert.equal(s.total,total(other))
+    assert.equal(s.wrong,total(length)+length)
+    if(s.j!==null){
+      assert.equal(s.line,5+(t-1)%3)
+      const old=histogram(before)[labels[before]]??0
+      assert.equal(s.old,old)
+      assert.equal(s.add,s.line===5?null:old)
+      assert.equal(s.extra,s.line===7?old+1:null)
+      if(s.line===7)assert(s.msg.includes("("+before+", "+before+")"))
+    }
+  }
+}
+const patchResults=exits[3].options.map((_,i)=>parcelTests.map(xs=>parcelSteps(xs,i).at(-1).total))
+assert.deepEqual(patchResults[2],[3,1,0,0,0,3,3])
+assert.deepEqual(parcelSteps(parcelTests[0],1).slice(1).map(s=>s.add),[0,0,1,0,1])
+assert.deepEqual(parcelSteps(parcelTests[0],2).slice(1).map(s=>s.add),[0,0,2,0,1])
+const hiddenError=parcelTests.at(-1)
+assert.deepEqual(hiddenError,[1,6,4,1])
+for(const [i,expected] of [[0,[0,1,0,2]],[1,[0,0,1,1]],[2,[0,0,2,1]]]){
+  const run=parcelSteps(hiddenError,i)
+  assert.deepEqual(run.slice(1).map(s=>s.add),expected)
+  assert.equal(run.at(-1).total,i===1?2:3)
+}
+for(const xs of parcelTests){
+  const steps=parcelSteps(xs,2)
+  for(const [j,x] of xs.entries()){
+    const prior=xs.slice(0,j)
+    assert.equal(steps[j+1].add,prior.filter(y=>(x+y)%5===0).length)
+    assert.equal(steps[j+1].counts.reduce((a,[,v])=>a+v,0),j+1)
+  }
 }
 for(let x=1;x<=6;x++)for(let y=1;y<=6;y++){
  const steps=dpSteps(x+","+y)
@@ -81,11 +139,11 @@ assert(!records(3)[0].independent && records(3)[1].independent)
 for(let i=0;i<cases.length-1;i++)record("m"+i,{independent:true})
 assert.equal(pickCase(),cases.length-1)
 const tables=[equipment(false),equipment(true)]
-console.log(JSON.stringify({extensions,cases,exits,corridor,problems,lessons,windows,bags,grids,tables}))
+console.log(JSON.stringify({parcelTests,patchResults,extensions,cases,exits,corridor,problems,lessons,windows,bags,grids,tables}))
 `)
 """
 data=json.loads(subprocess.check_output(['node','-e',js]))
-assert len(data["cases"])==9
+assert len(data["cases"])==11
 for ext in data["extensions"]:
     exec(ext.get("code",""),{})
 mixed=[]
@@ -106,9 +164,13 @@ for i,x in enumerate(data["exits"]):
                 assert j==1 and result==3
         elif i==1:
             assert moves(data["corridor"])==[-1,5][j]
-        else:
+        elif i==2:
             assert possible([3],6)==(j==0)
             assert possible([2],2)==(j!=1)
+        else:
+            actual=[parcels(xs) for xs in data["parcelTests"]]
+            assert actual==data["patchResults"][j]
+            assert (actual==[3,1,0,0,0,3,3])==(j==2)
 methods={}
 for pid, p in data['problems'].items():
     ns={}
@@ -122,7 +184,22 @@ for lesson in data['lessons']:
             if part in section:
                 exec(section[part])
     exec(lesson['guide']['debug'][2])
-assert len(methods)==20
+for _,_,code in data["lessons"][3]["tricks"]:
+    exec(code)
+# Change the exact statements the learner edits, in the displayed implementation.
+debug_code=data["lessons"][3]["guide"]["debug"][2]
+updates="        total += counts[x]\n        counts[x] += 1"
+assert debug_code.count(updates)==1
+broken=debug_code.replace(updates,"\n".join(updates.splitlines()[::-1]))
+try:
+    exec(broken,{"reference":reference})
+except AssertionError as err:
+    assert str(err)=="j=0 old=0 added=1 total=1 expected=0"
+else:
+    raise AssertionError("Debug snippet missed the first bad prefix")
+exec(data["exits"][3]["rewrite"]["code"])
+assert [direct_parcels(xs) for xs in data["parcelTests"]]==data["patchResults"][2]
+assert len(methods)==26
 checks=Counter()
 def check(n, expected, *args):
     args=deepcopy(args)
@@ -282,5 +359,93 @@ for mask in range(512):
     check(695,max(map(len,components),default=0),board)
     if cells-land:
         check(542,[[min(dist((i,j),p) for p in cells-land) for j in range(3)] for i in range(3)],board)
+# Hash tables. Enumerate by position, so equal values remain distinct choices.
+assert 100_000*99_999//2 == 4_999_950_000
+assert 200**4 == 1_600_000_000
+for n in range(7):
+    for xs in product(range(-1,2),repeat=n):
+        ij=[(i,j) for j in range(n) for i in range(j)]
+        matches=[(i,j) for i,j in ij if xs[i]==xs[j]]
+        assert pairs(xs)==reference(xs)==len(matches)
+        assert list(matching_positions(xs))==matches
+        assert closest_repeat(xs)==min((j-i for i,j in matches),default=None)
+        assert direct_parcels(xs)==parcels(xs)==sum((xs[i]+xs[j])%5==0 for i,j in ij)
+        assert mixed[9](xs)==sum(xs[j]-xs[i]==j-i for i,j in ij)
+        if n:
+            check(217,bool(matches),xs)
+        if n>=2:
+            assert mixed[10](xs)==min(abs(xs[j]-xs[i]) for i,j in ij)
+        for target in range(-2,3):
+            witnesses=[(i,j) for i,j in ij if xs[i]+xs[j]==target]
+            if len(witnesses)==1:
+                result=methods[1](xs,target)
+                assert tuple(sorted(result))==witnesses[0]
+                checks[1]+=1
+            elif not witnesses:
+                check(1,[],xs,target)
+        expected=max((b-a+1 for a,b in product(xs,repeat=2)
+                      if a<=b and all(t in xs for t in range(a,b+1))),default=0)
+        check(128,expected,xs)
+check(128,5,[10**9,-3,-2,-1,0,1]+[-3]*100)
+check(1,[1,2],[3,2,4],6)
+check(1,[0,1],[3,3],6)
+# Validate the optional challenge's full set of ordered endpoints.
+challenge=[3,3,3]
+witnesses=[(i,j) for i in range(3) for j in range(i+1,3)
+           if challenge[i]+challenge[j]==6]
+assert all(str(pair) in data['problems']['1']['variant']['check'] for pair in witnesses)
+assert len(witnesses)==3
+assert pairs("A"*100_000)==4_999_950_000
+assert mixed[9]([4,5,1,7])==3
+assert mixed[10]([0,10,1])==1
+
+def check_groups(words):
+    # Independent sorted spelling oracle. Preserve all occurrences.
+    oracle={}
+    for word in words:
+        oracle.setdefault("".join(sorted(word)),[]).append(word)
+    normalize=lambda groups: sorted(sorted(group) for group in groups)
+    assert normalize(methods[49](words))==normalize(oracle.values())
+    checks[49]+=1
+
+def check_board(board):
+    # Evaluate every whole unit independently of the solution's tagged keys.
+    units=board+list(zip(*board))
+    for r,c in product(range(0,9,3),repeat=2):
+        units.append([v for row in board[r:r+3] for v in row[c:c+3]])
+    check(36,all(row.count(d)<=1 for row in units for d in "123456789"),board)
+
+# Check worked examples and retained-key budgets independently of the prose.
+assert sum(sensor=="red" and x+3==4 for sensor,x in [("red",1),("blue",1)])==1
+assert sum(a+b==c for a,b,c in product([1,1],[2,3],[4,4]))==4
+assert len({(batch,signature("")) for batch in [7,8]})==2
+short=["ab","ba"]*500
+long=["a"*a+"b"*b+"c"*(100-a-b) for a in range(20) for b in range(50)]
+for words,chars,slots in [(short,2,26),(long,100000,26000)]:
+    assert len(words)==1000
+    assert sum(map(len,{"".join(sorted(w)) for w in words}))==chars
+    assert sum(map(len,{signature(w) for w in words}))==slots
+    check_groups(words)
+check_groups(["tea","ate","tea","tat"])
+check_groups(["","aab","aba","abb","","z"*100])
+for i,j in product(range(81),repeat=2):
+    if i>j:
+        continue
+    board=[["."]*9 for _ in range(9)]
+    board[i//9][i%9]=board[j//9][j%9]="7"
+    check_board(board)
+check_board([["."]*9 for _ in range(9)])
+check_board([[str(1+(3*r+r//3+c)%9) for c in range(9)] for r in range(9)])
+rng=random.Random(1)
+for _ in range(200):
+    words=["".join(rng.choices("abcz",k=rng.randrange(6))) for _ in range(12)]
+    check_groups(words)
+    assert all((signature(a)==signature(b))==(Counter(a)==Counter(b))
+               for a,b in product(words,repeat=2))
+    check_board([rng.choices("123456789"+"."*35,k=9) for _ in range(9)])
+    n=rng.randint(1,5)
+    arrays=[rng.choices(range(-3,4),k=n) for _ in range(4)]
+    check(454,sum(sum(t)==0 for t in product(*arrays)),*arrays)
+check(454,200**4,*([[0]*200]*4))
 assert checks.keys()==methods.keys()
 print(f"{sum(checks.values())} solution checks across {len(checks)} problems plus lab comparisons passed")

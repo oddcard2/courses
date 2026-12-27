@@ -186,3 +186,49 @@ def solve(n, links):
     adapt:"Scan totals downward so that each remainder comes from before this roll. [3,4] can no longer make 6, but [3,3,4] still can."
   }
 ]
+
+cases.push({
+  name:"Beacon calibration",
+  task:"At second i a sensor logs a signed integer reading a[i]. Count pairs of seconds i &lt; j for which the reading rose by exactly the elapsed time, a[j] − a[i] = j − i. Up to 100,000 readings fit in 32 bits. [4, 5, 1, 7] gives 3.",
+  cues:[
+    "Check the equation at seconds 0 and 3. What arithmetic is repeated across all candidate pairs?",
+    "Move everything involving j to one side and everything involving i to the other.",
+    "At j, add the number of earlier occurrences of a[j] − j, then increment that entry."
+  ],
+  method:"Remove the clock from each reading",
+  reasoning:"Trying all pairs takes nearly five billion tests at the limit. Looking only at adjacent readings misses (0, 3). A match is exactly equality of a[i] − i and a[j] − j. For the sample those quantities are 4, 4, −1, 4. Before j the table counts earlier seconds by that value. It starts empty. Every earlier match adds one pair ending at j. Recording j afterward restores the invariant and prevents self-pairs. All pairs have one later endpoint. Expect O(n) time and O(u + 1) space for u distinct adjusted readings.",
+  code:`def solve(a):
+    freq, total = {}, 0
+    for j, x in enumerate(a):
+        k = x - j
+        old = freq.get(k, 0)
+        total += old
+        freq[k] = old + 1
+    return total`,
+  tests:`assert solve([4, 5, 1, 7]) == 3
+assert solve([-2, 9, 0]) == 1
+assert solve([]) == solve([1]) == solve([2, 2]) == 0`,
+  change:"Report the longest elapsed time among qualifying pairs. Return zero if none exist.",
+  adapt:"The sample gives 3, but [1, 2, 3] gives 2 instead of the count 3. Keep the earliest second per adjusted value. Its difference from j dominates every later matching start. Test before storing and never overwrite that first index. Take the maximum from zero. The expected bounds stay the same."
+},{
+  name:"Field calibration",
+  task:"A batch contains 2 to 100,000 signed 32-bit sensor readings. For every pair of distinct positions consider the absolute difference of their readings. Return the smallest such difference. Order is irrelevant. [4, 5, 1, 7] gives 1.",
+  cues:[
+    "Which arrangement of the readings makes a closer competitor easy to spot?",
+    "Place a third reading between the endpoints of a proposed closest pair. What does that do to the two new gaps?",
+    "Sort a copy with duplicates intact. Take the minimum difference between adjacent entries."
+  ],
+  method:"Check adjacent readings in value order",
+  reasoning:"All pairs cost quadratic time. Equal readings prove an immediate zero, but knowing membership alone does not tell us which distinct readings are closest. Trying every possible gap can cost billions of probes. After sorting, any nonadjacent gap is a sum of nonnegative adjacent gaps, each no larger. Thus the global minimum is attained by neighbors. After each comparison best is the minimum over gaps examined. Sorting costs O(n log n), followed by n − 1 gaps and O(n) space for the sorted copy and sort workspace.",
+  code:`def solve(a):
+    b = sorted(a)
+    best = b[1] - b[0]
+    for j in range(2, len(b)):
+        best = min(best, b[j] - b[j-1])
+    return best`,
+  tests:`assert solve([4, 5, 1, 7]) == 1
+assert solve([8, -2, 8]) == 0
+assert solve([-7, 2]) == 9`,
+  change:"You now need the smallest absolute difference between consecutive readings in acquisition order.",
+  adapt:"Sorting destroys adjacency. For [0, 10, 1] the sorted minimum is 1, but the required answer is 9. Compare each original reading after the first with its immediate predecessor and retain the minimum absolute gap. Each permitted pair appears once, so O(n) time and O(1) extra space suffice."
+})
