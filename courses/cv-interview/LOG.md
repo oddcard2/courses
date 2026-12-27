@@ -2,6 +2,13 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-12-27 · Claude · branch cv-interview/module-02-wrapup · PR #198
+Done: T-029 done. Five agents rewrote module 2, one PR each (#193 2.1, #195 2.2, #196 2.3, #194 2.4, #197 2.5); this wrap-up adds their catalog lines (version 31; module hours 5 → 10 h, 585 minutes), `review` rows and totals in `PLAN.md` (no `rework` lessons left), a decision with the lab results, deviations and corrections, outline corrections, T-060 (your module review, with the open questions), T-061 (browser checks, not possible on this machine) and T-062 (a small CSS prefix rename in 2.4).
+Checks: #192, all five lesson branches and this wrap-up merge without conflicts; `css_ids.py` 0 shared ids; `node --check` on every module 2 script; each agent computed its widgets' numbers in Node and clicked every control in jsdom; the merged result loads all five lessons (both parts) in jsdom without script errors. No browser checks (T-061).
+Merge order: modules 9 and 0 first (#177, #179–#184, #185–#191), then #192, then #193–#197 (any order), this PR last.
+Next: T-060 (your review) and T-061; then T-020 (module 12 outlines).
+Open questions: see T-060.
+
 ## 2026-12-27 · Claude · branch cv-interview/module-02-outlines · PR #192
 Done: you approved the module 2 outlines as proposed (T-029, now `doing`) and the three decisions: live labs in 2.2 and 2.4; work after 2013 covered where it answers interview questions; 2.5's occlusion widget kept for occlusion only (9.1 has the gradient comparison). All five lessons at about 110 to 120 minutes (module 2 from 5 h to about 10 h). Recorded in `outlines/module-02.md` with a decision in `PLAN.md`; empty `cv.css` groups 2.1–2.5 added so parallel lesson branches do not conflict. Branched from #191's branch, because both change the tracking files.
 Next: you merge this PR after #191; five lesson agents, three at a time (branches `cv-interview/rewrite-2-1` … `-2-5`, one pull request each); then the module 2 wrap-up pull request.

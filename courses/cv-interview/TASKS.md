@@ -39,11 +39,6 @@ Status: todo · Lesson: m14-l01 to m14-l05 · Owner: agent · From: T-004
 What: step 13 of the rewrite order (phase 6), see `PLAN.md` → Decisions. Start after T-026. First propose outlines for all 5 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. New lessons: add them to `ready` in the catalog when they reach `review`.
 Done when: all 5 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
 
-## T-029 · Rewrite module 2 (The birth and breakthrough of CNNs), 5 lessons
-Status: doing · Lesson: m02-l01 to m02-l05 · Owner: agent · From: T-004
-What: step 15 of the rewrite order (phase 7), see `PLAN.md` → Decisions. Start after T-028. First propose outlines for all 5 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. Since module 9 (decision 2026-12-27), 9.1 teaches attribution methods in full (Grad-CAM, integrated gradients, sanity checks): 2.5 keeps feature visualization and receptive fields and links to 9.1. Outlines approved 2026-12-27, recorded in `outlines/module-02.md`.
-Done when: all 5 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
-
 ## T-030 · Write module 1 (Classical computer vision), 4 lessons
 Status: todo · Lesson: m01-l01 to m01-l04 · Owner: agent · From: T-004
 What: step 16 of the rewrite order (phase 7), see `PLAN.md` → Decisions. Start after T-027. First propose outlines for all 4 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. New lessons: add them to `ready` in the catalog when they reach `review`. Awareness level: keep lessons short (the course rules keep module 1 brief).
@@ -195,7 +190,28 @@ Status: todo · Lesson: m00-l02 · Owner: agent · From: T-028
 What: the rules `.imgstage.sh-stage` and `.perm-grid` (old "lesson 0.2" block near the top of `assets/cv.css`) are still used by the rewritten 0.2 but sit outside its new `/* 0.2 ... */` group. Move them into the group, unchanged.
 Done when: the rules are in the 0.2 group, `css_ids.py` reports 0 shared ids and 0.2 looks the same.
 
+## T-060 · Review module 2
+Status: todo · Lesson: m02-l01 to m02-l05 · Owner: you · From: T-029
+What: read the five rewritten lessons of module 2 (PRs #193 2.1, #195 2.2, #196 2.3, #194 2.4, #197 2.5, merged with the wrap-up PR #198) and approve the module or write feedback in `FEEDBACK.md`. No browser could be installed on the writing agents' machine, so nobody has looked at these pages yet (T-061): please open a few on a phone and a laptop, including the two live labs (2.2 and 2.4; their phone times of up to about 15 s are estimates from Node) and the rendered equations. Open questions from the agents: 2.1 reports both C3 connection counts (156,000 as printed in LeCun et al. 1998; 151,600 from the paper's own formula; acceptable?), and the 1998 paper's appendices A and C could not be read, so S = 2/3 and the per-weight step formula rest on secondary sources and a re-derivation (a glance at the PDF would confirm them); 2.2 runs about 120 minutes (cut the history or the papers list?), and its lab task is deliberately hard (65–94% accuracy) so the four downsampling choices differ (keep, or an easier task with smaller gaps?); 2.3 does not give an exact count for the second human annotator (sources say 258 or about 280 images); 2.4's lab shows tanh ending with much worse test error than ReLU (50–56% against 17–21%), which the lesson reports without an explanation (keep?), and its wide diagrams (layer explorer, dropout) scroll sideways on phones; 2.5 infers ZFNet's paddings from the paper's map sizes (only the unit centres depend on them), and three of its widgets run on labelled toy models (acceptable?).
+Done when: you approve the module (its lessons become `done`) or your feedback is in `FEEDBACK.md`.
+
+## T-061 · Browser checks for module 2
+Status: todo · Lesson: m02-l01 to m02-l05 · Owner: agent · From: T-029
+What: the module 2 agents could not run a browser (downloads were blocked on their machine); they exercised every control with jsdom instead. On a machine with Playwright and Chromium, load every module 2 lesson (both parts) at 1280 px light and 390 px dark: no page errors, `scrollWidth` equal to the viewport, equations rendered and no wider than their column, canvas widgets drawn, every control exercised and both live labs (2.2, 2.4) run to the end; fix what is wrong; run `tools/screens.py` on the course against the commit before module 2. Can be done together with T-056 and T-058.
+Done when: all five lessons pass those checks, with fixes in one pull request.
+
+## T-062 · Give 2.4's augmentation stage a prefix of its own
+Status: todo · Lesson: m02-l04 · Owner: agent · From: T-029
+What: 2.4's `.ag-stage` (old 2.4 block in `assets/cv.css`) and 4.4's `.ag-tiles` share the `ag-` prefix. They are different classes, so nothing breaks today; rename 2.4's to its own `a24-` prefix so a later rule on `ag-` cannot leak between them.
+Done when: the class is renamed in 2.4's files and `cv.css`, and 2.4 looks the same.
+
 ## Done
+
+## T-029 · Rewrite module 2 (The birth and breakthrough of CNNs), 5 lessons
+Status: done (2026-12-27, PR #198) · Lesson: m02-l01 to m02-l05 · Owner: agent · From: T-004
+What: step 15 of the rewrite order (phase 7), see `PLAN.md` → Decisions. Start after T-028. First propose outlines for all 5 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. Since module 9 (decision 2026-12-27), 9.1 teaches attribution methods in full (Grad-CAM, integrated gradients, sanity checks): 2.5 keeps feature visualization and receptive fields and links to 9.1. Outlines approved 2026-12-27, recorded in `outlines/module-02.md`.
+Done when: all 5 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
+Result: outlines approved 2026-12-27 (PR #192); lessons in PRs #193 2.1, #195 2.2, #196 2.3, #194 2.4, #197 2.5; wrap-up PR #198. Review task T-060.
 
 ## T-028 · Rewrite module 0 (From dense networks to images), 5 lessons
 Status: done (2026-12-27, PR #191) · Lesson: m00-l01 to m00-l05 · Owner: agent · From: T-004

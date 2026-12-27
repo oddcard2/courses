@@ -63,3 +63,11 @@ The old module has five short lessons (about 60 minutes each, 2 or 3 widgets, 5 
 1. **Live training labs:** two, in 2.2 (four downsampling choices: accuracy and shift consistency) and 2.4 (ReLU against tanh, with dropout as a switch), their numbers measured over 5 seeds. The other three lessons get computed widgets only. *Recommended:* both, because each turns a claim seniors are asked to defend ("pooling makes it invariant", "ReLU trains faster") into something the reader measures. The alternative is one lab (2.4 only) or none.
 2. **Work after the module's era (1998–2013)** is covered where it answers today's interview questions: QMNIST (2.1); BlurPool and polyphase sampling (2.2); ReaL, the fairness audits and web-scale datasets at map level (2.3); AlexNet's reimplementations (2.4); feature visualization, CKA, multimodal neurons and superposition (2.5). *Recommended:* yes, as in modules 0 and 9.
 3. **2.5's occlusion widget:** 9.1 now teaches attribution in full and already has a Grad-CAM-against-occlusion widget. *Recommended:* keep 2.5's widget, refocused on occlusion as Zeiler and Fergus used it, and drop its gradient half (9.1 has it). The alternative is to retire the widget and link to 9.1.
+
+## Corrections after writing (wrap-up, 2026-12-27)
+
+- 2.1: about 115 minutes; the sliding-LeNet widget is at the end of part 1, next to "C5 is a convolution".
+- 2.2: about 120 minutes; the sparse-feature argument is its own section in part 1; the lab's strided variant uses stride 2 in the existing convolutions, so all four models have the same parameters.
+- 2.3: about 115 minutes; "Building your own dataset" is its own section, with Cohen's kappa.
+- 2.4: about 120 minutes; overlapping pooling is its own short section (`pool`).
+- 2.5: about 115 minutes; a fifth widget, linear CKA against CCA, measures M5's invariance argument.

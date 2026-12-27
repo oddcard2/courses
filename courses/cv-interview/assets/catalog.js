@@ -4,7 +4,7 @@
  * Lesson ids are m<module, 2 digits>-l<lesson, 2 digits>, e.g. m03-l05 is lesson 3.5.
  */
 window.COURSE = {
-  version: "30",
+  version: "31",
   title: "CV Interview Prep",
   storeKey: "cvprep",
   home: {
@@ -23,7 +23,7 @@ window.COURSE = {
     { n: 1, title: "Classical Computer Vision", era: "1980s–2010", pri: "aware", hours: 4, lessons: [
       "Filters, edges and keypoints", "Detection before deep learning", "Image formation and camera basics",
       "Classical tools in modern pipelines"] },
-    { n: 2, title: "The Birth and Breakthrough of CNNs", era: "1998–2013", pri: "core", hours: 5, lessons: [
+    { n: 2, title: "The Birth and Breakthrough of CNNs", era: "1998–2013", pri: "core", hours: 10, lessons: [
       "LeNet: the first practical CNN", "Pooling and invariance", "ImageNet: data as a milestone",
       "AlexNet: the 2012 moment", "What CNNs learn"] },
     { n: 3, title: "Going Deeper: The Architecture Race", era: "2014–2018", pri: "core", hours: 9, lessons: [
@@ -86,11 +86,11 @@ window.COURSE = {
     "m00-l03": { q: 14, min: 90, html: 2 },
     "m00-l04": { q: 14, min: 85, html: 2 },
     "m00-l05": { q: 14, min: 115, html: 2, store: "m0-l05" },
-    "m02-l01": { q: 14, min: 60 },
-    "m02-l02": { q: 13, min: 60 },
-    "m02-l03": { q: 13, min: 60 },
-    "m02-l04": { q: 15, min: 60 },
-    "m02-l05": { q: 15, min: 60 },
+    "m02-l01": { q: 14, min: 115, html: 2 },
+    "m02-l02": { q: 14, min: 120, html: 2 },
+    "m02-l03": { q: 14, min: 115, html: 2 },
+    "m02-l04": { q: 14, min: 120, html: 2 },
+    "m02-l05": { q: 14, min: 115, html: 2 },
     "m03-l01": { q: 14, min: 110, html: 2 },
     "m03-l02": { q: 14, min: 95, html: 2 },
     "m03-l03": { q: 14, min: 110, html: 2 },
