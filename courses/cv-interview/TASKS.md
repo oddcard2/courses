@@ -25,7 +25,7 @@ What: step 7 of the rewrite order (phase 4), see `PLAN.md` → Decisions. Start 
 Done when: all 7 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
 
 ## T-024 · Rewrite module 9 (Interpretability, robustness and failure modes), 4 lessons
-Status: todo · Lesson: m09-l01 to m09-l04 · Owner: agent · From: T-004
+Status: doing (outlines proposed 2026-12-27 in `outlines/module-09.md`, awaiting your approval and three decisions) · Lesson: m09-l01 to m09-l04 · Owner: agent · From: T-004
 What: step 10 of the rewrite order (phase 5), see `PLAN.md` → Decisions. Start after T-023. First propose outlines for all 4 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson.
 Done when: all 4 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
 
