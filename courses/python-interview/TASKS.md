@@ -29,7 +29,7 @@ Done when: A person records the learner's argument, compares the first independe
 ## Done
 
 ## T-010 · Build and review Two pointers and k-sum
-Status: done (2026-12-27, PR pending) · Lesson: m01-l02 · Owner: agent
+Status: done (2026-12-27, PR #178) · Lesson: m01-l02 · Owner: agent
 What: Publish the next lesson with six practice slots and two mixed interviews.
 Done when: The author completes both revisions, three independent reviewers record scores and evidence, and tests cover solutions, traces, repairs and saved progress.
 

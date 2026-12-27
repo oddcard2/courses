@@ -1,4 +1,4 @@
-## 2026-12-27 · Codex · branch python-interview/two-pointers-k-sum · PR pending
+## 2026-12-27 · Codex · branch python-interview/two-pointers-k-sum · PR #178
 Done: T-010. Added m01-l02 in slot 5 with a pair table, suffix traces, gap repairs, six assignments and two mixed interviews. Updated the link from m01-l01. Both lessons remain in review.
 Review: [Scores and fixes](reviews/m01-l02/comparison.md) cover 2b5a25f, 06d2329 and 78e483a. The three editorial scores were 94.3, 96.3 and 97.0 out of 100.
 Checks: 39,025 solution checks across 32 problems and 487,442 independent comparisons for the six new solutions passed. Chrome covered all five lessons and saved progress from main at 390 and 1280 px in both themes. The unrelated A/B Testing 10.4 phone overflow remains reproducible on main.
