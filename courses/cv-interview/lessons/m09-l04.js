@@ -110,8 +110,9 @@ const Al = (function () {
     if (showF) {
       svgEl("path", { d: R.path.map((p, k) => (k ? "L" : "M") + sx(p.id).toFixed(1) + "," + sy(p.ood).toFixed(1)).join(""), fill: "none", stroke: C.c1, "stroke-width": 2 }, svg);
       const e0 = R.path[0], e1 = R.path[20];
-      [[e0, "zero-shot", 1], [e1, "fine-tuned", -1]].forEach(([p, s, dir]) => { svgEl("rect", { x: sx(p.id) - 4.5, y: sy(p.ood) - 4.5, width: 9, height: 9, fill: C.c1 }, svg);
-        txt(svg, { x: sx(p.id) + 9 * dir, y: sy(p.ood) - 10, "text-anchor": dir > 0 ? "start" : "end", "font-size": 12, fill: C.c1, "font-weight": 600 }, s); });
+      /* labels: zero-shot to the left of its square, fine-tuned below the line, where no model lies */
+      [[e0, "zero-shot", -9, 4], [e1, "fine-tuned", 6, 40]].forEach(([p, s, dx, dy]) => { svgEl("rect", { x: sx(p.id) - 4.5, y: sy(p.ood) - 4.5, width: 9, height: 9, fill: C.c1 }, svg);
+        txt(svg, { x: sx(p.id) + dx, y: sy(p.ood) + dy, "text-anchor": "end", "font-size": 12, fill: C.c1, "font-weight": 600 }, s); });
       sel = R.path[Math.round(a * 20)];
       svgEl("circle", { cx: sx(sel.id), cy: sy(sel.ood), r: 7, fill: "none", stroke: C.c1, "stroke-width": 2.5 }, svg);
     }
@@ -262,7 +263,7 @@ const OdCore = (function () {
 
 const Od = (function () {
   let oi = 0, si = 0;
-  const XR = [-3.3, 3.3], YR = [-2.6, 5.6], GW = 110, GH = 137;
+  const XR = [-3.3, 3.3], YR = [-2.6, 6.0], GW = 110, GH = 143;
   const regions = {};
   function region(s) {
     if (regions[s]) return regions[s];
@@ -300,7 +301,7 @@ const Od = (function () {
     svgEl("path", { d: E.roc.map((p, k) => (k ? "L" : "M") + sx(p[0]).toFixed(1) + "," + sy(p[1]).toFixed(1)).join(""), fill: "none", stroke: C.c0, "stroke-width": 2.2 }, svg);
     svgEl("line", { x1: X0, x2: X1, y1: sy(0.95), y2: sy(0.95), stroke: C.c1, "stroke-dasharray": "3 3" }, svg);
     svgEl("circle", { cx: sx(E.fpr), cy: sy(E.tpr), r: 5, fill: C.c1 }, svg);
-    txt(svg, { x: X1 - 6, y: Y1 - 10, "text-anchor": "end", "font-size": 13, fill: C.ink, "font-weight": 600 }, "AUROC " + pct(E.auc));
+    txt(svg, { x: sx(0.9), y: sy(0.15), "text-anchor": "end", "font-size": 13, fill: C.ink, "font-weight": 600 }, "AUROC " + pct(E.auc));
   }
   function render() {
     const E = OdCore.evaluate(si, oi);
