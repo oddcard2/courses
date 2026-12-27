@@ -766,6 +766,7 @@ Object.assign(interviews,{
 })
 
 problems[15].variant={
+  plan:"Before comparing, record your predictions and your rule for equal endpoints.",
   prompt:"Count index triples instead of listing unique values. For four zeros and then [−2, −2, 0, 0, 2, 2, 0], predict each answer. Write and test a quadratic-time function with constant scan space after sorting. Explain which duplicate skips you must remove.",
   label:"Check counts and compare Python",
   check:"Four zeros give four choices of the omitted index. The mixed case gives 2 × 3 × 2 choices of (−2, 0, 2) plus one all-zero triple, so 13. Fix every first index, even a repeat. Each triple belongs to just one such index. A hit with equal endpoints covers all pairs left in that suffix. Otherwise multiply the two run sizes before skipping. The runs are disjoint, so the guarded scans can cross safely. Each anchor consumes at most n positions. Sorting a copy costs linear working space, the scans use constant space.",
@@ -799,7 +800,8 @@ assert count_triples([-2, -2, 0, 0, 2, 2, 0]) == 13`
 }
 
 problems[18].variant={
+  plan:"Without a template, give one false match caused by overlapping pairs. Explain which pair sums may enter a table before each query so every hit uses four distinct positions.",
   prompt:"Compare two hypothetical interviews. At n = 200 list all answers. At n = 2,000 answer only yes or no. Allow two million stored pair sums and ten million pair comparisons or table operations in each case, ignoring sort and output costs. How many two-index prefixes leave room for two more positions? Estimate the scan work. Which contract lets you keep just one entry per sum, and why?",
   label:"Compare the budgets",
-  check:"Choose two of the first n − 2 positions. That gives (n − 2)(n − 3)/2 prefixes before duplicate skips, or 19,503 and 1,995,003. For each second index j there are j first indices and at most n − j − 2 comparisons. Summing gives (n − 1)(n − 2)(n − 3)/6, or 1,293,699 versus 1,329,336,999. Only the smaller full scan fits in the worst case. For existence, store sums of pairs strictly before the queried third index. At most 1,995,003 insertions and as many queries suffice at n = 2,000. One sum entry certifies existence but loses which values produced it. For example (1, 4) and (2, 3) both complete (6, 7) to 18. A list of all answers needs both. This budget counts operations and entries. Actual bytes and hashing costs depend on the implementation."
+  check:"On [1, 2, 3, 9] the sum 1 + 2 can be paired with itself to reach 6 only by reusing indices. For a query on k and l with k &lt; l, allow only sums of pairs i &lt; j &lt; k. Every quadruple has a unique split in increasing index order and every stored pair is disjoint from the queried pair.</p><p>Choose two of the first n − 2 positions. That gives (n − 2)(n − 3)/2 prefixes before duplicate skips, or 19,503 and 1,995,003. For each second index j there are j first indices and at most n − j − 2 comparisons. Summing gives (n − 1)(n − 2)(n − 3)/6, or 1,293,699 versus 1,329,336,999. Only the smaller full scan fits in the worst case. For existence, store sums of pairs strictly before the queried third index. At most 1,995,003 insertions and as many queries suffice at n = 2,000. One sum entry certifies existence but loses which values produced it. For example (1, 4) and (2, 3) both complete (6, 7) to 18. A list of all answers needs both. This budget counts operations and entries. Actual bytes and hashing costs depend on the implementation."
 }

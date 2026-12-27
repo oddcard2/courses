@@ -200,6 +200,39 @@ const ratingsFor=m=>comparison({...m,answers:Array(5).fill("yes")},cases[11])
    .split('data-rating="3">')[1].split("</select>")[0]
 assert(!ratingsFor(hintsOnly).includes("Independent"))
 const db={}
+const $=()=>({open:false})
+const hints=id=>db["hint"+id]||0, solved=id=>!!db["solved"+id]
+function detail(){}
+function notice(){}
+const window={scrollTo(){}}
+for(const id of [15,18]){
+  assert(problems[id].variant.plan)
+}
+let pid=15
+db.plan15="preserve every index"
+db.comparison15=true
+savePractice(true)
+const assisted=records(15)[0]
+assert(!assisted.independent && assisted.comparison && !assisted.solution && !assisted.hints)
+assert.equal(assisted.due-assisted.time,day)
+assert.equal(practiceLabel(assisted),"Comparison opened")
+freshPractice()
+assert(solved(pid) && !db.comparison15 && !db.plan15)
+assert.equal(assisted.plan,"preserve every index")
+savePractice(true)
+assert.equal(records(15).length,2)
+assert.equal(records(15)[1].due-records(15)[1].time,3*day)
+assert(records(15)[1].independent && !records(15)[0].independent)
+pid=18
+db.plan18="earlier pairs"
+savePractice(true)
+assert(records(18)[0].independent)
+freshPractice()
+db.comparison18=true
+freshPractice()
+assert(!records(18)[1].completed && records(18)[1].comparison)
+assert.equal(records(18)[1].due-records(18)[1].time,day)
+assert(!db.comparison18 && solved(pid))
 record("m11",{independent:false})
 startMock(11,false)
 assert(!prompted(db.mock,cases[11],3))
