@@ -66,6 +66,7 @@ function theory() {
   wireExit()
   wireChoices()
   if (li===3) pairAttempt()
+  else if (li===4) capAttempt()
   else if ($("trial")) firstAttempt(li===0)
   $("chapter").onchange = e => {
     const target = $(e.target.value)
@@ -107,7 +108,7 @@ function theory() {
     mark()
   }
   mark()
-  const widgets = {windows: windowDemo, routes: routeDemo, table: tableDemo, keys: keyDemo}
+  const widgets = {windows: windowDemo, routes: routeDemo, table: tableDemo, keys: keyDemo, anchors: anchorDemo}
   widgets[guide.sections.find(s=>s.widget).widget]()
 }
 
@@ -290,4 +291,101 @@ function keyDemo() {
       return matrix([["Key","A","B","Same?"],...keys.map(([name,[a,b]])=>[name,a||"∅",b||"∅",a===b?"Yes":"No"])])+
         `<p>Count columns in alphabetical order · ${letters.join(", ")||"none"}. Omitted letters have zero counts in both words. ∅ means empty.</p>`
     }, 'Compare keys')
+}
+
+function capAttempt(){
+  $("trial").innerHTML=`<form class="choices row"><label>Pair count <input id="capGuess" type="number" required min="0"></label>
+    <button class="border">Check count</button></form>
+    <p id="outcome" role="status"></p>
+    <p class="note"><b>What to notice.</b> Mark the two 1s with different letters. Predict whether swapping one for the other can give another pair with 4. Check both positions.</p>`
+  $("capGuess").oninput=()=>{$("outcome").textContent=""}
+  $("trial").querySelector("form").onsubmit=e=>{
+    e.preventDefault()
+    const guess=+$("capGuess").value
+    $("outcome").textContent=guess===7?"Yes. Four pairs use −2. The two 1s pair with each other and each pairs with 4.":
+      guess<7?"Check equality with the cap. Can both copies of 1 participate?":"Check that each pair uses two distinct positions and that you only count it once."
+  }
+}
+
+// Enumerate by index so the display can explain why some equivalent choices disappear.
+function anchorAudit(a,target){
+  const rows=[]
+  for(let i=0;i<a.length-2;i++){
+    const hits=[]
+    for(let j=i+1;j<a.length;j++)for(let k=j+1;k<a.length;k++){
+      if(a[i]+a[j]+a[k]===target)hits.push([j,k])
+    }
+    const values=[...new Set(hits.map(([j,k])=>[a[i],a[j],a[k]].join(", ")))]
+    const repeated=i>0 && a[i]===a[i-1]
+    rows.push({i,need:target-a[i],hits,repeated,keep:repeated?[]:values})
+  }
+  return rows
+}
+
+function anchorDemo(){
+  setupDemo(`<label>Values <input id="anchorInput" value="1,1,2,2,3,3"></label>
+    <label>Target <input id="residual" type="number" value="6" min="-27" max="27"></label>`,
+    "Use up to 7 sorted values from −9 to 9 and an integer target from −27 to 27. Try six values 1,1,2,2,3,3 at 6. Before opening the trace for anchor 0, predict the first miss. Expand the hit that accounts for four index pairs. Predict which guard stops each run and check where the indices meet. Change the target to 4. Which copy of 1 survives the first comparison?",
+    ()=>{
+      const parsed=readCapInput($("anchorInput").value+"|0"), target=$("residual").valueAsNumber
+      if(!parsed || !Number.isInteger(target) || Math.abs(target)>27)return "<p>Check the order, ranges and separators below.</p>"
+      const rows=anchorAudit(parsed.a,target)
+      const unique=[...new Set(parsed.a)]
+      const lost=anchorAudit(unique,target).flatMap(r=>r.keep)
+      const show=values=>values.map(v=>"("+v+")").join(" · ")||"none"
+      return `<p>Index triples · ${rows.reduce((s,r)=>s+r.hits.length,0)}. Unique value triples · ${rows.flatMap(r=>r.keep).length}.</p>`+
+        matrix([["i · value","Need","Suffix hits (j, k)","Emit values"],...rows.map(r=>[
+          r.i+" · "+parsed.a[r.i],r.need,show(r.hits),r.repeated?"Skip anchor":show(r.keep)
+        ])])+`<p>After deleting repeated inputs first · ${show(lost)}. This shortcut can lose valid triples.</p>`+suffixTables(parsed.a,rows)
+    },"Compare triples")
+}
+
+// Match the value_pairs generator. Keep both bounds before and after each probe.
+function suffixTrace(a,start,need){
+  const steps=[]
+  let left=start,right=a.length-1
+  while(left<right){
+    const x=a[left],y=a[right],s=x+y,from=[left,right]
+    let action
+    const moves=[]
+    if(s<need){
+      left++
+      action="Low · drop row"
+    }else if(s>need){
+      right--
+      action="High · drop column"
+    }else{
+      while(left<right && a[left]===x){
+        left++
+        moves.push([left,right,"Skip left "+x])
+      }
+      moves.push([left,right,left===right?"Left stops · L = R":`Left stops · ${a[left]} ≠ ${x}`])
+      while(left<right && a[right]===y){
+        right--
+        moves.push([left,right,"Skip right "+y])
+      }
+      moves.push([left,right,left===right?"Right stops · L = R":`Right stops · ${a[right]} ≠ ${y}`])
+      action=`Emit (${x}, ${y}) · skip runs`
+    }
+    steps.push({from,x,y,action,moves,hit:s===need,to:[left,right]})
+  }
+  return steps
+}
+
+function suffixTables(a,rows){
+  return rows.filter(r=>!r.repeated).map(({i,need,hits})=>{
+    const steps=suffixTrace(a,i+1,need)
+    const cells=steps.map(({from,x,y,action,hit,to})=>{
+      const count=hit?hits.filter(([j,k])=>a[j]===x && a[k]===y).length:0
+      return [from.join(", "),x+" + "+y+" = "+(x+y),action+(hit?" · "+count+" index "+(count===1?"pair":"pairs"):""),to.join(", ")]
+    })
+    const guards=steps.filter(step=>step.hit).map(({from,moves})=>
+      reveal(`Expand the hit at (${from.join(", ")})`,
+        "Each skip changes one index. Each stop shows the first failed test in the corresponding while guard.",
+        matrix([["L","R","Action"],[...from,"Emit pair"],...moves]))
+    ).join("")
+    return reveal(`Anchor ${i} · need ${need} · trace the suffix`,
+      "Follow left and right indices in value_pairs from Python tricks. Each row spans one comparison and all moves before the next comparison. Stop when the indices meet.",
+      matrix([["L, R","Sum","Decision","Next L, R"],...cells])+guards)
+  }).join("")
 }

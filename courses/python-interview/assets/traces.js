@@ -213,3 +213,39 @@ function pairSteps(labels) {
   save(8,`Return ${total}`,labels.length?`Each pair belongs to one later index. Reversing the lines adds one self-pair per label, giving ${wrong}.`:"No arrivals, no pairs. This boundary alone cannot distinguish the loops.")
   return steps
 }
+
+function readCapInput(input) {
+  const parts=input.split("|").map(s=>s.trim())
+  if(parts.length!==2 || !/^-?\d{1,2}$/.test(parts[1]) || Math.abs(+parts[1])>18)return null
+  if(parts[0] && !/^-?\d(?:\s*,\s*-?\d){0,6}$/.test(parts[0]))return null
+  const a=parts[0]?parts[0].split(",").map(Number):[]
+  return a.some((x,i)=>i && x<a[i-1])?null:{a,cap:+parts[1]}
+}
+
+function capSteps(input) {
+  const {a,cap}=readCapInput(input)
+  let left=0,right=a.length-1,total=0
+  const trace=[]
+  function save(line,title,msg) {
+    trace.push({a,cap,left,right,total,line,title,msg})
+  }
+  save(2,"Start with every distinct pair","Only positions i &lt; j qualify as candidates. How many of these cells can you decide at once?")
+  while(left<right){
+    const sum=a[left]+a[right], add=right-left
+    save(3,"Choose the corner",`Try (${left}, ${right}). Predict whether you can settle its row or its column.`)
+    const reason=`${a[left]} + ${a[right]} = ${sum}`
+    if(sum<=cap){
+      save(4,"The row fits",reason+` ≤ ${cap}. Every live entry to its left in row ${left} fits too. How many pairs will you add?`)
+      total+=add
+      save(5,`Count row ${left}`,`Columns ${left+1} through ${right} add ${right} − ${left} = ${add}. The left index still points to the row just counted.`)
+      left++
+      save(6,"Advance left",`Row ${left-1} is settled. Keep column ${right} available for any remaining rows.`)
+    } else {
+      save(4,"The column fails",reason+` &gt; ${cap}. Even the smallest live partner is too large. Which index can move?`)
+      right--
+      save(8,`Reject column ${right+1}`,`Cross out its remaining cells in rows ${left} through ${right}. Add nothing. Keep any earlier counts in this column.`)
+    }
+  }
+  save(9,"No pair remains",`The guard fails. Every pair of distinct positions has been classified. Return ${total}.`)
+  return trace
+}

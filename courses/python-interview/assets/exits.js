@@ -170,10 +170,10 @@ function exitMarkup(){
     ${li===2?'<label>Job indices, separated by commas<input id="jobs" required placeholder="e.g. 0, 2"></label>':""}
     <button class="primary">Check your prediction</button></form>
     <p role="status" id="response"></p>
-    <div id="debrief" hidden>${li===3?"":"<p>"+x.proof+"</p>"}<div class="decision" id="experimentArea"></div>
-    ${li===3?reveal("Compare your prediction",x.proof):""}${x.extra}
+    <div id="debrief" hidden>${li>=3?"":"<p>"+x.proof+"</p>"}<div class="decision" id="experimentArea"></div>
+    ${li>=3?reveal("Compare your prediction",x.proof):""}${x.extra}
     <h3>Repair the Python</h3><p>${x.notice}</p>
-    <div id="broken"></div><label>Replacement <select id="repair">${x.options.map(op=>"<option>"+op+"</option>").join("")}</select></label>
+    <div id="broken"></div><label>Replacement <select id="repair">${x.options.map(op=>"<option>"+escapeHTML(op)+"</option>").join("")}</select></label>
     <button class="primary" id="testPatch">Run checks</button><p id="verdict" role="status"></p>
     <p>These checks simulate the selected lines in JavaScript. Copy the snippet to run it in Python.</p>
     ${x.rewrite?`<h3>Optional rewrite · No extra credit</h3><p>${x.rewrite.ask}</p>
@@ -195,7 +195,7 @@ function wireExit(){
       if(!msg.startsWith("Optimal"))return
     }
     $("debrief").hidden=false
-    const refresh=[auditWindow,auditRoute,auditPack,auditParcels][li]()
+    const refresh=[auditWindow,auditRoute,auditPack,auditParcels,auditGaps][li]()
     $("repair").onchange=()=>{
       $("broken").innerHTML=snippet(x.code.replace("@",$("repair").value))
       $("verdict").textContent=""
@@ -404,4 +404,138 @@ assert len({a, b, again}) == 2
 counts = {a: 1, b: 2}
 counts[again] = 3
 assert len(counts) == 2 and counts[a] == 3`
+})
+
+const gapTests=[
+  [[1,1,2,5,5],3], [[0,3],3], [[0,0,0],0], [[-3,0,4],4],
+  [[1,2,3],9], [[2],0], [[],1]
+]
+
+function gapSteps(a,d,choice) {
+  let left=0,total=0
+  const steps=[{left,total,add:0}]
+  for(let right=1;right<a.length;right++){
+    while(left<right && (choice===1?a[right]-a[left]>d:a[right]-a[left]>=d)){
+      left++
+      if(choice===0)break
+    }
+    total+=left
+    steps.push({left,total,add:left})
+  }
+  return steps
+}
+
+exits.push({
+  title:"How far apart are the readings?",
+  ask:"Integer readings [1, 1, 2, 5, 5] are in nondecreasing order. Count index pairs i &lt; j with a[j] − a[i] ≥ 3. List the partners of each 5 and predict how many new pairs the first 5 adds. Can you scan from left to right in linear time? Explain why a boundary can advance without retreating.",
+  proof:"Each 5 works with indices 0, 1 and 2. The first adds three, the next adds the same three, for six pairs. Fix right. If index i works, every earlier left index works too because its reading is no larger. Those indices stay valid at later ends. Maintain the left index L as the length of the qualifying prefix. It starts at zero. Test the next candidate while it qualifies and lies strictly before right. On stopping, every later partner is too large or illegal. Add L for this right index R. Both indices advance at most n times. This costs O(n) time and O(1) extra space, even if one arrival moves the boundary many times.",
+  code:`def far_apart(a, d):
+    L = total = 0
+    for R in range(1, len(a)):
+        @:
+            L += 1
+        total += L
+    return total`,
+  options:["if L < R and a[R] - a[L] >= d",
+           "while L < R and a[R] - a[L] > d",
+           "while L < R and a[R] - a[L] >= d"],
+  test:choice=>{
+    const errors=[]
+    for(const [a,d] of gapTests){
+      const got=gapSteps(a,d,choice).at(-1).total
+      let expected=0
+      for(let j=1;j<a.length;j++)for(let i=0;i<j;i++)if(a[j]-a[i]>=d)expected++
+      if(got!==expected)errors.push(`[${a}] at ${d} returned ${got}, expected ${expected}`)
+    }
+    return (errors.length?errors.join(". ")+". ":"All seven passed. ")+[
+      "Can a single new reading make several earlier positions qualify at once?",
+      "Which qualifying pairs sit exactly on the threshold?",
+      "The strict index guard excludes self-pairs even at gap zero. Each earlier index qualifies once per eligible end."
+    ][choice]
+  },
+  notice:"Run each replacement. The simulation compares seven presets with explicit pairs. Watch the marked row above after each change. Try [0, 3] to isolate the equality test. Predict whether the first line happens to pass.",
+  extra:"",
+  rewrite:{
+    ask:"On nondecreasing integer readings, count gaps in [lo, hi] for integers 0 ≤ lo ≤ hi. Use the repaired function. Prove the subtraction and test repeats and both boundaries. Then allow fractional readings. What happens on [1, 4.5] with lo = hi = 3? If readings are exact tenths, predict the count on [1.1, 4.1] with those same bounds. Compare the result in Python using floats and exact units.",
+    answer:"Start with gaps at least lo. Cancel exactly those strictly above hi. Integer readings give integer gaps, so far_apart(a, hi + 1) would work for integer bounds. With fractional readings, 3.5 lies above 3 but below 4. Subtracting gaps at least 4 leaves one spurious pair. Instead reuse the strict comparison from the second repair choice for the subtraction. It now has exactly the job it does correctly. Each scan takes linear time and constant extra space. Copy the repaired far_apart first.</p><p>The proof assumes exact subtraction and comparisons. <a href='https://docs.python.org/3/tutorial/floatingpoint.html'>Binary floats</a> approximate many decimal fractions. On a typical Python build, 4.1 − 1.1 gives 2.9999999999999996 and drops a boundary pair. Parse the source decimals into integer tenths, scaling both bounds too, or construct Decimal values directly from text with enough arithmetic precision.",
+    code:`def gap_range(a, lo, hi):
+    above = left = 0
+    for right in range(1, len(a)):
+        while left < right and a[right] - a[left] > hi:
+            left += 1
+        above += left
+    return far_apart(a, lo) - above
+
+assert gap_range([1, 4, 5], 3, 3) == 1
+assert gap_range([1, 4.5], 3, 3) == 0
+
+# Compare this output with exact tenths.
+approx = 4.1 - 1.1, gap_range([1.1, 4.1], 3, 3)
+# Try print(approx) on your machine.
+assert gap_range([11, 41], 30, 30) == 1
+
+from decimal import Decimal
+exact = [Decimal("1.1"), Decimal("4.1")]
+assert gap_range(exact, 3, 3) == 1
+
+assert gap_range([1, 1, 2, 5, 5], 3, 3) == 2
+assert gap_range([1, 1, 2, 5, 5], 0, 0) == 2`
+  }
+})
+
+function auditGaps(){
+  $("experimentArea").innerHTML=`<label>Readings and minimum gap
+    <select id="gapCase">${gapTests.map(([a,d])=>`<option>[${a.join(", ")}] · ${d}</option>`).join("")}</select></label>
+    <label>Right index <input id="rounds" type="range" min="0"></label>
+    <div id="paired" aria-live="polite"></div>
+    <p><b>What to notice.</b> On the first preset pause at index 2. Predict the new partners at index 3, then compare the three rules. One stops too soon. Another misses the equality case. An arrow marks the Python choice below.</p>`
+  const slider=$("rounds")
+  function draw(){
+    const [a,d]=gapTests[$("gapCase").selectedIndex]
+    const j=+slider.value
+    const rows=["if ≥","while >","while ≥"].map((label,i)=>{
+      const {left,add,total}=gapSteps(a,d,i)[j]
+      return [label+(i===$("repair").selectedIndex?" ←":""),left,add,total]
+    })
+    const ids=a.map((_,i)=>i).filter(i=>i<j && a[j]-a[i]>=d)
+    $("paired").innerHTML=`<p>${a.length?"Index "+j+" · Value "+a[j]:"Empty input"} · Eligible earlier indices · ${ids.join(", ")||"none"}</p>`+
+      matrix([["Rule","Left","Add","Total"],...rows])
+  }
+  function reset(){
+    slider.max=Math.max(0,gapTests[$("gapCase").selectedIndex][0].length-1)
+    slider.disabled=slider.max==="0"
+    slider.value=0
+    draw()
+  }
+  slider.oninput=draw
+  $("gapCase").onchange=reset
+  reset()
+  return draw
+}
+
+decisions.push([
+  ["Sorted values, one cap, count pairs in linear time and constant space","Opposite ends","The corner is a maximum in its row and a minimum in its column. Settle one group per comparison."],
+  ["For one given row in sorted random-access data, count affordable later partners in logarithmic time","Binary search","Search for the first partner strictly above the remaining budget. A full scan could cost linear time."],
+  ["Unsorted live feed, update the exact-sum pair count after each item in expected constant time","Hash frequencies","Each arrival needs one complement count from earlier entries. A later sort would delay the reports."],
+  ["Longest contiguous stretch of nonnegative costs within budget","Contiguous window sum","A window includes interior costs. On [2, 9, 2] at budget 4, the endpoints fit together but the whole run costs 13. Once a run costs too much, future nonnegative costs cannot rescue its start."],
+  ["Sorted readings, count pairs at least d apart in linear time by increasing end index","Count eligible earlier endpoints","Only the two readings matter. The eligible prefix grows as the end value increases. Advance until the first failure. A window sum would include unrelated interior readings."]
+])
+
+extensions.push({
+  ask:"Can a sorted-product search use the same moves as exact sums? On [−4, −2, 1] try to find a product of 8. Which inequality reverses? Suggest a repair for arbitrary signed integers.",
+  answer:"The first product is −4. Dropping the left value as too small loses −4 × −2 = 8. Multiplication by a negative reverses the partner order. For each nonzero x dividing target exactly, look up target // x among earlier values. If x is zero, any earlier value works precisely when the target is zero. Insert after querying. For bounded integers a set gives expected linear time and linear space.",
+  code:`def has_product(a, target):
+    seen = set()
+    for x in a:
+        if x == 0:
+            if target == 0 and seen:
+                return True
+        elif target % x == 0 and target // x in seen:
+            return True
+        seen.add(x)
+    return False
+
+assert has_product([-4, -2, 1], 8)
+assert not has_product([0], 0)
+assert has_product([0, 2], 0) and has_product([2, 0], 0)`
 })

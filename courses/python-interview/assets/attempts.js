@@ -8,29 +8,84 @@ function record(key,entry){
   persist()
 }
 const dateText=t=>new Date(t).toLocaleDateString()
+function variantAttempt(variant){
+  const id=pid, host=$("variantAttempt"), plan=db["plan"+id]
+  if(!plan){
+    host.innerHTML=`<form><label for="variantPlan">${variant.plan}</label>
+      <textarea id="variantPlan" required maxlength="2000"></textarea>
+      <button class="border" id="commitVariant">Save approach</button>
+      <p>This saves your answer in this browser. Opening the comparison before you finish counts as help.</p></form>`
+    host.querySelector("form").onsubmit=e=>{
+      e.preventDefault()
+      const answer=$("variantPlan").value.trim()
+      if(!answer){notice("Write your approach first.");return}
+      db["plan"+id]=answer
+      persist()
+      variantAttempt(variant)
+      practiceHistory()
+      host.querySelector("summary").focus()
+    }
+    return
+  }
+  host.innerHTML=`<p>${variant.plan}</p><h3>Your approach</h3><pre class="answer">${escapeHTML(plan)}</pre>
+    <p>Opening this comparison before you finish counts as help.</p>
+    ${reveal(variant.label,variant.check,variant.code?snippet(variant.code):"")}
+    <p id="comparisonStatus" role="status"></p>`
+  const panel=host.querySelector("details")
+  function markComparison(){
+    if(!host.isConnected || id!==pid)return
+    db["comparison"+id]=true
+    persist()
+    practiceHistory()
+  }
+  // Record native activation immediately, including an open followed by a rapid close.
+  panel.querySelector("summary").onclick=()=>{if(!panel.open)markComparison()}
+  panel.ontoggle=()=>{if(panel.open&&!db["comparison"+id])markComparison()}
+}
+
+function practiceLabel(a){
+  if(a.independent)return "Independent"
+  const help=[]
+  if(a.hints)help.push(a.hints+(a.hints===1?" hint":" hints"))
+  if(a.solution)help.push("Solution opened")
+  if(a.comparison)help.push("Comparison opened")
+  return (a.completed?"":"Unfinished · ")+(help.join(" · ")||"Approach saved")
+}
 function practiceHistory(){
   const list=records(pid)
   const legacy=db["legacy"+pid]
-  $("past").innerHTML=(legacy?"<p>Before attempt tracking · "+escapeHTML(legacy)+"</p>":"")+(list.length?`<h3>Attempt history</h3>${list.map((a,i)=>`<p>${i+1} · ${dateText(a.time)} · ${a.independent?"Independent":(a.completed?"":"Unfinished · ")+(a.solution?"Solution opened":a.hints+(a.hints===1?" hint":" hints"))}</p>`).join("")}
+  if($("comparisonStatus") && db["comparison"+pid]){
+    $("comparisonStatus").textContent=solved(pid)&&!db["retry"+pid]?
+      "Comparison opened. Your saved result stands.":
+      "Comparison opened. This attempt will count as assisted."
+  }
+  $("past").innerHTML=(legacy?"<p>Before attempt tracking · "+escapeHTML(legacy)+"</p>":"")+(list.length?`<h3>Attempt history</h3>${list.map((a,i)=>`<p>${i+1} · ${dateText(a.time)} · ${practiceLabel(a)}</p>
+    ${a.plan?`<details class="reason"><summary>Saved approach · attempt ${i+1}</summary><p>${escapeHTML(a.plan)}</p></details>`:""}`).join("")}
     <p>Next review ${dateText(list.at(-1).due)}. A retry clears the current help flags and keeps earned credit.</p>`:"")
-  $("retry").disabled=!!db["retry"+pid]&&!hints(pid)&&!db["view"+pid]
-  $("retry").hidden=!solved(pid)&&!hints(pid)&&!db["view"+pid]
+  $("retry").disabled=!!db["retry"+pid]&&!hasPracticeWork()
+  $("retry").hidden=!solved(pid)&&!hasPracticeWork()
+}
+function hasPracticeWork(){
+  return hints(pid)||db["view"+pid]||db["plan"+pid]||db["comparison"+pid]
 }
 function freshPractice(){
   // Keep pre-upgrade solves separate since the original date is unknown.
   if(solved(pid)&&!records(pid).length)db["legacy"+pid]=db["solved"+pid]
-  if((!solved(pid)||db["retry"+pid])&&(hints(pid)||db["view"+pid]))savePractice(false)
+  if((!solved(pid)||db["retry"+pid])&&hasPracticeWork())savePractice(false)
   if(solved(pid))db["retry"+pid]=true
   delete db["hint"+pid]
   delete db["view"+pid]
+  delete db["plan"+pid]
+  delete db["comparison"+pid]
   persist()
   detail()
   window.scrollTo(0,0)
 }
 function savePractice(completed){
   const solution=!!db["view"+pid]||$("solution").open
-  const independent=completed&&!hints(pid)&&!solution
-  record(pid,{completed,solution,hints:hints(pid),independent,previous:db["solved"+pid]||null})
+  const plan=db["plan"+pid], comparison=!!db["comparison"+pid]
+  const independent=completed&&!hints(pid)&&!solution&&!comparison
+  record(pid,{completed,solution,plan,comparison,hints:hints(pid),independent,previous:db["solved"+pid]||null})
   if(completed){
     db["solved"+pid]=independent?"Solved independently":"Solved with help"
     delete db["retry"+pid]
@@ -145,7 +200,7 @@ function interview(id){
     ${finished?comparison(m,x):`<h2>${prompts[i][0]}</h2><p>${prompts[i][1]}</p>
     <form id="stage"><label>Your response<textarea id="draft" required rows="${i===3?14:4}" spellcheck="false"></textarea></label>
     <div class="foot"><button class="border" id="skip" type="button">Mark missing</button><button class="primary">${i===4?"Compare answers":"Commit and continue"}</button></div></form>
-    <p>Committed responses stay in your attempt. ${i<2?"Enter both approaches before requesting help.":"A hint marks the current response as prompted."}</p>
+    <p>Committed responses stay in your attempt. ${i<2?"Enter both approaches before requesting help.":"A hint marks this response as prompted. The final hint also marks coding as prompted because the algorithm stays visible."}</p>
     <div id="help"></div>${i>=2&&i<4&&m.answers[1]?'<div class="foot"><button class="border" id="clue">Hint ${Math.min(x.cues.length,m.cues+1)} of ${x.cues.length}</button><button class="border" id="show">Show model early</button></div>':""}
     ${m.revealed?model(x):""}
     ${m.timed?'<p><button id="finish">Finish mock now</button></p>':""}`}</section>
@@ -199,12 +254,17 @@ function model(x){
 function duration(m){
   return (m.timed?"Mock":"Untimed")+" · "+clockText(elapsed(m))+(m.expired?" · time expired":"")+(m.reset?" · timer reset":"")
 }
+// The final cue gives the algorithm and stays visible during implementation.
+// Derive the restriction on render so it also covers resumed drafts.
+function prompted(m,x,j){
+  return m.help[j] || (j===3 && m.cues===x.cues.length)
+}
 function comparison(m,x){
   return `<h2>Compare your reasoning</h2><p>${duration(m)}</p>${model(x)}
     <h3>Changed constraint</h3><p>${x.adapt}</p>
-    <h3>Rate the evidence</h3><p>Use your committed work below. Choose independent only for a step you defended unaided. Mark code missing until you have tested it. External help counts as prompted.</p>
+    <h3>Rate the evidence</h3><p>Use your committed work below. Choose independent only for a step you defended unaided. Mark code missing until you have tested it. External help counts as prompted. Seeing the full algorithm cue during coding counts as prompted implementation.</p>
     <form id="ratings">${facets.map((f,j)=>`<label>${f}<select required data-rating="${j}">${m.answers[j].trim()?
-        '<option value="">Rate…</option>'+(m.help[j]?'':'<option>Independent</option>')+'<option>Prompted</option>':""}<option>Missing</option></select></label>`).join("")}
+        '<option value="">Rate…</option>'+(prompted(m,x,j)?'':'<option>Independent</option>')+'<option>Prompted</option>':""}<option>Missing</option></select></label>`).join("")}
     <label>Confidence<select required id="confidence"><option value="">Choose…</option><option>Low</option><option>Medium</option><option>High</option></select></label>
     <button class="primary">Save attempt</button></form>`
 }

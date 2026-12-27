@@ -587,3 +587,221 @@ Object.assign(interviews,{
   454:["How many answers come from four arrays of two zeros each? Which choices must stay distinguishable?",
     "Count the fourth array by value. For every triple from the first three arrays add the frequency of the negated sum. This raises expected time to O(n³) and lowers extra space to O(n). For unequal lengths compare the products of the array sizes before choosing a split."]
 })
+
+problem(125,"Valid Palindrome","valid-palindrome",
+"Ignore non-alphanumeric characters and case. Does the remaining sequence read the same in both directions? Input is printable ASCII. Try it without allocating a cleaned copy.",
+"Which comparisons would survive if you erased punctuation first?",
+"The first and last remaining letters or digits must correspond. Look for each from its own end.",
+"While left &lt; right, skip one ignored character if present. Otherwise reject unequal lowercase endpoints or move both inward.",
+"Building a normalized string and comparing it with its reverse is a good reference. Simulate those comparisons on the source. Outside [left, right] every retained character already has an equal partner. Skipping punctuation changes no required pair. A mismatch is final because neither retained character can be skipped. A match leaves the same question on the interior. At most one character survives and needs no partner. The elif chain takes one safe action per iteration, even on punctuation alone.",
+`class Solution:
+    def isPalindrome(self, s: str) -> bool:
+        left, right = 0, len(s) - 1
+        while left < right:
+            if not s[left].isalnum():
+                left += 1
+            elif not s[right].isalnum():
+                right -= 1
+            elif s[left].lower() != s[right].lower():
+                return False
+            else:
+                left += 1
+                right -= 1
+        return True`,
+"At least one index moves per successful iteration. O(n) time and O(1) extra space for single ASCII characters. Cleaning and reversing allocate O(n) space.",
+"“ . ” passes with no retained characters. “A!a” passes. “0P” fails because the digit counts.",
+"What if you may also delete one alphanumeric character?")
+
+problem(167,"Two Sum II - Input Array Is Sorted","two-sum-ii-input-array-is-sorted",
+"One pair of distinct entries in a nondecreasing integer array sums to the target. Return their two one-based positions in increasing order using constant extra space.",
+"Suppose you looked for a partner separately for each number. What repeats across those searches?",
+"One corner of the candidate table is the maximum in its row and the minimum in its column.",
+"Compare the outer sum with target. Advance left if low, decrease right if high, otherwise return both indices plus one.",
+"A complement table spends linear space. A separate binary search per row costs O(n log n) time. Instead, keep all possible answers between the pointers. A low sum rules out the entire remaining left row because every other partner is no larger. A high sum rules out the right column by the reverse inequality. Thus each miss shrinks the search without losing a witness. A hit uses distinct positions by the guard. Translate indices only at the return. The final empty list handles inputs outside the existence promise.",
+`class Solution:
+    def twoSum(self, numbers: list[int], target: int) -> list[int]:
+        left, right = 0, len(numbers) - 1
+        while left < right:
+            s = numbers[left] + numbers[right]
+            if s < target:
+                left += 1
+            elif s > target:
+                right -= 1
+            else:
+                return [left + 1, right + 1]
+        return []`,
+"Each miss decreases right − left by one. At most n − 1 sums, O(n) time and O(1) extra space.",
+"[−3, −1, 2, 6] with target 1 gives [2, 3]. [3, 3] with target 6 gives [1, 2].",
+"If several answers are possible, how would you return the lexicographically smallest pair of positions?")
+
+problem(11,"Container With Most Water","container-with-most-water",
+"At index i stands a vertical line of nonnegative height h[i]. Pick i &lt; j maximizing (j − i) × min(h[i], h[j]). Return the area. There are at least two lines.",
+"Try the tallest two lines on [4, 5, 1, 4]. Which part of the score does this choice ignore?",
+"Start with maximum width. Hold the shorter endpoint fixed. Can a narrower pair ever regain the lost area?",
+"Record the current area first. Discard the shorter endpoint, or either on a tie. Continue until the pointers meet.",
+"Sorting changes the widths. Begin with the widest pair instead. If h[left] ≤ h[right], every interior partner j gives area at most (j − left) × h[left], bounded by the area just scored because width shrinks and heights are nonnegative. The right endpoint has the symmetric argument when shorter. On ties either proof works. After each move every discarded pair scores at most best. None remain at termination. Moving the taller end can fail on [1, 5, 5], losing area 5 after scoring only 2.",
+`class Solution:
+    def maxArea(self, height: list[int]) -> int:
+        left, right = 0, len(height) - 1
+        best = 0
+        while left < right:
+            h = min(height[left], height[right])
+            best = max(best, (right - left) * h)
+            if height[left] <= height[right]:
+                left += 1
+            else:
+                right -= 1
+        return best`,
+"Exactly n − 1 width reductions with constant work each give O(n) time. Four scalar variables suffice, O(1) extra space.",
+"[4, 5, 1, 4] gives 12 at the two ends. [0, 5] gives 0. [2, 2, 2] gives 4 despite a tie.",
+"Suppose the x-coordinates increase strictly but their spacing varies. Does the proof survive?")
+
+problem(15,"3Sum","3sum",
+"Return all distinct value triples summing to zero. Each triple uses three different positions in one unsorted integer array. Output order does not matter.",
+"After fixing one number, what question must you repeatedly answer about the remaining two?",
+"Ordering the values gives every triple a first value and places equal alternatives together. Which copy leaves the most choices?",
+"Sort once. Skip repeated first values. For each first index scan the suffix from its ends. On equality emit the triple and skip both runs of matching endpoint values.",
+"Checking every triple repeats the same partner search. A seen set per first index helps, but needs care to suppress repeated output. Instead, each sorted triple has a first value x. The earliest available copy leaves all possible completions, so later copies as first value are redundant. Starting left at i + 1 still permits another x in the triple. With x fixed, a negative sum eliminates the left row, a positive sum the right column. On a hit either outer value determines the other uniquely. Removing their remaining copies loses no new value pair. Every move shrinks the interval and each triple appears once.",
+`class Solution:
+    def threeSum(self, nums: list[int]) -> list[list[int]]:
+        a = sorted(nums)
+        out = []
+        for i in range(len(a) - 2):
+            if i and a[i] == a[i - 1]:
+                continue
+            left, right = i + 1, len(a) - 1
+            while left < right:
+                x, y = a[left], a[right]
+                s = a[i] + x + y
+                if s < 0:
+                    left += 1
+                elif s > 0:
+                    right -= 1
+                else:
+                    out.append([a[i], x, y])
+                    while left < right and a[left] == x:
+                        left += 1
+                    while left < right and a[right] == y:
+                        right -= 1
+        return out`,
+"Sorting costs O(n log n). Each of at most n anchors makes at most n pointer moves, including all skips. O(n²) total time, O(n) working space for the copy and sort, plus O(p) for p output triples.",
+"[−2, 0, 0, 2, 2] yields only [−2, 0, 2]. Four zeros yield one all-zero triple. [−1, −1, 2] requires both copies of −1.",
+"Can you sometimes stop the entire outer loop, and when should you skip only this anchor?")
+
+problem(16,"3Sum Closest","3sum-closest",
+"Choose three distinct positions whose sum is closest to target. Return the sum. There are at least three numbers and a unique closest sum.",
+"If exact equality never occurs, which observations must survive the search?",
+"With one value fixed, a sum below target is the largest in the remaining row. Compare its error to every smaller sum.",
+"Seed best from three real entries. After sorting, fix each first index and compare absolute errors before moving. Advance left on low, retreat right on high, stop on equality.",
+"An exact complement lookup gives no ranking among misses. Sort and give every triple one first index. A low sum s is at least every other sum t in its row. Thus target − t ≥ target − s. Score s, then discard the row. For a high sum every other candidate in its column is at least as far above target. At equality zero error is unbeatable. The best real sum seen dominates every discarded triple. Seeding with zero can invent an impossible answer.",
+`class Solution:
+    def threeSumClosest(self, nums: list[int], target: int) -> int:
+        a = sorted(nums)
+        best = a[0] + a[1] + a[2]
+        for i in range(len(a) - 2):
+            left, right = i + 1, len(a) - 1
+            while left < right:
+                s = a[i] + a[left] + a[right]
+                if abs(s - target) < abs(best - target):
+                    best = s
+                if s == target:
+                    return s
+                if s < target:
+                    left += 1
+                else:
+                    right -= 1
+        return best`,
+"O(n log n) sorting and O(n) scans of at most n steps each give O(n²) time. O(n) working space for sorting and the new list. The scan adds constant space.",
+"[2, 3, 4] with target 0 gives 9. [−4, 2, 3, 8] with target 5 gives 6. The winning sum can overshoot.",
+"If two sums tie, return the smaller. Does that change the eliminations?")
+
+problem(18,"4Sum","4sum",
+"Find all unique value quadruples from one integer array of up to 200 entries that sum to target. Use four distinct indices. Values and target can be as large as a billion in magnitude.",
+"A table of pair sums worked with four independent arrays. What can go wrong when both pairs draw from one array?",
+"Give each ordered quadruple a first and second value. Duplicates compete only within the current choice.",
+"Sort once, fix i then j &gt; i. Skip j only when j &gt; i + 1 and it repeats. Start the remaining scan at j + 1. Skip both matched runs after emitting.",
+"Every solution can be written in increasing index order after sorting. For each prefix choose the earliest available copy of the next value. This leaves every feasible suffix available and prevents duplicate prefixes. A later position may have the same value as a previous choice. Two fixed positions leave an exact pair search where a low sum rules out the row and a high sum the column. A matched endpoint determines its partner value, so skip those runs. Increasing indices exclude overlap. Python integers hold the complete sum even beyond signed 32-bit range.",
+`class Solution:
+    def fourSum(self, nums: list[int], target: int) -> list[list[int]]:
+        a = sorted(nums)
+        n, out = len(a), []
+        for i in range(n - 3):
+            if i and a[i] == a[i - 1]:
+                continue
+            for j in range(i + 1, n - 2):
+                if j > i + 1 and a[j] == a[j - 1]:
+                    continue
+                left, right = j + 1, n - 1
+                while left < right:
+                    x, y = a[left], a[right]
+                    s = a[i] + a[j] + x + y
+                    if s < target:
+                        left += 1
+                    elif s > target:
+                        right -= 1
+                    else:
+                        out.append([a[i], a[j], x, y])
+                        while left < right and a[left] == x:
+                            left += 1
+                        while left < right and a[right] == y:
+                            right -= 1
+        return out`,
+"O(n²) prefixes times O(n) moves per suffix dominates O(n log n) sorting. O(n³) time, O(n) working space including the sorted copy and sort buffers, plus O(p) storage for p results.",
+"Five 2s with target 8 yield [2, 2, 2, 2] once. [−2, −1, 0, 1, 2] at 0 yields [−2, −1, 1, 2]. Three zeros cannot supply four positions.",
+"If you only need a yes/no answer, how could hashing save time while preventing pair overlap?")
+
+Object.assign(interviews,{
+  125:["Choose two strings differing in just one character that expose whether digits count. Where could you stop early?",
+    "At the first unequal retained pair, at least one endpoint must go. Test each deletion by a fresh two-index check on the remaining interval with no further deletions allowed. If equal endpoints were kept earlier, this is safe. If a valid deletion used one of two equal ends, the opposite end of the remaining palindrome must match the other retained end. Delete that inner matching copy instead. At most two extra scans give O(n) time and constant extra space."],
+  167:["Sketch a search using last lesson’s dictionary. Which resource limit changes your choice? Can you certify a whole group of misses?",
+    "The first hit has minimum left index. Only impossible left positions have been eliminated and no discarded right position could match a surviving left. While right − 1 &gt; left and the previous value equals the current right value, decrement right. This gives the earliest distinct matching partner in linear total time."],
+  11:["If the line at index 0 belongs to your answer, how could you place an upper bound on its score? Which pairs attain that bound?",
+    "Use x[right] − x[left] for width. Every interior partner is still closer. The height bound is unchanged, so the elimination and linear work survive. For unsorted coordinate-height records, sort the records by coordinate first."],
+  15:["How many index triples and how many value triples can you get from four zeros? What rule could remove the unwanted repetition without losing a legal triple?",
+    "If a[i] + a[i+1] + a[i+2] &gt; 0, even the smallest available triple overshoots and later minima cannot decrease. Break. If a[i] + a[−2] + a[−1] &lt; 0, only this first value is hopeless. Continue. On [−9, −2, 0, 2], breaking on the second test loses [−2, 0, 2]."],
+  16:["Draw a path that misses the target at every comparison. When can you safely stop? How would you choose the initial answer?",
+    "Compare (abs(s − target), s) tuples in Python. Inside each discarded row or column every other sum is either strictly farther or the very same sum, so no better tie disappears. [0, 0, 1, 3] at 2 should return 1."],
+  18:["On [1, 2, 3, 9] with target 6, a pair sum of 3 appears useful twice. Can that certify an answer? Give the conditions two pairs must satisfy.",
+    "Scan the third index k in increasing order. Before querying any fourth index l &gt; k, insert all sums ending at k − 1 with first index below k − 1. The set then contains exactly the sums of pairs entirely before k. Query target − a[k] − a[l]. This gives expected O(n²) time and O(n²) space. A sum alone cannot recover every unique value quadruple."]
+})
+
+problems[15].variant={
+  plan:"Before comparing, record your predictions and your rule for equal endpoints.",
+  prompt:"Count index triples instead of listing unique values. For four zeros and then [−2, −2, 0, 0, 2, 2, 0], predict each answer. Write and test a quadratic-time function with constant scan space after sorting. Explain which duplicate skips you must remove.",
+  label:"Check counts and compare Python",
+  check:"Four zeros give four choices of the omitted index. The mixed case gives 2 × 3 × 2 choices of (−2, 0, 2) plus one all-zero triple, so 13. Fix every first index, even a repeat. Each triple belongs to just one such index. A hit with equal endpoints covers all pairs left in that suffix. Otherwise multiply the two run sizes before skipping. The runs are disjoint, so the guarded scans can cross safely. Each anchor consumes at most n positions. Sorting a copy costs linear working space, the scans use constant space.",
+  code:`def count_triples(nums):
+    a = sorted(nums)
+    total = 0
+    for i in range(len(a) - 2):
+        L, R = i + 1, len(a) - 1
+        while L < R:
+            x, y = a[L], a[R]
+            s = a[i] + x + y
+            if s < 0:
+                L += 1
+            elif s > 0:
+                R -= 1
+            elif x == y:
+                m = R - L + 1
+                total += m * (m - 1) // 2
+                break
+            else:
+                first, last = L, R
+                while L <= R and a[L] == x:
+                    L += 1
+                while L <= R and a[R] == y:
+                    R -= 1
+                total += (L - first) * (last - R)
+    return total
+
+assert count_triples([0] * 4) == 4
+assert count_triples([-2, -2, 0, 0, 2, 2, 0]) == 13`
+}
+
+problems[18].variant={
+  plan:"Without a template, give one false match caused by overlapping pairs. Explain which pair sums may enter a table before each query so every hit uses four distinct positions.",
+  prompt:"Compare two hypothetical interviews. At n = 200 list all answers. At n = 2,000 answer only yes or no. Allow two million stored pair sums and ten million pair comparisons or table operations in each case, ignoring sort and output costs. How many two-index prefixes leave room for two more positions? Estimate the scan work. Which contract lets you keep just one entry per sum, and why?",
+  label:"Compare the budgets",
+  check:"On [1, 2, 3, 9] the sum 1 + 2 can be paired with itself to reach 6 only by reusing indices. For a query on k and l with k &lt; l, allow only sums of pairs i &lt; j &lt; k. Every quadruple has a unique split in increasing index order and every stored pair is disjoint from the queried pair.</p><p>Choose two of the first n − 2 positions. That gives (n − 2)(n − 3)/2 prefixes before duplicate skips, or 19,503 and 1,995,003. For each second index j there are j first indices and at most n − j − 2 comparisons. Summing gives (n − 1)(n − 2)(n − 3)/6, or 1,293,699 versus 1,329,336,999. Only the smaller full scan fits in the worst case. For existence, store sums of pairs strictly before the queried third index. At most 1,995,003 insertions and as many queries suffice at n = 2,000. One sum entry certifies existence but loses which values produced it. For example (1, 4) and (2, 3) both complete (6, 7) to 18. A list of all answers needs both. This budget counts operations and entries. Actual bytes and hashing costs depend on the implementation."
+}

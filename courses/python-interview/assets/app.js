@@ -1,6 +1,7 @@
 const $=id=>document.getElementById(id)
 const escapeHTML=s=>String(s).replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;")
 const paths={
+ pointers:"M2 12h8m-4-4 4 4-4 4M22 12h-8m4-4-4 4 4 4",
  hash:"M5 9h16M3 15h16M10 3 6 21M18 3l-4 18",
  window:"M3 6h18v12H3z M8 6v12 M16 6v12",
  grid:"M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
@@ -89,7 +90,7 @@ function highlight(src){
 }
 function snippet(src,lab=false){return `<div class="snippet"><div class="between"><span class="row">${icon("code")} Python 3</span>${btn("copy","Copy code","copy")}</div><pre ${lab?'id="livecode"':''}>${highlight(src)}</pre></div>`}
 function lab(){
-  steps=[windowSteps,gridSteps,dpSteps,pairSteps][li](inputs[li])
+  steps=[windowSteps,gridSteps,dpSteps,pairSteps,capSteps][li](inputs[li])
   code=l.code
   $("body").innerHTML=`<section class="lab card"><div class="labtitle between"><div><h2>${l.lab}</h2><p>${l.aim}</p></div>
   <button class="border" data-act="edit">${icon(li===1?"reset":"edit",16)}${li===1?"Reset grid":"Edit input"}</button></div>
@@ -100,7 +101,8 @@ function lab(){
    "Change the input to “abba”. Before the second b enters, predict how many times left must move. Step through the removals and notice how the old b survives the first removal.",
    "Load a grid with just one green source, then restart the search. Which distance changes the most? Cells near the former source now require more steps. Block a cell and predict which distances change.",
    "Run one voucher worth 3, then two vouchers worth 3 each. Watch the read at total 6. The ascending pass can spend one voucher twice.",
-   "Load A. Before stepping, predict which differs first, the two tables or the totals. Pause after each operation. At which step do the tables agree again? Then try AAA and account for every extra pair."
+   "Load A. Before stepping, predict which differs first, the two tables or the totals. Pause after each operation. At which step do the tables agree again? Then try AAA and account for every extra pair.",
+   "Load [1, 2, 3] at cap 5. Predict what moving both ends after counting the first row would lose. Step to the end. Cell (1, 2) still earns a third pair. Then use Edit input to try three 2s at cap 4. Can equal values occupy three different cells?"
  ][li]}</p><button class="border" id="experiment" data-act="experiment">${icon("lab")} Load example</button></section>
   <div class="foot"><a class="border" href="${link(li,1)}">Read theory</a><a class="primary" href="${link(li,3)}">Practice problems</a></div>`
   $("seek").oninput=e=>{stop();positions[li]=+e.target.value;paint()}
@@ -130,12 +132,12 @@ function dpScene(s){
 }
 function paint(){
  const i=positions[li],s=steps[i]
- $("scene").innerHTML=[windowScene,gridScene,dpScene,pairScene][li](s)
+ $("scene").innerHTML=[windowScene,gridScene,dpScene,pairScene,capScene][li](s)
  $("seek").value=i;$("seek").style.setProperty("--pc",100*i/(steps.length-1)+"%")
  $("stepcount").textContent="Step "+(i+1)+" / "+steps.length
  document.querySelector('[data-act="prev"]').disabled=!i
  document.querySelector('[data-act="next"]').disabled=i===steps.length-1
- $("why").innerHTML=`<div class="eyebrow row">${icon("layers")}Step ${i+1}</div><h2>${s.title}</h2><p>${s.msg}</p><div class="values">${li===0?"seen = {"+s.values.map(x=>"'"+x+"'").join(", ")+"}":li===1?"queue = ["+s.q.map(pair=>"("+pair.join(", ")+")").join(", ")+"]":li===3?"counts = "+escapeHTML(JSON.stringify(s.counts)):"dp = ["+s.a.map(v=>v?"1":"0").join(", ")+"]"}</div>`
+ $("why").innerHTML=`<div class="eyebrow row">${icon("layers")}Step ${i+1}</div><h2>${s.title}</h2><p>${s.msg}</p><div class="values">${li===0?"seen = {"+s.values.map(x=>"'"+x+"'").join(", ")+"}":li===1?"queue = ["+s.q.map(pair=>"("+pair.join(", ")+")").join(", ")+"]":li===4?"a = ["+s.a.join(", ")+"] · cap = "+s.cap:li===3?"counts = "+escapeHTML(JSON.stringify(s.counts)):"dp = ["+s.a.map(v=>v?"1":"0").join(", ")+"]"}</div>`
  const pre=$("livecode")
  pre.querySelector(".hot")?.classList.remove("hot")
  const active=pre.children[s.line-1]
@@ -158,11 +160,11 @@ function tricks(){
 function reviewIds(){
  return Object.keys(problems).map(Number).filter(id=>db["mark"+id]||due(id))
 }
-function level(id){return [217,1,219,733,1863].includes(id)?'Easy':'Medium'}
+function level(id){return [217,1,125,219,733,1863].includes(id)?'Easy':'Medium'}
 function taskRow(id,i,alt=false){
  const p=problems[id]
  return `<a class="task" href="${link(i,3,id)}"><span class="circle ${solved(id)?'done':''}">${solved(id)?icon("check",14):""}</span>
- <div><b>${id}. ${p.title}</b><span>${alt?"Premium alternative · ":""}${solved(id)?db["solved"+id]:hints(id)?hints(id)+" of 3 hints used":db["view"+id]?"Solution viewed":"Ready to solve"}</span></div>
+ <div><b>${id}. ${p.title}</b><span>${alt?"Premium alternative · ":""}${solved(id)?db["solved"+id]:hints(id)?hints(id)+" of 3 hints used":db["view"+id]?"Solution viewed":db["comparison"+id]?"Comparison opened":"Ready to solve"}</span></div>
  <small class="${level(id)}">${level(id)}</small>${icon("right",16)}</a>`
 }
 function practice(){
@@ -186,10 +188,11 @@ function detail(){
  <button class="border" id="solved" data-act="complete"></button></div>
  <div id="past"></div><button class="border" data-act="retry" id="retry">Start fresh</button>
  ${pair?`<p class="pair"><a href="${link(li,3,pair)}">${pair===l.swap[0]?"Free":"Premium"} alternative · ${problems[pair].title}</a></p>`:""}</section>
- ${p.variant?`<section class="card reading" id="variant"><h2>Optional challenge · No extra credit</h2><p>${p.variant.prompt}</p>${reveal(p.variant.label,p.variant.check)}</section>`:""}
+ ${p.variant?`<section class="card reading" id="variant"><h2>Optional challenge · No extra credit</h2><p>${p.variant.prompt}</p>${p.variant.plan?'<div class="work" id="variantAttempt"></div>':reveal(p.variant.label,p.variant.check)}</section>`:""}
  <section class="card reading" id="hints"><h2>Progressive hints</h2><div id="reveals"></div><button class="border" data-act="hint" id="more">${icon("bulb")} Reveal hint 1 of 3</button></section>
  <details class="card reading" id="solution"><summary>Full Python solution ${icon("down")}</summary><h3>Why it works</h3><p>${p.reasoning}</p>${snippet(p.code)}<h3>Complexity</h3><p>${p.cost}</p><h3>Test your reasoning</h3><p>${p.test}</p><h3>Interview follow-up</h3><p>${p.follow}</p>${reveal("Discuss the follow-up",interviews[pid][1])}</details>
  <div class="foot"><a class="border" href="${link(li,3)}">All problems</a>${index<5?'<a class="primary" href="'+link(li,3,l.ids[index+1])+'">Next problem</a>':nextLesson!==undefined?'<a class="primary" href="'+link(nextLesson)+'">Next lesson</a>':''}</div>`
+ if(p.variant?.plan)variantAttempt(p.variant)
  $("solution").ontoggle=()=>{if($("solution")?.open){db["view"+problemId]=true;persist();if(pid===problemId)practiceHistory()}}
  statusButtons()
 }
@@ -204,13 +207,13 @@ function modal(title,inner){
  $("dialog").showModal()
 }
 function edit(){
- modal("Edit input",`<form><label>${l.label}<input id="entry" value="${escapeHTML(inputs[li])}" autocomplete="off" ${li===3?"":"required"} maxlength="30"></label><p>${l.hint}</p><div class="row choices">${l.presets.map(x=>`<button type="button" data-example="${x}" class="border">${x}</button>`).join("")}</div><div class="foot"><button class="primary">Apply input</button></div></form>`)
+ modal("Edit input",`<form><label>${l.label}<input id="entry" value="${escapeHTML(inputs[li])}" autocomplete="off" ${li===3?"":"required"} maxlength="${li===4?64:30}"></label><p>${l.hint}</p><div class="row choices">${l.presets.map(x=>`<button type="button" data-example="${x}" class="border">${x}</button>`).join("")}</div><div class="foot"><button class="primary">Apply input</button></div></form>`)
  $("entry").select()
  $("entry").oninput=()=>$("entry").setCustomValidity("")
  $("dialog").querySelector("form").onsubmit=e=>{
   e.preventDefault()
   const x=$("entry").value.trim()
-  if(!(li===3?/^[A-Z]{0,12}$/:li===0?/^[a-z]{3,12}$/:/^[1-6](?:\s*,\s*[1-6]){0,5}$/).test(x)){$("entry").setCustomValidity(l.hint);$("entry").reportValidity();return}
+  if(li===4?!readCapInput(x):!(li===3?/^[A-Z]{0,12}$/:li===0?/^[a-z]{3,12}$/:/^[1-6](?:\s*,\s*[1-6]){0,5}$/).test(x)){$("entry").setCustomValidity(l.hint);$("entry").reportValidity();return}
   inputs[li]=li===2?x.split(",").map(Number).join(", "):x;positions[li]=0;$("dialog").close();lab()
  }
 }
@@ -223,7 +226,7 @@ document.addEventListener("click",async e=>{
  if(a==="theme"){db.dark=!db.dark;document.body.classList.toggle("dark",db.dark);persist();chromeUI()}
  if(a==="experiment"){
   stop()
-  inputs[li]=["abba",["S.....",".##...","...#..",".#..#.","......"],"3, 3","A"][li]
+  inputs[li]=["abba",["S.....",".##...","...#..",".#..#.","......"],"3, 3","A","1,2,3 | 5"][li]
   positions[li]=0;lab();document.querySelector(".lab").scrollIntoView({block:"start"})
  }
  if(a==="edit"){
@@ -290,4 +293,25 @@ function pairScene(s) {
       ${lane("Python",s.counts,s.add,s.total,phase)}
       ${lane("Reversed",s.early,s.extra,s.wrong,s.line===6?"Write":s.line===7?"Read":phase)}
     </div></div>`+stats([["Index",s.j??"–"],["Old count",s.old??"–"],["Added",s.add??"–"],["Pairs",s.total]])
+}
+
+function capScene(s){
+  const {a,cap,left,right,total,line}=s
+  const rows=[["i ↓ j →",...a.map((x,j)=>`${j}<br>${x}`)]]
+  for(const [i,x] of a.entries()){
+    rows.push([`${i} · ${x}`,...a.map((y,j)=>{
+      if(i>=j)return "·"
+      const fixed=i<left || j>right || (line===5 && i===left)
+      const corner=i===left && j===right && (line===3 || line===4)
+      const mark=fixed?(x+y<=cap?"✓":"×"):""
+      const cls=fixed?(x+y<=cap?"good":"bad"):corner?"target":""
+      return `<span class="${cls}">${mark}${x+y}</span>`
+    })])
+  }
+  return `<div class="stage work cap-stage">
+    <b>[${a.join(", ")}] · Cap ${cap}</b>
+    ${a.length?matrix(rows):"Empty list"}
+    <p>Headers show index then value. ✓ counted · × rejected · dot excluded</p>
+    <p>${s.title} · ${s.msg}</p></div>`+
+    stats([["Left",left],["Right",right],["Cap",cap],["Pairs",total]])
 }

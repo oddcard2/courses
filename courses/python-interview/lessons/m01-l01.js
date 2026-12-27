@@ -104,7 +104,7 @@ total += counts[x]`,
         ["After (blue, 1)","1 → 2","(red, 1) → 1<br>(blue, 1) → 1"],
         ["Partners for (red, 4)","2 including blue","1 from red"]
       ],
-      after:"Use equality when the equation identifies a key. For a sorted range and a threshold, moving pointers may eliminate many candidates at once. For a contiguous block you may need to expire old keys. See Two pointers and k-sum (1.2, planned) and <a href='#m01-l05/1'>Variable windows</a>.",
+      after:"Use equality when the equation identifies a key. For a sorted range and a threshold, moving pointers may eliminate many candidates at once. For a contiguous block you may need to expire old keys. See <a href='#m01-l02/1'>Two pointers and k-sum</a> and <a href='#m01-l05/1'>Variable windows</a>.",
       extensionPrompt:"Choose one red ticket, one blue ticket and one voucher. The ticket prices must sum to the voucher value. Equal prices still identify different tickets. With red [1, 1], blue [2, 3] and vouchers [4, 4], count the triples. Which search would you repeat for each voucher? What could you prepare once?",
       deeper:["Compare your ticket search", "For each voucher a direct search checks every red and blue combination. Both vouchers trigger the same four sums, 3, 4, 3, 4. Each 4 matches two ticket pairs, so the two vouchers give four triples. Generate each ticket pair once, tally by sum and query per voucher. For lengths r, b and v the work is O(rb + v) expected for nonempty lists. At most rb distinct totals survive. A set of prices would report just two triples."]
     },

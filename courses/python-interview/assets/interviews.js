@@ -232,3 +232,59 @@ assert solve([-7, 2]) == 9`,
   change:"You now need the smallest absolute difference between consecutive readings in acquisition order.",
   adapt:"Sorting destroys adjacency. For [0, 10, 1] the sorted minimum is 1, but the required answer is 9. Compare each original reading after the first with its immediate predecessor and retain the minimum absolute gap. Each permitted pair appears once, so O(n) time and O(1) extra space suffice."
 })
+
+cases.push({
+  name:"Clock agreement",
+  task:"Two stations each send up to 100,000 signed 32-bit timestamps in nondecreasing order. Pick one timestamp from each station and return the smallest absolute difference. Return None if either report is empty. For [−2, 4, 8] and [1, 7], the answer is 1. Use constant extra space.",
+  cues:[
+    "What would a separate search for each timestamp repeat?",
+    "If the two earliest remaining times differ, could a later partner improve the difference for the earlier time?",
+    "Score the current pair, advance only the earlier station and stop at equality or exhaustion."
+  ],
+  method:"Consume the earlier report entry",
+  reasoning:"All combinations can take ten billion checks. Binary search per timestamp repeats work. Matching equal ranks misses 8 with 7 in the example. Initially every pair is still available. At a[i] &lt; b[j] the gap b[j] − a[i] is the smallest possible for a[i] among the remaining entries. Score it and advance i. The reverse argument advances j. Zero is globally optimal. After each step best covers every removed pair, and exhausting one station leaves no possible pair. The two indices move at most m + n times, giving O(m + n) time and O(1) extra space.",
+  code:`def solve(a, b):
+    i = j = 0
+    best = None
+    while i < len(a) and j < len(b):
+        gap = abs(a[i] - b[j])
+        if best is None or gap < best:
+            best = gap
+        if a[i] == b[j]:
+            return 0
+        if a[i] < b[j]:
+            i += 1
+        else:
+            j += 1
+    return best`,
+  tests:`assert solve([-2, 4, 8], [1, 7]) == 1
+assert solve([3], [3, 3]) == 0
+assert solve([], [4]) is None
+assert solve([-5], [-3]) == 2`,
+  change:"The second timestamp must be at least five ticks later than the first. Keep the empty or impossible result None.",
+  adapt:"For [1, 4] and [5, 8] the unconstrained best is 1 but the required gap is 7. If b[j] − a[i] &lt; 5, no later a can rescue b[j], so advance j. Otherwise score this smallest legal gap for a[i] and advance i. Never stop at equality of timestamps. A gap of five is optimal. The bounds stay the same."
+},{
+  name:"Clock drift",
+  task:"Two stations report signed 32-bit timestamps for the same n events in event ID order, with n ≤ 100,000. Times may be out of order. Count event pairs i &lt; j for which both stations report the same elapsed time, a[j] − a[i] = b[j] − b[i]. For [4, 1, 7, 5] and [6, 3, 4, 7], the answer is 3.",
+  cues:[
+    "Compare events 0 and 1, then 0 and 3. Which subtractions repeat when you check every pair?",
+    "Group terms by event ID. What quantity computed at just one event has to match?",
+    "Add the earlier frequency of b[j] − a[j] before recording that difference."
+  ],
+  method:"Count events by clock offset",
+  reasoning:"Comparing elapsed times directly takes n(n − 1)/2 tests. Sorting each report independently breaks the alignment. On [2, 1] and [1, 2] it invents a match. Rearranging the equation gives b[j] − a[j] = b[i] − a[i]. The sample offsets are 2, 2, −3, 2. Before event j, store frequencies for earlier offsets. Each equal earlier offset creates one new pair ending at j. Updating afterward excludes self-pairs. Every pair has one later event. Expect O(n) time and O(u + 1) extra space for u distinct offsets.",
+  code:`def solve(a, b):
+    freq = {}
+    total = 0
+    for x, y in zip(a, b):
+        offset = y - x
+        old = freq.get(offset, 0)
+        total += old
+        freq[offset] = old + 1
+    return total`,
+  tests:`assert solve([4, 1, 7, 5], [6, 3, 4, 7]) == 3
+assert solve([2, 1], [1, 2]) == 0
+assert solve([], []) == solve([0], [0]) == 0`,
+  change:"Count pairs where the two elapsed times differ by at most one tick in absolute value.",
+  adapt:"For [1, 2] and [1, 3], exact matching gives zero and tolerance gives one. If the current offset is d, add the old frequencies for d − 1, d and d + 1 before recording d. These disjoint groups contain exactly the legal partners. Three lookups per event preserve the expected bounds."
+})
