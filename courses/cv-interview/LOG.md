@@ -2,7 +2,7 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
-## 2026-12-27 · Claude · branch cv-interview/module-09-outlines · PR (this one)
+## 2026-12-27 · Claude · branch cv-interview/module-09-outlines · PR #177
 Done: you asked to finish the course: rewrite the old modules and write the missing ones. Left: 14 old lessons to rewrite (modules 0, 2 and 9) and 49 new ones (modules 1 and 12–17). Proposed order, rewrites first as you asked: 9 (T-024), 0 (T-028), 2 (T-029), then the new modules in the agreed order: 12 (T-020), 16 (T-021), 13 (T-025), 15 (T-026), 14 (T-027), 1 (T-030), 17 (T-031). Each module runs as before (`PARALLEL.md`): outlines for your approval, lesson agents (one PR per lesson), then a wrap-up PR. This PR proposes module 9's outlines in `outlines/module-09.md` (marked as not approved yet), sets T-024 to `doing` and adds empty `cv.css` groups 9.1–9.5 so parallel lesson branches do not conflict (9.5 only if you choose the split).
 Next: you approve or change the outlines and answer the three decisions at the end of the outline file; the next session records them (approval line, `PLAN.md` decision), then lesson agents write 9.1–9.4 (and 9.5) on branches `cv-interview/rewrite-9-N`; then the module 9 wrap-up.
 Open questions: the three decisions in `outlines/module-09.md` (live labs in 9.2, 9.3 and 9.5; work after 2021; splitting 9.4 so label noise gets its own lesson 9.5). Also: doing modules 0 and 2 before the new modules changes the order decided on 2026-12-03 (which left them for the end because the old versions are adequate for senior readers); say if you prefer the old order, which would put module 12 next after 9.
