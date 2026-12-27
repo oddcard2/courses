@@ -1,6 +1,6 @@
-# Module 2 · The Birth and Breakthrough of CNNs: proposed outlines
+# Module 2 · The Birth and Breakthrough of CNNs: approved outlines
 
-Proposed on 2026-12-27 (T-029), waiting for your approval. The three decisions at the end are yours.
+Approved by you in chat on 2026-12-27 (T-029), as proposed, with all three decisions below.
 
 The old module has five short lessons (about 60 minutes each, 2 or 3 widgets, 5 or 6 derivations, 4 domain cards and no Why blocks outside the math). On 2026-12-03 you judged them adequate for senior readers in the meantime; the rewrite brings them to the depth of lesson 3.2 (see the course `AGENTS.md`). Each lesson is rewritten by a separate agent following `PARALLEL.md`, one branch and pull request per lesson; the module is reviewed as a whole when all lessons are in `review`.
 
@@ -58,7 +58,7 @@ The old module has five short lessons (about 60 minutes each, 2 or 3 widgets, 5 
 - **Math:** M1 receptive field, jump and centre. M2 the deconvnet projection is a backward pass with a different ReLU rule. M3 activation maximization with a regularizer. M4 Network Dissection's IoU. M5 linear CKA and what it is invariant to. (Old M2, why the effective field is smaller, becomes a Why block that points to 3.1; old M3, gradient saliency, moves to 9.1; old M4, occlusion, moves into the occlusion section.)
 - **Boundaries:** attribution methods, Grad-CAM, integrated gradients and the sanity checks are 9.1; the effective receptive field is 3.1; which layers transfer is 4.5; shortcuts found with explanations are 9.3; texture bias is 9.3.
 
-## Decisions for you
+## Decisions (approved in chat, 2026-12-27)
 
 1. **Live training labs:** two, in 2.2 (four downsampling choices: accuracy and shift consistency) and 2.4 (ReLU against tanh, with dropout as a switch), their numbers measured over 5 seeds. The other three lessons get computed widgets only. *Recommended:* both, because each turns a claim seniors are asked to defend ("pooling makes it invariant", "ReLU trains faster") into something the reader measures. The alternative is one lab (2.4 only) or none.
 2. **Work after the module's era (1998–2013)** is covered where it answers today's interview questions: QMNIST (2.1); BlurPool and polyphase sampling (2.2); ReaL, the fairness audits and web-scale datasets at map level (2.3); AlexNet's reimplementations (2.4); feature visualization, CKA, multimodal neurons and superposition (2.5). *Recommended:* yes, as in modules 0 and 9.

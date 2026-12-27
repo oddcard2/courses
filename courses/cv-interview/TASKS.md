@@ -40,8 +40,8 @@ What: step 13 of the rewrite order (phase 6), see `PLAN.md` → Decisions. Start
 Done when: all 5 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
 
 ## T-029 · Rewrite module 2 (The birth and breakthrough of CNNs), 5 lessons
-Status: todo · Lesson: m02-l01 to m02-l05 · Owner: agent · From: T-004
-What: step 15 of the rewrite order (phase 7), see `PLAN.md` → Decisions. Start after T-028. First propose outlines for all 5 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. Since module 9 (decision 2026-12-27), 9.1 teaches attribution methods in full (Grad-CAM, integrated gradients, sanity checks): 2.5 keeps feature visualization and receptive fields and links to 9.1.
+Status: doing · Lesson: m02-l01 to m02-l05 · Owner: agent · From: T-004
+What: step 15 of the rewrite order (phase 7), see `PLAN.md` → Decisions. Start after T-028. First propose outlines for all 5 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. Since module 9 (decision 2026-12-27), 9.1 teaches attribution methods in full (Grad-CAM, integrated gradients, sanity checks): 2.5 keeps feature visualization and receptive fields and links to 9.1. Outlines approved 2026-12-27, recorded in `outlines/module-02.md`.
 Done when: all 5 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
 
 ## T-030 · Write module 1 (Classical computer vision), 4 lessons
