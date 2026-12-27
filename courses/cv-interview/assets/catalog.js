@@ -4,7 +4,7 @@
  * Lesson ids are m<module, 2 digits>-l<lesson, 2 digits>, e.g. m03-l05 is lesson 3.5.
  */
 window.COURSE = {
-  version: "27",
+  version: "28",
   title: "CV Interview Prep",
   storeKey: "cvprep",
   home: {
@@ -43,9 +43,9 @@ window.COURSE = {
       "Task zoo and metrics", "Fully convolutional networks", "Encoder–decoder architectures",
       "Context and receptive field", "Instance segmentation", "Unified mask classification",
       "Promptable segmentation foundation models"] },
-    { n: 8, title: "Metric Learning, Faces and Retrieval", era: "2006–2019", pri: "important", hours: 5, lessons: [
+    { n: 8, title: "Metric Learning, Faces and Retrieval", era: "2006–2019", pri: "important", hours: 12, lessons: [
       "Siamese networks and contrastive loss", "Deep face recognition", "Triplet loss and hard mining",
-      "Margin-based softmax losses", "Retrieval and re-identification at scale"] },
+      "Margin-based softmax losses", "Image retrieval at scale", "Person and vehicle re-identification"] },
     { n: 9, title: "Interpretability, Robustness and Failure Modes", era: "2013–2021", pri: "important", hours: 5, lessons: [
       "Visual explanations", "Adversarial examples", "Shortcut learning and texture bias",
       "Distribution shift and label noise"] },
@@ -127,11 +127,12 @@ window.COURSE = {
     "m07-l05": { q: 14, min: 125, html: 2 },
     "m07-l06": { q: 14, min: 120, html: 2 },
     "m07-l07": { q: 14, min: 120, html: 2 },
-    "m08-l01": { q: 14, min: 60 },
-    "m08-l02": { q: 14, min: 60 },
-    "m08-l03": { q: 14, min: 60 },
-    "m08-l04": { q: 14, min: 60 },
-    "m08-l05": { q: 14, min: 60 },
+    "m08-l01": { q: 14, min: 115, html: 2 },
+    "m08-l02": { q: 14, min: 120, html: 2 },
+    "m08-l03": { q: 14, min: 115, html: 2 },
+    "m08-l04": { q: 14, min: 120, html: 2 },
+    "m08-l05": { q: 14, min: 120, html: 2 },
+    "m08-l06": { q: 14, min: 115, html: 2 },
     "m09-l01": { q: 14, min: 60 },
     "m09-l02": { q: 14, min: 60 },
     "m09-l03": { q: 14, min: 60 },
