@@ -1,3 +1,10 @@
+## 2026-12-27 · Codex · branch python-interview/hash-tables-counting · PR pending
+Done: T-002. Added m01-l01 in slot 4 with six practice slots, a pair lab, a key comparison, parcel repairs and two mixed interviews. Existing notes, progress and route indices remain stable.
+Review: [Three assessments and both rounds of fixes](reviews/m01-l01/comparison.md) cover e764c53, 47cb3ae and cf32a13. Scores were 94.81, 96.19 and 97.30 out of 100. The lesson stays in review.
+Checks: 11,326 solution checks across 26 problems, independent Python comparisons, keyboard and saved progress checks, and Chrome at 390 and 1280 px in both themes passed.
+Next: T-009 and T-005. Ask a learner for a proof and counterexample, then observe an unfamiliar task after a delay before approving. The next planned lesson is m01-l02.
+Open questions: Can a learner derive a new key and choose the right amount of stored history without a hint?
+
 ## 2026-12-26 · Codex · branch python-interview/new-lesson-prompt · PR #165
 Done: T-008. Saved [NEW-LESSON-PROMPT.md](NEW-LESSON-PROMPT.md) and included the short launch prompt in [PLAN.md](PLAN.md).
 Checks: Checked the document references, role sequence, quality targets and review filenames against the course guide.

@@ -4,7 +4,7 @@ Experienced Python programmers practice selecting an algorithm, justifying it an
 
 | ID | Lesson | Status |
 |---|---|---|
-| m01-l01 | Hash tables and counting | planned |
+| m01-l01 | Hash tables and counting | review |
 | m01-l02 | Two pointers and k-sum | planned |
 | m01-l03 | Prefix sums and differences | planned |
 | m01-l04 | Fixed windows and fingerprints | planned |
@@ -79,3 +79,9 @@ Follow the [four-agent workflow](LESSON-GUIDE.md#four-agent-workflow) for new le
 Use [NEW-LESSON-PROMPT.md](NEW-LESSON-PROMPT.md) for the full instructions. To start a new agent session, paste the following prompt.
 
 > In `oddcard2/courses`, read and follow `courses/python-interview/NEW-LESSON-PROMPT.md` on the latest `main`. Create the next lesson, complete the four-agent review process, and open a PR for human approval.
+
+## Decisions · Hash tables and counting · 2026-12-27
+
+Catalog version 6 adds [m01-l01](lessons/m01-l01.js) in storage slot 4. Display lessons in curriculum order, opening Theory for m01-l01 on a first visit. Keep saved routes, pilot slots 1–3, the original mixed interview indices and `patternlab.course.v1` stable. The four lessons now offer 24 credited practice slots. The exit exercises, optional variants and 11 mixed interviews carry no completion credit.
+
+Ask which facts about earlier items a later lookup needs. Use the pair trace to test update order, the word comparison to test key design and the parcel exercise to test a new matching rule. See the [review comparison](reviews/m01-l01/comparison.md). Human approval and delayed learner evidence remain open.

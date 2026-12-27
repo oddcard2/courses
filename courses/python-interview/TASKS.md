@@ -5,19 +5,21 @@ Status: todo · Lesson: m01-l05, m04-l03, m06-l04 · Owner: you
 What: Review each trace, practice sequence and hint progression.
 Done when: A person approves each lesson or records feedback.
 
-## T-002 · Extend the course
-Status: todo · Lesson: m01-l01 · Owner: —
-What: Add the hash tables lesson after pilot review.
-Done when: The lab, theory, quiz, tricks and six practice problems pass review and tests.
-
 ## T-003 · Review the rewritten theory with learners
 Status: todo · Lesson: m01-l05, m04-l03, m06-l04 · Owner: you · From: F-001
 What: Try the three interview challenges before expanding the comparisons. Ask a learner to defend a new variant without its topic label.
 Done when: Record the learner’s proof, counterexample and complexity explanation for each challenge, then approve or identify remaining gaps.
+
 ## T-005 · Observe delayed transfer
-Status: todo · Lesson: m01-l05, m04-l03, m06-l04 · Owner: you
+Status: todo · Lesson: m01-l01, m01-l05, m04-l03, m06-l04 · Owner: you
 What: Use Mixed interviews after a delay. Have an observer independently assess a learner’s first approach, rejected alternative, proof, tested code and changed constraint.
-Done when: Compare independent, prompted and missing steps against the learner’s ratings on a fresh case for each topic. Use the first disagreement to inform T-003.
+Done when: Compare independent, prompted and missing steps against the learner’s ratings on a fresh case for each topic. Use the first disagreement to inform T-003 for the pilots or T-009 for m01-l01.
+
+## T-009 · Review hash tables and counting with a learner
+Status: todo · Lesson: m01-l01 · Owner: you
+What: Ask a learner to defend the prefix invariant and construct two histories that defeat a proposed summary. After a delay, use a fresh, unlabeled task under T-005.
+See the [five remaining editorial suggestions](reviews/m01-l01/final-review.md) when deciding which examples to try.
+Done when: A person compares the first attempt with the observer's ratings, records any gaps and approves the lesson or requests changes.
 
 ## Done
 
@@ -40,3 +42,10 @@ Done when: Both the guide and course instructions specify reviewer independence,
 Status: done (2026-12-26, PR #165) · Lesson: course-wide · Owner: agent
 What: Save the full prompt and a short instruction for launching a new agent without naming a lesson.
 Done when: NEW-LESSON-PROMPT.md matches the four-agent workflow and PLAN.md links to it.
+
+## T-002 · Extend the course
+Status: done (2026-12-27, this PR) · Lesson: m01-l01 · Owner: agent
+What: Add the hash tables lesson after pilot review.
+Done when: The lab, theory, quiz, tricks and six practice problems pass review and tests.
+
+Verification note for the separate [A/B testing phone review, T-027](../ab-testing/TASKS.md) · The repository overflow test measured a 405 px document in a 390 px viewport on lesson 10.4 in both themes at main `74b1d61`. The Python changes leave that course untouched.
