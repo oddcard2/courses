@@ -566,7 +566,201 @@ const Toep = (function () {
   return { init, render, set };
 })();
 
-/*@@DATA@@*/
+/* ================= cheat sheet ================= */
+const CARDS = [
+  ["Dense layer on an image: cost", "HWC · U weights + U biases. 224×224×3 → 4,096 units: 616.6 M parameters, 2.47 GB in fp32, 9.87 GB with Adam's gradients and moments."],
+  ["Equivariant vs invariant", "Equivariant: f(Tx) = T f(x), the output moves with the input (feature maps). Invariant: f(Tx) = f(x), the output does not change (class labels)."],
+  ["The three priors of a convolution", "Locality, weight sharing across positions, and the translation equivariance that follows from sharing."],
+  ["Linear + shift-equivariant ⇒ ?", "A convolution. Column k of W is the impulse response h = We₀ shifted by k: a circulant (with borders, Toeplitz) matrix, n numbers instead of n²."],
+  ["Fixed pixel permutation", "MLP: same accuracy (W₁ absorbs the permutation; same training path with permuted columns). CNN: loses its advantage, because locality is destroyed although no information is."],
+  ["Locality or sharing?", "Neyshabur 2020, CIFAR-10: conv 87.05%, locally connected 85.86%, fully connected 78.63% (shallow). Locality does most of the work; β-LASSO lets an MLP learn it (85.19%)."],
+  ["Locally connected layer", "Local like a convolution, but a separate filter at every position: not equivariant, H'W' times the parameters. DeepFace used it on aligned faces with 4.4 M images."],
+  ["fc6 as a convolution", "Dense on 7×7×512 = 7×7 conv with 4,096 filters (fc7, fc8: 1×1). On a 14×14 pool5 map it outputs 8×8 = 64 predictions in one pass."],
+  ["VGG-16 parameters", "138.36 M in total; 123.6 M (89%) in the three dense layers, 102.8 M in fc6 alone; 14.7 M in the 13 convolutions."],
+  ["Why augmentation can't fix a dense layer", "One unit trained on 49 shifts averages the template and detects nothing; 49 units, one per shift, are a convolution written out, with 49 × the weights and data, and still fail at shift 50."],
+  ["The lab in one line", "CNN (536 params) at 100 images: 86–94%. MLP (9,540) at 3,000: 75–80%. Shifted 3+ px: MLP at chance, CNN unchanged until the border. Permuted: MLP identical, CNN near chance."],
+  ["Weak priors and data", "ViT-L/16 vs B/16: −1.4 points on ImageNet-1k, +3.0 on JFT-300M. Mixer-B/16 76.44% on ImageNet-1k; Mixer-H/14 87.94% after JFT-300M. Plain MLP (Scaling MLPs): 95.5% CIFAR-10 after 12 M pretraining images, 51.5% ImageNet."],
+  ["Patch embedding", "A strided convolution with kernel = stride = patch size. ViT and MLP-Mixer keep a locality prior inside each patch."]
+];
+
+/* ================= quiz ================= */
+const QS = [
+  { id: "params", type: "numeric", diff: 1,
+    stem: "<p>A dense layer maps a flattened 32×32×3 image to 1,000 hidden units, with biases. How many parameters does it have?</p>",
+    answer: 3073000, tol: 0, unit: "parameters",
+    mistakes: { 3072000: "Close: add the 1,000 biases.", 1025000: "You forgot the 3 channels: the input vector has 32·32·3 = 3,072 values.", 1024000: "You forgot the channels and the biases.", 1792: "That is a 3×3 convolution with 64 filters on the same input, the comparison point." },
+    explain: "<p>3,072 · 1,000 + 1,000 = 3,073,000. A 3×3 convolution with 64 filters on the same input has 64 · (27 + 1) = 1,792, whatever the image size.</p>" },
+  { id: "equiv", type: "single", diff: 1,
+    stem: "<p>Which equation defines translation <em>equivariance</em> of a feature extractor \\(f\\) with respect to a shift \\(T\\)?</p>",
+    options: [
+      ["\\(f(Tx) = f(x)\\)", "That is invariance: the output does not change at all. Right for a class label, wrong for a feature map."],
+      ["\\(f(Tx) = T f(x)\\)", "Correct. Shifting the input shifts the output by the same amount."],
+      ["\\(T f(x) = f(x)\\)", "That says the output itself does not change when shifted, a property of the output (for example a constant map), not of f."],
+      ["\\(f(Tx) = T^{-1} f(x)\\)", "The output moves in the same direction as the input, not the opposite one."]
+    ], correct: [1],
+    explain: "<p>A convolution is equivariant at stride 1 away from the borders; global pooling on top makes the result invariant.</p>" },
+  { id: "history", type: "order", diff: 1,
+    stem: "<p>Put these in chronological order, earliest first.</p>",
+    items: ["Rosenblatt's perceptron", "Minsky &amp; Papert's <em>Perceptrons</em> and the group invariance theorem", "Backpropagation popularized (Rumelhart, Hinton &amp; Williams)", "LeCun compares dense and weight-shared networks on digits", "Network in Network replaces dense heads with global average pooling", "MLP-Mixer", "\"Scaling MLPs\" scales plain MLPs on images"],
+    start: [3, 0, 6, 5, 2, 1, 4],
+    explain: "<p>1958 → 1969 → 1986 → 1989 → 2013 → 2021 → 2023.</p>" },
+  { id: "priors", type: "multi", diff: 1,
+    stem: "<p>Which properties does a standard convolution layer (stride 1) build in that a dense layer does not? Select all that apply.</p>",
+    options: [
+      ["Locality: each output depends on a small neighbourhood.", "True."],
+      ["Weight sharing across positions.", "True."],
+      ["Translation equivariance, away from the borders.", "True; it follows from weight sharing (M2)."],
+      ["Rotation equivariance.", "False. A rotated input gives a response that is not simply the rotated response; rotations need group convolutions or augmentation."],
+      ["Indifference to the order of the pixels.", "False. That is the MLP's property, and the reason it ignores spatial structure."]
+    ], correct: [0, 1, 2],
+    explain: "<p>Each assumption removes free parameters and helps when the data obeys it.</p>" },
+  { id: "local", type: "numeric", diff: 1,
+    stem: "<p>A one-dimensional linear layer maps 100 inputs to 100 outputs. You impose locality (each output reads only the 5 nearest inputs, wrapping around the ends) but no weight sharing. How many weights remain?</p>",
+    answer: 500, tol: 0, unit: "weights",
+    mistakes: { 5: "That is after weight sharing as well: one 5-tap kernel.", 10000: "That is the dense layer before any constraint.", 494: "That is without wrap-around: the outputs near the ends have fewer neighbours. The question says the window wraps around." },
+    explain: "<p>100 outputs × 5 inputs each = 500, a banded matrix. Sharing then makes every diagonal constant: 5 weights, a convolution.</p>" },
+  { id: "memory", type: "numeric", diff: 2,
+    stem: "<p>How much memory do the weights of a dense layer from a 224×224×3 image to 4,096 units take in float32? Answer in GB (10⁹ bytes), two decimals.</p>",
+    answer: 2.47, tol: 0.03, unit: "GB",
+    mistakes: { 0.62: "That is the number of weights in billions (≈ 0.617 × 10⁹). Each float32 takes 4 bytes.", 2.3: "That is GiB (2³⁰ bytes). The question asks for GB.", 1.23: "That is float16, 2 bytes per weight.", 9.87: "That includes the gradients and Adam's two moments (16 bytes per weight). The question asks for the weights only." },
+    explain: "<p>150,528 · 4,096 ≈ 6.17 × 10⁸ weights · 4 bytes ≈ 2.47 × 10⁹ bytes. Training with Adam adds gradients and two moment estimates: about 9.87 GB before any activations.</p>" },
+  { id: "perm", type: "single", diff: 2,
+    stem: "<p>Every image in a dataset is shuffled with the same fixed pixel permutation. You train an MLP and a CNN from scratch on the shuffled data. What happens compared with the original data?</p>",
+    options: [
+      ["Both lose accuracy, because the images look like noise.", "To the MLP they are not noise: the permutation is absorbed by its first-layer weights."],
+      ["MLP accuracy is unchanged in expectation; CNN accuracy drops sharply.", "Correct. The MLP's hypothesis class and training are closed under permutations; the CNN's locality prior no longer matches the data."],
+      ["Both are unchanged, because no information is lost.", "No information is lost, but the CNN can no longer use local correlations: a 3×3 window now holds unrelated pixels."],
+      ["The CNN is unchanged and the MLP drops.", "It is the other way round."]
+    ], correct: [1],
+    explain: "<p>See M3 and the lab: with permuted pixels, the MLP's numbers were identical to the last digit and the CNN fell to 26–37% (chance 25%).</p>" },
+  { id: "vgg", type: "single", diff: 2,
+    stem: "<p>Roughly what share of VGG-16's 138 M parameters sit in its three dense layers?</p>",
+    options: [
+      ["About 10%", "The dense layers dominate the parameters; the convolutions dominate the compute."],
+      ["About 50%", "Higher: fc6 alone has 102.8 M."],
+      ["About 90%", "Correct: 123.6 M of 138.4 M (89%)."],
+      ["Over 99%", "The 13 conv layers still hold 14.7 M parameters, about 11%."]
+    ], correct: [2],
+    explain: "<p>This is why global average pooling (Network in Network, GoogLeNet, ResNet) was such a large saving, and why VGG-16's weight file is over 500 MB.</p>" },
+  { id: "fcconv", type: "numeric", diff: 2,
+    stem: "<p>VGG-16's fc6, a dense layer on the 7×7×512 pool5 map, is rewritten as an equivalent 7×7 convolution (stride 1, no padding). You now feed a 448×448 image, so pool5 is 14×14×512. What is the output's spatial size (one side)?</p>",
+    answer: 8, tol: 0, unit: "positions per side",
+    mistakes: { 2: "That would be stride 7. The rewritten convolution has stride 1.", 14: "That needs 'same' padding; the rewritten convolution has none.", 1: "A 1×1 output only happens for a 7×7 map.", 7: "The formula is S − k + 1 = 14 − 7 + 1." },
+    explain: "<p>14 − 7 + 1 = 8, so an 8×8 grid of 4,096-dimensional outputs: the classifier evaluated at 64 windows, 32 input pixels apart, in one pass. This is the idea behind VGG's dense evaluation, OverFeat and FCN (lesson 7.2).</p>" },
+  { id: "deepface", type: "single", diff: 2,
+    stem: "<p>DeepFace (2014) used <em>locally connected</em> layers (local receptive fields, no weight sharing) in its upper layers. Why was that a reasonable choice?</p>",
+    options: [
+      ["Locally connected layers have fewer parameters than convolutions.", "They have many more: a separate filter at every position."],
+      ["The faces were aligned, so each region has its own statistics, and 4.4 M training images could support the extra parameters.", "Correct. Position-specific features help when position carries meaning and data is plentiful."],
+      ["Locally connected layers are translation equivariant, which faces need.", "Without weight sharing they are not equivariant."],
+      ["Convolutions cannot be trained on faces.", "They can; later face models are fully convolutional."]
+    ], correct: [1],
+    explain: "<p>A good example of dropping a prior on purpose when the data violates it (aligned inputs) and there is enough data to pay for the freedom.</p>" },
+  { id: "labfit", type: "single", diff: 3,
+    stem: "<p>In the lab, on permuted pixels with 3,000 training images, the MLP (9,540 parameters) fits 92–94% of its training set and the CNN (536 parameters) only 35–40%. With 100 images, the permuted CNN fits 97–100%. What explains this?</p>",
+    options: [
+      ["The CNN has too few parameters to fit 3,000 images of any kind.", "On original pixels the same CNN fits 97.5–99% of 3,000 images. Its capacity is enough when its assumption holds."],
+      ["The CNN's functions are local and shared, so it cannot represent the scattered pixel patterns that now define the classes; with 100 images it can still memorize noise-like coincidences.", "Correct. The prior limits which functions are reachable, not just how many parameters there are. With few examples, even a wrong prior can memorize; with many, it cannot."],
+      ["Adam diverges on permuted inputs.", "Nothing in the optimizer depends on pixel order; the MLP trains normally on the same inputs."],
+      ["The permutation destroys information, which only the MLP can recover.", "The permutation is invertible: no information is lost. The CNN's architecture cannot use it."]
+    ], correct: [1],
+    explain: "<p>A prior is a restriction on the hypothesis class. When it matches the data it removes only useless functions; when it does not, it removes the ones you need, and no amount of data brings them back.</p>" },
+  { id: "theorem", type: "single", diff: 3,
+    stem: "<p>A linear layer \\(y = Wx\\) on length-\\(n\\) signals commutes with the circular shift: \\(WT = TW\\). What must \\(W\\) be?</p>",
+    options: [
+      ["A diagonal matrix", "A diagonal matrix commutes with shifts only if all its diagonal entries are equal (a scaled identity, a 1-tap convolution)."],
+      ["A circulant matrix, that is a circular convolution", "Correct. Each column is the impulse response h = We₀ shifted by its index."],
+      ["An orthogonal matrix", "Most orthogonal matrices do not commute with T, and most circulant matrices are not orthogonal."],
+      ["Any matrix; linearity is enough", "A general dense matrix has n² free entries and does not commute with T."]
+    ], correct: [1],
+    explain: "<p>Equivariance alone forces weight sharing (n parameters instead of n²). Locality then restricts h to a small kernel. Without wrap-around the matrix is Toeplitz and commutes with shifts except near the borders.</p>" },
+  { id: "code", type: "code", diff: 3,
+    stem: "<p>A trained MLP computes <code>h = relu(x.reshape(B, -1) @ W1 + b1)</code> with <code>W1</code> of shape (3072, 512). Inputs are shuffled with <code>x_s = x.reshape(B, -1)[:, perm]</code>. Which first-layer weights give identical outputs on <code>x_s</code>?</p><pre><code>perm = np.random.permutation(3072)\nx_s  = x.reshape(B, -1)[:, perm]\nW1_s = ???</code></pre>",
+    options: [
+      ["<code>W1[perm, :]</code>", "Correct. x_s @ W1[perm] = Σⱼ x[perm[j]] · W1[perm[j]] = x @ W1."],
+      ["<code>W1[np.argsort(perm), :]</code>", "That applies the inverse permutation to the rows, which pairs each input with the wrong weights."],
+      ["<code>W1[:, perm]</code>", "The columns index the 512 hidden units; perm has 3,072 entries, so this does not even have the right shape."],
+      ["None: shuffling destroys information the MLP needs.", "No information is lost; the permutation is invertible and absorbed by the weights."]
+    ], correct: [0],
+    explain: "<p>Row j of the new weights must belong to the input that now sits at position j, which is input perm[j]. This is M3's \\(W_1' = W_1 P^\\top\\) in code (here W1 is stored transposed, inputs × units).</p>" },
+  { id: "evidence", type: "multi", diff: 3,
+    stem: "<p>Which statements are supported by the results in this lesson? Select all that apply.</p>",
+    options: [
+      ["In Neyshabur's comparison, removing locality cost more accuracy than removing weight sharing.", "True: on CIFAR-10, conv → locally connected lost 1.2 to 3.7 points, locally connected → fully connected another 7.2 to 22.5."],
+      ["A fully connected network can learn local connectivity from data with a suitable training method.", "True: β-LASSO's fully connected network learned sparse, local filters and reached 85.19% on CIFAR-10."],
+      ["Plain MLPs on flattened images match CNNs on ImageNet once pretrained on ImageNet-21k.", "False: the largest MLP in \"Scaling MLPs\" reached 43.3% top-1 on ImageNet (51.5% with test-time augmentation), far below CNNs."],
+      ["MLP-Mixer's accuracy relative to ViT depends strongly on the pretraining data size.", "True: 76.44% against 79.67% on ImageNet-1k alone, 87.94% against 88.55% after JFT-300M."],
+      ["ViT has no image-specific prior at all.", "False: its patch embedding is a stride-16 convolution, local and shared within each patch."]
+    ], correct: [0, 1, 3],
+    explain: "<p>The consistent picture: priors are worth data, locality is most of the convolutional prior, and weak-prior models catch up only with much more data or augmentation.</p>" }
+];
+
+/* ================= open-ended ================= */
+const OES = [
+  { id: "junior", code: "W", label: "Why / mechanism", diff: 2,
+    prompt: "A junior engineer proposes a 3-layer MLP on 512×512 RGB images for a 20-class problem with 10,000 labelled images. Explain why that is a poor choice, with numbers, and what you would do instead.",
+    model: `<p>Three problems, in order of severity.</p>
+<ol>
+<li><b>Parameters and data.</b> The flattened input has 512·512·3 = 786,432 values. With 1,024 hidden units the first layer has about 805 M weights, 3.2 GB in fp32 and about 12.9 GB during training with Adam (weights, gradients, two moments). That is about 80,500 weights per training image, each tied to one pixel position.</li>
+<li><b>No reuse across positions.</b> A feature learned for an object in one place does not transfer to another. The model needs examples at every position; augmentation adds examples but does not tie the weights together.</li>
+<li><b>No use of spatial structure.</b> An MLP trains identically on images whose pixels are shuffled by a fixed permutation, so it ignores neighbourhood relationships, the main regularity in images.</li>
+</ol>
+<p>Instead: a convolutional or transformer backbone <b>pretrained</b> on a large dataset (a ResNet, ConvNeXt or small ViT), fine-tuned with augmentation. The convolution layers share weights (a 3×3, 64-filter layer has 1,792 parameters at any image size), are equivariant, and global pooling gives invariance. With 10,000 images, pretraining matters more than the architecture choice. I would also check whether 512 px is needed or 224–384 keeps the relevant detail, since compute grows with the area.</p>`,
+    must: ["Quantifies first-layer parameters or memory", "Explains the lack of weight sharing / equivariance", "Recommends a convolutional or pretrained backbone"],
+    nice: ["Mentions the permutation argument (no use of spatial structure)", "Relates parameters to dataset size", "Mentions global pooling for invariance"],
+    senior: ["Says pretraining matters most at 10K images", "Questions the input resolution and its compute cost"],
+    flags: ["Says MLPs \"cannot learn\" images", "Only argues about compute speed", "No numbers at all"],
+    follow: ["Could the MLP work with 100 M images? What would change?", "Where do dense layers still appear in your proposed model?", "Would a ViT be a better choice here than a CNN? Why or why not?"] },
+  { id: "proof", code: "M", label: "Derivation", diff: 3,
+    prompt: "Prove that a linear map on length-n signals that commutes with the circular shift is a circular convolution. What changes if you also require locality, and what if there is no wrap-around?",
+    model: `<p>Let \\(T\\) be the circular shift, \\((Tx)_i = x_{i-1}\\) (indices mod \\(n\\)), and let \\(WT = TW\\), hence \\(WT^k = T^kW\\). Define the impulse response \\(h = We_0\\). Since \\(e_k = T^k e_0\\):</p>
+<p>\\(We_k = WT^k e_0 = T^k We_0 = T^k h\\).</p>
+<p>So column \\(k\\) of \\(W\\) is \\(h\\) shifted by \\(k\\): \\(W_{ik} = h_{i-k}\\). For any \\(x = \\sum_k x_k e_k\\), \\((Wx)_i = \\sum_k h_{i-k}\\, x_k = (h \\circledast x)_i\\), a circular convolution. Conversely every circular convolution commutes with \\(T\\). Equivariance reduces \\(n^2\\) free parameters to \\(n\\).</p>
+<p><b>Locality</b> adds \\(h_j = 0\\) for \\(|j| > r\\): \\(2r+1\\) parameters, the small kernel of a CNN. Equivariance gives weight sharing; locality gives the small kernel.</p>
+<p><b>Without wrap-around</b>, a finite convolution with zero padding is a Toeplitz matrix. It commutes with shifts except in the outputs within \\(r\\) of the ends, which is where real CNNs lose exact equivariance. In the Fourier basis, circulant matrices are diagonal: the convolution theorem seen from the other side. Equivariance to other groups forces group convolutions (Cohen and Welling; Kondor and Trivedi).</p>`,
+    must: ["Defines the impulse response h = We₀", "Shows column k equals T^k h using WT^k = T^kW", "Concludes circular convolution / circulant matrix"],
+    nice: ["States the converse", "Explains what locality adds (2r + 1 parameters)", "Notes n² → n parameters"],
+    senior: ["Connects to the Fourier diagonalization of circulant matrices", "Explains the border effect without wrap-around", "Mentions group convolutions as the generalization"],
+    flags: ["Assumes the answer (starts from a convolution)", "Confuses equivariance with invariance"],
+    follow: ["What does a linear map that commutes with rotations by 90° look like?", "Why does a stride-2 convolution break this result?", "Is a ReLU network built from such layers still equivariant?"] },
+  { id: "compare", code: "X", label: "Compare & contrast", diff: 3,
+    prompt: "Compare a dense layer, a locally connected layer, a convolution and self-attention in terms of inductive bias. Give one situation where you would deliberately choose each of the two less common ones, and say what evidence tells you which prior matters most.",
+    model: `<ul>
+<li><b>Dense:</b> no spatial prior. Every output reads every input with its own weight; indifferent to pixel order; parameters ∝ input size × outputs.</li>
+<li><b>Locally connected:</b> locality without sharing. Each position has its own kernel, so it is not equivariant; parameters ∝ positions × kernel size × channels.</li>
+<li><b>Convolution:</b> locality and sharing, hence translation equivariance; parameters independent of image size. The strongest prior and the most data-efficient when image statistics are the same everywhere.</li>
+<li><b>Self-attention:</b> global, input-dependent mixing with shared projections. Without position embeddings it is equivariant to any reordering of tokens, so position is supplied by learned or relative embeddings. Weak locality prior (only inside patches); quadratic cost in tokens; needs more data, augmentation or distillation.</li>
+</ul>
+<p><b>Locally connected:</b> aligned inputs where each region has different statistics and data is plentiful. DeepFace used it on 4.4 M aligned faces; it also fits fixed-camera scenes or standardized forms.</p>
+<p><b>Self-attention:</b> when long-range relationships matter and data is large: relating distant parts of a scene or document, fusing with text tokens, or as the global stage on a convolutional stem. With limited data I would start convolutional or hybrid, or from pretrained ViT weights.</p>
+<p><b>Evidence:</b> Neyshabur (2020) compared convolutional, locally connected and fully connected versions of the same networks on CIFAR-10: removing sharing cost 1 to 4 points, removing locality as well another 7 to 23. Locality is most of the prior. ViT and MLP-Mixer results show the data needed to do without it.</p>`,
+    must: ["Correct locality / sharing / equivariance status for all four", "A sensible use case for locally connected layers", "A sensible use case for self-attention"],
+    nice: ["Parameter scaling for each", "Position embeddings for attention", "Quadratic cost of attention"],
+    senior: ["Cites evidence that locality matters more than sharing", "Frames the choice as a data-versus-prior trade"],
+    flags: ["Claims attention is shift-equivariant regardless of position embeddings", "Says a locally connected layer is a convolution"],
+    follow: ["How many parameters does a locally connected 3×3 layer on a 56×56×64 map with 64 output channels have?", "Why does ViT need so much data?", "How would you give a CNN a little position information?"] },
+  { id: "sizes", code: "D", label: "Debug scenario", diff: 2,
+    prompt: "Your model is a CNN backbone followed by flatten and two dense layers. It was trained on 640×480 frames. A new camera produces 1920×1080 frames, and the model crashes with a shape error. A colleague proposes resizing all frames to 640×480. Discuss the problem and better options.",
+    model: `<p><b>Why it crashes:</b> flatten makes the dense weight matrix depend on the backbone's output size, which depends on the input size. A different input gives a different flattened length.</p>
+<p><b>Resizing works but has costs:</b> 1920×1080 is 16:9 and 640×480 is 4:3, so a plain resize distorts shapes, and shrinking by 3× (in height 2.25×) loses small objects. Letterboxing keeps the aspect ratio but wastes pixels. It is a reasonable first fix if objects are large.</p>
+<p><b>Better architectural fix:</b> replace flatten and dense with global average pooling and a dense classifier, or convert the dense layers into convolutions (the fc6 rewrite) if you need a map of predictions. The model then accepts any size. Caveats: objects now appear at a different scale relative to the receptive field, and statistics shift, so evaluate on new-camera data and fine-tune with mixed resolutions. If small objects matter, tile the high-resolution frame (with overlap, because of border effects) instead of shrinking it.</p>
+<p><b>Also check:</b> camera differences beyond size (colour processing, lens, compression; lesson 9.4) and latency: 1920×1080 has 6.75× the pixels of 640×480, so convolution compute grows by the same factor.</p>`,
+    must: ["Explains that flatten ties the dense weights to the input size", "Names global average pooling or a fully convolutional head", "Mentions aspect-ratio distortion or small-object loss when resizing"],
+    nice: ["Letterboxing or tiling", "Scale mismatch relative to the receptive field", "Fine-tuning on the new camera"],
+    senior: ["Mentions the 6.75× compute growth", "Treats the new camera as a domain shift beyond size", "Tiles with overlap because of border effects"],
+    flags: ["Only proposes resizing", "Proposes retraining from scratch without diagnosing the cause"],
+    follow: ["After switching to global pooling, accuracy on 1920×1080 drops. Why?", "How would you handle objects that are 20 px tall in the 1080p frame?", "What is the latency impact and how would you reduce it?"] },
+  { id: "paper", code: "P", label: "Paper discussion", diff: 3,
+    prompt: "A colleague cites MLP-Mixer and \"Scaling MLPs: A Tale of Inductive Bias\" and concludes: \"inductive bias is obsolete, we should stop worrying about architecture priors\". Discuss what these papers actually show and what they do not.",
+    model: `<p><b>What they show.</b> Models with weak image priors improve steadily with data and compute. MLP-Mixer, with no attention and position-tied token MLPs, reached 87.94% on ImageNet after JFT-300M pretraining, close to ViT-H/14's 88.55%. "Scaling MLPs" trained plain MLPs on flattened 64×64 images and found steady gains with scale: their largest model reached 94.2% on CIFAR-10 (95.5% with test-time augmentation) after pretraining on about 12 M ImageNet-21k images. So the lack of a prior can be compensated by data, augmentation and compute.</p>
+<p><b>What they do not show.</b> (1) That priors are free to drop at normal data sizes: Mixer-B/16 trained on ImageNet-1k alone reached 76.44% against ViT-B/16's 79.67%, and a plain MLP from scratch reached 75.4% on CIFAR-10 against 93.2% for a ResNet-18. (2) That MLPs match CNNs on hard tasks: the scaled MLP reached only 43.3% top-1 on ImageNet (51.5% with test-time augmentation). (3) That the models are prior-free: Mixer embeds patches with a strided convolution, and both papers rely on augmentation (crops, flips, mixup), which puts shift and mirror invariance back into the data.</p>
+<p><b>How I would use them.</b> The prior is a data-versus-assumption trade: approximation error against estimation error. At JFT scale a weaker prior can win; at the 10,000 to 1 M images most products have, a strong prior or pretrained weights win. "Scaling MLPs" is also valuable as evidence for theory: MLPs, a common object of theoretical study, behave much like modern models at scale.</p>`,
+    must: ["States the large-data results (Mixer after JFT-300M, MLPs improving with scale)", "States the small-data gap (ImageNet-1k or CIFAR from scratch)", "Concludes that the prior is a data trade, not obsolete"],
+    nice: ["Notes the role of augmentation", "Notes the patch embedding is a convolution", "Gives the ImageNet result of the scaled MLP"],
+    senior: ["Frames it as approximation versus estimation error", "Asks what data scale the colleague's product has"],
+    flags: ["Accepts the conclusion uncritically", "Dismisses the papers without engaging with the numbers"],
+    follow: ["What would a fair experiment to settle this look like?", "Why does augmentation narrow the gap?", "What does Neyshabur 2020 add to this discussion?"] }
+];
 
 if (typeof module === "object" && module.exports && typeof Course === "undefined") { module.exports = { Cost, Shift, Perm, LabCore, Toep, DM }; return; }
 
