@@ -44,7 +44,7 @@ What: Save the full prompt and a short instruction for launching a new agent wit
 Done when: NEW-LESSON-PROMPT.md matches the four-agent workflow and PLAN.md links to it.
 
 ## T-002 · Extend the course
-Status: done (2026-12-27, this PR) · Lesson: m01-l01 · Owner: agent
+Status: done (2026-12-27, PR #176) · Lesson: m01-l01 · Owner: agent
 What: Add the hash tables lesson after pilot review.
 Done when: The lab, theory, quiz, tricks and six practice problems pass review and tests.
 
