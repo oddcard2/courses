@@ -242,7 +242,7 @@ const Neuron = (function () {
       legend = [["--good", "one simple cell", "4 3"], ["--accent", "max of 5"]];
     }
     lineChart($("#svgPhase"), ph.ps, series, { xticks: [0, 90, 180, 270, 360], xfmt: v => v + "°", xlabel: "grating phase", ymax, yticks: [0, ymax / 2, ymax], yfmt: v => (v / ymax).toFixed(1), legend });
-    const rip = Math.round(100 * ph.ripple);
+    const rip = 100 * ph.ripple < 10 ? (100 * ph.ripple).toFixed(1) : Math.round(100 * ph.ripple);
     $("#nrOut").textContent = type === "dog"
       ? `Orientation tuning varies by ${Math.round(100 * (1 - Math.min(...tu.ys) / tmax))}% from best to worst angle · phase ripple ${rip}%`
       : `Orientation half-width at half height ${tu.hw.toFixed(1)}° · phase ripple ${rip}% (0% = fully phase-invariant)`;
@@ -389,9 +389,9 @@ const RC = (function () {
       const a = sta.map(v => v / Math.max(1, spikes));
       const rec = { spikes, sta: a, r: Math.max(...ks.map(k => Math.abs(corr(a, k)))) };
       if (cx && spikes > 2) {
-        /* spike-triggered covariance minus the stimulus covariance (the identity for white noise) */
+        /* spike-triggered covariance minus the stimulus covariance (the identity for white noise, Cs for smooth noise) */
         const M = new Float64Array(P * P);
-        for (let i = 0; i < P; i++) for (let j = 0; j <= i; j++) { const v = C[i * P + j] / spikes - a[i] * a[j] - (i === j ? 1 : 0); M[i * P + j] = v; M[j * P + i] = v; }
+        for (let i = 0; i < P; i++) for (let j = 0; j <= i; j++) { const v = C[i * P + j] / spikes - a[i] * a[j] - (smooth ? Cs[i * P + j] : (i === j ? 1 : 0)); M[i * P + j] = v; M[j * P + i] = v; }
         rec.eig = topEig(M, 2); rec.match = subspaceMatch(ks, rec.eig);
       }
       out[T] = rec;
@@ -486,8 +486,12 @@ const DN = (function () {
     [["--accent", "test alone"], ["--hot", "test + mask"]].forEach(([col, lab]) => { svgEl("rect", { x: lx, y: 2, width: 10, height: 8, fill: css(col) }, svg); const t = txt(svg, { x: lx + 14, y: 10, "text-anchor": "start" }, lab); t.style.fontSize = "11px"; lx += 24 + lab.length * 6; });
     const sup = 1 - prefResp(p, p.ct, p.cm, p.om) / prefResp(p, p.ct, 0, 0);
     const parts = [];
-    if (p.model === "norm") parts.push(`half-maximum contrast: ${(100 * halfC(p, 0, 0)).toFixed(1)}% alone, ${(100 * halfC(p, p.cm, p.om)).toFixed(1)}% with the mask`);
-    parts.push(`at ${Math.round(p.ct * 100)}% test contrast the mask ${sup >= 0 ? "lowers" : "raises"} the preferred channel's response by ${Math.abs(100 * sup).toFixed(0)}%`);
+    if (p.model === "norm") {
+      const past = prefResp(p, 1e-4, p.cm, p.om) >= prefResp(p, 1e4, p.cm, p.om) / 2;
+      parts.push(`half-maximum contrast: ${(100 * halfC(p, 0, 0)).toFixed(1)}% alone, ` + (past ? "and the mask alone already drives the cell past half" : `${(100 * halfC(p, p.cm, p.om)).toFixed(1)}% with the mask`));
+    }
+    parts.push(Math.abs(sup) < 0.005 ? `at ${Math.round(p.ct * 100)}% test contrast the mask leaves the preferred channel's response unchanged`
+      : `at ${Math.round(p.ct * 100)}% test contrast the mask ${sup > 0 ? "lowers" : "raises"} the preferred channel's response by ${Math.abs(100 * sup).toFixed(0)}%`);
     parts.push(`summed population response at 100% vs 10% contrast: ${(total(p, 1) / total(p, 0.1)).toFixed(1)}×`);
     $("#dnOut").textContent = parts.join(" · ");
   }
@@ -511,7 +515,7 @@ const CARDS = [
   ["Spike-triggered average", "Mean of the noise frames before each spike. For white Gaussian noise and an LN cell, STA = a·k with a = E[z f(z)]/E[f(z)]. Correlated noise gives C·k."],
   ["Why the STA fails for complex cells", "s and −s give the same rate, so the average is 0. Use spike-triggered covariance: its top eigenvectors span the quadrature pair."],
   ["Ventral stream", "Retina → LGN → V1 → V2 → V4 → IT. Fields roughly double per area (0.21, 0.46, 0.84 × eccentricity for V1, V2, V4); IT about 10–25°; IT selective at about 100 ms."],
-  ["Divisive normalization", "r_i = d_iⁿ / (σⁿ + Σ_j w_j d_jⁿ). Saturation c ⁿ/(c₅₀ⁿ + cⁿ); an orthogonal mask raises c₅₀ to (c₅₀ⁿ + c_mⁿ)^(1/n). AlexNet's LRN and GDN are versions of it."],
+  ["Divisive normalization", "r_i = d_iⁿ / (σⁿ + Σ_j w_j d_jⁿ). Saturation cⁿ/(c₅₀ⁿ + cⁿ); an orthogonal mask raises c₅₀ to (c₅₀ⁿ + c_mⁿ)^(1/n). AlexNet's LRN and GDN are versions of it."],
   ["Yamins et al. 2014", "A CNN optimized only for categorization explained 48.5% of explainable IT variance (51.7% of V4) through a linear readout tested on new images; performance and predictivity correlated at r = 0.78."],
   ["Brain-Score 2018", "Mean of V4, IT and behavioural predictivity. Below 70% ImageNet top-1 it tracked accuracy (r = 0.92); above 70%, not at all."],
   ["Where the analogy breaks", "Feedback and recurrence, no backprop, no exact weight sharing, fovea and eye movements, spikes; texture bias (shape 22.1% for ResNet-50 vs 95.9% for people) and adversarial examples."]
