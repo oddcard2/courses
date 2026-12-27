@@ -134,3 +134,63 @@ assert signature("aba") != signature("abb")`]
     ["1 new, 2 total","2 new, 3 total","3 new, 4 total"],1,
     "A at indices 0 and 2 gives two new pairs plus one old pair. A yes/no check adds only one. Reading after the final increment adds the self-pair (3, 3) to an otherwise correct prefix."]
 })
+
+lessons.push({
+  title:"Two pointers and k-sum",
+  intro:"Prove which pairs you can settle in one comparison. Then decide what to do with repeats.",
+  icon:"pointers", ids:[125,167,11,15,16,18],
+  lab:"Count pairs under a cap",
+  aim:"Count i < j with a[i] + a[j] ≤ cap in sorted data. Before each move, predict a whole row or column. Read each cell as a pair sum. The table illustrates the proof. Python stores only the bounds and count.",
+  input:"-2,1,1,4,7 | 5",label:"Sorted values | cap",
+  hint:"Enter up to 7 values from −9 to 9 in nondecreasing order, separated by commas. Add | and a cap from −18 to 18. For an empty list use | 0.",
+  presets:["-2,1,1,4,7 | 5","1,2,3 | 5","2,2,2 | 4","3 | 6","| 0"],
+  code:`def under(a, cap, left=0):
+    right, total = len(a) - 1, 0
+    while left < right:
+        if a[left] + a[right] <= cap:
+            total += right - left
+            left += 1
+        else:
+            right -= 1
+    return total`,
+  tricks:[
+    ["Carry the original index",
+     "For [7, 2, 7] at target 14, sorting just the numbers puts the two 7s at 1 and 2. Calling index(7) twice gives 0 twice. Save each original position with its value. Python compares tuples from left to right, breaking value ties by index. This <a href='https://docs.python.org/3/howto/sorting.html'>sorted</a> copy costs O(n) space and O(n log n) time. list.sort() changes the receiver and returns None. Even in place, <a href='https://github.com/python/cpython/blob/main/Objects/listsort.txt'>CPython can allocate a linear merge buffer</a>.",
+     `values = [7, 2, 7]
+records = sorted((x, i) for i, x in enumerate(values))
+assert records == [(2, 1), (7, 0), (7, 2)]
+assert (records[1][1], records[2][1]) == (0, 2)
+assert values == [7, 2, 7]`],
+    ["Search a suffix without copying it",
+     "For an occasional row query use <a href='https://docs.python.org/3/library/bisect.html'>bisect_right</a>. It halves the remaining search range until it finds the first value strictly above the limit, or returns len(a). Pass the starting index. Searching a[i+1:] first copies the suffix. Repeating that for every i copies n(n − 1)/2 references, swamping O(n log n) comparisons. Repeated pop(0) also shifts the tail each time.",
+     `from bisect import bisect_right
+
+def partners(a, i, cap):
+    stop = bisect_right(a, cap - a[i], i + 1)
+    return stop - (i + 1)
+
+assert partners([1, 1, 4, 4], 0, 5) == 3
+assert partners([1, 1, 4, 4], 2, 5) == 0`],
+    ["Build the unique-pair base case",
+     "Use this on a sorted suffix for distinct value results. Save the matching values before moving. Short-circuit guards prevent looking past the live interval. Every pass consumes at least one index, even on all-equal input. For index counts, keep the lengths of equal runs instead. For a single witness, return immediately with the two positions.",
+     `def value_pairs(a, start, target):
+    left, right = start, len(a) - 1
+    while left < right:
+        x, y = a[left], a[right]
+        if x + y < target:
+            left += 1
+        elif x + y > target:
+            right -= 1
+        else:
+            yield x, y
+            while left < right and a[left] == x:
+                left += 1
+            while left < right and a[right] == y:
+                right -= 1
+
+assert list(value_pairs([1, 1, 2, 2, 3, 3], 0, 4)) == [(1, 3), (2, 2)]`]
+  ],
+  quiz:["On [−2, 1, 1, 4, 7] at cap 5, the lab has counted row 0. What happens on the next comparison?",
+    ["Count row 1","Reject column 4","Reject row 1"],1,
+    "1 + 7 exceeds 5. Every remaining partner for 7 is at least 1, so discard column 4 among the undecided cells. Row 1 still contains 1 + 1 and 1 + 4, but counting it now would also accept 1 + 7."]
+})
