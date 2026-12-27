@@ -185,9 +185,10 @@ const CL = (function () {
     const u = rngU(seed * 31 + 7), g = gauss(rngU(seed * 37 + 11)); pts = [];
     for (let c = 0; c < K; c++) for (let i = 0; i < NPC; i++) {
       const a = Math.PI / 2 + c * 2 * Math.PI / 3, x = R * Math.cos(a) + SIG * g(), y = R * Math.sin(a) + SIG * g();
+      const r1 = u(), r2 = u();
       let l = c;
-      if (type === 0) { if (u() < eta) l = (c + 1 + Math.floor(u() * (K - 1))) % K; }
-      else if (c === 0 && u() < eta) l = 1;
+      if (type === 0) { if (r1 < eta) l = (c + 1 + Math.floor(r2 * (K - 1))) % K; }
+      else if (c === 0 && r1 < eta) l = 1;
       pts.push({ x, y, c, l, fold: 0 });
     }
     const idx = pts.map((_, i) => i); for (let i = idx.length - 1; i > 0; i--) { const j = Math.floor(u() * (i + 1)); [idx[i], idx[j]] = [idx[j], idx[i]]; }
@@ -286,7 +287,7 @@ const Rank = (function () {
     const pWrong = Math.sign(dm) === Math.sign(da) || da === 0 ? Phi(-Math.abs(dm) / sd) : Phi(Math.abs(dm) / sd);
     return { mA, mB, aA, aB, dm, da, sd, pWrong };
   }
-  const flip = () => { const b = B(), dc = b.c - A.c, dt = b.t - A.t; return dt < 0 ? dc / (dc - dt) : Infinity; };
+  const flip = () => { const b = B(), dc = b.c - A.c, dt = b.t - A.t; return dt < -1e-9 ? dc / (dc - dt) : Infinity; };
   function render() {
     const svg = $("#v95Rank"); svg.innerHTML = "";
     const line = css("--line"), mut = css("--muted"), hot = css("--hot"), acc = css("--accent"), n = NS[ni];
@@ -322,7 +323,206 @@ const Rank = (function () {
   return { init, render, stats, flip, set: (e, g, i) => { eps = e; gB = g; ni = i; } };
 })();
 
-/*@DATA@*/
+/* ================= cheat sheet ================= */
+const CARDS = [
+  ["Three noise models", "Symmetric: a wrong label is any other class at random. Class-conditional: flips depend on the true class (transition matrix T). Instance-dependent: flips depend on the image; real human noise, concentrated on ambiguous images."],
+  ["Transition matrix", "T<sub>ij</sub> = P(given label j | true class i). Rows sum to 1. The noisy posterior is Tᵀp(x). Symmetric noise η: 1 − η on the diagonal, η/(K − 1) elsewhere."],
+  ["Early learning, then memorization", "Clean examples agree and dominate the gradient first; held-out accuracy peaks. Once they are fitted, wrong labels dominate (86% of the push at 40% noise) and are memorized; held-out accuracy falls."],
+  ["Forward vs backward correction", "Forward: train on −log(Tᵀq)<sub>ỹ</sub>; minimizer q = clean posterior; stays a proper loss. Backward: train on (T⁻¹ℓ)<sub>ỹ</sub>; unbiased, but T⁻¹ has negative entries, so losses can be negative and noisy."],
+  ["Estimating T", "Anchor points: images surely of class i. A model trained on noisy labels predicts row i of T there. Patrini et al. used the 97th percentile of p̂(ỹ = i | x) instead of the maximum. Or count T on a small clean subset."],
+  ["Symmetric loss", "Σ<sub>k</sub> L(f(x), k) = constant. Then symmetric noise with η &lt; (K − 1)/K only rescales the risk: same minimizer. MAE = 2(1 − p<sub>y</sub>) is symmetric; cross-entropy is not. MAE's gradient p(1 − p) makes it train slowly."],
+  ["GCE", "L<sub>q</sub> = (1 − p<sub>y</sub><sup>q</sup>)/q; q → 0 is cross-entropy, q = 1 is MAE. Gradient = cross-entropy's × p<sub>y</sub><sup>q</sup>. q = 0.7: CIFAR-10, 40% noise: 87.13% vs 81.88% (CE), 67.00% (MAE)."],
+  ["Small-loss trick and co-teaching", "Keep the 1 − τ·min(T/T<sub>k</sub>, 1) smallest-loss examples (T<sub>k</sub> = 10, τ = noise rate). Co-teaching: two networks, each trains on the other's choice, to break self-confirmation. Fails on hard clean examples and rare classes."],
+  ["DivideMix", "Two-component Gaussian mixture on per-example losses; clean if posterior ≥ 0.5. Two networks divide data for each other. Clean part keeps refined labels, rest used unlabelled (MixMatch). CIFAR-10, 80% noise: 93.2% vs 62.9% (CE, best)."],
+  ["Confident learning", "Out-of-sample probabilities (k-fold). Threshold t<sub>j</sub> = mean p̂<sub>j</sub> over examples labelled j. Confident joint C<sub>ij</sub>: labelled i, clears t<sub>j</sub>. Calibrate to Q̂ (joint). Flag off-diagonal. ~51% of flagged test labels were real errors."],
+  ["Test-set errors", "≥ 3.3% on average in 10 benchmarks; ImageNet val ≥ 5.83% (2,916). Larger models learn systematic errors, so original labels favour them: ResNet-18 beats ResNet-50 at 6 points more noise prevalence. More test images fix variance, not this bias."],
+  ["Cohen's kappa", "κ = (p<sub>o</sub> − p<sub>e</sub>)/(1 − p<sub>e</sub>): agreement beyond chance. 90% agreement, both readers 20% positive: p<sub>e</sub> = 0.68, κ = 0.69. Quadratic-weighted kappa for ordered grades. Retina specialists vs adjudication: 0.80–0.91."]
+];
+
+/* ================= quiz ================= */
+const QS = [
+  { id: "order", type: "order", diff: 1,
+    stem: "<p>Put these in chronological order, earliest first (by first publication).</p>",
+    items: ["Angluin and Laird: random classification noise", "Loss correction with a transition matrix (Patrini et al.)", "Co-teaching", "DivideMix", "Label errors in ten benchmark test sets (Northcutt et al.)"],
+    start: [3, 0, 4, 2, 1],
+    explain: "<p>1988 → 2017 (arXiv 2016) → 2018 → 2020 → 2021.</p>" },
+  { id: "early", type: "single", diff: 1,
+    stem: "<p>A network trains on labels with 40% symmetric noise. Around the epoch where its held-out accuracy peaks, what does it mostly predict for the <i>mislabelled</i> training images?</p>",
+    options: [
+      ["Their given (wrong) labels, because it is trained to fit them", "Not yet. Fitting the wrong labels is the later, memorization phase; at the peak the lab's network reproduces only 6 to 16% of them."],
+      ["Their true class, because the shared pattern learned from the clean majority says so", "Correct. At the peak, the lab's cross-entropy network agrees with 75 to 85% of the true training labels but with only 52 to 57% of the given ones."],
+      ["A uniform distribution, because the two signals cancel", "No. The clean examples dominate the gradient early on, so the network commits to the pattern they share."],
+      ["Random classes, because noise prevents any learning", "No. With 60% of the labels right and wrong ones spread over three classes, the true class is still the most frequent label for every input."]
+    ], correct: [1],
+    explain: "<p>This is the early-learning phase. It is why the loss ranks mislabelled examples, why bootstrapping and ELR use the network's predictions, and why early stopping works.</p>" },
+  { id: "sources", type: "multi", diff: 1,
+    stem: "<p>Which of these are sources of wrong labels in a dataset? Select all that apply.</p>",
+    options: [
+      ["Keywords in the text around a product photo", "Correct. Clothing1M's text-derived labels were 61.54% right."],
+      ["Fatigue and fine distinctions for crowd annotators", "Correct. A single CIFAR-10N worker got 17 to 18% of the training images wrong; CIFAR-100N's fine labels 40.20%."],
+      ["A single-label format for images with several objects", "Correct. About 29% of the images ReaL re-annotated had several objects or synonymous labels; a single label is then often 'wrong' for a valid answer."],
+      ["Training for too many epochs", "No. That is memorization of existing wrong labels, not a source of them. It is what makes noise harmful."],
+      ["Pre-labels from a model that annotators only confirm", "Correct. The model's systematic errors become the dataset's when confirmation is cheap."]
+    ], correct: [0, 1, 2, 4],
+    explain: "<p>Label noise comes from people, from weak automatic sources, and from a label format that does not fit the images.</p>" },
+  { id: "thr", type: "single", diff: 1,
+    stem: "<p>Confident learning compares each predicted probability with a per-class threshold \\(t_j\\), the average probability of class \\(j\\) over the examples labelled \\(j\\). Why not use a fixed threshold such as 0.5?</p>",
+    options: [
+      ["Because a fixed threshold is too slow to compute", "No. Both are trivial to compute."],
+      ["Because models are much less confident on hard classes; a fixed bar would flag many correct labels of those classes and few of the easy ones", "Correct. The threshold is the class's own typical self-confidence, so the test is 'at least as typical as the average example of this class'."],
+      ["Because probabilities above 0.5 are always calibrated", "No. Confident learning does not need calibration; the per-class thresholds absorb a uniform over- or underconfidence."],
+      ["Because a fixed threshold only works for two classes", "No. A fixed threshold works for any number of classes; the problem is that confidence differs between classes."]
+    ], correct: [1],
+    explain: "<p>In the widget the thresholds are 0.52 to 0.59 with 20% noise and about 0.9 with clean labels: a fixed bar would be wrong in both cases.</p>" },
+  { id: "iou", type: "numeric", diff: 1,
+    stem: "<p>A 40×40-pixel object is annotated with a box that is 4 pixels too wide on every side. What is the IoU between the annotated box and the tight one? Two decimals.</p>",
+    answer: 0.69, tol: 0.01, unit: "",
+    mistakes: { 0.83: "That is the ratio of side lengths, 40/48. IoU is a ratio of areas: square it.", 0.9: "That is 36/40; the box is larger, not smaller, and IoU uses areas." },
+    explain: "<p>The loose box is 48×48 and contains the object, so IoU = 1,600 / 2,304 = 0.69, below the 0.75 threshold of AP<sub>75</sub>. The same 4 pixels on a 100-pixel object give 0.86.</p>" },
+  { id: "noisyval", type: "numeric", diff: 2,
+    stem: "<p>Validation labels have symmetric noise: 40% of them are wrong, spread evenly over the other 3 of K = 4 classes. A model's true accuracy is 80%. What accuracy does it measure on the noisy validation labels, in percent? One decimal.</p>",
+    answer: 50.7, tol: 0.2, unit: "%",
+    mistakes: { 48: "That is 0.6 · 0.8, the right labels only. When the model is wrong, it can still hit the wrong label by chance: 0.4 · 0.2 / 3.", 80: "The noisy labels disagree with the truth on 40% of images, so the model cannot score its true accuracy.", 60: "That is the share of right labels, not the model's score." },
+    explain: "<p>\\(a_{\\text{noisy}} = (1 - \\eta)a + \\frac{\\eta}{K-1}(1-a) = 0.6 \\cdot 0.8 + \\frac{0.4}{3} \\cdot 0.2 = 0.480 + 0.027 = 0.507\\). It is a rising straight line in the true accuracy (slope 0.47), so a noisy validation set still ranks checkpoints in the right order when the noise is symmetric.</p>" },
+  { id: "back", type: "single", diff: 2,
+    stem: "<p>Backward loss correction trains on \\((T^{-1}\\ell)_{\\tilde y}\\) and is unbiased. Why does forward correction usually work better?</p>",
+    options: [
+      ["Backward correction needs the clean labels at training time", "No. Both use only noisy labels and T."],
+      ["T⁻¹ has negative entries, so individual corrected losses can be negative and unbounded below, with high variance; forward correction stays an ordinary cross-entropy on Tᵀq", "Correct. With 30% symmetric noise over 3 classes and q = (0.80, 0.15, 0.05), the backward loss for label 1 is −0.99."],
+      ["Forward correction is unbiased and backward correction is not", "Reversed. Backward is unbiased; forward has the clean posterior as its minimizer but is not unbiased per example."],
+      ["Forward correction does not need T", "No. It multiplies the prediction by Tᵀ, so it needs T as much as backward correction."]
+    ], correct: [1],
+    explain: "<p>On CIFAR-10 with 60% asymmetric noise and the true T, Patrini et al. measured 84.5% for forward and 75.2% for backward correction (57.6% for cross-entropy).</p>" },
+  { id: "sym", type: "multi", diff: 2,
+    stem: "<p>A loss is symmetric if \\(\\sum_k L(f(x), k)\\) is the same for every prediction. Which of these losses on a softmax output \\(p\\) are symmetric? Select all that apply.</p>",
+    options: [
+      ["Mean absolute error, \\(\\lVert e_y - p\\rVert_1 = 2(1 - p_y)\\)", "Correct. The sum over labels is 2K − 2 for every p."],
+      ["Reverse cross-entropy, \\(-\\sum_k p_k \\log e_{y,k}\\) with \\(\\log 0\\) replaced by A", "Correct. For a one-hot target it equals −A(1 − p<sub>y</sub>), whose sum over labels is −(K − 1)A."],
+      ["Cross-entropy, \\(-\\log p_y\\)", "No. \\(\\sum_k -\\log p_k\\) depends on p and is unbounded."],
+      ["Mean squared error, \\(\\lVert e_y - p\\rVert_2^2\\)", "No. Its sum over labels is K‖p‖² + K − 2, which depends on p. It is bounded, but not symmetric."],
+      ["GCE with q = 0.7", "No. \\(\\sum_k (1 - p_k^{0.7})/0.7\\) depends on p; only q = 1 (MAE) is symmetric. GCE trades the guarantee for faster training."]
+    ], correct: [0, 1],
+    explain: "<p>For a symmetric loss, symmetric noise only rescales the risk: \\(R_\\eta = \\text{const} + (1 - \\eta K/(K-1))R\\), so the minimizer is unchanged (M2).</p>" },
+  { id: "code", type: "code", diff: 2,
+    stem: "<p>A colleague's small-loss selection step trains worse than plain cross-entropy at 40% noise. What is wrong?</p><pre><code>losses = F.cross_entropy(logits, y_noisy, reduction=\"none\")\nn_keep = int((1 - tau * min(epoch / 10, 1)) * len(losses))\nkeep = losses.argsort(descending=True)[:n_keep]\nloss = losses[keep].mean()\nloss.backward()</code></pre>",
+    options: [
+      ["It keeps the examples with the largest losses, which after early learning are mostly the wrong labels", "Correct. <code>descending=True</code> selects the worst examples; the trick needs the smallest losses (ascending order)."],
+      ["The schedule is wrong: it should keep fewer examples at the start", "No. Keeping everything at the start lets early learning happen; the kept fraction then falls to 1 − τ over 10 epochs, as in co-teaching."],
+      ["reduction=\"none\" makes the loss a vector, so backward() fails", "No. The vector is indexed and averaged before <code>backward()</code>, which then receives a scalar."],
+      ["The loss should be computed on y_clean", "No. Clean labels are not available; selecting from noisy labels by loss is the whole point."]
+    ], correct: [0],
+    explain: "<p>Sorted in descending order, the selection feeds the network almost only its mislabelled examples, which is worse than not selecting at all. Use <code>losses.argsort()[:n_keep]</code>.</p>" },
+  { id: "teach", type: "single", diff: 3,
+    stem: "<p>Why does co-teaching let each of two networks train on the examples selected by the <i>other</i>, rather than on its own selection?</p>",
+    options: [
+      ["To halve the training cost", "No. Two networks cost twice as much as one."],
+      ["Because one network that selects its own data confirms its mistakes: a wrong label it starts to fit gets a small loss, is kept, and is fitted further; a differently initialized peer has not memorized the same examples", "Correct. The authors compare it with peer review. The benefit fades as the networks grow alike, which later methods counter."],
+      ["Because the second network is a teacher trained on clean data", "No. Both are trained on noisy data; neither has clean labels."],
+      ["To average the two networks' predictions at test time", "No. Co-teaching is about which examples each network trains on; an ensemble is a separate idea."]
+    ], correct: [1],
+    explain: "<p>On CIFAR-10 with 45% pair flipping, co-teaching reached 72.62% against 58.14% for MentorNet and 49.50% for standard training.</p>" },
+  { id: "cj", type: "numeric", diff: 3,
+    stem: "<p>In confident learning, row A of the confident joint is (65, 8, 9): 82 counted examples labelled A. In total 102 examples are labelled A, and the dataset has 300 examples. What is the calibrated joint estimate \\(\\hat Q_{AB}\\)? Three decimals.</p>",
+    answer: 0.033, tol: 0.001, unit: "",
+    mistakes: { 0.027: "That is 8/300, without rescaling the row to the 102 examples labelled A.", 0.098: "That is 8/82, a conditional share within the row, not a joint probability.", 0.078: "That is 8/102: rescale, then divide by the total of 300." },
+    explain: "<p>Rescale the row to 102: 8 · 102/82 = 9.95; divide by 300: 0.0332. \\(\\hat Q_{AB}\\) estimates P(given A, true B).</p>" },
+  { id: "flip", type: "numeric", diff: 3,
+    stem: "<p>Model B is 1 point more accurate than A on correctly labelled test images. On mislabelled test images, B predicts the true class 9 points less often than A (it learned the annotators' habit). At what share of wrong test labels does the true order flip? In percent.</p>",
+    answer: 10, tol: 0.1, unit: "%",
+    mistakes: { 11.1: "That is 0.01/0.09. The flip is where (1 − ε)·0.01 + ε·(−0.09) = 0, so ε = 0.01/(0.01 + 0.09).", 1: "That is the gap itself, not the error rate.", 9: "Solve (1 − ε)Δc + εΔt = 0." },
+    explain: "<p>\\(\\varepsilon^* = \\Delta c/(\\Delta c - \\Delta t) = 0.01/0.10 = 10\\%\\). Below it A is truly worse; above it, A is truly better, while the original labels keep favouring B (M5).</p>" },
+  { id: "pair", type: "single", diff: 3,
+    stem: "<p>In the lab, under 40% <i>symmetric</i> noise GCE ends 14 to 22 points above cross-entropy (per seed, over five seeds), but under 40% <i>pair flipping</i> between 1 point below and 8 points above. Why?</p>",
+    options: [
+      ["GCE has a bug with four classes", "No. The same loss works under symmetric noise."],
+      ["The robustness guarantee for symmetric losses covers symmetric noise; pair flipping is class-conditional, a consistent pattern (class i labelled i + 1 40% of the time) that the network can learn as if it were signal", "Correct. Under pair flipping the true class leads the flipped one by only 20 points of label share, and the wrong labels sit where the classes meet."],
+      ["Pair flipping has fewer wrong labels than symmetric noise at the same rate", "No. Both have 40% wrong labels; they differ in where those labels go."],
+      ["GCE needs a smaller learning rate under pair noise", "No. The difference is the structure of the noise, not optimization."]
+    ], correct: [1],
+    explain: "<p>Ghosh et al.'s class-conditional result needs extra conditions (zero clean risk, a diagonally dominant T). Small-loss selection is less affected (69 to 79% under pair flipping).</p>" },
+  { id: "bias", type: "single", diff: 2,
+    stem: "<p>Two models are compared on 50,000 test images whose labels have 6% errors from the same pipeline as the training labels. A colleague proposes doubling the test set with more images from that pipeline. What does that change?</p>",
+    options: [
+      ["It fixes the comparison, because more images always reduce error", "No. More images reduce the sampling error of the gap but not its bias, ε(Δg − Δt), which comes from the label errors themselves."],
+      ["It narrows the confidence interval around a gap that may still be biased towards the model that learned the annotators' errors", "Correct. In the widget, with 10,000 or 50,000 images the measured order is wrong in essentially every test set once the error rate passes the flip point."],
+      ["It increases the bias, because more images mean more errors", "No. The error rate stays the same, so the bias stays the same; only the variance falls."],
+      ["Nothing, because 50,000 images already have zero sampling error", "No. The standard error is small (about 0.25 points in the widget) but not zero."]
+    ], correct: [1],
+    explain: "<p>Only cleaner labels (a relabelled or adjudicated test set) remove the bias.</p>" }
+];
+
+/* ================= open-ended ================= */
+const OES = [
+  { id: "fwd", code: "M", label: "Derivation", diff: 2,
+    prompt: "Derive forward loss correction for class-conditional label noise, show what its minimizer is, and explain why backward correction, although unbiased, is less used.",
+    model: `<p><b>Setup.</b> \\(T_{ij} = P(\\tilde y = j \\mid y = i)\\), independent of \\(x\\). The noisy posterior is \\(\\tilde p(x) = T^\\top p(x)\\).</p>
+<p><b>Forward.</b> The network outputs \\(q(x)\\); train on \\(-\\log (T^\\top q(x))_{\\tilde y}\\). For fixed \\(x\\), the expected loss is the cross-entropy between \\(\\tilde p\\) and \\(T^\\top q\\), minimized when \\(T^\\top q = T^\\top p\\) (Gibbs' inequality, cross-entropy is a proper loss). If \\(T\\) is invertible, \\(q = p\\): the network's own output is the clean posterior, and you drop \\(T\\) at test time.</p>
+<p><b>Backward.</b> Train on \\((T^{-1}\\ell(q))_{\\tilde y}\\). Its expectation: \\(\\tilde p^\\top T^{-1}\\ell = p^\\top T T^{-1}\\ell = p^\\top \\ell\\), the clean loss: unbiased.</p>
+<p><b>Why forward wins in practice.</b> \\(T^{-1}\\) has negative off-diagonal entries (−0.273 for 30% symmetric noise on 3 classes), so a per-example corrected loss can be negative and unbounded below (−0.99 for a confident correct prediction in that example), with large variance. Forward correction stays an ordinary cross-entropy. Patrini et al., CIFAR-10, 60% asymmetric noise, true T: 84.5% forward, 75.2% backward, 57.6% cross-entropy.</p>
+<p><b>Estimating T.</b> Anchor points: train on noisy labels; for each class take the image with the highest (97th percentile) predicted probability of that class; its predicted distribution is row i of T. Or count on a small clean subset.</p>`,
+    must: ["Noisy posterior = Tᵀp", "Forward minimizer is the clean posterior (needs invertible T)", "Backward is unbiased but T⁻¹ has negative entries"],
+    nice: ["How T is estimated (anchor points or a clean subset)"],
+    senior: ["Assumption that noise does not depend on the image, and what fails when it does"],
+    flags: ["Says forward correction is unbiased per example", "Uses T at test time"],
+    follow: ["What happens when T is estimated badly?", "How would you handle noise that depends on the image?", "Why did forward correction gain under 1 point on Clothing1M?"] },
+  { id: "families", code: "X", label: "Compare & contrast", diff: 2,
+    prompt: "Compare the three families of methods for training on noisy labels: loss correction, robust losses, and sample selection. What does each assume, what does each cost, and when does each fail?",
+    model: `<p><b>All three rely on one fact:</b> networks fit clean labels first and memorize wrong ones later, so early on the loss and the predictions separate clean from wrong.</p>
+<ul>
+<li><b>Loss correction</b> (forward/backward with T). Assumes class-conditional noise and a good estimate of T. Cost: estimating T (anchor points or a clean subset), otherwise free. Fails when noise depends on the image, or when T is wrong; small gains on Clothing1M (68.94 → 69.84%).</li>
+<li><b>Robust losses</b> (MAE, GCE, SCE). MAE is provably tolerant of symmetric noise (symmetric loss); GCE and SCE trade part of the guarantee for trainability. No extra models. Fails under class-conditional or instance-dependent noise (in the lab, GCE ends 14–22 points above cross-entropy with symmetric noise but −1 to +8 with pair flipping), and MAE underfits with many classes (CIFAR-100: 9.03%).</li>
+<li><b>Sample selection</b> (small-loss trick, co-teaching, DivideMix). Assumes wrong labels have large losses after early learning, and usually needs the noise rate. Costs a second network. Fails on hard clean examples and rare classes, which also have large losses; DivideMix mitigates by using them as unlabelled data (CIFAR-10, 80% noise: 93.2%).</li>
+</ul>
+<p><b>Baselines.</b> Early stopping on a clean validation set captures much of the gain; label smoothing and ELR are cheap. <b>Alternative:</b> fix the data (confident learning, review) and train normally.</p>`,
+    must: ["States the early-learning fact they share", "One assumption and one failure mode per family", "Symmetric vs class-conditional noise distinction"],
+    nice: ["Numbers for at least two methods"],
+    senior: ["Says early stopping is the baseline, and that cleaning data may beat all three"],
+    flags: ["Treats symmetric-noise benchmark results as general", "Ignores rare classes in sample selection"],
+    follow: ["Which would you choose for a long-tailed dataset?", "How would you set the noise rate τ without clean labels?", "How do you know a method helped, if your validation labels are noisy?"] },
+  { id: "debug", code: "D", label: "Debug scenario", diff: 2,
+    prompt: "You fine-tune a classifier on 300,000 images whose labels came from product keywords. Training accuracy climbs to 99%. Validation accuracy (same labelling pipeline) peaks at epoch 4 and drops 12 points by epoch 30. A small hand-labelled set shows the same peak but a larger drop. What is happening and what do you do?",
+    model: `<p><b>Diagnosis.</b> Early learning, then memorization of noisy labels. The network first learns the shared pattern (validation peaks at epoch 4), then fits the wrong keyword labels one by one (training accuracy 99%, far above the label accuracy). The hand-labelled set drops more because the noisy validation set shares the training labels' systematic errors and partly rewards their memorization.</p>
+<p><b>Confirm.</b> Hand-check 200 random training labels to estimate the noise rate and its kind (likely confused pairs: shirt/T-shirt). Plot, per epoch, the share of examples whose prediction disagrees with the label; check whether the high-loss examples at epoch 4 are mostly wrong labels.</p>
+<p><b>Fix, in order.</b></p>
+<ol>
+<li>Early stopping on the <i>clean</i> set (choose epoch ≈ 4), and expand that set to a few hundred per class; adjudicate it.</li>
+<li>Find errors: cross-validated probabilities, confident learning, review the ranked suspects (expect about half to be real errors at the top).</li>
+<li>Fix the source: keyword rules for confused classes, taxonomy merges.</li>
+<li>Train with GCE or co-teaching/DivideMix for the remaining noise; compare with early-stopped cross-entropy at its best epoch.</li>
+</ol>`,
+    must: ["Identifies memorization of noisy labels after early learning", "Uses the hand-labelled set for model selection", "Measures the noise rate on a sample"],
+    nice: ["Explains why the noisy validation set drops less (shared systematic errors)"],
+    senior: ["Fixes the labelling source, not only the training"],
+    flags: ["Blames overfitting generically and adds dropout only", "Selects the epoch on the noisy validation set"],
+    follow: ["How many clean validation labels do you need?", "What if the errors concentrate in one rare class?", "How would you tell memorization from ordinary overfitting?"] },
+  { id: "design", code: "S", label: "System design", diff: 3,
+    prompt: "Design the labelling and evaluation process for a visual defect classifier (8 defect types plus 'OK') at a factory. Three trained inspectors are available part-time; they disagree on borderline scratches. You have 200,000 unlabelled images and a fixed annotation budget.",
+    model: `<ul>
+<li><b>Guideline first:</b> written definitions with example images of each defect and of borderline cases; a pilot of 300 images labelled by all three inspectors; compute Cohen's kappa per class, revise the guideline where kappa is low (borderline scratches).</li>
+<li><b>Evaluation set:</b> 3,000 to 5,000 images stratified by defect type and by line/shift, labelled by all three, disagreements adjudicated in a meeting; record which cases were disputed. Report the model's agreement next to the inspectors' kappa.</li>
+<li><b>Training set:</b> one label per image for most, a second vote for classes with low kappa; an explicit "uncertain" option rather than a forced choice.</li>
+<li><b>Cleaning loop:</b> train with cross-validation, run confident learning, send the ranked suspects to an inspector; track precision of the queue and stop when it falls.</li>
+<li><b>Training:</b> early stopping on the adjudicated set; GCE or small-loss selection if the measured noise is high, checking per class that rare defects are not dropped.</li>
+<li><b>Ambiguity as output:</b> if borderline scratches are genuinely ambiguous, train with soft labels and route low-confidence predictions to a human.</li>
+<li><b>Monitoring:</b> periodic re-labelling of a random sample to catch guideline drift.</li>
+</ul>`,
+    must: ["Adjudicated, stratified evaluation set", "Measures inter-inspector agreement and fixes the guideline", "A targeted relabelling loop rather than full redundancy"],
+    nice: ["Soft labels or an uncertain class for genuine ambiguity"],
+    senior: ["Budget allocation argued with numbers; per-class checks for rare defects"],
+    flags: ["Uses majority vote of noisy labels as test truth without adjudication", "Spends the budget on triple-labelling everything"],
+    follow: ["How do you split the budget between evaluation and training labels?", "What if one inspector is systematically stricter?", "How do you handle a new defect type?"] },
+  { id: "paper", code: "P", label: "Paper discussion", diff: 3,
+    prompt: "Discuss Northcutt, Athalye and Mueller (2021), 'Pervasive label errors in test sets destabilize machine learning benchmarks'. What did they do, what did they find, and what are the limits of the conclusions?",
+    model: `<p><b>Method.</b> Confident learning with cross-validated probabilities flagged candidate errors in the test sets of ten datasets; five crowd workers checked each candidate; an example counted as an error if fewer than three of five agreed with its given label. Errors were sorted into correctable, multi-label, neither, and no agreement.</p>
+<p><b>Findings.</b> At least 3.3% errors on average; ImageNet validation 2,916 of 50,000 (5.83%), CIFAR-100 5.85%, CIFAR-10 0.54%, QuickDraw an estimated 10%. About half of the flagged candidates were confirmed. On corrected labels, raising the share of correctable examples from 2.9% to 9% makes ResNet-18 beat ResNet-50; on CIFAR-10, 5 points make VGG-11 beat VGG-19. Larger models fit the systematic errors that training and test labels share.</p>
+<p><b>Limits.</b> Only flagged examples were checked, so counts are lower bounds and biased towards what the flagging models find. Crowd workers are not experts (dog breeds). The ranking result simulates test sets by reweighting correctable and clean examples; it shows sensitivity rather than a measured reversal on the natural test set. Multi-label cases are errors of format, not of annotators.</p>
+<p><b>Practice.</b> Clean and adjudicate evaluation sets; report on corrected labels and on disputed slices; prefer multi-label metrics (ReaL) at the top of a leaderboard.</p>`,
+    must: ["Describes flag-then-validate procedure", "Quotes the average and the ImageNet figure", "Explains the ranking mechanism (systematic errors fitted by large models)"],
+    nice: ["Mentions the four error categories"],
+    senior: ["Identifies the lower-bound and simulated-prevalence limits"],
+    flags: ["Claims ImageNet rankings are reversed on the actual test set", "Treats crowd validation as ground truth without caveat"],
+    follow: ["How would you check the result with expert labels?", "How does ReaL relate to these findings?", "What would you change in a benchmark you maintain?"] }
+];
 
 /* ================= boot ================= */
 Course.lesson({
