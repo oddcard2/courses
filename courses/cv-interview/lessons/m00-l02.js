@@ -430,7 +430,7 @@ const Lab = (function () {
   }
   function chartSize() {
     const svg = $("#svgD2Size"); svg.innerHTML = "";
-    const A = axes(svg, "test accuracy, shapes at their training columns", "training images (log scale)");
+    const A = axes(svg, "test accuracy, no shift", "training images (log scale)");
     const X = (N) => A.x0 + (Math.log10(N) - 2) / (Math.log10(3000) - 2) * (A.x1 - A.x0);
     txt(svg, { x: A.x1, y: A.Y(0.25) - 4, "text-anchor": "end", class: "d2-n" }, "chance", `fill:${A.mut}`);
     SIZES.forEach(N => txt(svg, { x: X(N), y: A.y1 + 15, "text-anchor": "middle", class: "d2-n" }, comma(N), `fill:${A.mut}`));
@@ -446,7 +446,7 @@ const Lab = (function () {
   function chartShift() {
     const svg = $("#svgD2Shift"); svg.innerHTML = "";
     const r = res[key(st.perm, st.N)];
-    const A = axes(svg, r ? `test accuracy by shift (${comma(st.N)} images${st.perm ? ", permuted" : ""})` : "test accuracy by shift (train this size first)", "shape moved right, px");
+    const A = axes(svg, r ? `test accuracy by shift · ${comma(st.N)}${st.perm ? " · permuted" : ""}` : "by shift (train this size first)", "shape moved right, px");
     const X = (s) => A.x0 + s / L.MAXSHIFT * (A.x1 - A.x0), edge = L.S - L.K - L.XMAX - 1; /* from this shift on, some test shapes touch the right edge */
     svgEl("rect", { x: X(edge - 0.5), y: A.y0, width: X(L.MAXSHIFT) - X(edge - 0.5), height: A.y1 - A.y0, fill: css("--sunk"), "fill-opacity": 0.7 }, svg);
     txt(svg, { x: X(L.MAXSHIFT) - 2, y: A.y0 + 12, "text-anchor": "end", class: "d2-n" }, "at the edge", `fill:${A.mut}`);
