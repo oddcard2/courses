@@ -259,7 +259,7 @@ const LAB = (function () {
 /* ================= live lab: standard, FGSM and PGD training ================= */
 const Lab = (function () {
   const NAMES = ["Standard", "FGSM-trained", "PGD-trained"], COLS = ["--hot", "--accent", "--good"];
-  let eps = 0.06, seed = 1, run = null, phase = "idle", raf = 0, t0 = 0, tDone = 0, mapIdx = -1;
+  let eps = 0.06, seed = 1, run = null, phase = "idle", raf = 0, t0 = 0, tDone = 0, mapIdx = -1, lastMark = "";
   function reset() {
     stop(); run = new LAB.Run(seed, eps); phase = "idle"; tDone = 0;
     mapIdx = run.te.findIndex(e => e.pres && e.y === 1);
@@ -272,10 +272,12 @@ const Lab = (function () {
       else if (phase === "eval") { if (run.finishStep()) { phase = "done"; tDone = (performance.now() - t0) / 1000; break; } }
       else break;
     }
-    render();
+    /* redraw only when something visible changed: a new epoch, a few more evaluation steps, or the end */
+    const mark = phase + ":" + run.ep + ":" + Math.floor((run.ti || 0) / 4);
+    if (mark !== lastMark) { lastMark = mark; render(); }
     if (phase === "train" || phase === "eval") raf = requestAnimationFrame(frame); else { raf = 0; $("#v92labRun").textContent = "Train again"; }
   }
-  function start() { if (phase === "done") reset(); phase = "train"; t0 = performance.now(); $("#v92labRun").textContent = "Training…"; raf = requestAnimationFrame(frame); }
+  function start() { if (phase === "done") reset(); phase = "train"; lastMark = ""; render(); t0 = performance.now(); $("#v92labRun").textContent = "Training…"; raf = requestAnimationFrame(frame); }
   function stop() { if (raf) cancelAnimationFrame(raf); raf = 0; if (phase === "train" || phase === "eval") phase = "idle"; const b = $("#v92labRun"); if (b) b.textContent = "Train"; }
 
   function axes(svg, x0, x1, y0, y1, xt, xs, title, xlab) {
