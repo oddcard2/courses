@@ -716,7 +716,7 @@ problem(16,"3Sum Closest","3sum-closest",
 "If two sums tie, return the smaller. Does that change the eliminations?")
 
 problem(18,"4Sum","4sum",
-"Find all unique value quadruples from one integer array that sum to target. Use four distinct indices. Values and target can be as large as a billion in magnitude.",
+"Find all unique value quadruples from one integer array of up to 200 entries that sum to target. Use four distinct indices. Values and target can be as large as a billion in magnitude.",
 "A table of pair sums worked with four independent arrays. What can go wrong when both pairs draw from one array?",
 "Give each ordered quadruple a first and second value. Duplicates compete only within the current choice.",
 "Sort once, fix i then j &gt; i. Skip j only when j &gt; i + 1 and it repeats. Start the remaining scan at j + 1. Skip both matched runs after emitting.",
@@ -764,3 +764,42 @@ Object.assign(interviews,{
   18:["On [1, 2, 3, 9] with target 6, a pair sum of 3 appears useful twice. Can that certify an answer? Give the conditions two pairs must satisfy.",
     "Scan the third index k in increasing order. Before querying any fourth index l &gt; k, insert all sums ending at k − 1 with first index below k − 1. The set then contains exactly the sums of pairs entirely before k. Query target − a[k] − a[l]. This gives expected O(n²) time and O(n²) space. A sum alone cannot recover every unique value quadruple."]
 })
+
+problems[15].variant={
+  prompt:"Count index triples instead of listing unique values. For four zeros and then [−2, −2, 0, 0, 2, 2, 0], predict each answer. Write and test a quadratic-time function with constant scan space after sorting. Explain which duplicate skips you must remove.",
+  label:"Check counts and compare Python",
+  check:"Four zeros give four choices of the omitted index. The mixed case gives 2 × 3 × 2 choices of (−2, 0, 2) plus one all-zero triple, so 13. Fix every first index, even a repeat. Each triple belongs to just one such index. A hit with equal endpoints covers all pairs left in that suffix. Otherwise multiply the two run sizes before skipping. The runs are disjoint, so the guarded scans can cross safely. Each anchor consumes at most n positions. Sorting a copy costs linear working space, the scans use constant space.",
+  code:`def count_triples(nums):
+    a = sorted(nums)
+    total = 0
+    for i in range(len(a) - 2):
+        L, R = i + 1, len(a) - 1
+        while L < R:
+            x, y = a[L], a[R]
+            s = a[i] + x + y
+            if s < 0:
+                L += 1
+            elif s > 0:
+                R -= 1
+            elif x == y:
+                m = R - L + 1
+                total += m * (m - 1) // 2
+                break
+            else:
+                first, last = L, R
+                while L <= R and a[L] == x:
+                    L += 1
+                while L <= R and a[R] == y:
+                    R -= 1
+                total += (L - first) * (last - R)
+    return total
+
+assert count_triples([0] * 4) == 4
+assert count_triples([-2, -2, 0, 0, 2, 2, 0]) == 13`
+}
+
+problems[18].variant={
+  prompt:"Compare two hypothetical interviews. At n = 200 list all answers. At n = 2,000 answer only yes or no. Allow two million stored pair sums and ten million pair comparisons or table operations in each case, ignoring sort and output costs. How many two-index prefixes leave room for two more positions? Estimate the scan work. Which contract lets you keep just one entry per sum, and why?",
+  label:"Compare the budgets",
+  check:"Choose two of the first n − 2 positions. That gives (n − 2)(n − 3)/2 prefixes before duplicate skips, or 19,503 and 1,995,003. For each second index j there are j first indices and at most n − j − 2 comparisons. Summing gives (n − 1)(n − 2)(n − 3)/6, or 1,293,699 versus 1,329,336,999. Only the smaller full scan fits in the worst case. For existence, store sums of pairs strictly before the queried third index. At most 1,995,003 insertions and as many queries suffice at n = 2,000. One sum entry certifies existence but loses which values produced it. For example (1, 4) and (2, 3) both complete (6, 7) to 18. A list of all answers needs both. This budget counts operations and entries. Actual bytes and hashing costs depend on the implementation."
+}

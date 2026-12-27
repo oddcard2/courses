@@ -325,7 +325,7 @@ function anchorAudit(a,target){
 function anchorDemo(){
   setupDemo(`<label>Values <input id="anchorInput" value="1,1,2,2,3,3"></label>
     <label>Target <input id="residual" type="number" value="6" min="-27" max="27"></label>`,
-    "Use up to 7 sorted values from −9 to 9 and an integer target from −27 to 27. Try six values 1,1,2,2,3,3 at 6. Check the second anchor and the repeated pairs separately. Change the target to 4. Predict what removing all duplicate inputs would lose.",
+    "Use up to 7 sorted values from −9 to 9 and an integer target from −27 to 27. Try six values 1,1,2,2,3,3 at 6. Before opening the trace for anchor 0, predict the first miss. Look for one hit that accounts for four index pairs. Change the target to 4. Which copy of 1 survives the first comparison?",
     ()=>{
       const parsed=readCapInput($("anchorInput").value+"|0"), target=$("residual").valueAsNumber
       if(!parsed || !Number.isInteger(target) || Math.abs(target)>27)return "<p>Check the order, ranges and separators below.</p>"
@@ -336,6 +336,42 @@ function anchorDemo(){
       return `<p>Index triples · ${rows.reduce((s,r)=>s+r.hits.length,0)}. Unique value triples · ${rows.flatMap(r=>r.keep).length}.</p>`+
         matrix([["i · value","Need","Suffix hits (j, k)","Emit values"],...rows.map(r=>[
           r.i+" · "+parsed.a[r.i],r.need,show(r.hits),r.repeated?"Skip anchor":show(r.keep)
-        ])])+`<p>After deleting repeated inputs first · ${show(lost)}. This shortcut can lose valid triples.</p>`
+        ])])+`<p>After deleting repeated inputs first · ${show(lost)}. This shortcut can lose valid triples.</p>`+suffixTables(parsed.a,rows)
     },"Compare triples")
+}
+
+// Match the value_pairs generator. Keep both bounds before and after each probe.
+function suffixTrace(a,start,need){
+  const steps=[]
+  let left=start,right=a.length-1
+  while(left<right){
+    const x=a[left],y=a[right],s=x+y,from=[left,right]
+    let action
+    if(s<need){
+      left++
+      action="Low · drop row"
+    }else if(s>need){
+      right--
+      action="High · drop column"
+    }else{
+      while(left<right && a[left]===x)left++
+      while(left<right && a[right]===y)right--
+      action=`Emit (${x}, ${y}) · skip runs`
+    }
+    steps.push({from,x,y,action,hit:s===need,to:[left,right]})
+  }
+  return steps
+}
+
+function suffixTables(a,rows){
+  return rows.filter(r=>!r.repeated).map(({i,need,hits})=>{
+    const steps=suffixTrace(a,i+1,need)
+    const cells=steps.map(({from,x,y,action,hit,to})=>{
+      const count=hit?hits.filter(([j,k])=>a[j]===x && a[k]===y).length:0
+      return [from.join(", "),x+" + "+y+" = "+(x+y),action+(hit?" · "+count+" index "+(count===1?"pair":"pairs"):""),to.join(", ")]
+    })
+    return reveal(`Anchor ${i} · need ${need} · trace the suffix`,
+      "Follow left and right indices in value_pairs from Python tricks. Each row spans one comparison and all moves before the next comparison. Stop when the indices meet.",
+      matrix([["L, R","Sum","Decision","Next L, R"],...cells]))
+  }).join("")
 }

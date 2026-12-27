@@ -209,7 +209,7 @@ function comparison(m,x){
     <h3>Changed constraint</h3><p>${x.adapt}</p>
     <h3>Rate the evidence</h3><p>Use your committed work below. Choose independent only for a step you defended unaided. Mark code missing until you have tested it. External help counts as prompted. Seeing the full algorithm cue during coding counts as prompted implementation.</p>
     <form id="ratings">${facets.map((f,j)=>`<label>${f}<select required data-rating="${j}">${m.answers[j].trim()?
-        '<option value="">Rate…</option>'+(m.help[j]?'':'<option>Independent</option>')+'<option>Prompted</option>':""}<option>Missing</option></select></label>`).join("")}
+        '<option value="">Rate…</option>'+(prompted(m,x,j)?'':'<option>Independent</option>')+'<option>Prompted</option>':""}<option>Missing</option></select></label>`).join("")}
     <label>Confidence<select required id="confidence"><option value="">Choose…</option><option>Low</option><option>Medium</option><option>High</option></select></label>
     <button class="primary">Save attempt</button></form>`
 }

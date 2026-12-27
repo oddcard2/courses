@@ -76,16 +76,16 @@ lessons[4].guide = {
     return sum(under(a, cap - a[i], i + 1)
                for i in range(len(a) - 2))`,
       compare:"Copy under from part 4 first. The generator feeds sum one count at a time. There are n − 2 possible anchors for n ≥ 3. The scans take n − 2, n − 3, …, 1 steps. That sums to (n − 2)(n − 1)/2, quadratic time with constant extra space on sorted input.",
-      ask:"Now require an exact total and unique value triples. On [1, 1, 2, 2, 3, 3] at 6, predict both the index count and the distinct results. Then repeat at 4. Which copies compete to fill the same position in a result?",
+      ask:"Now require an exact total and unique value triples. On [1, 1, 2, 2, 3, 3] at 6, predict both the index count and the distinct results. Fix index 0. Which comparison can reject the second 1? Then repeat at 4. Why must the second 1 now remain?",
       widget:"anchors",
-      answer:"At 6 there are 2 × 2 × 2 = 8 index choices but just (1, 2, 3). The first 1 leaves four suffix hits. They all represent one value pair. The second 1 can be skipped as an alternative anchor. At 4 the answer (1, 1, 2) needs both 1s. Only the first 1 acts as anchor. The second 1 is the first legal suffix value. Removing repeated inputs in advance loses both index witnesses for that result.",
+      answer:"At 6 there are 2 × 2 × 2 = 8 index choices but just (1, 2, 3). With the first 1 fixed, the needed sum is 5. Even 1 + 3 falls short. Advance left from 1 to 2. Now 2 + 3 matches and covers four index pairs. Skip both 2s, then retreat the right index until the pointers meet. The second 1 can be skipped as an alternative anchor. At 4 the suffix needs 3. Now 1 + 3 is too large, so drop a 3. The answer (1, 1, 2) needs both 1s. Only the first 1 acts as anchor. The second 1 is the first legal suffix value. Removing repeated inputs in advance loses both index witnesses for that result.",
       after:"The widget enumerates every suffix pair for inspection. In the optimized version, skip repeated anchors at the same depth and skip matched pair runs separately. A depth is one position in the output. Never skip the first legal choice just because it equals the previous depth’s choice."
     },
     {
       title:"Prove the step from k to k − 1",
       text:[
         "In k-sum, select k distinct positions totaling a target T. For unique value results, sort once and represent each answer in nondecreasing order. A search on a suffix starting at s needs r more values. Choose index i from s through n − r inclusive to leave room. Recurse from i + 1 for r − 1 values totaling T − a[i]. At r = 2, use the unique-pair scan.",
-        "Which branches have the same first value? Keep the earliest. Its suffix contains every later branch’s suffix. By induction, if the smaller search emits every distinct completion once, so does this branch. Different first values yield disjoint outputs. The pair proof supplies the base. Increasing indices exclude reuse, and r falls on every recursive call."
+        "Which branches have the same first value? Keep the earliest. Its suffix contains every later branch’s suffix. By induction, if the smaller search emits every distinct completion once, so does this branch. Different first values yield disjoint outputs. The pair proof supplies the base. Increasing indices exclude reuse, and r falls on every recursive call.</p><p>Try four choices on [1, 1, 2, 2, 3] at target 6. Write the next suffix call after choosing the first 1. Push each choice onto a shared list called path. What must path contain when you return from the second 1 and try the 2 instead?"
       ],
       ask:"Trace [1, 1, 2, 2, 3] for four values totaling 6. Mark the first wrong decision in this loop. Then price a general search for fixed k ≥ 2.",
       bug:`# Broken duplicate test inside a search starting at s
@@ -94,6 +94,25 @@ for i in range(s, len(a) - r + 1):
         continue`,
       answer:"After choosing index 0 the target is 5. At depth two, s = 1. The shown condition skips index 1 even though no sibling has used the value 1 yet. Test i &gt; s. Taking the second 1 leaves target 4 on [2, 2, 3]. Reject 2 + 3, then accept 2 + 2. The only result is (1, 1, 2, 2). Three positions cannot supply four values, so a short suffix contributes nothing.",
       after:"At most n choices per anchor and k − 2 anchor levels give at most n^(k−2) pair scans. Each costs O(n), so budget O(n^(k−1)) search time for fixed k, plus O(n log n) sorting and O(kP) to copy P answers. Sorting a copy uses O(n) space. Pass indices and append to a shared path, undoing each append on return. Then the path and call stack use O(k), collected answers O(kP). Copy the path on emission or all results can change together.",
+      code:`def unique_sums(a, k, target):
+    # Sorted input and k >= 2
+    out, path = [], []
+
+    def visit(s, r, need):
+        if r == 2:
+            for x, y in value_pairs(a, s, need):
+                out.append(path + [x, y])
+            return
+        for i in range(s, len(a) - r + 1):
+            if i > s and a[i] == a[i - 1]:
+                continue
+            path.append(a[i])
+            visit(i + 1, r - 1, need - a[i])
+            path.pop()
+
+    visit(0, k, target)
+    return out`,
+      compare:"Copy value_pairs from Python tricks first. With [1, 1, 2, 2, 3] and target 6, visit(1, 3, 5) starts with path [1]. The next call visit(2, 2, 4) sees [1, 1] and emits a fresh [1, 1, 2, 2]. On return pop the second 1 to restore [1] before trying 2. Omitting pop contaminates sibling branches.",
       extensionPrompt:"Can every exact four-value problem use a quadratic pair-sum table? Compare the output here with <a href='#m01-l01/3/454'>4Sum II</a>. Could a full list of answers itself be too large?",
       deeper:["Test the split","Four independent arrays allow any matching left and right pairs. In one array those pairs may share a position. For existence, store only pairs ending strictly before the first index of the queried pair. For full output, take values from −3m to 3m and target zero. Any three distinct positive choices from 1 through m determine a negative fourth in range. This alone gives m(m − 1)(m − 2)/6 distinct answers, cubic in the array length 6m + 1. A quadratic time guarantee cannot include printing them."]
     },
@@ -102,11 +121,11 @@ for i in range(s, len(a) - r + 1):
       text:[
         "What if the interviewer asks for the closest pair sum on sorted data? You can no longer reject a miss just because it misses. On [1, 4, 8, 10] at 13, predict whether 11, 14 or 12 deserves to survive. Break ties toward the smaller sum."
       ],
-      ask:"Prove which pairs each score dominates, meaning it is at least as good as those pairs. Then try a different score on fixed positions. A pair of sensors earns (j − i) × quality[i]. Qualities are nonnegative. Can you safely move the left endpoint on [2, 9, 1]?",
-      answer:"11 is below target but is already the largest sum in row 0. No smaller sum can improve it. Score 11 before dropping the row. Next, 14 is above target and the smallest remaining sum in its column. Score it and drop the column. Finally 12 ties 14 in distance and wins. Keep the smallest (absolute error, sum) seen. Discarded pairs are worse or have the same sum. A single input has no pair. This is a linear scan with constant state.",
-      after:"For sensors, holding i fixed makes the farthest j best because the multiplier is fixed and nonnegative. Keep the right endpoint. Score 2 × 2 = 4, then 1 × 9 = 9. Moving right first loses the winner. The last index has no later partner. This linear scan uses constant state. Sorting would change the scores. Try [9, 1, 2]. The original best is 18. Sorting gives 2.",
+      ask:"Prove which pairs each score dominates, meaning it is at least as good as those pairs. Then try a different score on fixed positions. A pair of sensors earns (j − i) × quality[i]. Qualities are nonnegative. On [2, 9, 1], for a fixed left index which partner maximizes the score? Which pair would you lose by moving the right index first?",
+      answer:"11 is below target but is already the largest sum in row 0. No smaller sum can improve it. Score 11 before dropping the row. Next, 14 is above target and the smallest remaining sum in its column. Score it and drop the column. Finally 12 ties 14 in distance and wins. Keep the smallest (absolute error, sum) seen. Discarded pairs are worse or have the same sum. A single input has no pair. This is a linear scan with constant state.</p><p>For sensors, holding i fixed makes the farthest j best because the multiplier is fixed and nonnegative. Keep the right endpoint. Score 2 × 2 = 4, then 1 × 9 = 9. Moving right first loses the winner. The last index has no later partner. This linear scan uses constant state. Sorting would change the scores. Try [9, 1, 2]. The original best is 18. Sorting gives 2.",
+      after:"Change the score to (j − i) × quality[j]. Before opening the next comparison, give a reversed proof and the winning pair on [2, 9, 1].",
       extensionPrompt:"On a different task, compare a text with its reverse while ignoring spaces. How could two pointers help without any numeric bound? Try “a ba” and a string of only spaces.",
-      deeper:["Compare obligations","The next retained characters at the two ends are forced partners. Skip spaces individually. Compare a with a, then leave b as the center. Spaces alone leave no obligations. A mismatch cannot be repaired unless the task allows deletion. Every step consumes a position. This uses linear time and constant space, while building a reversed copy takes linear space."]
+      deeper:["Compare the reversed bound and text obligations","For fixed j the leftmost partner 0 is optimal. Score the right endpoint, then decrease j. At j = 2 score 2 × 1 = 2. At j = 1 score 1 × 9 = 9, so (0, 1) wins. Dropping 0 after the first comparison would miss it.</p><p>The next retained characters at the two ends are forced partners. Skip spaces individually. Compare a with a, then leave b as the center. Spaces alone leave no obligations. A mismatch cannot be repaired unless the task allows deletion. Every step consumes a position. This uses linear time and constant space, while building a reversed copy takes linear space."]
     }
   ],
   checks:[

@@ -70,6 +70,9 @@ for(let n=0;n<=6;n++)for(let k=0;k<3**n;k++){
 assert.deepEqual(lessons[4].ids,[125,167,11,15,16,18])
 for(const input of lessons[4].presets)assert(readCapInput(input))
 for(const bad of ["1,0|0","4,2,3","10|0","|19","0|",",|0","|0|0","1,".repeat(7)+"1|0"])assert.equal(readCapInput(bad),null)
+const probes=suffixTrace([1,1,2,2,3,3],1,5)
+assert.deepEqual(probes.map(r=>[r.from,r.hit,r.to]),[[[1,5],false,[2,5]],[[2,5],true,[4,4]]])
+assert.deepEqual(suffixTrace([1,1,2,2,3,3],1,3).map(r=>r.to),[[1,4],[1,3],[2,2]])
 const gapRuns=exits[4].options.map((_,i)=>gapTests.map(([a,d])=>gapSteps(a,d,i)))
 assert.deepEqual(gapRuns.map(run=>run[0][3].total),[1,2,3])
 assert.deepEqual(gapRuns[2].map(r=>r.at(-1).total),[6,1,3,2,0,0,0])
@@ -91,6 +94,12 @@ for(let n=0;n<=7;n++)for(let k=0;k<3**n;k++){
     const rows=anchorAudit(a,cap)
     assert.deepEqual(rows.flatMap(r=>r.keep),[...new Set(triples)])
     assert.equal(rows.flatMap(r=>r.hits).length,exact)
+    for(const row of rows.filter(r=>!r.repeated)){
+      const probes=suffixTrace(a,row.i+1,row.need)
+      assert.deepEqual(probes.filter(s=>s.hit).map(s=>[a[row.i],s.x,s.y].join(", ")),row.keep)
+      assert(probes.every(s=>s.from[1]-s.from[0]>s.to[1]-s.to[0]))
+      assert.equal(probes.at(-1).to[0],probes.at(-1).to[1])
+    }
     assert.equal(trace[0].line,2)
     assert.equal(trace.at(-1).line,9)
     for(const [t,s] of trace.entries()){
@@ -186,10 +195,15 @@ assert(prompted(hintsOnly,cases[11],2))
 assert(prompted(hintsOnly,cases[11],3))
 assert(!prompted(hintsOnly,cases[11],4))
 assert(!prompted({...hintsOnly,cues:2},cases[11],3))
+function snippet(src){return src}
+const ratingsFor=m=>comparison({...m,answers:Array(5).fill("yes")},cases[11])
+   .split('data-rating="3">')[1].split("</select>")[0]
+assert(!ratingsFor(hintsOnly).includes("Independent"))
 const db={}
 record("m11",{independent:false})
 startMock(11,false)
 assert(!prompted(db.mock,cases[11],3))
+assert(ratingsFor(db.mock).includes("Independent"))
 assert.equal(records("m11").length,1)
 delete db.attempts.m11
 function persist(){}
@@ -522,6 +536,9 @@ for _ in range(200):
     check(454,sum(sum(t)==0 for t in product(*arrays)),*arrays)
 check(454,200**4,*([[0]*200]*4))
 # Two pointers. Use enumeration by position, including equal occurrences.
+exec(data["problems"]["15"]["variant"]["code"])
+for n,expected_work in [(200,(19503,1293699)),(2000,(1995003,1329336999))]:
+    assert (sum(range(n-2)),sum(j*(n-j-2) for j in range(1,n-2)))==expected_work
 exec(data["exits"][4]["rewrite"]["code"])
 exec(data["extensions"][4]["code"])
 for _,_,code in data["lessons"][4]["tricks"]:
@@ -536,7 +553,7 @@ for wrong in [debug.replace("left += 1","left += 1\n            right -= 1"),
     else:
         raise AssertionError("Lost pair went undetected")
 
-def unique_sums(n, a, k, target):
+def check_unique_sums(n, a, k, target):
     expected={tuple(sorted(t)) for t in combinations(a,k) if sum(t)==target}
     result=methods[n](a[:],target) if n==18 else methods[n](a[:])
     assert sorted(tuple(sorted(t)) for t in result)==sorted(expected)
@@ -545,6 +562,11 @@ def unique_sums(n, a, k, target):
 for n in range(8):
     for a in combinations_with_replacement(range(-2,3),n):
         pairs_by_id=list(combinations(range(n),2))
+        assert count_triples(a[::-1])==sum(sum(c)==0 for c in combinations(a,3))
+        for k in range(2,6):
+            for t in (-2,0,2):
+                expected=sorted({c for c in combinations(a,k) if sum(c)==t})
+                assert list(map(tuple,unique_sums(a,k,t)))==expected
         for t in range(-5,6):
             assert under(a,t)==slow_cap(a,t)
             assert triples_under(a,t)==sum(sum(c)<=t for c in combinations(a,3))
@@ -561,11 +583,11 @@ for n in range(8):
                 if len(winners)==1:
                     check(16,winners[0],list(reversed(a)),t)
             if n:
-                unique_sums(18,list(reversed(a)),4,t)
+                check_unique_sums(18,list(reversed(a)),4,t)
             if t>=0:
                 assert far_apart(a,t)==sum(y-x>=t for x,y in combinations(a,2))
         if n>=3:
-            unique_sums(15,list(reversed(a)),3,0)
+            check_unique_sums(15,list(reversed(a)),3,0)
 for n in range(1,6):
     for text in product("aA0. ",repeat=n):
         clean="".join(c.lower() for c in text if c not in ". ")
@@ -573,7 +595,7 @@ for n in range(1,6):
 for n in range(2,7):
     for h in product(range(4),repeat=n):
         check(11,max((j-i)*min(h[i],h[j]) for i,j in combinations(range(n),2)),h)
-unique_sums(18,[-10**9,10**9]*3,4,0)
+check_unique_sums(18,[-10**9,10**9]*3,4,0)
 check(16,6,[-4,2,3,8],5)
 for n in range(6):
     for xs in combinations_with_replacement([-1,0,0.5,2,3,4],n):

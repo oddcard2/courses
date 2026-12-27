@@ -1,5 +1,5 @@
 window.COURSE = {
-  "version": "7",
+  "version": "8",
   "title": "Python Coding Interview Prep",
   "storeKey": "patternlab.course.v1",
   "modules": [
