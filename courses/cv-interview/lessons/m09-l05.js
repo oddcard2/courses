@@ -311,7 +311,7 @@ const Rank = (function () {
       ["Measured gap", sg(s.dm) + " pts", `A ${pct(s.mA)} · B ${pct(s.mB)} on the given labels`],
       ["True gap", sg(s.da) + " pts", `A ${pct(s.aA)} · B ${pct(s.aB)} on correct labels`],
       ["Measured order wrong", pct(s.pWrong), `in this share of test sets of ${n.toLocaleString("en-US")} images`],
-      ["True order flips at", isFinite(f) ? pct(f) : "never", "share of wrong test labels"]
+      ["True order flips at", isFinite(f) ? pct(f) : "never", isFinite(f) ? "share of wrong test labels" : "B never repeats more label errors than A"]
     ]);
   }
   function init() {
@@ -359,7 +359,7 @@ const QS = [
     stem: "<p>Which of these are sources of wrong labels in a dataset? Select all that apply.</p>",
     options: [
       ["Keywords in the text around a product photo", "Correct. Clothing1M's text-derived labels were 61.54% right."],
-      ["Fatigue and fine distinctions for crowd annotators", "Correct. A single CIFAR-10N worker got 17 to 18% of the training images wrong; CIFAR-100N's fine labels 40.20%."],
+      ["Fatigue and fine distinctions for crowd annotators", "Correct. Each single-worker label set of CIFAR-10N is 17 to 18% wrong; CIFAR-100N's fine labels 40.20%."],
       ["A single-label format for images with several objects", "Correct. About 29% of the images ReaL re-annotated had several objects or synonymous labels; a single label is then often 'wrong' for a valid answer."],
       ["Training for too many epochs", "No. That is memorization of existing wrong labels, not a source of them. It is what makes noise harmful."],
       ["Pre-labels from a model that annotators only confirm", "Correct. The model's systematic errors become the dataset's when confirmation is cheap."]
