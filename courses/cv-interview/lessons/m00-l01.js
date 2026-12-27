@@ -367,7 +367,7 @@ const Rs = (function () {
     paintGray($("#itRsOut"), n, n, r.out);
     $("#itRsCap").textContent = `${METHODS[st.meth]} · ×1/${st.s} → ${n}×${n} · filtered in ${st.lin ? "linear light" : "stored sRGB values"}`;
     $("#itRsRes").innerHTML = resHTML([
-      ["Output mean", r.outMean.toFixed(0), `light-preserving value: ${r.wantMean.toFixed(0)}`],
+      ["Output mean", r.outMean.toFixed(0), `a flat patch with the input's light: ${r.wantMean.toFixed(0)}`],
       ["Light kept", (100 * r.light).toFixed(0) + "%", "mean linear light, output ÷ input"],
       ["Difference from reference", r.rmse.toFixed(1), "RMS, 0–255; reference = antialiased in linear light"],
       ["Line peak at each shift", r.peaks.join(" · "), `lines pattern, input shifted 0 to ${st.s - 1} px`]
@@ -654,7 +654,198 @@ const Mem = (function () {
   return { init, human };
 })();
 
-/*@@DATA@@*/
+/* ================= cheat sheet ================= */
+const CARDS = [
+  ["What OpenCV <code>imread</code> returns", "A <code>uint8</code> array, shape H × W × 3, channels in <b>BGR</b> order, with the EXIF orientation already applied. PIL and most training code use RGB."],
+  ["Bayer pattern", "RGGB 2 × 2 tile: half the pixels green, a quarter red, a quarter blue. Demosaicking estimates the two missing colours; red and blue alias first, which shows as false colour and moiré."],
+  ["What an ISP does", "Black level, white balance, demosaicking, colour matrix, denoising, sharpening, tone curve and gamma, compression. Tuned per device for people, so a new camera is a distribution shift."],
+  ["Luma weights", "Y′ = 0.299 R′ + 0.587 G′ + 0.114 B′ (Rec. 601, on gamma-encoded values). Physical luminance uses linear values and 0.2126, 0.7152, 0.0722."],
+  ["Why JPEG uses YCbCr", "It separates brightness from colour, so colour can be stored at a quarter of the samples (4:2:0) with little visible loss, and luma gets the finer quantization."],
+  ["sRGB is not linear", "Stored values ≈ light<sup>1/2.2</sup>. Averaging 0 and 255 gives 128 (21% of the light); half the light is 188. Averaging stored values always darkens high-contrast detail."],
+  ["Antialiased resizing", "Shrinking by s needs a low-pass filter about s pixels wide. Bilinear without antialias reads only 2 pixels per output pixel and aliases. PIL and torchvision Resize (≥ 0.17) antialias; interpolate, cv2 and tf default do not."],
+  ["NCHW and NHWC strides", "NCHW: (CHW, HW, W, 1). NHWC in (N, C, H, W) index order: (HWC, 1, WC, C), what PyTorch reports for channels_last."],
+  ["<code>permute</code> and <code>contiguous</code>", "permute is a free view with reordered strides; the data is copied only by <code>.contiguous()</code> or by the first kernel that needs a standard layout."],
+  ["Memory of a 224 × 224 RGB image", "150,528 bytes as uint8; 602,112 as float32. A batch of 256: 36.8 MiB against 147 MiB."],
+  ["ImageNet normalization", "Mean (0.485, 0.456, 0.406), std (0.229, 0.224, 0.225) on RGB in [0, 1]. Use whatever the weights were trained with."],
+  ["Folding normalization", "w′ = w / σ<sub>c</sub>, b′ = b − Σ w μ<sub>c</sub> / σ<sub>c</sub>. Caveat: zero padding now pads black instead of the mean; pad raw input with μ."],
+  ["Quantization noise", "Step Δ = range / 2<sup>b</sup>, error variance Δ²/12, about 6 dB of SNR per bit. JPEG: the same per DCT coefficient, with a step per frequency."],
+  ["float16 and bfloat16", "float16 is exact for integers up to 2,048, bfloat16 only up to 256. Normalize 12- or 16-bit data before casting."]
+];
+
+/* ================= quiz ================= */
+const QS = [
+  { id: "bytes", type: "numeric", diff: 1,
+    stem: "<p>How many bytes does one 224 × 224 RGB image take as <code>uint8</code>?</p>",
+    answer: 150528, tol: 0, unit: "bytes",
+    mistakes: { 50176: "That is one channel. Multiply by 3 channels.", 602112: "That is float32 (4 bytes per value). uint8 is 1 byte per value.", 1204224: "That is 8 bytes per value (float64)." },
+    explain: "224 · 224 · 3 · 1 byte = 150,528 bytes, about 147 KiB. A batch of 256 is 36.8 MiB as uint8 and 147 MiB as float32." },
+  { id: "cv2", type: "single", diff: 1,
+    stem: "<p>What does <code>cv2.imread(\"photo.jpg\")</code> return for a colour JPEG?</p>",
+    options: [
+      ["A float32 array, shape (3, H, W), RGB", "OpenCV converts neither to float nor to channels-first."],
+      ["A uint8 array, shape (H, W, 3), BGR", "Correct. OpenCV's channel order is BGR; convert with cv2.cvtColor before using RGB-trained weights."],
+      ["A uint8 array, shape (H, W, 3), RGB", "PIL gives RGB. OpenCV gives BGR."],
+      ["A uint8 array, shape (W, H, 3), BGR", "Image arrays are row-major: height first."]
+    ], correct: [1],
+    explain: "Channel order is one of the most common train–serve bugs. It costs accuracy without failing loudly, and the model often stays confident, so it is easy to miss." },
+  { id: "luma", type: "single", diff: 1,
+    stem: "<p>Why does the standard grayscale conversion weight green most heavily (0.587)?</p>",
+    options: [
+      ["Bayer sensors have twice as many green pixels, so green is less noisy.", "The Bayer pattern doubles green for the same underlying reason, but the weights come from perception, not from sensor noise."],
+      ["Human brightness perception is most sensitive to green light.", "Correct. Luma approximates perceived brightness, which is dominated by green."],
+      ["Green is the middle channel, so it gets the largest weight by convention.", "There is no such convention; the weights come from how bright each primary looks."],
+      ["It compensates for gamma encoding, which darkens green the most.", "The same transfer curve applies to all three channels."]
+    ], correct: [1],
+    explain: "A plain average makes saturated blue look too bright and yellow too dark: in the channel lab, the blue patch is 89 as an average and 70 as luma." },
+  { id: "transpose", type: "code", diff: 1,
+    stem: "<p>What is the shape of <code>x</code>?</p><pre><code>img = np.zeros((480, 640, 3), dtype=np.uint8)   # H, W, C\nx = img.transpose(2, 0, 1)[None]</code></pre>",
+    options: [
+      ["(1, 3, 480, 640)", "Correct. transpose(2, 0, 1) moves channels first; [None] adds a batch dimension in front."],
+      ["(1, 640, 480, 3)", "transpose takes the new order of the existing axes: axis 2 (C), then 0 (H), then 1 (W)."],
+      ["(3, 480, 640, 1)", "[None] inserts the new axis at the front, not at the end."],
+      ["(1, 3, 640, 480)", "Height (axis 0) comes before width (axis 1) in the new order."]
+    ], correct: [0],
+    explain: "This is HWC → NCHW. The transpose only changes strides; the result is a non-contiguous view until something copies it." },
+  { id: "pipeline", type: "order", diff: 1,
+    stem: "<p>Order these steps of a typical camera-to-JPEG pipeline.</p>",
+    items: ["Light passes the colour filter array onto the sensor", "Analog-to-digital conversion produces raw values", "Demosaicking fills in the two missing colours at each pixel", "A tone curve encodes the values as sRGB", "JPEG converts to YCbCr, subsamples chroma and quantizes DCT blocks"],
+    start: [2, 4, 0, 3, 1],
+    explain: "Real ISPs add black-level correction, white balance, a colour matrix, denoising and sharpening around these steps. For interviews: what a network receives has been heavily processed, differently by every camera." },
+  { id: "offset", type: "numeric", diff: 2,
+    stem: "<p>A tensor of shape (N, C, H, W) = (2, 3, 4, 5) is stored contiguously in <b>NCHW</b>. What is the flat offset of element (n, c, h, w) = (1, 0, 2, 3)?</p>",
+    answer: 73, tol: 0, unit: "elements",
+    mistakes: { 99: "That is the NHWC offset: ((1·4 + 2)·5 + 3)·3 + 0 = 99.", 13: "You dropped the batch term n·C·H·W = 60." },
+    explain: "((1·3 + 0)·4 + 2)·5 + 3 = (12 + 2)·5 + 3 = 73. Equivalently 1·60 + 0·20 + 2·5 + 3·1 with strides (60, 20, 5, 1)." },
+  { id: "norm", type: "multi", diff: 2,
+    stem: "<p>Which statements about per-channel input normalization (subtract mean, divide by standard deviation) are true? Select all that apply.</p>",
+    options: [
+      ["It keeps first-layer pre-activations and gradients in a similar range across channels, which helps optimization.", "True. First-layer gradients scale with the inputs; centering and scaling improves conditioning."],
+      ["Pretrained weights expect the same normalization at inference as during training.", "True. A mismatch shifts every activation in the network, including against stored BatchNorm statistics."],
+      ["It can be folded into the first convolution's weights and bias.", "True, apart from a border effect from padding (M4)."],
+      ["With BatchNorm in the network, input normalization has no effect at all, even for pretrained weights.", "False. BatchNorm's running statistics were computed on normalized inputs; raw inputs change the pretrained model's behaviour."],
+      ["The ImageNet mean and standard deviation are the right values for any dataset.", "False. They are ImageNet statistics; use the values your weights were trained with, or your own data's statistics when training from scratch."]
+    ], correct: [0, 1, 2],
+    explain: "Normalization belongs to the model's training distribution, so it belongs with the model, ideally inside the exported graph." },
+  { id: "yuv", type: "numeric", diff: 2,
+    stem: "<p>How many bytes is one 1920 × 1080 frame in 8-bit YUV 4:2:0 (for example NV12)?</p>",
+    answer: 3110400, tol: 0, unit: "bytes",
+    mistakes: { 6220800: "That is 3 bytes per pixel (RGB or YUV 4:4:4). In 4:2:0 each chroma plane is a quarter of the size.", 4147200: "That is 4:2:2 (2 bytes per pixel).", 2073600: "That is the luma plane alone." },
+    explain: "Luma: 1920 · 1080 = 2,073,600 bytes. Each chroma plane: 960 · 540 = 518,400. Total 2,073,600 + 2 · 518,400 = 3,110,400 bytes, 1.5 bytes per pixel." },
+  { id: "resize", type: "numeric", diff: 2,
+    stem: "<p>You shrink an image by a factor of 4 with bilinear interpolation, <code>antialias=False</code> and half-pixel centres. Along one row, how many input pixels contribute to each output pixel?</p>",
+    answer: 2, tol: 0, unit: "pixels",
+    mistakes: { 4: "Four is what an area (box) filter reads: all the input pixels the output pixel covers. Bilinear without antialiasing ignores half of them.", 1: "One is nearest-neighbour. Bilinear interpolates between two neighbours.", 8: "About 8 is what antialiased bilinear reads at this factor: its triangle is stretched to 2s pixels." },
+    explain: "Output pixel i samples input position (i + 0.5)·4 − 0.5 = 4i + 1.5, the midpoint of pixels 4i + 1 and 4i + 2. Pixels 4i and 4i + 3 get no weight, so a thin line there vanishes: the resize bench shows line peaks of 0 · 128 · 128 · 0 across shifts." },
+  { id: "bug", type: "code", diff: 2,
+    stem: "<p>This preprocessing feeds an ImageNet-pretrained PyTorch model. Accuracy is several points below the published number, and the model is still confident. What is the most likely bug?</p><pre><code>img = cv2.imread(path)                        # uint8, H×W×3\nimg = cv2.resize(img, (224, 224))\nx = (img / 255.0 - MEAN) / STD               # MEAN, STD in RGB order\nx = torch.from_numpy(x.transpose(2, 0, 1)).float()[None]</code></pre>",
+    options: [
+      ["uint8 arithmetic wraps around in <code>img / 255.0</code>.", "Dividing by a float promotes to float64, so nothing wraps here."],
+      ["cv2.resize expects (height, width), so the image is transposed.", "cv2.resize takes (width, height), but for a square target that makes no difference."],
+      ["The image is BGR, but MEAN and STD (and the model) expect RGB.", "Correct. Red and blue are swapped and normalized with each other's statistics."],
+      ["The transpose should be (2, 1, 0).", "(2, 0, 1) is the correct HWC → CHW permutation; (2, 1, 0) would also swap height and width."]
+    ], correct: [2],
+    explain: "Fix with img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB). A second, smaller source of skew: cv2.resize's bilinear does not antialias when shrinking, unlike PIL's, and the squash to 224 × 224 may not match a training pipeline that resized and centre-cropped." },
+  { id: "srgb", type: "numeric", diff: 3,
+    stem: "<p>You downscale a fine black (0) and white (255) checkerboard by 2. Averaging sRGB values gives 128. What 8-bit sRGB value correctly represents half the light? Round to the nearest integer.</p>",
+    answer: 188, tol: 2, unit: "(0–255)",
+    mistakes: { 128: "That is the average of stored values. It decodes to only about 21% of the light.", 255: "That is full white. Half the light is less than that, but much more than 128.", 64: "Halving the stored value repeats the mistake in the other direction: the curve is not linear." },
+    explain: "Encode linear 0.5 with the sRGB curve: 1.055 · 0.5<sup>1/2.4</sup> − 0.055 ≈ 0.735, and 0.735 · 255 ≈ 188. A pure 2.2 power curve gives about 186, which is also accepted." },
+  { id: "bayer", type: "single", diff: 3,
+    stem: "<p>A camera without an optical low-pass filter photographs gray fabric whose threads alternate white and black on every other pixel column, exactly aligned with the sensor. The sensor is RGGB and demosaicking is bilinear. What does the image show?</p>",
+    options: [
+      ["Sharp gray stripes, because green is sampled in every column.", "Green is sampled in every column, but red and blue only in every other column, so their channels cannot show the stripes, and the three channels disagree."],
+      ["A flat, strongly coloured area (orange or azure, depending on which columns are white) with the stripes gone.", "Correct. Red sites all fall on one kind of column and blue sites on the other, so red is constant at one level and blue at the other, while green averages to the middle: (255, 128, 0) or (0, 128, 255)."],
+      ["Gray stripes with thin colour fringes only at their edges.", "That is what wider stripes look like. At the grid's own Nyquist limit the red and blue channels alias completely."],
+      ["A flat mid-gray.", "That is the result with an optical low-pass filter, which blurs the pattern away before the mosaic samples it."]
+    ], correct: [1],
+    explain: "Each colour plane has its own, sparser sampling grid. Detail above the red and blue planes' Nyquist limit aliases differently in each plane, and different errors in different planes look like colour. The Bayer widget shows a mean false colour of 122 for this case." },
+  { id: "chlast", type: "code", diff: 3,
+    stem: "<p>What does this print?</p><pre><code>x = torch.empty(2, 3, 4, 5).to(memory_format=torch.channels_last)\nprint(x.shape, x.stride())</code></pre>",
+    options: [
+      ["torch.Size([2, 3, 4, 5]) (60, 20, 5, 1)", "Those are the strides of the default contiguous NCHW layout. channels_last changes the strides."],
+      ["torch.Size([2, 3, 4, 5]) (60, 1, 15, 3)", "Correct. The shape and index order stay (N, C, H, W); in memory C is innermost (stride 1), then W (stride C = 3), then H (stride WC = 15), then N (HWC = 60)."],
+      ["torch.Size([2, 4, 5, 3]) (60, 15, 3, 1)", "PyTorch does not reorder the shape for channels_last; it keeps logical NCHW and changes only the strides."],
+      ["torch.Size([2, 3, 4, 5]) (1, 2, 6, 24)", "That would put the batch innermost. In channels_last, the channels of one pixel are adjacent."]
+    ], correct: [1],
+    explain: "x.is_contiguous() is False here, while x.is_contiguous(memory_format=torch.channels_last) is True. Code that calls .contiguous() on such a tensor copies it back to NCHW, often undoing the point of channels_last." },
+  { id: "fold", type: "single", diff: 3,
+    stem: "<p>The first convolution has weights \\(w_{c,m,n}\\) and bias \\(b\\), and inputs are normalized per channel with \\(\\mu_c, \\sigma_c\\). Which weights and bias give the same output on <em>unnormalized</em> inputs (ignoring borders)?</p>",
+    options: [
+      ["\\(w' = w\\,\\sigma_c\\), \\(b' = b + \\sum w\\,\\mu_c\\)", "That inverts the normalization in the wrong direction."],
+      ["\\(w' = w/\\sigma_c\\), \\(b' = b - \\sum_{c,m,n} w_{c,m,n}\\,\\mu_c/\\sigma_c\\)", "Correct. Substitute \\((x - \\mu)/\\sigma\\) and collect the constant terms into the bias."],
+      ["\\(w' = (w - \\mu_c)/\\sigma_c\\), \\(b' = b\\)", "Normalization acts on the inputs, not the weights; the mean term ends up in the bias."],
+      ["\\(w' = w/\\sigma_c\\), \\(b' = b\\)", "This forgets the mean shift, which becomes a constant added to every output."]
+    ], correct: [1],
+    explain: "At the borders, zero padding now pads raw zeros (black) instead of the mean, so outputs near the edges differ slightly unless you pad raw inputs with μ." }
+];
+
+/* ================= open-ended ================= */
+const OES = [
+  { id: "skew", code: "D", label: "Debug scenario", diff: 3,
+    prompt: "A classifier trained in Python (PIL loader, torchvision transforms) gets 92% on the validation set. The C++ service (OpenCV loader) gets 85% on the same images. Walk through your investigation.",
+    model: `<p>A seven-point drop on identical images points at preprocessing, not at the model. I would make both pipelines produce tensors I can compare directly, then find the first step where they diverge.</p>
+<ol>
+<li><b>Reproduce on a few files.</b> Dump the final input tensor from both pipelines for the same 20 to 50 images. Compare per-channel means and standard deviations, and the maximum and mean absolute difference. Swapped R and B means point to channel order; values 255 times too large to the value range; standard deviations around 4 to double normalization.</li>
+<li><b>Channel order.</b> OpenCV decodes to BGR, PIL to RGB. Alone this can cost many points while the model stays confident.</li>
+<li><b>Orientation.</b> OpenCV's imread applies the EXIF orientation tag by default; PIL's Image.open does not unless you call ImageOps.exif_transpose. Phone photos can arrive rotated in one pipeline only. Statistics do not reveal this; per-file differences do.</li>
+<li><b>Resizing.</b> torchvision on PIL images (and on tensors since 0.17) antialiases; cv2.resize with INTER_LINEAR does not when shrinking, and conventions for pixel centres and rounding differ. Check the policy too: resize-then-centre-crop against a direct resize to a square.</li>
+<li><b>Decoding and colour.</b> Different JPEG decoders (chroma upsampling, DCT method) give slightly different pixels; grayscale, CMYK, RGBA or 16-bit files may be handled differently.</li>
+</ol>
+<p>Then bisect: dump the tensor after each step in both pipelines and find the first divergence. Fix: one preprocessing implementation for both, ideally exported inside the model graph (resize, normalize) so the service only decodes; a regression test comparing both pipelines' tensors on a fixed image set with a tolerance; and production monitoring of input statistics plus a small labelled canary set from real devices.</p>`,
+    must: ["Suspects preprocessing before the model", "Mentions BGR against RGB", "Mentions resize implementation or antialiasing differences", "Proposes comparing tensors from both pipelines on the same files"],
+    nice: ["EXIF orientation, with the library difference", "Decoder differences", "Normalization constants, value range or order", "Crop or resize policy"],
+    senior: ["Moves preprocessing into the exported model or one shared library", "Adds a regression test and input monitoring, and notes that statistics miss geometry bugs"],
+    flags: ["Suggests retraining or fine-tuning in C++ first", "Blames floating-point noise without measuring", "Has no method for finding the divergent step"],
+    follow: ["The tensors match to 1e-3 but accuracy still differs. What next?", "How would you monitor this class of problem in production?", "Which of these differences would you fix in training instead of serving, and why?"] },
+  { id: "whynorm", code: "W", label: "Why / mechanism", diff: 2,
+    prompt: "Why do we normalize input images, and does it still matter if the network has BatchNorm?",
+    model: `<p>Two reasons, one about optimization and one about pretrained weights.</p>
+<ul>
+<li><b>Conditioning.</b> A first-layer weight's gradient is the error signal times its input. Raw pixels from 0 to 255, all positive with a mean around 115, make those gradients large and of the same sign for all weights of a unit, so the first layer needs a different learning rate from the rest and its updates zigzag. Centering and scaling per channel fixes both. This is LeCun's classic argument for normalizing any network's inputs.</li>
+<li><b>Matching the training distribution.</b> A pretrained model learned its weights, and its BatchNorm running statistics, on normalized inputs. A different scale shifts every activation; with frozen statistics at inference that hurts directly.</li>
+</ul>
+<p>With BatchNorm after the first convolution, a model trained from scratch is much less sensitive, because BatchNorm re-normalizes the first layer's outputs. The first layer itself is still affected, and pretrained models still need their exact transform. Normalization costs nothing and can be folded into the first convolution, so there is no reason to skip it; the real risk is inconsistency between training and serving.</p>`,
+    must: ["Optimization or conditioning argument (gradient scale, same-sign inputs)", "Pretrained weights expect the training normalization", "Nuanced answer about BatchNorm (it helps, it does not remove the need)"],
+    nice: ["Mentions folding into the first layer", "Mentions per-channel statistics"],
+    senior: ["Points out frozen BatchNorm running statistics at inference", "Frames the real risk as train–serve consistency"],
+    flags: ["“Networks need inputs in [0, 1]” with no reason", "Claims BatchNorm makes input scale irrelevant in all cases"],
+    follow: ["Would you compute mean and standard deviation per image instead of over the dataset? Trade-offs?", "How does this change for 16-bit medical images?", "What happens to zero padding after folding normalization into the first convolution?"] },
+  { id: "ct", code: "S", label: "System design", diff: 3,
+    prompt: "You need to fine-tune an ImageNet-pretrained 2D CNN to detect a finding in CT scans (16-bit Hounsfield units, 512 × 512 slices, 100 to 600 slices per scan). Design the input pipeline.",
+    model: `<p><b>Clarify:</b> is the label per scan, per slice or a mask; which tissue the finding is in; scanner and slice-thickness variety; whether inference must be fast.</p>
+<p><b>Intensity.</b> Convert stored values to HU with the DICOM rescale slope and intercept. Use windowing, not naive scaling to 8 bits: for example three windows (lung −600/1500, soft tissue 40/400, bone 400/1800 as level/width) stacked as the three channels. That gives the pretrained network a 3-channel input with contrast where it matters. Then apply the ImageNet normalization, since the weights expect it. (For a 3D model trained from scratch, nnU-Net's recipe, clipping to foreground percentiles and z-scoring, is the usual alternative.)</p>
+<p><b>Geometry.</b> Resample to a consistent voxel spacing, since slice thickness varies widely across protocols. For context along the third axis, use 2.5D input (neighbouring slices as extra channels, which needs the first-convolution surgery) or aggregate per-slice features with a small sequence model for scan-level labels.</p>
+<p><b>Storage and memory.</b> A 512 × 512 × 300 int16 volume is 150 MiB; keep int16 on disk (compressed arrays, zarr) and window on the fly, so window choices can change without re-exporting. Never store 8-bit PNGs or JPEGs. Sample slices or patches with oversampling of positives, because findings occupy few slices.</p>
+<p><b>Augmentation:</b> small rotations and scaling, flips only where anatomy allows, intensity jitter within the window, simulated noise for low-dose scans.</p>
+<p><b>Validation:</b> split by patient, never by slice, and report per scanner and per protocol to catch domain shift.</p>`,
+    must: ["Uses HU and windowing instead of dividing to 8 bits", "Explains how to get 3 channels for a pretrained model", "Handles slice spacing and resampling", "Splits by patient"],
+    nice: ["2.5D or slice aggregation for 3D context", "Memory estimate and storage format", "Class imbalance and positive oversampling"],
+    senior: ["Stratifies evaluation by scanner and protocol", "Keeps raw int16 and windows on the fly"],
+    flags: ["Converts to 8-bit JPEG first", "Random slice-level train/test split", "Ignores slice thickness"],
+    follow: ["The finding is 3 to 5 mm. Does your resampling preserve it?", "How would you adapt the first convolution to 5 input channels without losing the pretrained weights?", "Validation is great but a new hospital's scans fail. What do you check first?"] },
+  { id: "foldderive", code: "M", label: "Derivation", diff: 3,
+    prompt: "Show how to fold per-channel input normalization into the first convolution. What breaks at the image border, and how would you fix it?",
+    model: `<p>With \\(\\hat x_c = (x_c - \\mu_c)/\\sigma_c\\), the first convolution computes \\(y = b + \\sum_{c,m,n} w_{c,m,n} \\hat x_c[i+m, j+n]\\). Substituting:</p>
+\\[ y = \\Big(b - \\sum_{c,m,n} \\frac{w_{c,m,n}\\mu_c}{\\sigma_c}\\Big) + \\sum_{c,m,n} \\frac{w_{c,m,n}}{\\sigma_c}\\, x_c[i+m, j+n] \\]
+<p>So \\(w'_{c,m,n} = w_{c,m,n}/\\sigma_c\\) and \\(b' = b - \\sum_{c,m,n} w_{c,m,n}\\mu_c/\\sigma_c\\) reproduce the output on raw inputs, removing a preprocessing pass (useful on edge devices; the same algebra as folding BatchNorm). For 0–255 inputs, use \\(255\\sigma_c\\) and \\(255\\mu_c\\).</p>
+<p><b>The border.</b> The bias correction assumes every tap sees a real pixel. With zero padding, the original model padded the <em>normalized</em> input with 0, which is the raw value \\(\\mu_c\\). The folded model pads raw input with 0, which in normalized terms is \\(-\\mu_c/\\sigma_c\\) (about −2 for ImageNet), so outputs within half a kernel of the border change. Fixes: pad the raw input with the per-channel mean explicitly before the convolution, or measure the accuracy impact and accept it. If the model is quantized to int8, recalibrate: dividing by σ ≈ 0.22 scales the weights up about 4.4 times.</p>`,
+    must: ["Correct w′ = w/σ_c", "Correct b′ including the sum over all taps", "Identifies the padding mismatch"],
+    nice: ["Gives a fix for the border (pad with μ)", "Connects to folding BatchNorm"],
+    senior: ["Mentions the quantization range of the new weights", "Gives the normalized-space value of raw zero padding"],
+    flags: ["Folds the mean into the weights instead of the bias", "Forgets the sum over spatial taps in the bias"],
+    follow: ["How do you fold a BatchNorm that comes after a convolution?", "Can you fold normalization if the first layer is a ViT patch embedding?", "Does this work if the first layer has no bias term?"] },
+  { id: "parmar", code: "P", label: "Paper discussion", diff: 2,
+    prompt: "Parmar, Zhang and Zhu (CVPR 2022), \"On Aliased Resizing and Surprising Subtleties in GAN Evaluation\". What did they find, what is the mechanism, and what does it mean for someone shipping an image classifier?",
+    model: `<p><b>Finding.</b> FID, the standard GAN metric, resizes images to 299 × 299 before computing Inception features. The authors showed that the resize function alone changes the score: resizing the same real FFHQ images with PyTorch's or TensorFlow's bilinear instead of PIL's bicubic gives an FID of about 4.3 between two versions of the same images, and a pretrained StyleGAN2 scores 2.98 with PIL bicubic but 7.45 with PyTorch or TensorFlow bilinear, while recent methods on FFHQ typically differ by less than 1. Saving images as JPEG at quality 75 (PIL's default) moved FID by about 21 against the PNG originals.</p>
+<p><b>Mechanism.</b> PIL widens its filter with the downscaling factor (antialiasing); the PyTorch, TensorFlow and OpenCV functions they tested use a fixed-width filter, which aliases when shrinking by a large factor. JPEG at moderate quality removes fine low-contrast texture. Deep features are sensitive to exactly those high-frequency statistics, so a distribution distance accumulates the consistent shift.</p>
+<p><b>Lessons for a classifier.</b> (1) Preprocessing is part of the model: the resize implementation, antialiasing and compression level must match between training and serving. (2) Prefer antialiased resizing for downscaling. (3) Treat compression as part of the data distribution; store datasets losslessly; augment with JPEG quality if deployment varies. (4) When comparing models or reproducing a paper, fix and report the preprocessing, or differences smaller than the preprocessing effect mean nothing. The authors released Clean-FID with a fixed, antialiased resize for this reason.</p>`,
+    must: ["States that the resize implementation changes FID by more than typical method gaps", "Explains antialiasing (adaptive filter width) against fixed-width filters", "Draws the train–serve consistency lesson for classifiers"],
+    nice: ["Mentions the JPEG quality result", "Gives rough numbers from the paper"],
+    senior: ["Generalizes to benchmark comparisons and reproducibility", "Notes that features are sensitive to high-frequency statistics, which is why small pixel differences matter"],
+    flags: ["Thinks the paper is only about GANs", "Claims bilinear is always wrong, without the downscaling-factor argument"],
+    follow: ["Why does enlarging not need antialiasing?", "How would you test whether your own serving resize matches training?", "Would you expect a ViT or a CNN to be more sensitive to aliasing in its input, and why?"] }
+];
+
 
 /* ================= boot ================= */
 Course.lesson({
