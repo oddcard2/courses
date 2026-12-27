@@ -438,7 +438,7 @@ const Lab = (function () {
   const wdName = (wd) => wd > 0.001 ? "strong ℓ2" : "standard ℓ2";
   function render() {
     const k = cur(), R = runs.find(r => key(r.k) === key(k)), st = $("#v93Stat");
-    $("#v93PO").textContent = Math.round(100 * PS[pi]) + "%";
+    $("#v93PO").textContent = Math.round(100 * PS[pi]) + "%"; $("#v93P").setAttribute("aria-valuetext", Math.round(100 * PS[pi]) + "% aligned");
     if (J) st.textContent = `Training ${NAME[J.k.m]} (${J.stage}), ${Math.round(100 * J.k.p)}% aligned, ${wdName(J.k.wd)}, seed ${J.k.seed}: step ${J.s} of ${J.total}, ${((performance.now() - t0) / 1000).toFixed(1)} s` + (queue.length ? ` (${queue.length} more to go)` : "");
     else if (R) st.textContent = `Trained ${NAME[k.m]} in ${R.sec.toFixed(1)} s.` + (k.m === "jtt" ? ` The identification model got ${R.errSet} training examples wrong; ${R.errMinor} of them are among the ${R.cnt[2] + R.cnt[3]} minority examples.` : "") + (k.m === "dfr" ? ` Before the last layer was retrained: worst group ${pct(R.ermEval.worst)}, average ${pct(R.ermEval.avg)}.` : "");
     else st.textContent = `Not trained yet with these settings: ${NAME[k.m]}, ${Math.round(100 * k.p)}% aligned, ${wdName(k.wd)}, seed ${seed}. Press Train.`;
