@@ -1,5 +1,5 @@
 """Run with python3 test_course.py from this directory. Requires Node."""
-from itertools import product
+from itertools import product, combinations, combinations_with_replacement
 from functools import reduce
 from operator import xor
 from collections import Counter
@@ -9,7 +9,7 @@ import subprocess, json, random
 js = """
 const fs=require('fs')
 const source = ['assets/problems','lessons/lessons','assets/traces','assets/discovery','assets/exits','assets/interviews','assets/attempts',
-                'lessons/m01-l01','lessons/m01-l05','lessons/m04-l03','lessons/m06-l04']
+                'lessons/m01-l01','lessons/m01-l02','lessons/m01-l05','lessons/m04-l03','lessons/m06-l04']
 eval(source.map(n=>fs.readFileSync(n+'.js','utf8')).join('\\n')+String.raw`
 const assert=require('assert/strict')
 for (const [i,l] of lessons.entries()) {
@@ -26,11 +26,11 @@ for (const [i,l] of lessons.entries()) {
     assert(interviews[n].length===2 && interviews[n].every(Boolean))
     assert(p.code && p.reasoning && p.test && p.cost && p.follow)
   }
-  for(const step of [windowSteps,gridSteps,dpSteps,pairSteps][i](l.input))assert(step.line<=l.code.split("\\n").length)
+  for(const step of [windowSteps,gridSteps,dpSteps,pairSteps,capSteps][i](l.input))assert(step.line<=l.code.split("\\n").length)
 }
 const catalog=JSON.parse(fs.readFileSync("assets/catalog.js","utf8").split("=")[1].split(";")[0])
 assert.equal(catalog.storeKey,"patternlab.course.v1")
-for(const [i,id] of ["m01-l05","m04-l03","m06-l04","m01-l01"].entries()){
+for(const [i,id] of ["m01-l05","m04-l03","m06-l04","m01-l01","m01-l02"].entries()){
   assert.deepEqual(catalog.ready[id],{pilot:i+1,q:4})
 }
 assert.deepEqual(lessons[3].ids,[217,1,49,36,128,454])
@@ -64,6 +64,60 @@ for(let n=0;n<=6;n++)for(let k=0;k<3**n;k++){
       assert.equal(s.add,s.line===5?null:old)
       assert.equal(s.extra,s.line===7?old+1:null)
       if(s.line===7)assert(s.msg.includes("("+before+", "+before+")"))
+    }
+  }
+}
+assert.deepEqual(lessons[4].ids,[125,167,11,15,16,18])
+for(const input of lessons[4].presets)assert(readCapInput(input))
+for(const bad of ["1,0|0","4,2,3","10|0","|19","0|",",|0","|0|0","1,".repeat(7)+"1|0"])assert.equal(readCapInput(bad),null)
+const gapRuns=exits[4].options.map((_,i)=>gapTests.map(([a,d])=>gapSteps(a,d,i)))
+assert.deepEqual(gapRuns.map(run=>run[0][3].total),[1,2,3])
+assert.deepEqual(gapRuns[2].map(r=>r.at(-1).total),[6,1,3,2,0,0,0])
+assert.equal(capSteps("1,2,3 | 5").at(-1).total,3)
+assert.deepEqual(capSteps(lessons[4].input).slice(1,8).map(s=>s.line),[3,4,5,6,3,4,8])
+for(let n=0;n<=7;n++)for(let k=0;k<3**n;k++){
+  const a=n?[...k.toString(3).padStart(n,"0")].map(x=>Number(x)-1):[]
+  if(a.some((x,i)=>i && a[i-1]>x))continue
+  for(let cap=-3;cap<=3;cap++){
+    const trace=capSteps(a.join(",")+"|"+cap)
+    const triples=[]
+    let exact=0
+    for(let i=0;i<n;i++)for(let j=i+1;j<n;j++)for(let h=j+1;h<n;h++){
+      if(a[i]+a[j]+a[h]===cap){
+        exact++
+        triples.push([a[i],a[j],a[h]].join(", "))
+      }
+    }
+    const rows=anchorAudit(a,cap)
+    assert.deepEqual(rows.flatMap(r=>r.keep),[...new Set(triples)])
+    assert.equal(rows.flatMap(r=>r.hits).length,exact)
+    assert.equal(trace[0].line,2)
+    assert.equal(trace.at(-1).line,9)
+    for(const [t,s] of trace.entries()){
+      const {left,right,line,total}=s
+      const prior=trace[t-1]
+      let subtotal=0
+      for(let i=0;i<n;i++)for(let j=i+1;j<n;j++){
+        if(a[i]+a[j]<=cap && (i<left || j>right || (line===5 && i===left)))subtotal++
+      }
+      assert.equal(total,subtotal)
+      if(line===3 || line===4){
+        assert(left<right)
+        assert.equal(left,prior.left)
+        assert.equal(right,prior.right)
+        if(line===4){
+          const fits=a[left]+a[right]<=cap
+          assert.equal(trace[t+1].line,fits?5:8)
+          assert(s.title.includes(fits?"row fits":"column fails"))
+        }
+      }
+      if(line===5){
+        assert.equal(total-prior.total,right-left)
+        assert.equal(trace[t+1].line,6)
+      }
+      if(line===6)assert.equal(left,prior.left+1)
+      if(line===8)assert.equal(right,prior.right-1)
+      if(line===9)assert(left>=right)
     }
   }
 }
@@ -139,11 +193,11 @@ assert(!records(3)[0].independent && records(3)[1].independent)
 for(let i=0;i<cases.length-1;i++)record("m"+i,{independent:true})
 assert.equal(pickCase(),cases.length-1)
 const tables=[equipment(false),equipment(true)]
-console.log(JSON.stringify({parcelTests,patchResults,extensions,cases,exits,corridor,problems,lessons,windows,bags,grids,tables}))
+console.log(JSON.stringify({gapRuns,gapTests,parcelTests,patchResults,extensions,cases,exits,corridor,problems,lessons,windows,bags,grids,tables}))
 `)
 """
 data=json.loads(subprocess.check_output(['node','-e',js]))
-assert len(data["cases"])==11
+assert len(data["cases"])==13
 for ext in data["extensions"]:
     exec(ext.get("code",""),{})
 mixed=[]
@@ -167,10 +221,20 @@ for i,x in enumerate(data["exits"]):
         elif i==2:
             assert possible([3],6)==(j==0)
             assert possible([2],2)==(j!=1)
-        else:
+        elif i==3:
             actual=[parcels(xs) for xs in data["parcelTests"]]
             assert actual==data["patchResults"][j]
             assert (actual==[3,1,0,0,0,3,3])==(j==2)
+        else:
+            for (a,d),trace in zip(data["gapTests"],data["gapRuns"][j]):
+                assert far_apart(a,d)==trace[-1]["total"]
+                for t,step in enumerate(trace):
+                    prefix=a[:t+1]
+                    assert far_apart(prefix,d)==step["total"]
+                    if j==2:
+                        assert step["total"]==sum(y-x>=d for x,y in combinations(prefix,2))
+                        assert step["left"]==sum(prefix[-1]-v>=d for v in prefix[:-1])
+            assert far_apart([1,1,2,5,5],3)==[3,4,6][j]
 methods={}
 for pid, p in data['problems'].items():
     ns={}
@@ -199,7 +263,7 @@ else:
     raise AssertionError("Debug snippet missed the first bad prefix")
 exec(data["exits"][3]["rewrite"]["code"])
 assert [direct_parcels(xs) for xs in data["parcelTests"]]==data["patchResults"][2]
-assert len(methods)==26
+assert len(methods)==32
 checks=Counter()
 def check(n, expected, *args):
     args=deepcopy(args)
@@ -447,5 +511,71 @@ for _ in range(200):
     arrays=[rng.choices(range(-3,4),k=n) for _ in range(4)]
     check(454,sum(sum(t)==0 for t in product(*arrays)),*arrays)
 check(454,200**4,*([[0]*200]*4))
+# Two pointers. Use enumeration by position, including equal occurrences.
+exec(data["exits"][4]["rewrite"]["code"])
+exec(data["extensions"][4]["code"])
+for _,_,code in data["lessons"][4]["tricks"]:
+    exec(code)
+debug=data["lessons"][4]["guide"]["debug"][2]
+for wrong in [debug.replace("left += 1","left += 1\n            right -= 1"),
+              debug.replace("a[left] + a[right] <= cap", "a[left] + a[right] < cap")]:
+    try:
+        exec(wrong,{})
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError("Lost pair went undetected")
+
+def unique_sums(n, a, k, target):
+    expected={tuple(sorted(t)) for t in combinations(a,k) if sum(t)==target}
+    result=methods[n](a[:],target) if n==18 else methods[n](a[:])
+    assert sorted(tuple(sorted(t)) for t in result)==sorted(expected)
+    checks[n]+=1
+
+for n in range(8):
+    for a in combinations_with_replacement(range(-2,3),n):
+        pairs_by_id=list(combinations(range(n),2))
+        for t in range(-5,6):
+            assert under(a,t)==slow_cap(a,t)
+            assert triples_under(a,t)==sum(sum(c)<=t for c in combinations(a,3))
+            assert list(value_pairs(a,0,t))==sorted({c for c in combinations(a,2) if sum(c)==t})
+            assert sum(partners(a,i,t) for i in range(n))==under(a,t)
+            assert has_product(a,t)==any(x*y==t for x,y in combinations(a,2))
+            witnesses=[[i+1,j+1] for i,j in pairs_by_id if a[i]+a[j]==t]
+            if len(witnesses)==1:
+                check(167,witnesses[0],a,t)
+            if n>=3:
+                sums=set(map(sum,combinations(a,3)))
+                error=min(abs(s-t) for s in sums)
+                winners=[s for s in sums if abs(s-t)==error]
+                if len(winners)==1:
+                    check(16,winners[0],list(reversed(a)),t)
+            if n:
+                unique_sums(18,list(reversed(a)),4,t)
+            if t>=0:
+                assert far_apart(a,t)==sum(y-x>=t for x,y in combinations(a,2))
+        if n>=3:
+            unique_sums(15,list(reversed(a)),3,0)
+for n in range(1,6):
+    for text in product("aA0. ",repeat=n):
+        clean="".join(c.lower() for c in text if c not in ". ")
+        check(125,clean==clean[::-1],"".join(text))
+for n in range(2,7):
+    for h in product(range(4),repeat=n):
+        check(11,max((j-i)*min(h[i],h[j]) for i,j in combinations(range(n),2)),h)
+unique_sums(18,[-10**9,10**9]*3,4,0)
+check(16,6,[-4,2,3,8],5)
+assert under([-2,1,1,4,7],5)==7
+assert [under([1,1,3,3,5,5],t) for t in (5,6)]==[5,10]
+assert triples_under([1,2,2,4],7)==3
+assert 1000*999//2==499500
+assert [max((j-i)*h[i] for i,j in combinations(range(3),2))
+        for h in ([2,9,1],[9,1,2],[1,2,9])]==[9,18,2]
+rng=random.Random(125)
+for _ in range(500):
+    a,b=[rng.choices(range(-20,21),k=rng.randint(0,10)) for _ in range(2)]
+    assert mixed[11](sorted(a),sorted(b))==min((abs(x-y) for x,y in product(a,b)),default=None)
+    n=min(len(a),len(b))
+    assert mixed[12](a[:n],b[:n])==sum(a[j]-a[i]==b[j]-b[i] for i,j in combinations(range(n),2))
 assert checks.keys()==methods.keys()
 print(f"{sum(checks.values())} solution checks across {len(checks)} problems plus lab comparisons passed")

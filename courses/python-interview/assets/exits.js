@@ -428,17 +428,17 @@ function gapSteps(a,d,choice) {
 exits.push({
   title:"How far apart are the readings?",
   ask:"Readings [1, 1, 2, 5, 5] are in nondecreasing order. Count index pairs i &lt; j with a[j] − a[i] ≥ 3. List the partners of each 5 and predict how many new pairs the first 5 adds. Can you scan from left to right in linear time? Explain why a boundary can advance without retreating.",
-  proof:"Each 5 works with indices 0, 1 and 2. The first adds three, the next adds the same three, for six pairs. Fix right. If index i works, every earlier left index works too because its reading is no larger. Those indices stay valid at later ends. Maintain left as the length of the qualifying prefix. It starts at zero. Test the next candidate while it qualifies and lies strictly before right. On stopping, every later partner is too large or illegal. Add left for this right. Both indices advance at most n times. This costs O(n) time and O(1) extra space, even if one arrival moves the boundary many times.",
+  proof:"Each 5 works with indices 0, 1 and 2. The first adds three, the next adds the same three, for six pairs. Fix right. If index i works, every earlier left index works too because its reading is no larger. Those indices stay valid at later ends. Maintain the left index L as the length of the qualifying prefix. It starts at zero. Test the next candidate while it qualifies and lies strictly before right. On stopping, every later partner is too large or illegal. Add L for this right index R. Both indices advance at most n times. This costs O(n) time and O(1) extra space, even if one arrival moves the boundary many times.",
   code:`def far_apart(a, d):
-    left = total = 0
-    for right in range(1, len(a)):
+    L = total = 0
+    for R in range(1, len(a)):
         @:
-            left += 1
-        total += left
+            L += 1
+        total += L
     return total`,
-  options:["if left < right and a[right] - a[left] >= d",
-           "while left < right and a[right] - a[left] > d",
-           "while left < right and a[right] - a[left] >= d"],
+  options:["if L < R and a[R] - a[L] >= d",
+           "while L < R and a[R] - a[L] > d",
+           "while L < R and a[R] - a[L] >= d"],
   test:choice=>{
     const errors=[]
     for(const [a,d] of gapTests){
