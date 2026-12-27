@@ -130,6 +130,13 @@ const LAB = (function () {
   function rngU(seed) { let a = seed >>> 0; return () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
   function gauss(u) { let s = null; return () => { if (s !== null) { const v = s; s = null; return v; } let x = 0; while (x === 0) x = u(); const y = u(), r = Math.sqrt(-2 * Math.log(x)); s = r * Math.sin(2 * Math.PI * y); return r * Math.cos(2 * Math.PI * y); }; }
   const DIRS = [[1, 0], [0, 1], [1, 1], [1, -1]];
+  /* for each position, the 3×3 taps that fall inside the image: [weight index, input index], in row order */
+  const TAPS = [];
+  for (let yy = 0; yy < S; yy++) for (let xx = 0; xx < S; xx++) {
+    const t = [];
+    for (let dy = -1; dy <= 1; dy++) { const py = yy + dy; if (py < 0 || py >= S) continue; for (let dx = -1; dx <= 1; dx++) { const px = xx + dx; if (px < 0 || px >= S) continue; t.push((dy + 1) * 3 + dx + 1, py * S + px); } }
+    TAPS.push(Int32Array.from(t));
+  }
   function sample(u, g) {
     const y = Math.floor(u() * K), x = new Float64Array(D);
     for (let i = 0; i < D; i++) x[i] = NOISE * g();
@@ -147,10 +154,11 @@ const LAB = (function () {
   }
   function fwd(net, x, train) {
     const fa = ACT[net.act][0], zc = new Float64Array(C * D), ac = new Float64Array(C * D);
-    for (let c = 0; c < C; c++) for (let yy = 0; yy < S; yy++) for (let xx = 0; xx < S; xx++) {
-      let s = net.bc[c];
-      for (let dy = -1; dy <= 1; dy++) { const py = yy + dy; if (py < 0 || py >= S) continue; for (let dx = -1; dx <= 1; dx++) { const px = xx + dx; if (px < 0 || px >= S) continue; s += net.Wc[c * 9 + (dy + 1) * 3 + dx + 1] * x[py * S + px]; } }
-      const i = c * D + yy * S + xx; zc[i] = s; ac[i] = fa(s);
+    const Wc = net.Wc;
+    for (let c = 0; c < C; c++) for (let q = 0; q < D; q++) {
+      let s = net.bc[c]; const t = TAPS[q], o = c * 9;
+      for (let r = 0; r < t.length; r += 2) s += Wc[o + t[r]] * x[t[r + 1]];
+      const i = c * D + q; zc[i] = s; ac[i] = fa(s);
     }
     const pf = new Float64Array(F), arg = new Int32Array(F);
     for (let c = 0; c < C; c++) for (let py = 0; py < P; py++) for (let px = 0; px < P; px++) {
@@ -176,8 +184,8 @@ const LAB = (function () {
       for (let j = 0; j < H; j++) { if (!f.mk[j]) continue; const d = dh[j] * f.mk[j] * da(f.zh[j], f.ah[j] / f.mk[j]); if (d === 0) continue; gbh[j] += d; const o = j * F; for (let i = 0; i < F; i++) { gWh[o + i] += d * f.pf[i]; dpf[i] += d * net.Wh[o + i]; } }
       for (let o = 0; o < F; o++) {
         const i = f.arg[o], d = dpf[o] * da(f.zc[i], f.ac[i]); if (d === 0) continue;
-        const c = Math.floor(i / D), r = i % D, yy = Math.floor(r / S), xx = r % S; gbc[c] += d;
-        for (let dy = -1; dy <= 1; dy++) { const py = yy + dy; if (py < 0 || py >= S) continue; for (let dx = -1; dx <= 1; dx++) { const px = xx + dx; if (px < 0 || px >= S) continue; gWc[c * 9 + (dy + 1) * 3 + dx + 1] += d * x[py * S + px]; } }
+        const c = Math.floor(i / D), t = TAPS[i % D], oc = c * 9; gbc[c] += d;
+        for (let r = 0; r < t.length; r += 2) gWc[oc + t[r]] += d * x[t[r + 1]];
       }
     }
     const bs = batch.length;
@@ -211,14 +219,14 @@ const LAB = (function () {
 /* LABCORE END */
 
 const Lab = (function () {
-  let mode = 0, seed = 1, st = null, raf = 0, running = false;
+  let mode = 0, seed = 1, st = null, raf = 0, running = false, drawn = 0;
   function reset() { stop(); st = LAB.create(mode, seed); render(); }
   function frame() {
     const t0 = performance.now();
-    while (st.s < st.steps && performance.now() - t0 < 14) LAB.advance(st);
-    if (st.s >= st.steps) { LAB.finish(st); running = false; raf = 0; $("#a24Run").textContent = "Train again"; }
-    else raf = requestAnimationFrame(frame);
-    render();
+    while (st.s < st.steps && performance.now() - t0 < 30) LAB.advance(st);
+    if (st.s >= st.steps) { LAB.finish(st); running = false; raf = 0; $("#a24Run").textContent = "Train again"; render(); return; }
+    raf = requestAnimationFrame(frame);
+    if (t0 - drawn > 120) { drawn = t0; render(); }
   }
   function run() { if (st.s >= st.steps) { st = LAB.create(mode, seed); } running = true; $("#a24Run").textContent = "Training…"; raf = requestAnimationFrame(frame); }
   function stop() { if (raf) cancelAnimationFrame(raf); raf = 0; running = false; const b = $("#a24Run"); if (b) b.textContent = "Train"; }
