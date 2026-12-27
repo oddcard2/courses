@@ -5,7 +5,7 @@ Experienced Python programmers practice selecting an algorithm, justifying it an
 | ID | Lesson | Status |
 |---|---|---|
 | m01-l01 | Hash tables and counting | review |
-| m01-l02 | Two pointers and k-sum | planned |
+| m01-l02 | Two pointers and k-sum | review |
 | m01-l03 | Prefix sums and differences | planned |
 | m01-l04 | Fixed windows and fingerprints | planned |
 | m01-l05 | Variable windows | review |
@@ -85,3 +85,11 @@ Use [NEW-LESSON-PROMPT.md](NEW-LESSON-PROMPT.md) for the full instructions. To s
 Catalog version 6 adds [m01-l01](lessons/m01-l01.js) in storage slot 4. Display lessons in curriculum order, opening Theory for m01-l01 on a first visit. Keep saved routes, pilot slots 1–3, the original mixed interview indices and `patternlab.course.v1` stable. The four lessons now offer 24 credited practice slots. The exit exercises, optional variants and 11 mixed interviews carry no completion credit.
 
 Ask which facts about earlier items a later lookup needs. Use the pair trace to test update order, the word comparison to test key design and the parcel exercise to test a new matching rule. See the [review comparison](reviews/m01-l01/comparison.md). Human approval and delayed learner evidence remain open.
+
+## Decisions · Two pointers and k-sum · 2026-12-27
+
+Catalog version 9 adds [m01-l02](lessons/m01-l02.js) in storage slot 5. It follows Hash tables and counting in the sidebar. The previous lesson now links directly to it. Keep numeric slots 1–4, mixed interview indices 1–11 and `patternlab.course.v1` stable. The five lessons offer 30 credited practice slots. The two new interviews, Clock agreement and Clock drift, carry no completion credit.
+
+Start by asking which pairs one comparison settles. Use the pair table to justify the count, the suffix traces to distinguish index combinations from unique value results, and the gap exercise to test the direction of a new boundary. If the final algorithm hint remains visible during coding, the learner records implementation as prompted or missing. Retain the original ratings on completed attempts.
+
+See the [independent reviews and revisions](reviews/m01-l02/comparison.md). The lesson stays in review pending learner checks under T-011 and T-005 and human approval.
