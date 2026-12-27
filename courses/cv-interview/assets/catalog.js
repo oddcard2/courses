@@ -4,7 +4,7 @@
  * Lesson ids are m<module, 2 digits>-l<lesson, 2 digits>, e.g. m03-l05 is lesson 3.5.
  */
 window.COURSE = {
-  version: "29",
+  version: "30",
   title: "CV Interview Prep",
   storeKey: "cvprep",
   home: {
@@ -17,7 +17,7 @@ window.COURSE = {
     { id: "aware", label: "Awareness", note: "know what it is and why" }
   ],
   modules: [
-    { n: 0, title: "From Dense Networks to Images", era: "1960s–1980s", pri: "core", hours: 5, lessons: [
+    { n: 0, title: "From Dense Networks to Images", era: "1960s–1980s", pri: "core", hours: 9, lessons: [
       "Images as tensors", "Why dense layers fail on images", "Biological inspiration",
       "The first hierarchical vision network", "Convolution from first principles"] },
     { n: 1, title: "Classical Computer Vision", era: "1980s–2010", pri: "aware", hours: 4, lessons: [
@@ -81,11 +81,11 @@ window.COURSE = {
      store = browser-storage key, when it differs from the id (keeps answers saved before the site existed).
      html / js = number of parts when a large lesson file is split (handover/tools/split_lesson.py); omitted = 1. */
   ready: {
-    "m00-l01": { q: 14, min: 60 },
-    "m00-l02": { q: 13, min: 60 },
-    "m00-l03": { q: 13, min: 60 },
-    "m00-l04": { q: 13, min: 60 },
-    "m00-l05": { q: 14, min: 60, store: "m0-l05" },
+    "m00-l01": { q: 14, min: 120, html: 2 },
+    "m00-l02": { q: 14, min: 120, html: 2 },
+    "m00-l03": { q: 14, min: 90, html: 2 },
+    "m00-l04": { q: 14, min: 85, html: 2 },
+    "m00-l05": { q: 14, min: 115, html: 2, store: "m0-l05" },
     "m02-l01": { q: 14, min: 60 },
     "m02-l02": { q: 13, min: 60 },
     "m02-l03": { q: 13, min: 60 },

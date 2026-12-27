@@ -39,11 +39,6 @@ Status: todo · Lesson: m14-l01 to m14-l05 · Owner: agent · From: T-004
 What: step 13 of the rewrite order (phase 6), see `PLAN.md` → Decisions. Start after T-026. First propose outlines for all 5 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. New lessons: add them to `ready` in the catalog when they reach `review`.
 Done when: all 5 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
 
-## T-028 · Rewrite module 0 (From dense networks to images), 5 lessons
-Status: doing · Lesson: m00-l01 to m00-l05 · Owner: agent · From: T-004
-What: step 14 of the rewrite order (phase 7), see `PLAN.md` → Decisions. Start after T-024 (order changed 2026-12-27). First propose outlines for all 5 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. Outlines approved 2026-12-27, recorded in `outlines/module-00.md`.
-Done when: all 5 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
-
 ## T-029 · Rewrite module 2 (The birth and breakthrough of CNNs), 5 lessons
 Status: todo · Lesson: m02-l01 to m02-l05 · Owner: agent · From: T-004
 What: step 15 of the rewrite order (phase 7), see `PLAN.md` → Decisions. Start after T-028. First propose outlines for all 5 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. Since module 9 (decision 2026-12-27), 9.1 teaches attribution methods in full (Grad-CAM, integrated gradients, sanity checks): 2.5 keeps feature visualization and receptive fields and links to 9.1.
@@ -185,7 +180,28 @@ Status: todo · Lesson: m09-l01 to m09-l05 · Owner: agent · From: T-024
 What: the module 9 agents could not run a browser (downloads were blocked on their machine). On a machine with Playwright and Chromium, load every module 9 lesson (both parts) at 1280 px light and 390 px dark: no page errors, `scrollWidth` equal to the viewport, equations rendered and no wider than their column, every control exercised and every live lab run to the end; fix what is wrong; run `tools/screens.py` on the course against the commit before module 9.
 Done when: all five lessons pass those checks, with fixes in one pull request.
 
+## T-057 · Review module 0
+Status: todo · Lesson: m00-l01 to m00-l05 · Owner: you · From: T-028
+What: read the five rewritten lessons of module 0 (PRs #187 0.1, #188 0.2, #190 0.3, #189 0.4, #186 0.5, merged with the wrap-up PR #191) and approve the module or write feedback in `FEEDBACK.md`. No browser could be installed on the writing agents' machine, so nobody has looked at these pages yet (T-058): please open a few on a phone and a laptop, including 0.2's live lab (its phone time of up to about 10–15 s is an estimate from Node) and the rendered equations. Open questions from the agents: 0.1's preprocessing bug hunt: the toy classifier stays at 100% with the "no antialias" bug while the input statistics move (the note says so; keep?); 0.2 and 0.5: LeCun et al. 1989's results (0.2's Net-1 to Net-5 comparison, 0.5's 5.0% test error) come from secondary sources, because yann.lecun.com refused the fetch; a glance at the PDF would confirm them; 0.3: the quiz grew from 13 to 14 questions and six old questions were replaced, so readers' saved answers to them are dropped; its claim about Jones and Palmer 1987 rests on Ringach's 2004 review; 0.4: the 2r/(1+r) form of the 1980 S-cell equation was read from a garbled PDF text, and the 1969 paper was out of reach (its rectifying response comes from a related patent and secondary sources); 0.5: Chellapilla et al. 2006's page was refused, so the lesson gives no speed-up numbers for it.
+Done when: you approve the module (its lessons become `done`) or your feedback is in `FEEDBACK.md`.
+
+## T-058 · Browser checks for module 0
+Status: todo · Lesson: m00-l01 to m00-l05 · Owner: agent · From: T-028
+What: the module 0 agents could not run a browser (downloads were blocked on their machine); they exercised every control with jsdom instead. On a machine with Playwright and Chromium, load every module 0 lesson (both parts) at 1280 px light and 390 px dark: no page errors, `scrollWidth` equal to the viewport, equations rendered and no wider than their column, every control exercised and 0.2's live lab run to the end; fix what is wrong; run `tools/screens.py` on the course against the commit before module 0. Can be done together with T-056.
+Done when: all five lessons pass those checks, with fixes in one pull request.
+
+## T-059 · Move 0.2's old widget rules into its cv.css group
+Status: todo · Lesson: m00-l02 · Owner: agent · From: T-028
+What: the rules `.imgstage.sh-stage` and `.perm-grid` (old "lesson 0.2" block near the top of `assets/cv.css`) are still used by the rewritten 0.2 but sit outside its new `/* 0.2 ... */` group. Move them into the group, unchanged.
+Done when: the rules are in the 0.2 group, `css_ids.py` reports 0 shared ids and 0.2 looks the same.
+
 ## Done
+
+## T-028 · Rewrite module 0 (From dense networks to images), 5 lessons
+Status: done (2026-12-27, PR #191) · Lesson: m00-l01 to m00-l05 · Owner: agent · From: T-004
+What: step 14 of the rewrite order (phase 7), see `PLAN.md` → Decisions. Start after T-024 (order changed 2026-12-27). First propose outlines for all 5 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. Outlines approved 2026-12-27, recorded in `outlines/module-00.md`.
+Done when: all 5 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
+Result: outlines approved 2026-12-27 (PR #185); lessons in PRs #187 0.1, #188 0.2, #190 0.3, #189 0.4, #186 0.5; wrap-up PR #191. Review task T-057.
 
 ## T-024 · Rewrite module 9 (Interpretability, robustness and failure modes), 5 lessons
 Status: done (2026-12-27, PR #184) · Lesson: m09-l01 to m09-l05 · Owner: agent · From: T-004

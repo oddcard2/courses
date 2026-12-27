@@ -59,3 +59,10 @@ The old module has five short lessons (about 60 minutes each, 1 to 5 widgets, 4 
 1. **Live training lab:** one, in 0.2 (MLP against CNN by training-set size, with shifted and permuted test sets), its numbers measured over 5 seeds. 0.4's winner-take-all widget already learns in the browser and stays as it is; 0.1, 0.3 and 0.5 have computed widgets only.
 2. **Work after the module's era (1960s–1980s)** is covered where it answers today's interview questions: RAW-input networks and resize bugs (0.1), MLP-Mixer, Neyshabur 2020 and "Scaling MLPs" (0.2), Yamins et al. and Brain-Score (0.3), layer-wise pretraining and its end (0.4), group-equivariant CNNs and the shift-invariance papers (0.5).
 3. **Length:** 0.1, 0.2 and 0.5 at the usual 110 to 120 minutes; 0.3 and 0.4, which are mostly history and biology and come up less in interviews, at about 85 minutes, still in two parts. Module 0 then goes from 5 h to about 8 h. (The usual length for all five, about 10 h, was the alternative.)
+
+## Corrections after writing (wrap-up, 2026-12-27)
+
+- 0.1: the resize and gamma bench is in part 1 (gamma section); part 2 refers back to it.
+- 0.3: about 90 minutes; divisive normalization is its own topic section (`norm`), between the ventral stream and "What carried over".
+- 0.4: the history of layer-wise pretraining (which 11.1 and 11.4 link to) is its own section, "What came back".
+- 0.5: "Equivariance beyond shifts" is its own short section; the equivariance check widget is 1D.

@@ -2,6 +2,13 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-12-27 · Claude · branch cv-interview/module-00-wrapup · PR #191
+Done: T-028 done. Five agents rewrote module 0, one PR each (#187 0.1, #188 0.2, #190 0.3, #189 0.4, #186 0.5); this wrap-up adds their catalog lines (version 30; module hours 5 → 9 h, 530 minutes), `review` rows and totals in `PLAN.md`, a decision with the deviations, outline corrections, T-057 (your module review, with the open questions), T-058 (browser checks, not possible on this machine) and T-059 (a small CSS move in 0.2).
+Checks: #185, all five lesson branches and this wrap-up merge without conflicts; `css_ids.py` 0 shared ids; `node --check` on every module 0 script; each agent ran its widgets' computations in Node and exercised every control in jsdom. No browser checks (T-058).
+Merge order: module 9 first (#177, #179–#183, #184), then #185, then #186–#190 (any order), this PR last.
+Next: T-057 (your review) and T-058; then T-029 (module 2 outlines).
+Open questions: see T-057.
+
 ## 2026-12-27 · Claude · branch cv-interview/module-00-outlines · PR #185
 Done: you approved the module 0 outlines as proposed (T-028, now `doing`) and the three decisions: one live lab, in 0.2; work after the 1980s covered where it answers interview questions; 0.3 and 0.4 at about 85 minutes, the others 110 to 120. Recorded in `outlines/module-00.md` with a decision in `PLAN.md`; empty `cv.css` groups 0.1–0.5 added so parallel lesson branches do not conflict. Branched from #184's branch, because both change the tracking files.
 Next: you merge this PR after #184; five lesson agents, three at a time (branches `cv-interview/rewrite-0-1` … `-0-5`, one pull request each); then the module 0 wrap-up pull request.
