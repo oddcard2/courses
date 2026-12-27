@@ -3,7 +3,7 @@
 "use strict";
 const { $, $$, css, fmt, compact, sci, svgEl, segInit } = Course.util;
 const resHTML = (rows) => rows.map(r => `<div class="res"><span class="k">${r[0]}</span><span class="v">${r[1]}</span><span class="s">${r[2]}</span></div>`).join("");
-const txt = (svg, attrs, s, color) => { const t = svgEl("text", attrs, svg); t.textContent = s; if (color) t.style.fill = color; return t; };
+const txt = (svg, attrs, s, color) => { const t = svgEl("text", attrs, svg); t.textContent = s; if (color) t.style.fill = color; if (attrs["font-size"]) t.style.fontSize = attrs["font-size"] + "px"; return t; };
 const pct = (v) => (100 * v).toFixed(1) + "%";
 
 /* seeded random numbers: uniform and Gaussian */
@@ -250,8 +250,9 @@ const Filter = (function () {
     $("#fStats").innerHTML = `Mean output value: outer 2-pixel frame <b>${fs.border.toFixed(1)}</b> · interior <b>${fs.inner.toFixed(1)}</b> (before display scaling)`;
   }
   function noteNumbers() { // box blur, zero padding, on the test image: the numbers quoted in "What to notice"
-    const t = testImage(), out = filter(t, 320, 220, { size: 3, vals: [1,1,1,1,1,1,1,1,1], scale: 1 / 9 }, "zero"), fs = frameStats(out, 320, 220, 2);
-    const el = $("#fNote0"); if (el) el.textContent = `about ${fs.border.toFixed(0)} against ${fs.inner.toFixed(0)}`;
+    const t = testImage(), box = { size: 3, vals: [1,1,1,1,1,1,1,1,1], scale: 1 / 9 };
+    const z = frameStats(filter(t, 320, 220, box, "zero"), 320, 220, 2), r = frameStats(filter(t, 320, 220, box, "reflect"), 320, 220, 2);
+    const el = $("#fNote0"); if (el) el.textContent = `about ${z.border.toFixed(0)} with zero padding, against ${r.border.toFixed(0)} with Reflect`;
   }
   function init() {
     src = $("#fSrc"); dst = $("#fDst");
