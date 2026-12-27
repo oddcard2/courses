@@ -66,6 +66,7 @@ function theory() {
   wireExit()
   wireChoices()
   if (li===3) pairAttempt()
+  else if (li===4) capAttempt()
   else if ($("trial")) firstAttempt(li===0)
   $("chapter").onchange = e => {
     const target = $(e.target.value)
@@ -107,7 +108,7 @@ function theory() {
     mark()
   }
   mark()
-  const widgets = {windows: windowDemo, routes: routeDemo, table: tableDemo, keys: keyDemo}
+  const widgets = {windows: windowDemo, routes: routeDemo, table: tableDemo, keys: keyDemo, anchors: anchorDemo}
   widgets[guide.sections.find(s=>s.widget).widget]()
 }
 
@@ -290,4 +291,51 @@ function keyDemo() {
       return matrix([["Key","A","B","Same?"],...keys.map(([name,[a,b]])=>[name,a||"∅",b||"∅",a===b?"Yes":"No"])])+
         `<p>Count columns in alphabetical order · ${letters.join(", ")||"none"}. Omitted letters have zero counts in both words. ∅ means empty.</p>`
     }, 'Compare keys')
+}
+
+function capAttempt(){
+  $("trial").innerHTML=`<form class="choices row"><label>Pair count <input id="capGuess" type="number" required min="0"></label>
+    <button class="border">Check count</button></form>
+    <p id="outcome" role="status"></p>
+    <p class="note"><b>What to notice.</b> Mark the two 1s with different letters. Predict whether swapping one for the other can give another pair with 4. Check both positions.</p>`
+  $("capGuess").oninput=()=>{$("outcome").textContent=""}
+  $("trial").querySelector("form").onsubmit=e=>{
+    e.preventDefault()
+    const guess=+$("capGuess").value
+    $("outcome").textContent=guess===7?"Yes. Four pairs use −2. The two 1s pair with each other and each pairs with 4.":
+      guess<7?"Check equality with the cap. Can both copies of 1 participate?":"Check that each pair uses two distinct positions and that you only count it once."
+  }
+}
+
+// Enumerate by index so the display can explain why some equivalent choices disappear.
+function anchorAudit(a,target){
+  const rows=[]
+  for(let i=0;i<a.length-2;i++){
+    const hits=[]
+    for(let j=i+1;j<a.length;j++)for(let k=j+1;k<a.length;k++){
+      if(a[i]+a[j]+a[k]===target)hits.push([j,k])
+    }
+    const values=[...new Set(hits.map(([j,k])=>[a[i],a[j],a[k]].join(", ")))]
+    const repeated=i>0 && a[i]===a[i-1]
+    rows.push({i,need:target-a[i],hits,repeated,keep:repeated?[]:values})
+  }
+  return rows
+}
+
+function anchorDemo(){
+  setupDemo(`<label>Values <input id="anchorInput" value="1,1,2,2,3,3"></label>
+    <label>Target <input id="residual" type="number" value="6" min="-27" max="27"></label>`,
+    "Use up to 7 sorted values from −9 to 9 and an integer target from −27 to 27. Try six values 1,1,2,2,3,3 at 6. Check the second anchor and the repeated pairs separately. Change the target to 4. Predict what removing all duplicate inputs would lose.",
+    ()=>{
+      const parsed=readCapInput($("anchorInput").value+"|0"), target=$("residual").valueAsNumber
+      if(!parsed || !Number.isInteger(target) || Math.abs(target)>27)return "<p>Check the order, ranges and separators below.</p>"
+      const rows=anchorAudit(parsed.a,target)
+      const unique=[...new Set(parsed.a)]
+      const lost=anchorAudit(unique,target).flatMap(r=>r.keep)
+      const show=values=>values.map(v=>"("+v+")").join(" · ")||"none"
+      return `<p>Index triples · ${rows.reduce((s,r)=>s+r.hits.length,0)}. Unique value triples · ${rows.flatMap(r=>r.keep).length}.</p>`+
+        matrix([["i · value","Need","Suffix hits (j, k)","Emit values"],...rows.map(r=>[
+          r.i+" · "+parsed.a[r.i],r.need,show(r.hits),r.repeated?"Skip anchor":show(r.keep)
+        ])])+`<p>After deleting repeated inputs first · ${show(lost)}. This shortcut can lose valid triples.</p>`
+    },"Compare triples")
 }

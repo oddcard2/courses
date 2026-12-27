@@ -140,7 +140,7 @@ lessons.push({
   intro:"Prove which pairs you can settle in one comparison. Then decide what to do with repeats.",
   icon:"pointers", ids:[125,167,11,15,16,18],
   lab:"Count pairs under a cap",
-  aim:"Count i < j with a[i] + a[j] ≤ cap in sorted data. Before each move, predict a whole row or column. Read each cell as a pair sum. The table illustrates the proof. Python stores only the bounds and count.",
+  aim:"Count i &lt; j with a[i] + a[j] ≤ cap in sorted data. Before each move, predict a whole row or column. Read each cell as a pair sum. The table illustrates the proof. Python stores only the bounds and count.",
   input:"-2,1,1,4,7 | 5",label:"Sorted values | cap",
   hint:"Enter up to 7 values from −9 to 9 in nondecreasing order, separated by commas. Add | and a cap from −18 to 18. For an empty list use | 0.",
   presets:["-2,1,1,4,7 | 5","1,2,3 | 5","2,2,2 | 4","3 | 6","| 0"],
