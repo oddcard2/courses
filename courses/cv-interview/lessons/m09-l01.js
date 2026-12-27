@@ -388,7 +388,7 @@ const San = (function () {
     txt(svg, { x: X0 + DX + TH / 2 + 62, y: Y0 - 22, "font-size": 10, fill: mu, "text-anchor": "middle" }, "randomized from the top →");
     METHODS.forEach((nm, m) => {
       const y = Y0 + m * DY;
-      const words = nm.split(" "); const l1 = words.length > 2 ? words.slice(0, 2).join(" ") : nm, l2 = words.length > 2 ? words.slice(2).join(" ") : "";
+      const cut = nm.length > 15 ? nm.indexOf(" ") : -1, l1 = cut > 0 ? nm.slice(0, cut) : nm, l2 = cut > 0 ? nm.slice(cut + 1) : "";
       txt(svg, { x: LX, y: y + 20, "font-size": 11, fill: ink }, l1);
       if (l2) txt(svg, { x: LX, y: y + 33, "font-size": 11, fill: ink }, l2);
       txt(svg, { x: LX, y: y + (l2 ? 46 : 33), "font-size": 9.5, fill: mu }, "edges r = " + R.rEdge[m].toFixed(2));
@@ -508,10 +508,10 @@ const Base = (function () {
     pix(svg, XS[2], Y0, W, W, imgFrom(16, 16, (q, r) => T.heat(R.A[r * 16 + q] / mx)));
     XS.forEach(x0 => svgEl("rect", { x: x0, y: Y0, width: W, height: W, fill: "none", stroke: line }, svg));
     txt(svg, { x: XS[0], y: 16, "font-size": 11, fill: mu }, "input (" + Net.CLS[R.c] + ")");
-    txt(svg, { x: XS[1], y: 16, "font-size": 11, fill: mu }, bl === 4 ? "baseline (their mean)" : "baseline");
-    txt(svg, { x: XS[2], y: 16, "font-size": 11, fill: mu }, "IG (red +, blue −)");
-    const BX = 104, BW = 200, Y = 160;
-    [["on the sign", R.shSign], ["dark ring around it", R.shSur], ["rest of background", R.shBg]].forEach(([lab, v], k) => { const y = Y + 22 * k;
+    txt(svg, { x: XS[1], y: 16, "font-size": 11, fill: mu }, bl === 4 ? "mean baseline" : "baseline");
+    txt(svg, { x: XS[2], y: 16, "font-size": 11, fill: mu }, "IG map");
+    const BX = 120, BW = 190, Y = 160;
+    [["on the sign", R.shSign], ["ring around it", R.shSur], ["rest of image", R.shBg]].forEach(([lab, v], k) => { const y = Y + 22 * k;
       txt(svg, { x: BX - 6, y: y + 11, "font-size": 11, fill: ink, "text-anchor": "end" }, lab);
       svgEl("rect", { x: BX, y, width: BW, height: 14, fill: "none", stroke: line }, svg);
       svgEl("rect", { x: BX, y, width: BW * clamp01(v), height: 14, fill: css("--accent"), opacity: 0.8 }, svg);
