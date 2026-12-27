@@ -1,0 +1,442 @@
+    <!-- ===================== LAYOUT ===================== -->
+    <section class="sec" id="layout" data-title="Layouts and memory">
+      <div class="slide">
+        <h2>Layouts and memory</h2>
+        <div class="prose">
+          <p>A batch of images is a 4D tensor, but memory is one-dimensional. The <b>layout</b> decides which index changes fastest as you walk through memory:</p>
+          <ul>
+            <li><b>NCHW</b> ("channels first"): all of channel 0 of image 0, then all of channel 1, and so on. The PyTorch default.</li>
+            <li><b>NHWC</b> ("channels last"): the C values of one pixel sit next to each other. The order of image files and decoders (an RGB pixel is stored as R, G, B), the TensorFlow default, and the layout GPU Tensor Cores and most phone accelerators prefer (lessons <a href="#m05-l01">5.1</a> and <a href="#m05-l05">5.5</a> explain the speed).</li>
+          </ul>
+          <p>A layout is described by <b>strides</b>: how many elements to skip in memory to move one step along each dimension. A contiguous NCHW tensor of shape (N, C, H, W) has strides (CHW, HW, W, 1). The same logical tensor stored channels-last has strides (HWC, 1, WC, C) in PyTorch's (N, C, H, W) index order: PyTorch keeps the shape and index order and changes only the strides (M3).</p>
+          <p><b>Views and copies.</b> <code>transpose</code>, <code>permute</code>, slicing with a step, and <code>expand</code> return a <b>view</b>: the same memory with new strides. Nothing is copied, so they are free, but the result may be <b>non-contiguous</b>: walking it in index order jumps around memory. <code>.contiguous()</code> (or an operation that needs contiguous data) makes a copy in the new order. <code>.view()</code> fails on a non-contiguous tensor; <code>.reshape()</code> silently copies when it must.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why can a <code>permute</code> without <code>contiguous</code> slow a kernel down?</summary><div class="why-body">
+          <p><b>Memory moves in lines, not elements.</b> A CPU or GPU fetches memory in blocks of 32 to 128 bytes (cache lines, or memory transactions on a GPU). A kernel that reads consecutive addresses uses every byte of every block it fetches. A kernel that reads with a large stride uses one element per block and wastes the rest.</p>
+          <ol>
+            <li><b>The setup.</b> A decoder hands you an image as H × W × 3 uint8 (HWC). You call <code>torch.from_numpy(img).permute(2, 0, 1)</code> to get C × H × W. That is a view with strides (1, 3W, 3): moving along W skips 3 bytes, moving along C skips 1.</li>
+            <li><b>A kernel that walks rows of one channel</b> (most NCHW convolution and normalization kernels) now reads every third byte. For float32 data with 64-byte lines, that is 16 elements per line of which it uses about 5.</li>
+            <li><b>What happens instead.</b> Most libraries check contiguity and copy the tensor into the layout they expect before the kernel runs. The copy is correct, but it is a full extra read and write of the tensor, often hidden inside a function that looks cheap, and repeated every batch.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> A preprocessing function permutes HWC to CHW, normalizes, then calls a convolution. Profiling shows a "copy" kernel taking as long as the convolution. Calling <code>.contiguous()</code> once, right after the permute, or running the whole model in <code>channels_last</code> so the decoder's order is already right, removes it.</p></div>
+          <p class="tip"><b>In an interview:</b> "permute changes strides, not data. The first operation that needs a standard layout pays for a copy, or the kernel reads with a bad stride. Pick one layout for the whole pipeline, ideally channels-last end to end on modern GPUs, and make the conversion explicit and once."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="lay">
+          <header><h3>Layout explorer</h3><span class="eyebrow">Interactive</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Layout</span><div class="seg" id="layMode"><button type="button" data-v="0">NCHW</button><button type="button" data-v="1">NHWC</button></div></div>
+              <div class="ctl"><span>N</span><div class="seg" id="layN"><button type="button" data-v="1">1</button><button type="button" data-v="2">2</button></div></div>
+              <div class="ctl"><span>C</span><div class="seg" id="layC"><button type="button" data-v="1">1</button><button type="button" data-v="2">2</button><button type="button" data-v="3">3</button><button type="button" data-v="4">4</button></div></div>
+              <div class="ctl"><span>H × W</span><div class="seg" id="layHW"><button type="button" data-v="0">2×3</button><button type="button" data-v="1">3×3</button><button type="button" data-v="2">3×4</button></div></div>
+            </div>
+            <div class="eyebrow">Logical view · one small grid per image and channel · number = position in memory</div>
+            <div class="scroll-x"><div id="layLogical" class="lay-logical"></div></div>
+            <div class="eyebrow">Memory · flat array, address 0 on the left</div>
+            <div class="scroll-x"><div id="layMem" class="lay-mem"></div></div>
+            <div class="readout wrap" id="layInfo" aria-live="polite"></div>
+            <p class="figcap">Click any cell in either view. The readout gives the offset formula, and the shape, strides and contiguity flags PyTorch would report for the same tensor (NHWC is PyTorch's <code>channels_last</code> memory format).</p>
+          </div>
+          <div class="note"><b>What to notice.</b> The selected element (n, c, h, w) = (0, 1, 1, 2) of a 3 × 3 RGB image sits at address 14 in NCHW and at 16 in NHWC. In NCHW, neighbouring memory cells are horizontal neighbours in one channel: strides (27, 9, 3, 1). In NHWC they are the channels of one pixel: strides (27, 1, 9, 3), and <code>is_contiguous()</code> is False although nothing is wrong with the data. Set C = 1: both layouts give the same addresses, so a single-channel image has no layout question. Set N = 2: in both layouts the second image starts at address 27.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="bench" id="mem">
+          <header><h3>How much memory?</h3><span class="eyebrow">Interactive</span></header>
+          <div class="bench-body">
+            <div class="kpresets" id="memPresets"></div>
+            <div class="calc-grid">
+              <div class="ctl"><label for="memN">N (batch)</label><input type="number" id="memN" min="1"></div>
+              <div class="ctl"><label for="memC">C</label><input type="number" id="memC" min="1"></div>
+              <div class="ctl"><label for="memD">D (depth, time)</label><input type="number" id="memD" min="1"></div>
+              <div class="ctl"><label for="memH">H</label><input type="number" id="memH" min="1"></div>
+              <div class="ctl"><label for="memW">W</label><input type="number" id="memW" min="1"></div>
+              <div class="ctl"><label for="memT">dtype</label><select id="memT"><option value="1">uint8</option><option value="2">uint16 / int16</option><option value="2.0">float16 / bfloat16</option><option value="4">float32</option></select></div>
+            </div>
+            <div class="results" id="memRes"></div>
+            <p class="figcap">Bytes = N · C · D · H · W · bytes per element; KiB, MiB and GiB are powers of 1,024. Activations inside a network are usually far larger than the input batch.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> A batch of 256 ImageNet images is 147 MiB in float32 but 36.8 MiB in uint8: four times less to move from the data loader to the GPU. One 48-megapixel raw frame in a 16-bit container is 91.6 MiB, as much as about 640 uint8 inputs of 224 × 224 × 3. A CT volume of 300 slices is 150 MiB as int16. A full Sentinel-2 tile with 13 bands resampled to 10 m is 2.92 GiB, which is why such data is always processed in tiles. One minute of 1080p video at 30 frames per second, decoded, is 10.4 GiB.</div>
+        </div>
+        <details class="why"><summary data-k="Why">Why keep images as uint8 until they reach the GPU?</summary><div class="why-body">
+          <p><b>The copy is often the bottleneck.</b> Data loading has three costs: decoding (CPU, or the GPU's hardware decoder), augmentation, and the host-to-device copy. Converting to float32 on the CPU multiplies the bytes by 4 before the copy and the CPU work by about as much.</p>
+          <div class="eg"><p><b>Example.</b> At 3,000 images per second of 224 × 224 × 3, uint8 is 3,000 × 150,528 bytes = 452 MB/s; float32 is 1.8 GB/s: four times the host-to-device traffic and four times the pinned host memory, multiplied by every GPU the host feeds.</p></div>
+          <p><b>The pattern.</b> Decode to uint8 on CPU workers (or with a GPU decoder), keep uint8 through collation and the copy, then convert, normalize and apply the remaining augmentation on the GPU, where it costs almost nothing compared with the forward pass. Normalization can even disappear into the first convolution (M4).</p>
+          <p class="tip"><b>In an interview:</b> "Move uint8, convert on the device. It cuts transfer and host memory by four, and normalization is then free or folded into the first layer."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== PREPROCESSING ===================== -->
+    <section class="sec" id="prep" data-title="Resize, crop and normalize">
+      <div class="slide">
+        <h2>Resize, crop and normalize</h2>
+        <div class="prose">
+          <p><b>The same call, different images.</b> "Resize to 224 with bilinear interpolation" is not one operation. Libraries differ in whether they antialias when shrinking, where they place pixel centres, how they round, and whether they work on uint8 or float:</p>
+          <ul>
+            <li><b>PIL</b> always antialiases bilinear and bicubic: its filter widens with the scale factor.</li>
+            <li><b>torchvision <code>Resize</code></b>: <code>antialias=True</code> by default since version 0.17, for tensors as well as PIL images. Older versions did not antialias tensors, so the same transform gave different results on a PIL image and on a tensor.</li>
+            <li><b><code>torch.nn.functional.interpolate</code></b>: <code>antialias=False</code> by default.</li>
+            <li><b>OpenCV <code>cv2.resize</code></b> and <b>TensorFlow <code>tf.image.resize</code></b> (whose <code>antialias</code> flag defaults to False): fixed-width filters for bilinear and bicubic, so shrinking aliases. Area interpolation adapts to the factor in every library.</li>
+          </ul>
+          <p>Parmar, Zhang and Zhu (2022) measured what this does. They resized the real FFHQ face images from 1024 to 299 pixels with each library and compared the results with PIL's bicubic resize, using FID (a distance between feature distributions, lower is closer).</p>
+        </div>
+        <div class="scroll-x">
+          <table>
+            <thead><tr><th>Resize function</th><th class="num">FID to PIL bicubic (real images)</th><th class="num">PSNR, dB</th><th class="num">StyleGAN2 FID</th></tr></thead>
+            <tbody>
+              <tr><td>PIL bicubic (reference)</td><td class="num">0</td><td class="num">∞</td><td class="num">2.98</td></tr>
+              <tr><td>PIL bilinear</td><td class="num">0.64</td><td class="num">45.7</td><td class="num">4.03</td></tr>
+              <tr><td>TensorFlow bilinear</td><td class="num">4.34</td><td class="num">37.66</td><td class="num">7.45</td></tr>
+              <tr><td>PyTorch bilinear</td><td class="num">4.36</td><td class="num">37.66</td><td class="num">7.45</td></tr>
+              <tr><td>Naive nearest</td><td class="num">7.43</td><td class="num">35.16</td><td class="num">10.67</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="figcap">Parmar et al. (CVPR 2022), table 1. Left: the same real images resized with each function, compared with PIL bicubic. Right: FID of one pretrained StyleGAN2 against the real images, when its own outputs are resized with each function. The paper notes that recent methods on FFHQ typically differ by less than 1 FID.</p>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>What that means outside GANs.</b> If training used one resize and serving another, the served images differ from the training images by about as much as the rows of that table: a consistent shift in fine texture and edge statistics. The model's accuracy drops by a small, persistent amount that no amount of model debugging explains. The fix is one resize implementation used in both places, antialiased when shrinking.</p>
+          <p><b>Crop, letterbox or squash.</b> A model wants a fixed square input; images are not square. Three policies:</p>
+          <ul>
+            <li><b>Resize and centre-crop</b>: resize the short side (to 256 for a 224 model, as in lesson <a href="#m04-l04">4.4</a>'s standard pipeline), keep the centre. Keeps the aspect ratio, loses the borders.</li>
+            <li><b>Letterbox</b>: resize the long side to fit, pad the rest. Keeps everything and the aspect ratio, wastes pixels on padding, and the padding value becomes an input the model sees. Standard in detection, where objects near the border matter.</li>
+            <li><b>Squash</b>: resize both sides independently. Keeps everything, distorts shapes. Fine if training did the same; harmful if training cropped and serving squashes.</li>
+          </ul>
+          <p>Any of the three works; mixing them between training and serving does not. For detection and segmentation, the policy also decides how boxes and masks are transformed back to the original image.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why must you antialias when shrinking, and why only then?</summary><div class="why-body">
+          <p><b>Shrinking is resampling.</b> An image with \(n\) pixels per row can hold patterns down to a period of 2 pixels (its Nyquist limit). Shrink by \(s\) and the new grid can hold only periods of \(2s\) original pixels or more. Any finer pattern does not just disappear: sampled too sparsely, it shows up as a false, coarser pattern (aliasing) or, for a thin line, appears or vanishes depending on its exact position.</p>
+          <ol>
+            <li><b>The cure</b> is a low-pass filter before sampling, wide enough to remove what the new grid cannot hold: about \(s\) input pixels wide.</li>
+            <li><b>A fixed-width filter</b> (bilinear, 2 taps; bicubic, 4 taps) is the right width only for a factor up to about 1, that is, for enlarging. For shrinking by 4, bilinear still reads only 2 input pixels per output pixel and per direction, ignoring the other 2: the resize bench shows thin lines vanishing.</li>
+            <li><b>An antialiased resize</b> stretches the same kernel by \(s\): bilinear becomes a triangle \(2s\) pixels wide. Enlarging needs no stretch, so antialiasing changes nothing there.</li>
+          </ol>
+          <p>Lesson <a href="#m02-l02">2.2</a> shows that strided convolutions and pooling inside a network alias for the same reason.</p>
+          <p class="tip"><b>In an interview:</b> "Downscaling needs a low-pass filter whose width scales with the factor; fixed-width bilinear only reads two pixels per output pixel, so it aliases. PIL and torchvision's Resize antialias; OpenCV's bilinear, interpolate's default and TensorFlow's default do not. Use one implementation for training and serving."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">What is <code>align_corners</code>, and why does half a pixel matter?</summary><div class="why-body">
+          <p><b>Two ways to place pixel centres.</b> With <code>align_corners=False</code> (the default in PyTorch, and PIL's and OpenCV's convention), pixel \(i\) covers \([i, i+1)\) and its centre is at \(i + 0.5\). Resizing maps centres: output pixel \(j\) samples the input at \((j + 0.5)\cdot s - 0.5\). With <code>align_corners=True</code>, the centres of the corner pixels are matched exactly, and the scale becomes \((n_{in} - 1)/(n_{out} - 1)\).</p>
+          <div class="eg"><p><b>Example.</b> Enlarge 4 pixels to 8. Half-pixel convention: output pixel 0 samples input position \(0.5 \cdot 0.5 - 0.5 = -0.25\) (clamped to the edge), output 7 samples 3.25. Aligned corners: output 0 samples 0, output 7 samples 3, and the scale is 3/7 instead of 1/2. The two outputs differ everywhere but at the ends, and the aligned image is shifted and stretched slightly relative to the other.</p></div>
+          <p><b>Where it bites.</b> In segmentation and detection, coordinates are mapped between input, feature maps and output with one convention. A model trained with one convention and served with the other gets masks and boxes shifted by up to half a pixel at the feature map's scale, which is several pixels at the input's scale for a stride-16 feature map.</p>
+          <p class="tip"><b>In an interview:</b> "align_corners decides whether pixel centres are at half-integers (False, the default) or whether the corners are pinned (True). Mixing them shifts outputs by up to half a pixel of the coarse grid; for dense prediction, check that training, export and serving agree."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <h3>Normalization</h3>
+        <div class="prose">
+          <p><b>The recipe.</b> For an ImageNet-pretrained model: decode to RGB uint8, resize and crop, scale to [0, 1], subtract the per-channel mean (0.485, 0.456, 0.406) and divide by the per-channel standard deviation (0.229, 0.224, 0.225). Those numbers are ImageNet's pixel statistics; any other dataset has others. What matters is that inference uses exactly the transform the weights were trained with.</p>
+          <p><b>Why normalize at all.</b> Inputs centred at zero with unit scale keep the first layer's outputs and gradients in a sensible range, so one learning rate suits all weights and optimization is better conditioned. BatchNorm right after the first convolution makes training from scratch much less sensitive to input scale, but pretrained weights, and their stored BatchNorm statistics, expect the distribution they were trained on.</p>
+          <p><b>Folding it away.</b> Normalization is a per-channel affine map, so it can be folded into the first convolution's weights and bias (M4): divide each input channel's weights by \(\sigma_c\), and move the mean into the bias. The deployed model then takes raw pixel values. It is the same algebra as folding BatchNorm into a convolution (lesson <a href="#m03-l04">3.4</a>), with one catch at the image border: padding.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does normalization help optimization?</summary><div class="why-body">
+          <p><b>The gradient of a first-layer weight is proportional to its input.</b> For one unit, \(\partial L/\partial w_i = \delta \cdot x_i\), where \(\delta\) is the error signal arriving at the unit. If all inputs are positive (raw pixels from 0 to 255), every weight of that unit gets a gradient with the same sign in one step: the weights can only all increase or all decrease together, and reaching a solution that needs some up and some down takes a zigzag path. If the inputs are large, the gradients are large too, so the first layer needs a much smaller learning rate than the rest of the network.</p>
+          <p><b>Centering</b> removes the shared sign; <b>scaling</b> puts every channel on a comparable range. This is LeCun's 1998 argument for normalizing the inputs of any network, and the same argument motivates BatchNorm inside the network.</p>
+          <div class="eg"><p><b>Example.</b> Raw inputs from 0 to 255 have a mean around 115 and a standard deviation around 57. Normalized inputs have mean 0 and standard deviation 1. The first layer's gradient magnitudes shrink by roughly the ratio of root-mean-square input sizes, about \(\sqrt{115^2 + 57^2} \approx 128\) times, so the same learning rate is suitable for it and for the layers after it.</p></div>
+          <p class="tip"><b>In an interview:</b> "First-layer gradients scale with the inputs; all-positive, large inputs give same-sign, large gradients and a badly conditioned first layer. Normalizing centres and scales them. With BatchNorm it matters less for training from scratch, but pretrained weights always need their own normalization."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">What breaks at the border when you fold normalization into the first convolution?</summary><div class="why-body">
+          <p><b>Padding happens after normalization in the original model.</b> The first convolution pads its input with zeros. In the original model, that input is the normalized image, so a padded zero means "a pixel equal to the channel mean": raw values of about 124, 116 and 104 (0.485, 0.456 and 0.406 times 255).</p>
+          <p><b>In the folded model, the padding is applied to raw pixels.</b> A padded raw zero is black, which in normalized units is \(-\mu_c/\sigma_c\): −2.12, −2.04 and −1.80. Every output whose window overlaps the border now sees strongly negative "pixels" instead of neutral ones, and its value changes.</p>
+          <p><b>Fixes.</b> Pad the raw input with the per-channel mean explicitly before the convolution (and set the convolution's own padding to zero); or keep a tiny normalization layer; or check that the border difference does not change accuracy. Also check quantization: dividing weights by \(\sigma \approx 0.22\) multiplies them by about 4.4, and with the 1/255 scale folded in as well, by 1/(255σ); an int8 deployment needs that range recalibrated (lesson <a href="#m05-l04">5.4</a>).</p>
+          <p class="tip"><b>In an interview:</b> "Folding is exact in the interior. At the border, zero padding meant the mean pixel before folding and means black after; pad raw inputs with the mean, or verify the difference."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== JPEG ===================== -->
+    <section class="sec" id="jpeg" data-title="JPEG and compression">
+      <div class="slide">
+        <h2>JPEG and what compression removes</h2>
+        <div class="prose">
+          <p>Baseline JPEG compresses in four steps. Each removes information that people rarely miss, and each is tuned for people, not for models.</p>
+          <ol>
+            <li><b>Colour conversion</b> to YCbCr (M1).</li>
+            <li><b>Chroma subsampling</b>, usually 4:2:0: Cb and Cr kept at half resolution in each direction, so a quarter of the colour samples. Most encoders do this by default.</li>
+            <li><b>Block DCT.</b> Each 8 × 8 block of each channel is transformed with the discrete cosine transform into 64 coefficients: the block's average (DC) and 63 patterns of increasing frequency.</li>
+            <li><b>Quantization</b>: each coefficient is divided by an entry of a quantization table and rounded. High frequencies get large steps, so fine, low-contrast detail rounds to zero. The "quality" setting (1 to 100) scales the table: in the widely used libjpeg convention, quality 50 is the example table from the standard, quality 75 halves it, and quality 90 divides it by 5. Rounding is the only lossy step apart from subsampling; the rest is lossless entropy coding.</li>
+          </ol>
+          <p><b>What survives and what does not.</b> Strong edges and high-contrast lines survive well, because their coefficients are large compared with the steps. Low-contrast fine texture (skin pores, fabric, sensor noise, grass) is removed first. Block boundaries can show as a faint 8 × 8 grid, and sharp edges get "ringing" in their block.</p>
+          <div class="eg"><p><b>Measured.</b> 2,000 random 8 × 8 blocks of fine texture with a standard deviation of 5 gray levels, quantized with the luminance tables at three qualities: at quality 50 only 28% of the texture's energy survives (RMS error 4.8 levels), at 75 it is 47%, at 90 nearly all of it (RMS error 3.3, close to the noise of rounding alone). A black 1-pixel line on a white block keeps its full depth at quality 50 (RMS error 2.4). Computed with the libjpeg quality scaling of the standard's luminance table.</p></div>
+        </div>
+        <details class="why"><summary data-k="Why">Why is 4:2:0 nearly invisible to people but not to every model?</summary><div class="why-body">
+          <p><b>People:</b> our colour resolution is much lower than our brightness resolution, so halving chroma resolution is hard to see in natural photos. That was the whole bet of JPEG and of video coding, and it holds.</p>
+          <p><b>Models:</b> a model has no such built-in limit. Where colour edges carry the signal (small coloured objects such as traffic lights at a distance, thin coloured lines in charts and maps, colour-coded medical stains, small text on coloured backgrounds), subsampling blurs the evidence across a 2 × 2 block. A model trained only on 4:2:0 JPEGs also learns that colour edges are soft; served lossless images or 4:4:4 video, it sees sharper colour edges than it has ever seen.</p>
+          <div class="eg"><p><b>Example.</b> In the channel lab's "Chroma 4:2:0" view, the colour chart's patch edges bleed by one pixel, while the luma edge stays sharp. A traffic light 4 pixels wide in a 4:2:0 dashcam frame has its red spread over a 2 × 2 grid; in a 4 × 4 crop, half the chroma samples are shared with the background.</p></div>
+          <p class="tip"><b>In an interview:</b> "4:2:0 exploits human vision, not model vision. If small colour detail matters, check what subsampling the cameras use and train on the same, or ask for 4:4:4."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">How much does quality 75 change the data a model sees?</summary><div class="why-body">
+          <p><b>More than it looks.</b> Parmar et al. saved FFHQ images at 256 pixels as JPEG and compared them with the PNG originals using FID: 0.23 at quality 100, 6.08 at quality 90, and 20.96 at quality 75 (PSNR 49.3, 41.7 and 38.9 dB), although the images look alike to people. Quality 75 is PIL's default when saving a JPEG.</p>
+          <p><b>Why a feature-based distance reacts so strongly.</b> Networks pick up fine texture, which is exactly what quantization removes first (the measurement above). The features shift in a consistent direction for every image, and a distribution distance adds up consistent shifts.</p>
+          <p><b>Consequences.</b> (1) Compression level is a hidden property of a dataset: a model trained on high-quality photos can lose accuracy on heavily compressed streams (security cameras, messaging apps) and the reverse. (2) Save intermediate datasets losslessly (PNG, or uint8 arrays), or at least at high quality, and never re-encode repeatedly. (3) Augment with random JPEG quality when deployment quality varies (lesson <a href="#m04-l04">4.4</a>).</p>
+          <p class="tip"><b>In an interview:</b> "JPEG removes low-contrast fine texture first, which models use. FFHQ saved at quality 75 is 21 FID away from the PNGs. Treat compression as part of the data distribution: match it, augment over it, and never resave datasets at default quality."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== BUGS ===================== -->
+    <section class="sec" id="bugs" data-title="The bug catalogue">
+      <div class="slide">
+        <h2>The bug catalogue</h2>
+        <div class="prose"><p>Preprocessing bugs rarely crash. They cost a few points of accuracy, or confidence, or fail only on some devices. These are the ones that come up in interviews and in production post-mortems.</p></div>
+        <div class="scroll-x">
+          <table>
+            <thead><tr><th>Bug</th><th>Typical symptom</th><th>Fix</th></tr></thead>
+            <tbody>
+              <tr><td>BGR against RGB: OpenCV decodes to BGR</td><td>Accuracy drops, red and blue classes confused, model still confident</td><td><code>cv2.cvtColor(img, cv2.COLOR_BGR2RGB)</code>; assert channel means in a test</td></tr>
+              <tr><td>EXIF orientation: phones store pixels sideways with a tag</td><td>Fails on some phone photos only; orientation-dependent classes swapped</td><td>Apply the tag at decode (<code>ImageOps.exif_transpose</code> in Pillow; OpenCV's <code>imread</code> applies it unless told not to)</td></tr>
+              <tr><td>Different resize implementation or antialiasing</td><td>Small, persistent gap between offline and online metrics</td><td>One shared resize function; antialias when shrinking</td></tr>
+              <tr><td>Crop, letterbox or squash policy differs</td><td>Worse on tall or wide images; boxes misplaced</td><td>One policy everywhere, including box and mask mapping</td></tr>
+              <tr><td>uint8 arithmetic before conversion</td><td>Bright pixels turn dark (220 + 60 wraps to 24)</td><td>Convert to float, or use saturating operations, before any arithmetic</td></tr>
+              <tr><td>Wrong value range: 0–255 into a model that expects 0–1</td><td>Saturated logits, near-constant and very confident predictions</td><td>Know your decoder: <code>ToTensor</code> scales to [0, 1], <code>torchvision.io.read_image</code> returns uint8 0–255</td></tr>
+              <tr><td>Normalization applied twice, or not at all</td><td>Subtle drop, or near-constant predictions</td><td>Normalize in exactly one place, ideally inside the exported model</td></tr>
+              <tr><td>Colour space: linear against sRGB, video limited range (16–235) against full range (0–255), a wide-gamut profile read as sRGB</td><td>Washed-out or too dark inputs, colour-dependent classes drift</td><td>Convert explicitly at decode; check the source's metadata; compare histograms</td></tr>
+              <tr><td>Grayscale, CMYK, palette, RGBA or 16-bit files</td><td>Crash, or a 1-, 2- or 4-channel tensor, or values up to 65,535</td><td>Force-convert to 3-channel 8-bit RGB at decode, or handle 16-bit on purpose</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="bench" id="itBh">
+          <header><h3>Preprocessing bug hunt</h3><span class="eyebrow">Computed in your browser</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Serving pipeline</span><div class="seg it-wrap" id="itBhBug"><button type="button" data-v="0">No bug</button><button type="button" data-v="1">BGR order</button><button type="button" data-v="2">EXIF ignored</button><button type="button" data-v="3">No antialias</button><button type="button" data-v="4">uint8 overflow</button><button type="button" data-v="5">Forgot ÷255</button><button type="button" data-v="6">Normalized twice</button><button type="button" data-v="7">Linear light</button></div></div>
+            </div>
+            <pre class="it-code"><code id="itBhCode"></code></pre>
+            <div class="imgstage it-stage">
+              <figure><canvas id="itBhImg0" width="24" height="24" aria-label="What the model sees, test image 1"></canvas><figcaption class="figcap" id="itBhCap0"></figcaption></figure>
+              <figure><canvas id="itBhImg1" width="24" height="24" aria-label="What the model sees, test image 2"></canvas><figcaption class="figcap" id="itBhCap1"></figcaption></figure>
+              <figure><canvas id="itBhImg2" width="24" height="24" aria-label="What the model sees, test image 3"></canvas><figcaption class="figcap" id="itBhCap2"></figcaption></figure>
+            </div>
+            <div class="scroll-x"><table id="itBhStats"></table></div>
+            <div class="results" id="itBhRes"></div>
+            <p class="figcap">A toy model, fitted once in your browser: synthetic 96 × 96 photos of red, orange or blue stripes, horizontal or vertical (four classes), resized to 24 × 24 with antialiasing and normalized with the ImageNet statistics. The classifier is a softmax regression on four features of the normalized input: the three channel means and an edge-orientation score; it reaches 100% on 120 test images when the serving pipeline matches training. Half the test images are phone photos stored sideways with an EXIF orientation tag. The pictures show the served tensor after undoing the training normalization, which is what the model "sees". Statistics are per-channel means and standard deviations of the normalized input over the test set.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> Without a bug: 100% accuracy and 95% probability on the true class. <b>BGR</b>: 25% while the model stays 96% confident; the R and B means swap (1.03 and 0.77 become 0.41 and 1.40), so red and orange become "blue" and blue becomes "red". <b>EXIF ignored</b>: exactly the sideways half fails (50%), and the channel statistics do not change at all: statistics catch colour bugs, not geometry bugs. <b>No antialias</b>: still 100%, but the G and B standard deviations rise from 0.94 to 1.15 and from 1.03 to 1.22; on an easy task the skew shows in statistics before it shows in accuracy. <b>uint8 overflow</b>: backgrounds wrap to near black, all means turn negative, 42%. <b>Forgot ÷255</b>: means around 600 to 800, confidence 100%, accuracy 61%: confidently wrong. <b>Normalized twice</b>: 87%, half the orange images read as red; the standard deviations grow to 3 to 4.6. <b>Linear light</b>: 75%: every orange becomes red, because linear values darken the midtones (G mean 0.40 → −0.49).</div>
+        </div>
+      </div>
+      <div class="slide">
+        <details class="why"><summary data-k="How">How do you find a train–serve preprocessing mismatch systematically?</summary><div class="why-body">
+          <ol>
+            <li><b>Suspect preprocessing first</b> when the same images score differently offline and online: the model is identical, the inputs are not.</li>
+            <li><b>Compare tensors, not predictions.</b> Run 20 to 50 fixed files through both pipelines and dump the final input tensors. Compute per-channel mean and standard deviation, and the maximum and mean absolute difference.</li>
+            <li><b>Read the symptoms.</b> R and B means swapped: channel order. Values around 100 times too large: value range. Standard deviation around 4: normalized twice. Means equal but large pixel differences: resize, decode or orientation. Exactly equal statistics but different predictions on some files: geometry (EXIF, crop policy).</li>
+            <li><b>Bisect.</b> Dump the tensor after each step (decode, orientation, colour conversion, resize, crop, scale, normalize) in both pipelines and find the first step where they diverge.</li>
+            <li><b>Prevent it.</b> Put resize and normalization inside the exported model so serving only decodes; keep a regression test that compares the two pipelines on a fixed image set with a tolerance; monitor per-channel input statistics in production against the training values.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Same model, different inputs: diff the tensors from both pipelines on fixed files, step by step, then make one pipeline the only one and monitor input statistics." The bug hunt shows why statistics alone are not enough: an EXIF bug leaves them unchanged.</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why does EXIF orientation exist, and why does it bite only some images?</summary><div class="why-body">
+          <p><b>Cameras read the sensor in one fixed direction.</b> When you hold a phone in portrait, the sensor is still read out in its landscape order. Rotating the pixels costs time and power, so the camera writes the pixels as they came and adds an EXIF tag, Orientation, saying how to rotate them for display (value 6, for example, means "rotate 90° clockwise to view"). Photo viewers and browsers apply it; many decoding libraries do not, unless asked.</p>
+          <p><b>Why it hides.</b> Training images often come from curated datasets in which orientation was fixed long ago, or from a pipeline that applied the tag. In production, phone uploads arrive with tags. Only photos taken in certain orientations are affected, so the error rate is a fraction of the traffic, concentrated on some devices.</p>
+          <p><b>Library behaviour.</b> Pillow's <code>Image.open</code> keeps the pixels as stored; <code>ImageOps.exif_transpose</code> applies the tag. OpenCV's <code>imread</code> applies it by default (unless <code>IMREAD_IGNORE_ORIENTATION</code> or <code>IMREAD_UNCHANGED</code> is set). So two "identical" loaders can disagree on the same file.</p>
+          <p class="tip"><b>In an interview:</b> "Phones store sensor-order pixels plus an orientation tag. Apply the tag once at decode, strip it, and test with real phone photos in all four orientations."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== MATH ===================== -->
+    <section class="sec" id="math" data-title="Math deep-dive">
+      <div class="slide">
+        <h2>Math deep-dive</h2>
+        <div class="prose"><p>Short derivations an interviewer can ask for. Try each next step yourself before revealing it.</p></div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M1</span> Colour conversions as linear maps, and where they are not</h3>
+          <ol class="steps">
+            <li><div><p>The full-range JPEG (JFIF) YCbCr, for 8-bit values, is an affine map of the stored R′G′B′:</p>
+              \[ \begin{pmatrix} Y' \\ C_b \\ C_r \end{pmatrix} = \begin{pmatrix} 0 \\ 128 \\ 128 \end{pmatrix} + M \begin{pmatrix} R' \\ G' \\ B' \end{pmatrix}, \]
+              \[ M = \begin{pmatrix} 0.299 &amp; 0.587 &amp; 0.114 \\ -0.1687 &amp; -0.3313 &amp; 0.5 \\ 0.5 &amp; -0.4187 &amp; -0.0813 \end{pmatrix}. \]</div></li>
+            <li><div><p>Each chroma row sums to zero, so a gray pixel (R′ = G′ = B′) has \(C_b = C_r = 128\): no colour. The luma row sums to 1, so white stays 255. \(M\) is invertible; for example \(R' = Y' + 1.402\,(C_r - 128)\).</p></div></li>
+            <li><div><p>A network's first convolution computes \(Wx + b\) at each position. Feeding YCbCr is feeding \(Mx + t\):</p>
+              \[ W(Mx + t) + b = (WM)\,x + (Wt + b). \]
+              <p>So any first layer on YCbCr equals a first layer on RGB with weights \(WM\) and bias \(Wt + b\), and the reverse with \(M^{-1}\). The set of learnable functions is the same.</p></div></li>
+            <li><div><p>Not linear: the sRGB transfer function (M2), so "linear RGB" and "sRGB" are not related by any matrix; HSV, which uses max, min and a division (and hue wraps around); and L*a*b*, which goes through linear light and a cube root. A first convolution cannot absorb these; a few layers can approximate them.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M2</span> Why averaging sRGB values is wrong</h3>
+          <ol class="steps">
+            <li><div><p>The sRGB decoding function maps a stored value \(C \in [0,1]\) to linear light:</p>
+              \[ C_{\text{lin}} = \begin{cases} C / 12.92, &amp; C \le 0.04045 \\ \left( \dfrac{C + 0.055}{1.055} \right)^{2.4}, &amp; C > 0.04045 \end{cases} \]</div></li>
+            <li><div><p>Downscale a fine black and white checkerboard by 2. Each output pixel covers two black and two white pixels, so it should emit half the light: \(C_{\text{lin}} = 0.5\).</p></div></li>
+            <li><div><p>Averaging stored values gives \(C = 0.5\), 128 in 8-bit. Decoding:</p>
+              \[ \left(\frac{0.5 + 0.055}{1.055}\right)^{2.4} \approx 0.214. \]
+              <p>The result emits 21% of the light instead of 50%: far too dark.</p></div></li>
+            <li><div><p>The correct stored value encodes 0.5:</p>
+              \[ C = 1.055 \cdot 0.5^{1/2.4} - 0.055 \approx 0.735, \]
+              <p>about <b>188</b> in 8-bit. Correct resizing decodes to linear, filters, then encodes again. Since the encoding is concave, any average of stored values is at most the stored value of the average light (Jensen): the error always darkens, and grows with contrast.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M3</span> Strides and flat offsets for any layout</h3>
+          <ol class="steps">
+            <li><div><p>For shape \((N, C, H, W)\) stored as NCHW, the flat offset of element \((n, c, h, w)\) is a mixed-radix number:</p>
+              \[ \text{off}_{\text{NCHW}} = ((n\,C + c)\,H + h)\,W + w. \]</div></li>
+            <li><div><p>Expand it into strides, \(\text{off} = n\,s_N + c\,s_C + h\,s_H + w\,s_W\), with</p>
+              \[ (s_N, s_C, s_H, s_W) = (CHW,\; HW,\; W,\; 1). \]</div></li>
+            <li><div><p>In general, for a storage order (a permutation of the dimensions, slowest first), the stride of each dimension is the product of the sizes of all dimensions stored after it. For NHWC:</p>
+              \[ \text{off}_{\text{NHWC}} = ((n\,H + h)\,W + w)\,C + c, \]
+              \[ (s_N, s_C, s_H, s_W) = (HWC,\; 1,\; WC,\; C). \]
+              <p>listed in the logical (N, C, H, W) order, as PyTorch reports them for <code>channels_last</code>.</p></div></li>
+            <li><div><p>A tensor is contiguous in a given order when its strides are exactly those products for that order. <code>permute</code> reorders the stride tuple without moving data; the result is a valid view, but contiguous only in the new storage order. <b>Example:</b> shape (2, 3, 4, 5) in NHWC memory has strides (60, 1, 15, 3); element (1, 2, 3, 4) is at \(60 + 2 + 45 + 12 = 119\), the last of the 120 elements.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M4</span> Folding normalization into the first convolution</h3>
+          <ol class="steps">
+            <li><div><p>Normalization is per channel: \(\hat x_c = (x_c - \mu_c)/\sigma_c\). The first convolution computes</p>
+              \[ y = b + \sum_{c} \sum_{m,n} w_{c,m,n}\, \hat x_{c}[i+m,\, j+n]. \]</div></li>
+            <li><div><p>Substitute and separate the terms that depend on \(x\):</p>
+              \[ y = b - \sum_{c,m,n} \frac{w_{c,m,n}\,\mu_c}{\sigma_c} \]
+              \[ \quad + \sum_{c,m,n} \frac{w_{c,m,n}}{\sigma_c}\; x_c[i+m,\, j+n]. \]</div></li>
+            <li><div><p>So the layer with</p>
+              \[ w'_{c,m,n} = \frac{w_{c,m,n}}{\sigma_c}, \qquad b' = b - \sum_{c,m,n} \frac{w_{c,m,n}\,\mu_c}{\sigma_c} \]
+              <p>gives the same output on unnormalized inputs. If inputs are raw 0–255 values, fold the scale too: replace \(\sigma_c\) by \(255\sigma_c\) and \(\mu_c\) by \(255\mu_c\).</p></div></li>
+            <li><div><p>The bias correction assumes every tap sees a real pixel. With zero padding, the original layer saw normalized zeros (raw value \(\mu_c\)) outside the image; the folded layer sees raw zeros, which are \(-\mu_c/\sigma_c\) in normalized units (−2.12, −2.04, −1.80 for ImageNet). Outputs within half a kernel of the border change, unless raw inputs are padded with \(\mu_c\). This is the same algebra as folding BatchNorm (lesson <a href="#m03-l04">3.4</a>), which has no padding problem because BatchNorm comes after the convolution.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M5</span> Quantization noise, and what JPEG's DCT quantization does to a block</h3>
+          <ol class="steps">
+            <li><div><p>Quantizing a range \(R\) with \(b\) bits gives a step \(\Delta = R/2^b\). If the rounding error is uniform on \([-\Delta/2, \Delta/2]\), its variance is</p>
+              \[ \sigma_q^2 = \frac{1}{\Delta}\int_{-\Delta/2}^{\Delta/2} e^2\, de = \frac{\Delta^2}{12}. \]</div></li>
+            <li><div><p>Each extra bit halves \(\Delta\) and divides the noise power by 4: \(10\log_{10}4 \approx 6.02\) dB of signal-to-noise ratio per bit. Banding in 8-bit gradients is this error made visible by its structure; adding a little noise before quantizing (dithering) turns the bands into fine grain.</p></div></li>
+            <li><div><p>JPEG quantizes DCT coefficients instead of pixels: coefficient \(k\) of an 8 × 8 block is rounded with its own step \(Q_k\) from the table. The 2D DCT used by JPEG is orthonormal, so by Parseval's theorem the squared error in the 64 pixels equals the squared error in the 64 coefficients:</p>
+              \[ \frac{1}{64}\sum_{\text{pixels}} e^2 = \frac{1}{64}\sum_{k} \epsilon_k^2 \]
+              \[ \approx \frac{1}{64}\sum_{k} \frac{Q_k^2}{12}. \]</div></li>
+            <li><div><p>The approximation holds when coefficients are large compared with their steps. For the standard luminance table under libjpeg's scaling, the RMS error it predicts is 19.4 gray levels at quality 50, 9.7 at 75 and 3.9 at 90. Real blocks do better, because small coefficients round to zero and their error is the coefficient itself, smaller than \(Q_k/2\): the measured texture blocks earlier lost most of their detail at quality 50 with an RMS error of only 4.8. That is the trade JPEG makes: fine, low-contrast content is deleted, cheaply in error terms, and that is exactly the content models use for texture.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== DOMAINS ===================== -->
+    <section class="sec" id="domains" data-title="Domain lens">
+      <div class="slide">
+        <h2>Domain lens</h2>
+        <div class="domains">
+          <article class="domain">
+            <span class="code">MED · Medical imaging</span>
+            <h4>Hounsfield units and windows</h4>
+            <p class="small">CT voxels are Hounsfield units (air −1,000, water 0, dense bone above +1,000), stored as 16-bit integers with a rescale slope and intercept in the DICOM header. Radiologists view them through a <i>window</i>: a level and width mapped to the display range. A common input for ImageNet-pretrained 2D networks stacks three windows (lung, soft tissue, bone) as the three channels. 3D segmentation pipelines such as nnU-Net instead clip to percentiles of the foreground and z-score (lesson <a href="#m07-l03">7.3</a>). Either way, never convert to 8-bit before choosing the window.</p>
+            <p class="num">Soft-tissue window: level 40, width 400 → HU −160 … 240 → 0 … 255</p>
+          </article>
+          <article class="domain">
+            <span class="code">GEO · Remote sensing</span>
+            <h4>More than three bands</h4>
+            <p class="small">Sentinel-2 records 13 spectral bands at 10, 20 and 60 m resolution, delivered as 16-bit integers (reflectance × 10,000). Bands must be resampled to one grid before stacking. Values are physical, so averages should stay in reflectance, and per-band statistics replace ImageNet's. Indices such as NDVI combine bands with known physics; a network can learn them, but giving them explicitly helps when labels are scarce. Pretrained RGB weights need the first-layer surgery from the colour section.</p>
+            <p class="num">NDVI = (NIR − Red) / (NIR + Red), range −1 … 1</p>
+          </article>
+          <article class="domain">
+            <span class="code">AV · Driving and robotics</span>
+            <h4>What the ISP hands you</h4>
+            <p class="small">Automotive cameras pass raw data through an ISP that demosaics, denoises, tone-maps and outputs YUV frames, often NV12 (full-resolution luma plus interleaved 4:2:0 chroma, 1.5 bytes per pixel). High-dynamic-range sensors keep a tunnel exit and oncoming headlights in one frame. Some teams feed the network linear or lightly processed data and tune the ISP for the model rather than for people; either way the ISP version is part of the model's data and must be versioned with it.</p>
+            <p class="num">1920 × 1080 NV12: 2,073,600 + 2 · 518,400 = 3,110,400 bytes</p>
+          </article>
+          <article class="domain">
+            <span class="code">MOB · Phones and edge</span>
+            <h4>Every phone is a different camera</h4>
+            <p class="small">User photos arrive from thousands of phone models, each with its own ISP look, HDR merging and compression, often with an EXIF orientation tag and sometimes in a wide-gamut colour space. On-device inference usually takes uint8 NHWC frames straight from the camera; folding normalization into the first convolution, and quantizing the model with the input range in mind (lesson <a href="#m05-l04">5.4</a>), saves a pass over every frame.</p>
+          </article>
+          <article class="domain">
+            <span class="code">DOC · Documents</span>
+            <h4>Resolution in DPI, not pixels</h4>
+            <p class="small">Scans are specified in dots per inch: 300 DPI is a common minimum for OCR, so an A4 page is about 2,480 × 3,508 pixels. The number that matters after resizing is the height of a text line in pixels, not the image size: squashing a page to 224 × 224 makes text unreadable. Pipelines tile, or resize to a fixed text height, and many work in grayscale, where JPEG ringing around sharp glyphs is the main compression artefact.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== SENIOR ===================== -->
+    <section class="sec" id="senior" data-title="Senior discussion">
+      <div class="slide">
+        <h2>Senior discussion points</h2>
+        <div class="senior">
+          <div><h4>Preprocessing is part of the model</h4><p>Decode, orientation, colour conversion, resize, crop and normalization decide what the weights see, so they must be versioned and shipped with the weights. The robust pattern: resize and normalize inside the exported graph, a single decode function shared by training and serving, and a regression test comparing tensors from both paths on fixed files.</p></div>
+          <div><h4>Statistics catch some bugs, not all</h4><p>Monitoring per-channel means and standard deviations of production inputs against training catches channel order, value range, double normalization and colour-space drift. It misses geometry: orientation, crop policy and small resize differences leave the statistics almost unchanged. Pair statistics with a small labelled canary set from real devices.</p></div>
+          <div><h4>Compression and resizing are domain shifts</h4><p>Parmar et al. measured FID moving by several points from the resize function alone and by about 21 from saving at JPEG quality 75. A model trained on one regime and served another loses accuracy for reasons invisible in the images. Match the regime, augment over it, store datasets losslessly.</p></div>
+          <div><h4>Raw or processed input</h4><p>Raw data is linear, undistorted by the ISP and carries more bits; it helps where the input is hard (low light, HDR, fine detail), as Chen et al. showed. It costs storage, ties the model to one sensor, and gives up pretrained sRGB weights. Most products should keep the ISP and control its version; raw pays off for a fixed camera and a hard imaging problem.</p></div>
+          <div><h4>Layout and dtype are performance decisions</h4><p>Keep uint8 until the GPU, pick one memory layout for the whole pipeline (channels-last on modern GPUs and NPUs), and make every layout conversion explicit. Hidden copies from permutes and non-contiguous tensors are a common reason a data pipeline or a model runs slower than its FLOPs suggest (lesson <a href="#m05-l05">5.5</a>).</p></div>
+          <div><h4>Colour is not stable across cameras</h4><p>White balance, sensor filters and ISP tuning shift colours between devices and lighting. If a task truly depends on absolute colour (produce ripeness, skin tones, stains), calibrate with a reference chart or control the lighting; otherwise augment colour and make sure the model does not lean on it.</p></div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="optional">
+          <span class="eyebrow">Optional practice</span>
+          <p>Load one photo with PIL and with OpenCV, convert both to RGB float, resize both to 224 × 224 with each library's default bilinear, and print the maximum and mean absolute difference. Then compare <code>torch.nn.functional.interpolate</code> with and without <code>antialias=True</code> against PIL. Finally, save the photo as JPEG at qualities 95, 75 and 50 and compare the per-channel standard deviation of a high-pass filtered version (image minus its 3 × 3 blur): the fine-texture energy drops with quality.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== CHEATS ===================== -->
+    <section class="sec" id="cheats" data-title="Cheat sheet">
+      <div class="slide">
+        <h2>Cheat sheet</h2>
+        <p class="muted">Click a card to flip it. Try to answer before flipping.</p>
+        <div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div>
+        <div class="cards" id="cards"></div>
+      </div>
+    </section>
+
+    <!-- ===================== QUIZ ===================== -->
+    <section class="sec" id="quiz" data-title="Check yourself">
+      <div class="slide">
+        <h2>Check yourself</h2>
+        <div class="quiz-summary">
+          <div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div>
+          <div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div>
+          <p class="muted small" style="flex:1 1 240px">Multiple-choice, numeric, code-reading and ordering questions. Every option has an explanation, shown after you check. Results are saved in this browser.</p>
+          <button class="btn sm" type="button" id="qsReset">Reset answers</button>
+        </div>
+      </div>
+      <div class="qlist" id="qlist"></div>
+    </section>
+
+    <!-- ===================== PRACTICE ===================== -->
+    <section class="sec" id="practice" data-title="Interview practice">
+      <div class="slide">
+        <h2>Interview practice</h2>
+        <div class="prose"><p>Answer out loud or in writing first, as you would in an interview. Then reveal the model answer, tick the checklist items your answer covered, and read the follow-up questions an interviewer would ask next.</p></div>
+      </div>
+      <div class="qlist" id="oelist"></div>
+    </section>
+
+    <!-- ===================== NEXT ===================== -->
+    <section class="sec" id="next" data-title="What comes next">
+      <div class="slide">
+        <h2>What comes next</h2>
+        <div class="prose">
+          <p>You now know what the numbers in an image tensor are and where they go wrong. The design rule this lesson gives a modern architecture: <b>a network's input contract is a precise distribution (sensor, ISP, colour space, bit depth, resize, normalization, layout), and it must be written down and enforced like an API.</b> The interview question it answers: "why does my model break on the phone's images?"</p>
+          <p>The next lesson asks what happens when you feed these tensors to the dense networks you already know, and why that works badly. Camera geometry (the pinhole model, intrinsics and lens distortion) is lesson <a href="#m01-l03">1.3</a>; production preprocessing and serving at scale are in module 16.</p>
+        </div>
+        <div class="bridge">
+          <a href="#m00-l02"><span class="eyebrow">0.2</span><b>Why dense layers fail on images</b><span class="muted small">Parameters, shifts and the loss of spatial structure</span></a>
+          <a href="#m00-l05"><span class="eyebrow">0.5</span><b>Convolution from first principles</b><span class="muted small">The operation built for this data</span></a>
+          <a href="#m04-l04"><span class="eyebrow">4.4</span><b>Data augmentation</b><span class="muted small">Colour, blur and JPEG changes as training-time invariances</span></a>
+        </div>
+      </div>
+    </section>
