@@ -1,0 +1,18 @@
+# m01-l02 · Two pointers and k-sum
+
+## Author response to [review 1](review-1.md)
+
+The draft was `2b5a25f`. The first revision is `06d232961d03196dab9db8b07037484aa54379bd`. The [topic questions](topic-questions.md), weights and six credited assignments are unchanged.
+
+| Finding and source | Change | Commit | Retest evidence | Remaining issue and owner |
+|---|---|---|---|---|
+| B1 · Q4, Q48, P8 | Specified integer readings, asked what changes for fractions and subtracted the count strictly above the high bound. The integer shortcut now states its assumptions. | `5b6e786` | Reproduced 1 instead of 0 on [1, 4.5] at [3, 3]. The revised function returns 0. The course suite checks integer and half-integer gaps, including exact upper bounds and the next integer. The coordinator also checked 30,030 cases. | Resolved. |
+| B2 · Q15, P1 | Replaced ambiguous motion labels with the contiguous sum and the count of eligible earlier endpoints. Added an example where ignoring the interior loses a cost of 9. | `5b6e786` | Exercised all five menus in Chrome. Choosing the contiguous window sum for the budget prompt now explains why the interior matters. | Resolved. |
+| B3 · Q3, Q25, Q32, P5 | Added a folded suffix trace for each retained anchor. Each comparison gives the old and new indices, decision and index multiplicity. Added a path restoration exercise and runnable recursive search. | `06d2329` | At target 6 the bounds change from (1, 5) to (2, 5) to (4, 4), accounting for four index hits. Tested target 4, equal entries and editable inputs. Compared emitted pairs and k = 2 through 5 results against enumeration. | Resolved. |
+| B4 · Q13 | Added the length limit for 4Sum and a separate sizing exercise comparing listing and existence under operation and storage budgets. | `06d2329` | Checked the two prefix counts and worst-case bounds by summation. The 200-entry scan permits 1,293,699 comparisons and the 2,000-entry scan permits 1,329,336,999. Opened the folded answer in Chrome. | Resolved. The exercise uses operation counts, without predicting wall time. |
+| B5 · Q20, Q23, Q37, P6 | Folded the sensor proof, requested the lost witness and added a reversed score. Added an uncredited exact triple index-count problem with a tested implementation. | `06d2329` | Confirmed the initial sensor answer stays hidden. The count variant gives 4 on four zeros and 13 on mixed runs. Checked against explicit triples in the suite and 3,003 coordinator comparisons. | Resolved. Independent learner performance still needs observation. |
+| B6 · Q50 | Explain how a visible final cue affects the next stage and restrict the coding rating when that cue remains visible. Fresh retries start without the restriction. | `5b6e786`, `06d2329` | First browser retest exposed that the menu still used the old rule. Connected it and tested the rendered options. Chrome then excluded Independent for proof and coding after three hints without opening the model. A retry restored it and kept the earlier prompted rating. Coordinator checked all 13 interviews. | Resolved for new and resumed attempts. Historical ratings remain as recorded. |
+
+At the first revision, `python3 test_course.py` passed 39,025 solution checks across 32 problems plus trace, repair, assessment and variant checks. The Chrome run exercised the revised Theory, lab controls and edits, tricks, all practice details, review, both mixed interviews and a fresh retry at 390 and 1280 px in light and dark modes. No page exceptions, console errors or document overflow appeared. `git diff --check origin/main` passed.
+
+These are implementation checks. A human reviewer and learner observer still need to assess conceptual understanding and delayed independent transfer.
