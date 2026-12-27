@@ -763,7 +763,7 @@ const QS = [
     answer: 24, tol: 0, unit: "entries",
     mistakes: { 80: "That is every entry of the 8×10 matrix. Most of them are structural zeros: locality.", 3: "That is the number of distinct values (weight sharing). Each of the 8 rows holds all 3 of them.", 30: "C has one row per output (8), not per input (10)." },
     explain: "Each of the 8 rows holds the 3 kernel taps: 24 nonzeros out of 80, but only 3 distinct numbers. The zeros are locality; the repetition along diagonals is sharing." },
-  { id: "history", type: "order", diff: 1,
+  { id: "history2", type: "order", diff: 1,
     stem: "<p>Put these milestones in chronological order, earliest first.</p>",
     items: ["Hubel &amp; Wiesel describe receptive fields in the visual cortex", "Fukushima's Neocognitron", "LeCun et al. train a shared-weight network with backprop on zip codes", "Chellapilla, Puri &amp; Simard unroll convolution into a matrix product", "Cohen &amp; Welling's group-equivariant CNNs"],
     start: [2, 0, 4, 1, 3],
@@ -786,7 +786,7 @@ const QS = [
       ["Dilation should multiply the jump.", "Dilation spreads taps within one layer; it does not change the spacing of the output grid."]
     ], correct: [1],
     explain: "Correct order: rf += (k − 1)·d·jump, then jump *= s." },
-  { id: "equiv", type: "multi", diff: 2,
+  { id: "equiv2", type: "multi", diff: 2,
     stem: "<p>Which statements are true? Select all that apply.</p>",
     options: [
       ["<code>torch.nn.Conv2d</code> computes cross-correlation, without flipping the kernel.", "True. PyTorch's documentation describes the operation as a cross-correlation."],
