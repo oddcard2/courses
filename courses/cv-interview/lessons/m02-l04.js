@@ -60,7 +60,7 @@ const Alex = (function () {
       hw = po;
     });
     let fin = V.conv[4][2] * hw * hw; const pool5 = hw;
-    [["fc6", 4096, "ReLU, dropout 0.5"], ["fc7", 4096, "ReLU, dropout 0.5"], ["fc8", 1000, "softmax over 1,000 classes"]].forEach(([name, cout, after]) => {
+    [["fc6", 4096, "ReLU, dropout 0.5"], ["fc7", 4096, v === 3 ? "ReLU (torchvision drops before fc6 and fc7, not after fc7)" : "ReLU, dropout 0.5"], ["fc8", 1000, "softmax over 1,000 classes"]].forEach(([name, cout, after]) => {
       rows.push({ name, fc: true, cin: fin, cout, g: 1, fan: fin, params: cout * (fin + 1), macs: cout * fin, after }); fin = cout;
     });
     return { rows, pool5 };
