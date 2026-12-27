@@ -181,7 +181,17 @@ for(let c=0;c<=6;c++){
  if(c===6)assert.equal(tree.byKey.get("1,3").length,2)
 }
 for(const x of exits)x.options.forEach((_,i)=>assert(x.test(i)))
+const hintsOnly={help:[false,false,true],cues:3}
+assert(prompted(hintsOnly,cases[11],2))
+assert(prompted(hintsOnly,cases[11],3))
+assert(!prompted(hintsOnly,cases[11],4))
+assert(!prompted({...hintsOnly,cues:2},cases[11],3))
 const db={}
+record("m11",{independent:false})
+startMock(11,false)
+assert(!prompted(db.mock,cases[11],3))
+assert.equal(records("m11").length,1)
+delete db.attempts.m11
 function persist(){}
 for(const [independent,days] of [[false,1],[true,3],[true,7],[true,14],[true,14],[false,1]]){
  record(3,{independent})
@@ -565,6 +575,14 @@ for n in range(2,7):
         check(11,max((j-i)*min(h[i],h[j]) for i,j in combinations(range(n),2)),h)
 unique_sums(18,[-10**9,10**9]*3,4,0)
 check(16,6,[-4,2,3,8],5)
+for n in range(6):
+    for xs in combinations_with_replacement([-1,0,0.5,2,3,4],n):
+        for hi in range(6):
+            for lo in range(hi+1):
+                assert gap_range(xs,lo,hi)==sum(lo<=b-a<=hi for a,b in combinations(xs,2))
+assert gap_range([1,4.5],3,3)==0
+assert gap_range([1,4],3,3)==1
+assert gap_range([1,5],3,3)==0
 assert under([-2,1,1,4,7],5)==7
 assert [under([1,1,3,3,5,5],t) for t in (5,6)]==[5,10]
 assert triples_under([1,2,2,4],7)==3

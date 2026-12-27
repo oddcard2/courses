@@ -1,6 +1,6 @@
 # m01-l02 · Two pointers and k-sum · 2026-12-27
 
-Agent B · Independent draft assessment · Round 1  
+Agent B · Independent draft assessment · Round 1
 Lesson commit `2b5a25f43e721d1003144ef90384e6459d0b7798` · [Rubric](../../REVIEW.md) at `d5df055` · [Topic questions](topic-questions.md)
 
 I reviewed the isolated export for experienced Python users who have completed Hash tables and counting. I began with Theory and folded help, then inspected the lab, Python tricks, six assignments, exit and both clock interviews. All 58 items apply. No prior reviews or author explanations were consulted.

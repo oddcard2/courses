@@ -145,7 +145,7 @@ function interview(id){
     ${finished?comparison(m,x):`<h2>${prompts[i][0]}</h2><p>${prompts[i][1]}</p>
     <form id="stage"><label>Your response<textarea id="draft" required rows="${i===3?14:4}" spellcheck="false"></textarea></label>
     <div class="foot"><button class="border" id="skip" type="button">Mark missing</button><button class="primary">${i===4?"Compare answers":"Commit and continue"}</button></div></form>
-    <p>Committed responses stay in your attempt. ${i<2?"Enter both approaches before requesting help.":"A hint marks the current response as prompted."}</p>
+    <p>Committed responses stay in your attempt. ${i<2?"Enter both approaches before requesting help.":"A hint marks this response as prompted. The final hint also marks coding as prompted because the algorithm stays visible."}</p>
     <div id="help"></div>${i>=2&&i<4&&m.answers[1]?'<div class="foot"><button class="border" id="clue">Hint ${Math.min(x.cues.length,m.cues+1)} of ${x.cues.length}</button><button class="border" id="show">Show model early</button></div>':""}
     ${m.revealed?model(x):""}
     ${m.timed?'<p><button id="finish">Finish mock now</button></p>':""}`}</section>
@@ -199,10 +199,15 @@ function model(x){
 function duration(m){
   return (m.timed?"Mock":"Untimed")+" · "+clockText(elapsed(m))+(m.expired?" · time expired":"")+(m.reset?" · timer reset":"")
 }
+// The final cue gives the algorithm and stays visible during implementation.
+// Derive the restriction on render so it also covers resumed drafts.
+function prompted(m,x,j){
+  return m.help[j] || (j===3 && m.cues===x.cues.length)
+}
 function comparison(m,x){
   return `<h2>Compare your reasoning</h2><p>${duration(m)}</p>${model(x)}
     <h3>Changed constraint</h3><p>${x.adapt}</p>
-    <h3>Rate the evidence</h3><p>Use your committed work below. Choose independent only for a step you defended unaided. Mark code missing until you have tested it. External help counts as prompted.</p>
+    <h3>Rate the evidence</h3><p>Use your committed work below. Choose independent only for a step you defended unaided. Mark code missing until you have tested it. External help counts as prompted. Seeing the full algorithm cue during coding counts as prompted implementation.</p>
     <form id="ratings">${facets.map((f,j)=>`<label>${f}<select required data-rating="${j}">${m.answers[j].trim()?
         '<option value="">Rate…</option>'+(m.help[j]?'':'<option>Independent</option>')+'<option>Prompted</option>':""}<option>Missing</option></select></label>`).join("")}
     <label>Confidence<select required id="confidence"><option value="">Choose…</option><option>Low</option><option>Medium</option><option>High</option></select></label>
