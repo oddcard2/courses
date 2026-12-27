@@ -371,7 +371,7 @@ const Sel = (function () {
   function heat() {
     const svg = $("#n4SelHeat"); svg.innerHTML = "";
     const x0 = 64, y0 = 34, cw = 40, ch = 30;
-    txt(svg, { x: x0 + RS.length * cw / 2, y: 14, "text-anchor": "middle" }, "% recognized exactly · columns: selectivity r · rows: C-cell blur");
+    txt(svg, { x: x0 + RS.length * cw / 2, y: 14, "text-anchor": "middle" }, "% recognized · rows: blur · columns: r");
     RS.forEach((r, i) => txt(svg, { x: x0 + i * cw + cw / 2, y: y0 + BS.length * ch + 16, "text-anchor": "middle" }, String(r)));
     txt(svg, { x: x0 + RS.length * cw / 2, y: y0 + BS.length * ch + 34, "text-anchor": "middle" }, "r (threshold r/(1+r))");
     BS.forEach((b, j) => {
