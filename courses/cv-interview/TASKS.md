@@ -177,7 +177,7 @@ Done when: three-line entries keep a clear gap at 390 px and no other page chang
 
 ## T-055 · Review module 9
 Status: todo · Lesson: m09-l01 to m09-l05 · Owner: you · From: T-024
-What: read the five lessons of module 9 (PRs #179 9.1, #180 9.2, #181 9.3, #183 9.4, #182 9.5, merged with the wrap-up PR #WRAP) and approve the module or write feedback in `FEEDBACK.md`. No browser could be installed on the writing agents' machine, so nobody has looked at these pages yet (T-056): please open a few on a phone and a laptop, including the three live labs (9.2, 9.3, 9.5; their phone times of up to about 15 s are estimates) and the rendered equations. Open questions from the agents: 9.1's deletion curves take about 0.5 s per image in Node, perhaps 2 s on a phone (acceptable?); 9.2 compares DiffPure with adversarial training under different attacks and labels the comparison rough (keep?); 9.3's lab uses a fixed JTT upweight λ_up = 20, which collapses at weak correlation (tune it per setting, or keep it as a lesson about tuning?); 9.3 takes the Waterbirds group counts (3,498 / 184 / 56 / 1,057) from Kirichenko et al., because Sagawa et al. give only the total and the smallest group; 9.5's confident-learning widget is less precise on one-way noise (67–90%), kept as a teaching point.
+What: read the five lessons of module 9 (PRs #179 9.1, #180 9.2, #181 9.3, #183 9.4, #182 9.5, merged with the wrap-up PR #184) and approve the module or write feedback in `FEEDBACK.md`. No browser could be installed on the writing agents' machine, so nobody has looked at these pages yet (T-056): please open a few on a phone and a laptop, including the three live labs (9.2, 9.3, 9.5; their phone times of up to about 15 s are estimates) and the rendered equations. Open questions from the agents: 9.1's deletion curves take about 0.5 s per image in Node, perhaps 2 s on a phone (acceptable?); 9.2 compares DiffPure with adversarial training under different attacks and labels the comparison rough (keep?); 9.3's lab uses a fixed JTT upweight λ_up = 20, which collapses at weak correlation (tune it per setting, or keep it as a lesson about tuning?); 9.3 takes the Waterbirds group counts (3,498 / 184 / 56 / 1,057) from Kirichenko et al., because Sagawa et al. give only the total and the smallest group; 9.5's confident-learning widget is less precise on one-way noise (67–90%), kept as a teaching point.
 Done when: you approve the module (its lessons become `done`) or your feedback is in `FEEDBACK.md`.
 
 ## T-056 · Browser checks for module 9
@@ -188,10 +188,10 @@ Done when: all five lessons pass those checks, with fixes in one pull request.
 ## Done
 
 ## T-024 · Rewrite module 9 (Interpretability, robustness and failure modes), 5 lessons
-Status: done (2026-12-27, PR #WRAP) · Lesson: m09-l01 to m09-l05 · Owner: agent · From: T-004
+Status: done (2026-12-27, PR #184) · Lesson: m09-l01 to m09-l05 · Owner: agent · From: T-004
 What: step 10 of the rewrite order (phase 5), see `PLAN.md` → Decisions. Start after T-023. First propose outlines for all the lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson.
 Done when: all 5 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
-Result: outlines approved 2026-12-27 (9.4 split, new lesson 9.5); lessons in PRs #179–#183; wrap-up PR #WRAP. Review task T-055.
+Result: outlines approved 2026-12-27 (9.4 split, new lesson 9.5); lessons in PRs #179–#183; wrap-up PR #184. Review task T-055.
 
 ## T-023 · Rewrite module 8 (Metric learning, faces and retrieval), 6 lessons
 Status: done (2026-12-26, PR #173) · Lesson: m08-l01 to m08-l06 · Owner: agent · From: T-004
