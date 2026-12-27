@@ -2,6 +2,11 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-12-27 · Claude · branch cv-interview/module-09-outlines · PR #177
+Done: you asked to finish the course: rewrite the old modules and write the missing ones. Left: 14 old lessons to rewrite (modules 0, 2 and 9) and 49 new ones (modules 1 and 12–17), plus the new 9.5. Order, rewrites first: 9 (T-024), 0 (T-028), 2 (T-029), then 12 (T-020), 16 (T-021), 13 (T-025), 15 (T-026), 14 (T-027), 1 (T-030), 17 (T-031). You approved the module 9 outlines as proposed and the three decisions (live labs in 9.2, 9.3 and 9.5; work after 2021 covered; 9.4 split, new lesson 9.5 on label noise); recorded in `outlines/module-09.md` with a decision in `PLAN.md`; T-024 is `doing`; empty `cv.css` groups 9.1–9.5 added so parallel lesson branches do not conflict.
+Next: you merge this PR; five lesson agents, three at a time (branches `cv-interview/rewrite-9-1` … `-9-5`, one pull request each); then the module 9 wrap-up pull request (catalog lines including the new 9.5, PLAN rows and totals, 8.3's pointer to 9.5).
+Open questions: none.
+
 ## 2026-12-26 · Claude · branch cv-interview/module-08-wrapup · PR #173
 Done: T-023 done. Six agents wrote module 8, one PR each (#168 8.1, #167 8.2, #169 8.3, #172 8.4, #170 8.5, #171 8.6 new); this wrap-up adds their catalog lines, 8.5's new title and 8.6 (version 28; module hours 5 → 12 h), `review` rows and decisions in `PLAN.md`, outline corrections, T-050 (your module review, with the open questions) and T-051 to T-054 (small follow-ups).
 Checks: #166, all lesson branches and this wrap-up merge onto `main` without conflicts; `css_ids.py` 0 shared ids; every module 8 lesson loads at 1280 light and 390 dark with equations rendered, no errors, no sideways scroll and no equation wider than its column; slide mode opens; `screens.py` against `main` differs only on the course map, module 8, 9.1's link to the previous lesson, and live-timing or animation noise (3.4, 5.4, 6.9, 10.4). The coordinator re-ran both live labs in a browser (same numbers as the text) and checked a sample of claims at their sources; that led to small fixes in 8.3, 8.5 and 8.6.
