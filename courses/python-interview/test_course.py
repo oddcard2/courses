@@ -71,6 +71,7 @@ assert.deepEqual(lessons[4].ids,[125,167,11,15,16,18])
 for(const input of lessons[4].presets)assert(readCapInput(input))
 for(const bad of ["1,0|0","4,2,3","10|0","|19","0|",",|0","|0|0","1,".repeat(7)+"1|0"])assert.equal(readCapInput(bad),null)
 const probes=suffixTrace([1,1,2,2,3,3],1,5)
+assert.deepEqual(probes[1].moves,[[3,5,"Skip left 2"],[4,5,"Skip left 2"],[4,5,"Left stops · 3 ≠ 2"],[4,4,"Skip right 3"],[4,4,"Right stops · L = R"]])
 assert.deepEqual(probes.map(r=>[r.from,r.hit,r.to]),[[[1,5],false,[2,5]],[[2,5],true,[4,4]]])
 assert.deepEqual(suffixTrace([1,1,2,2,3,3],1,3).map(r=>r.to),[[1,4],[1,3],[2,2]])
 const gapRuns=exits[4].options.map((_,i)=>gapTests.map(([a,d])=>gapSteps(a,d,i)))
@@ -99,6 +100,12 @@ for(let n=0;n<=7;n++)for(let k=0;k<3**n;k++){
       assert.deepEqual(probes.filter(s=>s.hit).map(s=>[a[row.i],s.x,s.y].join(", ")),row.keep)
       assert(probes.every(s=>s.from[1]-s.from[0]>s.to[1]-s.to[0]))
       assert.equal(probes.at(-1).to[0],probes.at(-1).to[1])
+      for(const probe of probes.filter(p=>p.hit)){
+        const [l,r]=probe.to
+        assert.deepEqual(probe.moves.at(-1).slice(0,2),[l,r])
+        assert(l===r || (a[l]!==probe.x && a[r]!==probe.y))
+        assert.equal(probe.moves.length,2+(l-probe.from[0])+(probe.from[1]-r))
+      }
     }
     assert.equal(trace[0].line,2)
     assert.equal(trace.at(-1).line,9)
@@ -635,6 +642,8 @@ for n in range(6):
         for hi in range(6):
             for lo in range(hi+1):
                 assert gap_range(xs,lo,hi)==sum(lo<=b-a<=hi for a,b in combinations(xs,2))
+assert gap_range([Decimal("1.1"),Decimal("4.1")],3,3)==1
+assert gap_range([11,41],30,30)==1
 assert gap_range([1,4.5],3,3)==0
 assert gap_range([1,4],3,3)==1
 assert gap_range([1,5],3,3)==0
@@ -642,6 +651,11 @@ assert under([-2,1,1,4,7],5)==7
 assert [under([1,1,3,3,5,5],t) for t in (5,6)]==[5,10]
 assert triples_under([1,2,2,4],7)==3
 assert 1000*999//2==499500
+for n in range(1,6):
+    for h in product(range(3),repeat=n):
+        scores=[j*h[j] for j in range(n-1,0,-1)]
+        assert len(scores)==n-1
+        assert max(scores,default=None)==max(((j-i)*h[j] for i,j in combinations(range(n),2)),default=None)
 assert [max((j-i)*h[i] for i,j in combinations(range(3),2))
         for h in ([2,9,1],[9,1,2],[1,2,9])]==[9,18,2]
 rng=random.Random(125)

@@ -325,7 +325,7 @@ function anchorAudit(a,target){
 function anchorDemo(){
   setupDemo(`<label>Values <input id="anchorInput" value="1,1,2,2,3,3"></label>
     <label>Target <input id="residual" type="number" value="6" min="-27" max="27"></label>`,
-    "Use up to 7 sorted values from −9 to 9 and an integer target from −27 to 27. Try six values 1,1,2,2,3,3 at 6. Before opening the trace for anchor 0, predict the first miss. Look for one hit that accounts for four index pairs. Change the target to 4. Which copy of 1 survives the first comparison?",
+    "Use up to 7 sorted values from −9 to 9 and an integer target from −27 to 27. Try six values 1,1,2,2,3,3 at 6. Before opening the trace for anchor 0, predict the first miss. Expand the hit that accounts for four index pairs. Predict which guard stops each run and check where the indices meet. Change the target to 4. Which copy of 1 survives the first comparison?",
     ()=>{
       const parsed=readCapInput($("anchorInput").value+"|0"), target=$("residual").valueAsNumber
       if(!parsed || !Number.isInteger(target) || Math.abs(target)>27)return "<p>Check the order, ranges and separators below.</p>"
@@ -347,6 +347,7 @@ function suffixTrace(a,start,need){
   while(left<right){
     const x=a[left],y=a[right],s=x+y,from=[left,right]
     let action
+    const moves=[]
     if(s<need){
       left++
       action="Low · drop row"
@@ -354,11 +355,19 @@ function suffixTrace(a,start,need){
       right--
       action="High · drop column"
     }else{
-      while(left<right && a[left]===x)left++
-      while(left<right && a[right]===y)right--
+      while(left<right && a[left]===x){
+        left++
+        moves.push([left,right,"Skip left "+x])
+      }
+      moves.push([left,right,left===right?"Left stops · L = R":`Left stops · ${a[left]} ≠ ${x}`])
+      while(left<right && a[right]===y){
+        right--
+        moves.push([left,right,"Skip right "+y])
+      }
+      moves.push([left,right,left===right?"Right stops · L = R":`Right stops · ${a[right]} ≠ ${y}`])
       action=`Emit (${x}, ${y}) · skip runs`
     }
-    steps.push({from,x,y,action,hit:s===need,to:[left,right]})
+    steps.push({from,x,y,action,moves,hit:s===need,to:[left,right]})
   }
   return steps
 }
@@ -370,8 +379,13 @@ function suffixTables(a,rows){
       const count=hit?hits.filter(([j,k])=>a[j]===x && a[k]===y).length:0
       return [from.join(", "),x+" + "+y+" = "+(x+y),action+(hit?" · "+count+" index "+(count===1?"pair":"pairs"):""),to.join(", ")]
     })
+    const guards=steps.filter(step=>step.hit).map(({from,moves})=>
+      reveal(`Expand the hit at (${from.join(", ")})`,
+        "Each skip changes one index. Each stop shows the first failed test in the corresponding while guard.",
+        matrix([["L","R","Action"],[...from,"Emit pair"],...moves]))
+    ).join("")
     return reveal(`Anchor ${i} · need ${need} · trace the suffix`,
       "Follow left and right indices in value_pairs from Python tricks. Each row spans one comparison and all moves before the next comparison. Stop when the indices meet.",
-      matrix([["L, R","Sum","Decision","Next L, R"],...cells]))
+      matrix([["L, R","Sum","Decision","Next L, R"],...cells])+guards)
   }).join("")
 }

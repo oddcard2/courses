@@ -92,7 +92,14 @@ lessons[4].guide = {
 for i in range(s, len(a) - r + 1):
     if i > 0 and a[i] == a[i - 1]:
         continue`,
-      answer:"After choosing index 0 the target is 5. At depth two, s = 1. The shown condition skips index 1 even though no sibling has used the value 1 yet. Test i &gt; s. Taking the second 1 leaves target 4 on [2, 2, 3]. Reject 2 + 3, then accept 2 + 2. The only result is (1, 1, 2, 2). Three positions cannot supply four values, so a short suffix contributes nothing.",
+      answer:"After choosing index 0 the target is 5. At depth two, s = 1. The shown condition skips index 1 even though no sibling has used the value 1 yet. Test i &gt; s. Taking the second 1 leaves target 4 on [2, 2, 3]. Reject 2 + 3, then accept 2 + 2. The only result is (1, 1, 2, 2). Three positions cannot supply four values, so a short suffix contributes nothing. Read the calls down the table. Indented rows run inside the first call before its final pop.",
+      answerDiagram:[
+        ["Choice","Call (start, slots, need)","Path before call","After return and pop"],
+        ["First 1 · i = 0","(1, 3, 5)","[1]","[]"],
+        ["↳ Second 1 · i = 1","(2, 2, 4)","[1, 1]","[1]"],
+        ["↳ Try 2 · i = 2","(3, 2, 3)","[1, 2]","[1]"],
+        ["Next 1 at root · i = 1","Skip sibling","[]","[]"]
+      ],
       after:"At most n choices per anchor and k − 2 anchor levels give at most n^(k−2) pair scans. Each costs O(n), so budget O(n^(k−1)) search time for fixed k, plus O(n log n) sorting and O(kP) to copy P answers. Sorting a copy uses O(n) space. Pass indices and append to a shared path, undoing each append on return. Then the path and call stack use O(k), collected answers O(kP). Copy the path on emission or all results can change together.",
       code:`def unique_sums(a, k, target):
     # Sorted input and k >= 2
@@ -123,9 +130,9 @@ for i in range(s, len(a) - r + 1):
       ],
       ask:"Prove which pairs each score dominates, meaning it is at least as good as those pairs. Then try a different score on fixed positions. A pair of sensors earns (j − i) × quality[i]. Qualities are nonnegative. On [2, 9, 1], for a fixed left index which partner maximizes the score? Which pair would you lose by moving the right index first?",
       answer:"11 is below target but is already the largest sum in row 0. No smaller sum can improve it. Score 11 before dropping the row. Next, 14 is above target and the smallest remaining sum in its column. Score it and drop the column. Finally 12 ties 14 in distance and wins. Keep the smallest (absolute error, sum) seen. Discarded pairs are worse or have the same sum. A single input has no pair. This is a linear scan with constant state.</p><p>For sensors, holding i fixed makes the farthest j best because the multiplier is fixed and nonnegative. Keep the right endpoint. Score 2 × 2 = 4, then 1 × 9 = 9. Moving right first loses the winner. The last index has no later partner. This linear scan uses constant state. Sorting would change the scores. Try [9, 1, 2]. The original best is 18. Sorting gives 2.",
-      after:"Change the score to (j − i) × quality[j]. Before opening the next comparison, give a reversed proof and the winning pair on [2, 9, 1].",
+      after:"Change the score to (j − i) × quality[j]. Before opening the next comparison, give a reversed proof and the winning pair on [2, 9, 1]. Which j is the last legal endpoint? Explain why j = 0 is excluded. How many scores do you compute for n ≥ 1?",
       extensionPrompt:"On a different task, compare a text with its reverse while ignoring spaces. How could two pointers help without any numeric bound? Try “a ba” and a string of only spaces.",
-      deeper:["Compare the reversed bound and text obligations","For fixed j the leftmost partner 0 is optimal. Score the right endpoint, then decrease j. At j = 2 score 2 × 1 = 2. At j = 1 score 1 × 9 = 9, so (0, 1) wins. Dropping 0 after the first comparison would miss it.</p><p>The next retained characters at the two ends are forced partners. Skip spaces individually. Compare a with a, then leave b as the center. Spaces alone leave no obligations. A mismatch cannot be repaired unless the task allows deletion. Every step consumes a position. This uses linear time and constant space, while building a reversed copy takes linear space."]
+      deeper:["Compare the reversed bound and text obligations","For fixed j the leftmost partner 0 is optimal. Score the right endpoint, then decrease j. At j = 2 score 2 × 1 = 2. At j = 1 score 1 × 9 = 9, so (0, 1) wins. Dropping 0 after the first comparison would miss it. Decrease j from n − 1 through 1. At j = 0 there is no earlier i. Exactly n − 1 constant-time scores give linear time and constant extra space for n ≥ 1. Fewer than two entries give no pair.</p><p>The next retained characters at the two ends are forced partners. Skip spaces individually. Compare a with a, then leave b as the center. Spaces alone leave no obligations. A mismatch cannot be repaired unless the task allows deletion. Every step consumes a position. This uses linear time and constant space, while building a reversed copy takes linear space."]
     }
   ],
   checks:[

@@ -456,8 +456,8 @@ exits.push({
   notice:"Run each replacement. The simulation compares seven presets with explicit pairs. Watch the marked row above after each change. Try [0, 3] to isolate the equality test. Predict whether the first line happens to pass.",
   extra:"",
   rewrite:{
-    ask:"On nondecreasing integer readings, count gaps in [lo, hi] for integers 0 ≤ lo ≤ hi. Use the repaired function. Prove the subtraction and test repeats and both boundaries. Then allow fractional readings. What happens on [1, 4.5] with lo = hi = 3?",
-    answer:"Start with gaps at least lo. Cancel exactly those strictly above hi. Integer readings give integer gaps, so far_apart(a, hi + 1) would work for integer bounds. With fractional readings, 3.5 lies above 3 but below 4. Subtracting gaps at least 4 leaves one spurious pair. Instead reuse the strict comparison from the second repair choice for the subtraction. It now has exactly the job it does correctly. Each scan takes linear time and constant extra space. Copy the repaired far_apart first.",
+    ask:"On nondecreasing integer readings, count gaps in [lo, hi] for integers 0 ≤ lo ≤ hi. Use the repaired function. Prove the subtraction and test repeats and both boundaries. Then allow fractional readings. What happens on [1, 4.5] with lo = hi = 3? If readings are exact tenths, predict the count on [1.1, 4.1] with those same bounds. Compare the result in Python using floats and exact units.",
+    answer:"Start with gaps at least lo. Cancel exactly those strictly above hi. Integer readings give integer gaps, so far_apart(a, hi + 1) would work for integer bounds. With fractional readings, 3.5 lies above 3 but below 4. Subtracting gaps at least 4 leaves one spurious pair. Instead reuse the strict comparison from the second repair choice for the subtraction. It now has exactly the job it does correctly. Each scan takes linear time and constant extra space. Copy the repaired far_apart first.</p><p>The proof assumes exact subtraction and comparisons. <a href='https://docs.python.org/3/tutorial/floatingpoint.html'>Binary floats</a> approximate many decimal fractions. On a typical Python build, 4.1 − 1.1 gives 2.9999999999999996 and drops a boundary pair. Parse the source decimals into integer tenths, scaling both bounds too, or construct Decimal values directly from text with enough arithmetic precision.",
     code:`def gap_range(a, lo, hi):
     above = left = 0
     for right in range(1, len(a)):
@@ -468,6 +468,15 @@ exits.push({
 
 assert gap_range([1, 4, 5], 3, 3) == 1
 assert gap_range([1, 4.5], 3, 3) == 0
+
+# Compare this output with exact tenths.
+approx = 4.1 - 1.1, gap_range([1.1, 4.1], 3, 3)
+# Try print(approx) on your machine.
+assert gap_range([11, 41], 30, 30) == 1
+
+from decimal import Decimal
+exact = [Decimal("1.1"), Decimal("4.1")]
+assert gap_range(exact, 3, 3) == 1
 
 assert gap_range([1, 1, 2, 5, 5], 3, 3) == 2
 assert gap_range([1, 1, 2, 5, 5], 0, 0) == 2`
