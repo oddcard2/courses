@@ -1,0 +1,317 @@
+    <!-- ===================== OVERVIEW ===================== -->
+    <section class="sec" id="intro" data-title="Overview">
+      <div class="slide hero">
+        <div class="eyebrow">Module 12 · Vision–Language and Open-Vocabulary Models</div>
+        <h1>Vision encoders for LLMs</h1>
+        <p class="lede">CLIP and SigLIP (lessons 12.1 and 12.2) give an image one vector that can be compared with a sentence. That answers "which caption fits?" but not "what does the sign say?", "how many people are in the queue?" or "is this invoice total right?". For free-form questions, the image has to enter a language model. Since 2021 three designs have competed: cross-attention layers inside a frozen language model (Flamingo), visual tokens placed in the language model's input next to the words (BLIP-2, LLaVA and most open models), and one network that takes raw patches or image tokens from the start (Fuyu, Chameleon). Between the vision encoder and the language model sits a connector, which decides how many tokens an image costs. From 2024 the main fight moved to resolution: tiling, native-resolution encoders and token budgets, because reading small text needs pixels and every pixel costs tokens. This lesson covers the designs, the connectors, the training recipe and what the ablations found, and the ways these models fail: answering without looking at the image, and describing objects that are not there. Interviewers ask about all of it, because "add vision to our LLM" is now a common project.</p>
+        <div class="meta">
+          <span class="pill">Important · Flamingo, BLIP-2, LLaVA, resolution</span>
+          <span class="pill">≈ 120 min</span>
+          <span class="pill">Builds on <a href="#m10-l01">10.1</a>, <a href="#m10-l03">10.3</a>, <a href="#m11-l05">11.5</a>, <a href="#m12-l01">12.1</a>, <a href="#m12-l02">12.2</a></span>
+          <span class="pill">Leads to <a href="#m12-l05">12.5</a>, <a href="#m12-l06">12.6</a>, <a href="#m12-l07">12.7</a>, <a href="#m14-l03">14.3</a></span>
+        </div>
+      </div>
+      <div class="slide">
+        <h3>After this lesson you can</h3>
+        <ul class="objectives">
+          <li><span>trace the line from captioning and VQA models with detector features to Frozen, Flamingo, BLIP-2 and LLaVA, and say what each one changed;</span></li>
+          <li><span>compare cross-attention, concatenated visual tokens and native early fusion by where the image enters, what the language model must learn, and what one visual token costs in compute and KV cache;</span></li>
+          <li><span>compare connectors (linear, MLP, resampler, Q-Former, pixel shuffle, pooling) by output tokens, parameters and the spatial detail that survives;</span></li>
+          <li><span>count the visual tokens of a fixed-resolution, a tiled and a native-resolution model for a given image, choose a tile grid, and estimate prefill compute and KV-cache memory;</span></li>
+          <li><span>choose a vision encoder for a multimodal model from the evidence (MMVP, Cambrian-1, AIMv2, Idefics2, MM1), and plan the training stages and data mixture;</span></li>
+          <li><span>evaluate a vision–language model honestly: run a blind baseline, measure hallucination with CHAIR and POPE, and recognize language priors as a shortcut.</span></li>
+        </ul>
+        <details class="why"><summary data-k="How to use">How the "Why?" blocks in this lesson work</summary><div class="why-body">
+          <p>The main text gives every claim with a short reason. Blocks like this one hold the full explanation: the step-by-step argument, a worked example with numbers, and what to say in an interview. They are optional. Skip them on a first read if the short reason is enough, and open them when you could not defend the claim to an interviewer who keeps asking "why?". The buttons in the overview open or close all of them at once.</p>
+        </div></details>
+        <div class="note"><b>Where this lesson sits in the module.</b> On the thread <i>how language becomes the interface</i>, this is the step to free-form questions answered in free-form text: 12.1 turned class names into classifier weights and 12.3 matched phrases to regions; here the question can be anything a user types. On the thread <i>where image and text meet</i>, this is the move from late fusion (one dot product between two vectors, 12.1 and 12.2) to <b>early fusion inside one network</b>: every layer of the language model can attend to image features. The price is paid in tokens: hundreds to thousands per image, each one processed by a model with billions of parameters, where CLIP paid one vector per image. Lessons 12.5 and 12.6 keep this design and ask it to read pages and to write locations.</div>
+      </div>
+    </section>
+
+    <!-- ===================== HISTORY ===================== -->
+    <section class="sec" id="history" data-title="Where this comes from">
+      <div class="slide">
+        <h2>Where this comes from</h2>
+        <div class="prose">
+          <p><b>The problem before language models.</b> Image captioning (Show and Tell, 2015) and visual question answering (VQA, 2015) were the first tasks that joined images and free text. Each was its own model, trained on its own dataset, mostly built on MS-COCO's images. The strongest systems of 2018 used <b>bottom-up and top-down attention</b> (Anderson et al.): a Faster R-CNN with a ResNet-101, trained on Visual Genome to detect 1,600 object classes and 400 attributes, proposed regions (a score threshold of 0.2, at most 100 per image), and each region became a 2,048-dimensional feature. A small question- or caption-conditioned model then attended over these region features (the "top-down" part). It won the 2017 VQA Challenge (70.3% on the test-standard server, with an ensemble of 30 models) and reached 120.1 CIDEr on COCO captions.</p>
+          <p><b>Pretraining, BERT-style (2019–2021).</b> ViLBERT and LXMERT (2019) fed the same region features and the words into transformers with cross-modal attention, and UNITER put both in a single stream; all were pretrained on caption data with masked-word and image–text matching losses, then fine-tuned per task. SimVLM (2021) dropped the detector, used grid features and one prefix language-modelling objective on weakly labelled web pairs, and showed zero-shot VQA. These models still needed fine-tuning for each task and spoke only short answers.</p>
+          <p><b>The turn: reuse a language model.</b> Large language models already knew the world and could follow a prompt. Frozen (Tsimpoukelli et al., 2021) kept a 7-billion-parameter language model fixed and trained only a vision encoder to map each image to two embeddings in the model's input; it answered some VQA questions with no VQA training. Flamingo (Alayrac et al., 2022) added trainable cross-attention layers to a frozen 70 B Chinchilla and trained on web pages with interleaved images and text, which made few-shot prompting with images work. BLIP-2 (Li et al., January 2023) placed a small querying transformer between a frozen image encoder and a frozen language model. LLaVA (Liu et al., April 2023) used a single linear projection and taught the model to chat with instruction data written by a text-only GPT-4.</p>
+          <p><b>What came after.</b> Since 2023 the field has scaled resolution and data rather than changing the architecture. LLaVA-1.5 swapped the projection for an MLP and added academic VQA data; LLaVA-NeXT and InternVL 1.5 split large images into tiles; Qwen2-VL encodes images at their native resolution; Idefics2, MM1 and Cambrian-1 ran the ablations that showed what matters. Llama 3.2 Vision (September 2024) went back to cross-attention to keep its text model unchanged.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why did detector region features dominate 2018–2020, and why were they dropped?</summary><div class="why-body">
+          <ol>
+            <li><b>They were the best "tokens" available.</b> In 2018 a CNN grid feature was 7 × 7 or 14 × 14 cells with no notion of objects. A detector trained on Visual Genome gave 10 to 100 vectors per image, each about one object or stuff region, already tagged with an object class and attributes. Questions are about objects ("what colour is the bus?"), so attending over objects was easier than attending over grid cells.</li>
+            <li><b>Their costs grew with ambition.</b> Running a Faster R-CNN on every image was slow; its vocabulary was fixed at 1,600 classes, so anything else (text in the image, a chart, an unusual object) was missed or blurred; the detector was trained separately and not updated end to end; and regions overlap, so the same pixels are counted many times.</li>
+            <li><b>Grid features caught up.</b> ViTs (lesson <a href="#m10-l03">10.3</a>) trained on hundreds of millions of image–text pairs (12.1) produce patch tokens that already carry object-level meaning. SimVLM and later every model in this lesson use those patch tokens: no detector, no fixed vocabulary, one pass, trainable end to end.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> A question about a shop sign's text. The 2018 detector has no "text" class among its 1,600; a region may cover the sign, but its 2,048-d pooled feature was never trained to keep letter shapes. A ViT at 336 px has 576 patch tokens of 14 × 14 pixels each, and the letters' strokes are in them if the text is large enough (the resolution question of part 2).</p></div>
+          <p class="tip"><b>In an interview:</b> "Region features from a Visual Genome detector were object-level tokens when CNN grids were not. They cost a detector pass, had a closed vocabulary and were not trained end to end. Once contrastive ViTs gave semantic patch tokens, everyone switched to the grid."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <ol class="timeline" aria-label="Milestones">
+          <li><span class="yr">2015</span><span class="ev">Show and Tell; VQA dataset: captioning and question answering as tasks</span></li>
+          <li><span class="yr">2018</span><span class="ev">Bottom-up and top-down attention: detector regions as visual tokens</span></li>
+          <li><span class="yr">2019</span><span class="ev">ViLBERT, LXMERT, UNITER: BERT-style pretraining on region features</span></li>
+          <li><span class="yr">2021</span><span class="ev">SimVLM: grid features, one prefix-LM loss; Frozen: a frozen 7 B LM with image prefixes</span></li>
+          <li><span class="yr">2022</span><span class="ev">Flamingo: resampler, gated cross-attention, interleaved web data, few-shot prompting</span></li>
+          <li class="now"><span class="yr">2023</span><span class="ev">BLIP-2's Q-Former; LLaVA's projection and GPT-4-written instructions; LLaVA-1.5; Fuyu</span></li>
+          <li><span class="yr">2024</span><span class="ev">Tiling (LLaVA-NeXT, InternVL 1.5), ablations (MM1, Idefics2, Cambrian-1), Qwen2-VL native resolution, Chameleon, Llama 3.2 Vision, AIMv2</span></li>
+          <li><span class="yr">2025</span><span class="ev">Qwen2.5-VL: windowed native-resolution encoder, absolute coordinates and time</span></li>
+        </ol>
+      </div>
+      <div class="slide">
+        <h3>Papers for this lesson</h3>
+        <div class="papers">
+          <article class="paper">
+            <span class="tag">Milestone</span>
+            <h4><a href="https://arxiv.org/abs/2204.14198" target="_blank" rel="noopener">Flamingo: a Visual Language Model for Few-Shot Learning</a></h4>
+            <span class="cite">Alayrac, Donahue, Luc, Miech et al. · NeurIPS · 2022</span>
+            <p class="read"><b>Read:</b> section 2 (Perceiver Resampler, gated cross-attention, the interleaved masking), section 2.4 (training data) and table 1.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Milestone</span>
+            <h4><a href="https://arxiv.org/abs/2301.12597" target="_blank" rel="noopener">BLIP-2: Bootstrapping Language-Image Pre-training with Frozen Image Encoders and Large Language Models</a></h4>
+            <span class="cite">Li, Li, Savarese &amp; Hoi · ICML · 2023</span>
+            <p class="read"><b>Read:</b> section 3 (the Q-Former, its three objectives and their attention masks, the two stages) and the zero-shot VQA table.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Milestone</span>
+            <h4><a href="https://arxiv.org/abs/2304.08485" target="_blank" rel="noopener">Visual Instruction Tuning (LLaVA)</a></h4>
+            <span class="cite">Liu, Li, Wu &amp; Lee · NeurIPS · 2023</span>
+            <p class="read"><b>Read:</b> section 3 (how GPT-4 wrote the instruction data from captions and boxes), section 4 (architecture, the two stages, which tokens carry the loss). Then LLaVA-1.5 (<a href="https://arxiv.org/abs/2310.03744" target="_blank" rel="noopener">arXiv 2310.03744</a>) sections 3.1–3.3.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Core</span>
+            <h4><a href="https://arxiv.org/abs/2405.02246" target="_blank" rel="noopener">What matters when building vision-language models? (Idefics2)</a></h4>
+            <span class="cite">Laurençon, Tronchon, Cord &amp; Sanh · NeurIPS · 2024</span>
+            <p class="read"><b>Read:</b> section 3 (the findings: backbones, cross-attention against fully autoregressive, pooling, image splitting). Pair with MM1 (<a href="https://arxiv.org/abs/2403.09611" target="_blank" rel="noopener">arXiv 2403.09611</a>), section 3.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Core</span>
+            <h4><a href="https://arxiv.org/abs/2409.12191" target="_blank" rel="noopener">Qwen2-VL: Enhancing Vision-Language Model's Perception of the World at Any Resolution</a></h4>
+            <span class="cite">Wang, Bai, Tan et al. · arXiv · 2024</span>
+            <p class="read"><b>Read:</b> section 2.1 (naive dynamic resolution, 2D-RoPE, 2 × 2 token merging, M-RoPE). Then InternVL 1.5 (<a href="https://arxiv.org/abs/2404.16821" target="_blank" rel="noopener">arXiv 2404.16821</a>) section 3.3 for tiling, and Qwen2.5-VL (<a href="https://arxiv.org/abs/2502.13923" target="_blank" rel="noopener">arXiv 2502.13923</a>) section 2.1.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Senior depth</span>
+            <h4><a href="https://arxiv.org/abs/2401.06209" target="_blank" rel="noopener">Eyes Wide Shut? Exploring the Visual Shortcomings of Multimodal LLMs</a></h4>
+            <span class="cite">Tong, Liu, Zhai, Ma, LeCun &amp; Xie · CVPR · 2024</span>
+            <p class="read"><b>Read:</b> section 2 (CLIP-blind pairs and MMVP), section 4 (mixing DINOv2 features). Then Cambrian-1 (<a href="https://arxiv.org/abs/2406.16860" target="_blank" rel="noopener">arXiv 2406.16860</a>) sections 2–3 for the encoder study.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Senior depth</span>
+            <h4><a href="https://arxiv.org/abs/2403.20330" target="_blank" rel="noopener">Are We on the Right Way for Evaluating Large Vision-Language Models? (MMStar)</a></h4>
+            <span class="cite">Chen, Li, Dong et al. · NeurIPS · 2024</span>
+            <p class="read"><b>Read:</b> section 2 (questions answerable without the image, leakage), the definitions of multimodal gain and leakage. Then POPE (<a href="https://arxiv.org/abs/2305.10355" target="_blank" rel="noopener">arXiv 2305.10355</a>) section 4.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== FAMILIES ===================== -->
+    <section class="sec" id="families" data-title="Three ways to join image and text">
+      <div class="slide">
+        <h2>Three ways to join image and text</h2>
+        <div class="prose">
+          <p>Every design starts from the same parts: a vision encoder that turns the image into patch features (usually a ViT, lesson <a href="#m10-l03">10.3</a>), a decoder-only language model that predicts the next token under a causal mask (lesson <a href="#m10-l01">10.1</a>), and something that connects them. They differ in <b>where</b> the image enters the language model.</p>
+          <ol>
+            <li><b>Cross-attention into the language model.</b> The text runs through the language model as usual. New layers, inserted between its layers, let the text tokens attend to the visual features as keys and values (lesson <a href="#m10-l01">10.1</a>'s cross-attention). The image tokens never pass through the language model's own layers. Flamingo (2022) and Llama 3.2 Vision (2024) work this way, the second with its Llama 3.1 text model left unchanged.</li>
+            <li><b>Visual tokens concatenated with text tokens.</b> A connector maps each visual feature to a vector the size of a word embedding, and these vectors go into the language model's input sequence in place of an image placeholder. The language model's own self-attention then mixes image and words in every layer. BLIP-2, LLaVA, InternVL, Qwen2-VL, Idefics2 and most open models work this way. It is often called a "decoder-only" or "fully autoregressive" design.</li>
+            <li><b>Native early fusion.</b> There is no separate vision encoder. Fuyu-8B (Adept, 2023) projects raw image patches linearly into the first layer of the decoder, in raster order, with a special image-newline token at the end of each row. Chameleon (Meta, 2024) turns each 512 × 512 image into 1,024 discrete tokens from a codebook of 8,192 entries and trains one transformer on mixed sequences of text and image tokens, which also lets it generate images.</li>
+          </ol>
+        </div>
+        <div class="scroll-x"><table class="ve4-tab">
+          <thead><tr><th>Family</th><th>Where the image enters</th><th>What the LLM must learn</th><th>Cost of one visual token</th><th>Examples</th></tr></thead>
+          <tbody>
+            <tr><td>Cross-attention</td><td>Keys and values of new layers every k-th block</td><td>Nothing, if kept frozen: the new layers learn to look</td><td>One K and V projection per cross-attention layer; no FFN</td><td>Flamingo, Llama 3.2 Vision, Idefics (v1)</td></tr>
+            <tr><td>Concatenated tokens</td><td>The input sequence, next to the words</td><td>To read a new kind of "word"; usually fine-tuned or LoRA-adapted</td><td>A full pass through every layer, like a text token</td><td>BLIP-2, LLaVA, InternVL, Qwen2-VL, Idefics2, MM1</td></tr>
+            <tr><td>Native early fusion</td><td>Raw patches or discrete image tokens from layer 1</td><td>Vision itself, from pixels or codes</td><td>Like a text token; no encoder pass</td><td>Fuyu, Chameleon</td></tr>
+          </tbody>
+        </table></div>
+        <details class="why"><summary data-k="Why">Why does concatenation dominate open models?</summary><div class="why-body">
+          <ol>
+            <li><b>It reuses everything.</b> The language model's self-attention, its positional scheme, its KV cache, its serving stack and its fine-tuning tools all work unchanged: an image is just a run of extra input vectors. Cross-attention needs new layer types in training and in the inference engine.</li>
+            <li><b>Every layer sees every visual token</b>, with the full capacity of the language model. Cross-attention layers see the image only every k-th block, through fewer parameters.</li>
+            <li><b>It wins when the language model is trained.</b> Idefics2's controlled comparison (same backbones, same data): with both backbones frozen, cross-attention scored 66.7 on their average and the fully autoregressive design 60.3. With the backbones adapted by LoRA, the order flipped: fully autoregressive 69.5, cross-attention 67.3, and the cross-attention model had 1.3 B more trainable parameters. Unfreezing the fully autoregressive model completely made the loss diverge; LoRA kept it stable.</li>
+            <li><b>Its weakness is cost.</b> Each visual token costs as much as a text token: Vicuna-7B spends about 13 GFLOPs per token on weights alone, so 576 tokens cost 7.5 TFLOPs before attention. That is why connectors and token budgets became the main engineering topic (part 2).</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Concatenation is the simplest thing that works: images become input tokens, and the existing model, cache and tools do the rest. With a trainable or LoRA-adapted LLM it beat cross-attention in Idefics2's ablation. Its cost is that every visual token is as expensive as a word, so you manage the token count."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why would you still choose cross-attention?</summary><div class="why-body">
+          <ol>
+            <li><b>The text model stays exactly as it was.</b> With frozen language-model weights and new layers gated to zero at the start (next section), text-only behaviour is preserved by construction. Meta's adapter training for Llama 3.2 Vision updated the image encoder but deliberately not the language model, which Meta presented as a drop-in replacement for the Llama 3.1 text models.</li>
+            <li><b>Visual tokens are cheap.</b> A visual token is projected to a key and a value once per cross-attention layer and stored; it never goes through the feed-forward networks or the other layers. With Vicuna-7B's shapes and one cross-attention layer every 4 blocks (8 layers), a visual token costs about 0.54 GFLOPs instead of about 13: some 24 times less. The KV cache holds the visual tokens in 8 layers instead of 32.</li>
+            <li><b>Many images, long video.</b> When a prompt holds dozens of images or hundreds of frames, concatenation fills the context window; cross-attention lets each text token attend to the images without placing them in the sequence.</li>
+            <li><b>The price:</b> new parameters (a cross-attention layer with its own feed-forward network is about the size of a language-model layer, about 1.6 B for 8 such layers at Vicuna-7B's width), a custom inference path, and, per Idefics2, lower accuracy than concatenation once the backbones are trainable.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Cross-attention when the text model must not change or when there are many images per prompt; concatenation when you can adapt the LLM and want the best accuracy per parameter. M1 in the math section has the cost formulas."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why is native early fusion hard?</summary><div class="why-body">
+          <ol>
+            <li><b>The language model must learn vision from scratch.</b> Fuyu's first layer sees raw pixel patches through one linear projection. No pretrained ViT does the low-level work, so the decoder has to learn edges, textures and objects from the multimodal data alone.</li>
+            <li><b>Discrete image tokens lose detail.</b> Chameleon's tokenizer compresses 512 × 512 × 3 values into 1,024 codes of 13 bits each (8,192 = 2¹³). Its authors name the weakness: images with a lot of text are reconstructed badly, which limits OCR-heavy tasks.</li>
+            <li><b>Training is unstable at scale.</b> Mixing modalities in one softmax made Chameleon's logits and norms drift. It needed QK-norm (lesson <a href="#m10-l03">10.3</a>), a z-loss of \(10^{-5}\log^2 Z\) on the softmax normalizer, and for the 34 B model a different placement of the layer norms.</li>
+            <li><b>The reward:</b> one model that can read and write both modalities in any order (Chameleon generates images too), any resolution without an encoder's fixed input size (Fuyu), and no separate encoder to serve. Text-to-image generation is lesson <a href="#m13-l08">13.8</a>.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Early fusion trades a pretrained encoder for generality: the decoder learns vision itself, discrete tokenizers lose fine text, and training needs QK-norm and z-loss to stay stable. It pays off if you want one model that also generates images."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== FLAMINGO ===================== -->
+    <section class="sec" id="flamingo" data-title="Frozen and Flamingo">
+      <div class="slide">
+        <h2>Frozen and Flamingo: a frozen language model learns to look</h2>
+        <div class="prose">
+          <p><b>Frozen (2021) showed the idea works.</b> A 7 B language model trained on C4 text stays fixed. An NF-ResNet-50 is trained to map each image to two vectors in the model's input embedding space (one and four were worse), using about 3 million Conceptual Captions pairs; the gradient flows back through the frozen language model into the vision encoder. Zero-shot VQAv2 accuracy was 29.5%, 38.2% with four examples in the prompt, against 48.4% when the same system was trained on VQAv2. Weak numbers, but the model had never seen a VQA question, and it could bind a new word to an image category from a few examples in the prompt.</p>
+          <p><b>Flamingo (2022) made it strong.</b> Its parts:</p>
+          <ul>
+            <li><b>Vision encoder:</b> an NFNet-F6, pretrained contrastively on image–text pairs (the CLIP loss of 12.1) and then frozen.</li>
+            <li><b>Perceiver Resampler:</b> a few transformer layers in which a set of learned latent queries cross-attend to the encoder's features (all spatial positions, and all frames for video). It always outputs <b>64 visual tokens</b>, whatever the image size or number of frames.</li>
+            <li><b>Gated cross-attention layers</b> ("GATED XATTN-DENSE"): a cross-attention layer and a feed-forward layer, inserted between the frozen layers of the language model. Each block's output is multiplied by \(\tanh(\alpha)\), with a learned scalar \(\alpha\) initialized to 0. Flamingo-80B adds one every seventh layer of a frozen 70 B Chinchilla.</li>
+            <li><b>Interleaved masking.</b> A web page has several images among its paragraphs. Each text token cross-attends only to the visual tokens of the <i>most recent</i> image before it; earlier images reach it only through the language model's own self-attention over the earlier text.</li>
+            <li><b>Data:</b> M3W, about 43 million web pages with interleaved images and text; ALIGN's 1.8 billion image–alt-text pairs; LTIP, 312 million image–text pairs; VTP, 27 million short videos with descriptions.</li>
+          </ul>
+          <p><b>Results.</b> Flamingo-80B answered VQAv2 at 56.3% zero-shot and 67.6% with 32 examples in the prompt, reached 113.8 CIDEr on COCO captions with 32 shots, and with 32 shots beat the fine-tuned state of the art on 6 of the 16 tasks it was tested on (the paper's introduction says 6; one table caption says 7). The new skill was <b>in-context learning with images</b>: show a few image–answer pairs, then ask.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why gate with tanh(α), and why start α at zero?</summary><div class="why-body">
+          <ol>
+            <li><b>The language model is frozen and fragile.</b> Its layers expect the residual stream statistics they were trained with. A randomly initialized cross-attention layer adds noise to that stream, and the frozen layers after it would produce nonsense at the first step.</li>
+            <li><b>With α = 0, tanh(α) = 0</b>, so every new block adds exactly zero: at initialization, Flamingo <i>is</i> the frozen language model, with its full text ability. Training then opens each gate as far as is useful.</li>
+            <li><b>Why tanh and not α alone?</b> tanh keeps the gate in (−1, 1), so a gate cannot grow without bound and swamp the residual stream; its gradient at 0 is 1, so learning starts at full speed.</li>
+            <li><b>The same trick elsewhere:</b> ControlNet's zero convolutions, LoRA's zero-initialized B matrix (lesson <a href="#m12-l07">12.7</a>), and ReZero-style residual scales all start a new branch at zero so a pretrained model is unchanged at step 0.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> After some training, a gate with α = 0.3 passes tanh(0.3) = 0.29 of its block's output; one with α = 1.5 passes 0.91. If a layer's visual information is useless, gradient descent can keep its α near zero and that layer stays a pure language layer.</p></div>
+          <p class="tip"><b>In an interview:</b> "Zero-initialized gates make the new model identical to the frozen LM at step 0, so training starts from a working language model and adds vision gradually; tanh bounds the gate."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why did few-shot prompting need interleaved web pages?</summary><div class="why-body">
+          <ol>
+            <li><b>In-context learning is learned from the format of the data.</b> A few-shot prompt is a sequence: image, answer, image, answer, image, question. A model trained only on single image–caption pairs never saw one image's text followed by another image, so it has no reason to use earlier examples.</li>
+            <li><b>Web pages have that shape.</b> A recipe page alternates photos and steps; a news page alternates photos and paragraphs. M3W supplied 43 million such documents.</li>
+            <li><b>The masking makes it work.</b> Each text token cross-attends only to its own image, so a 32-shot prompt does not blur 32 images together; the link between examples runs through the language model's self-attention over the text, which is exactly what the frozen model is good at.</li>
+            <li><b>Later evidence:</b> MM1's ablations (2024) found interleaved data key for few-shot and text-only performance, and caption data for zero-shot performance; its final pretraining mix was 45% interleaved documents, 45% image–text pairs and 10% text only.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Few-shot ability comes from training sequences that contain several images with their own text. Flamingo got them from 43 M interleaved web pages, and MM1 later confirmed interleaved data drives few-shot results while captions drive zero-shot."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== BLIP-2 ===================== -->
+    <section class="sec" id="qformer" data-title="BLIP-2 and the Q-Former">
+      <div class="slide">
+        <h2>BLIP and BLIP-2: a querying transformer between two frozen models</h2>
+        <div class="prose">
+          <p><b>BLIP (2022): clean the captions with the model itself.</b> Web alt-text is noisy (lesson <a href="#m09-l05">9.5</a>). BLIP trained one model with three heads: a contrastive image–text loss (ITC, as in CLIP), an image–text matching classifier (ITM, matched or not, with hard negatives), and an image-conditioned text decoder (LM). Then <b>CapFilt</b>: a copy fine-tuned on COCO as a <i>captioner</i> writes a new caption for every web image, and a copy fine-tuned as a <i>filter</i> (ITC and ITM) removes the web and synthetic captions that do not match their image. Pretraining again on the cleaned data helped: with 14 M images and a ViT-B, COCO text retrieval R@1 rose from 78.4 to 80.6 and COCO captioning from 127.8 to 129.7 CIDEr. Captions sampled with nucleus sampling helped more than beam-search captions, although the filter removed more of them (25% against 19%), because they were more diverse.</p>
+          <p><b>BLIP-2 (2023): bridge two frozen models.</b> The image encoder (CLIP ViT-L/14 or EVA-CLIP ViT-g/14) and the language model (OPT 2.7 B or 6.7 B, FlanT5-XL or XXL) both stay frozen. Between them sits the <b>Q-Former</b>, a 188 M-parameter transformer with <b>32 learned queries</b> of dimension 768. The queries cross-attend to the frozen image features; the Q-Former's output is always 32 × 768, against 257 × 1,024 for ViT-L/14's features. Training has two stages:</p>
+          <ol>
+            <li><b>Representation learning</b> with the frozen image encoder only. The queries and a text input share the Q-Former's self-attention layers, and three losses use three attention masks: ITC with a unimodal mask (queries and text cannot see each other), image-grounded text generation with a multimodal causal mask (text sees all queries and earlier text; queries do not see text), and ITM with a bidirectional mask.</li>
+            <li><b>Generative learning:</b> a fully connected layer projects the 32 outputs to the language model's embedding width, and they are prepended to the text as <b>soft visual prompts</b>. Only the Q-Former and the projection are trained.</li>
+          </ol>
+          <p><b>Results.</b> With ViT-g and FlanT5-XXL, BLIP-2 reached 65.0% zero-shot on VQAv2 test-dev against Flamingo-80B's 56.3%, with 54 times fewer trainable parameters, pretrained on 129 million images.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does the Q-Former need the first stage at all?</summary><div class="why-body">
+          <ol>
+            <li><b>The bottleneck has to learn what to keep.</b> 32 vectors cannot hold everything in 257 × 1,024 features. Stage 1 trains the queries to extract what text can describe: the contrastive loss rewards queries that identify the matching caption, generation rewards queries that let the text be written, and matching rewards fine alignment.</li>
+            <li><b>A frozen language model is a poor teacher for a random bridge.</b> If stage 2 started from random queries, the only signal would be the language-modelling loss passed back through a frozen LLM that was never trained to read soft prompts. The paper's figure 5 shows it: without stage 1, zero-shot VQA is substantially worse with both language models, and with OPT the accuracy falls as training goes on, which the authors call catastrophic forgetting.</li>
+            <li><b>The masks let one network learn three things at once.</b> The same self-attention layers serve as a unimodal encoder (ITC), a cross-modal encoder (ITM) and a decoder (generation); only the mask changes. This is BLIP's three-head idea packed into one module.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Stage 1 teaches the 32 queries to pull out text-relevant visual information using contrastive, matching and captioning losses with three attention masks. Stage 2 only has to learn to talk to the frozen LLM. Skipping stage 1 leaves the LLM to train a random bottleneck through a frozen network."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== LLAVA ===================== -->
+    <section class="sec" id="llava" data-title="LLaVA: a projection and instruction data">
+      <div class="slide">
+        <h2>LLaVA: a projection and instruction data</h2>
+        <div class="prose">
+          <p><b>The architecture is almost nothing.</b> LLaVA takes CLIP ViT-L/14's grid of patch features (the paper tried the outputs before and after the last layer), multiplies each by one trainable matrix \(W\) to reach Vicuna's word-embedding width, and puts the result into Vicuna's input in place of an image token. No resampler, no gates, no special layers.</p>
+          <p><b>The contribution is the data.</b> Before LLaVA, vision–language models answered in captions or short VQA answers; they did not follow instructions. GPT-4 was text-only at the time, so the authors gave it <i>symbolic</i> descriptions of COCO images (the five human captions and the object boxes with their classes) and asked it to write what a user and an assistant who sees the image would say. It produced 158 K samples: 58 K conversations, 23 K detailed descriptions and 77 K complex-reasoning answers.</p>
+          <p><b>Two stages.</b></p>
+          <ol>
+            <li><b>Feature alignment:</b> 595 K image–caption pairs filtered from CC3M, turned into one-turn "describe the image" conversations. Only \(W\) is trained; the encoder and the language model are frozen. About 4 hours on 8 A100s.</li>
+            <li><b>Instruction tuning:</b> the 158 K samples. \(W\) and the language model are trained, the encoder stays frozen. About 10 hours on 8 A100s. The loss covers only the assistant's answer tokens (M5).</li>
+          </ol>
+          <p><b>Results.</b> On a GPT-4-judged benchmark of its own (LLaVA-Bench on COCO), LLaVA scored 85.1% relative to text-only GPT-4 given the ground-truth captions and boxes. Fine-tuned on ScienceQA it reached 90.92%, and 92.53% when GPT-4 was used to judge between its answer and GPT-4's own.</p>
+          <p><b>LLaVA-1.5 (October 2023): the strong baseline.</b> Three changes: a two-layer MLP instead of the linear projection; CLIP ViT-L at 336 px (24 × 24 = 576 tokens); and academic VQA, OCR and region data added to the instruction mix (VQAv2, GQA, OKVQA, OCR-VQA, A-OKVQA, TextCaps, RefCOCO and Visual Genome, plus 40 K text-only ShareGPT conversations), each with a short format instruction such as "Answer the question using a single word or phrase." 558 K pairs for stage 1 and a 665 K-sample instruction mix; the whole training took about one day on a single node of 8 A100s (about 6 hours plus 20 hours). The 13 B model scored 80.0 on VQAv2, 61.3 on TextVQA and 63.3 on GQA, and an F1 of about 87 on POPE's random split. Many open models of 2024 started from this recipe.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why could a text-only GPT-4 write visual instruction data, and what does that cost?</summary><div class="why-body">
+          <ol>
+            <li><b>A symbolic image is enough for many questions.</b> Five captions plus "person: [0.68, 0.24, 0.77, 0.69], backpack: [...]" tell GPT-4 what is in the scene and roughly where. From that it can write questions about objects, counts, relations and plausible reasoning ("why might the man be carrying an umbrella?").</li>
+            <li><b>It is cheap and scalable</b>: no human annotation beyond COCO's existing captions and boxes.</li>
+            <li><b>The cost: it inherits the symbols' blind spots.</b> Anything not in the captions or boxes (text on a sign, fine attributes, exact positions) cannot appear in the answers, or appears as GPT-4's guess. The data also asks mostly about objects that <i>are</i> present, which teaches the model that "yes, there is a ..." is usually right: a root of the hallucination results later in this lesson (POPE).</li>
+            <li><b>The fix in practice:</b> mix in human-labelled VQA, OCR and chart data (LLaVA-1.5), and later captions written by stronger multimodal models from the pixels themselves.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "LLaVA bootstrapped instruction data by describing images to a text-only GPT-4 as captions and boxes. That is cheap, but answers can only use what the symbols contain, and the questions skew towards present objects, which biases models to say yes."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why train only the projection first?</summary><div class="why-body">
+          <ol>
+            <li><b>A random projection produces garbage tokens.</b> At step 0, \(W\) maps CLIP features to arbitrary vectors in the word-embedding space. If the language model were trainable then, its weights would receive large, meaningless gradients trying to make sense of them, damaging what it knows.</li>
+            <li><b>Stage 1 makes the visual tokens look like language.</b> Training only \(W\) on captions moves the projected features into the region of embedding space where the frozen model can already use them. LLaVA's \(W\) has about 4 M parameters (1,024 × 4,096), so this stage is quick.</li>
+            <li><b>Stage 2 can then adapt the language model gently,</b> with a useful signal from the first step.</li>
+            <li><b>The same logic as LP-FT</b> (lesson <a href="#m04-l05">4.5</a>): train the new head first, then fine-tune the pretrained body, so the body's features are not destroyed by a random head's gradients.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Align first, then tune: training the projector alone on captions makes visual tokens readable by the frozen LLM, so instruction tuning does not push random-input gradients into the language model. It is LP-FT for multimodal models."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why did a one-line format prompt fix short-answer VQA?</summary><div class="why-body">
+          <ol>
+            <li><b>Two data sources pulled in opposite directions.</b> LLaVA's conversations reward long, helpful answers; VQAv2 and GQA score single words ("2", "red") by exact match. Mixed without a cue, the model does not know which style a question wants, so it either rambles on VQA or turns terse in chat.</li>
+            <li><b>The format prompt names the style.</b> Appending "Answer the question using a single word or phrase." to every short-answer sample makes the style a function of the prompt. At test time the same sentence selects it.</li>
+            <li><b>A general lesson:</b> when you mix datasets with different output conventions (JSON, boxes, single words, essays), mark each with an instruction rather than letting the model average them.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Mixing chat data with short-answer VQA confuses output length; LLaVA-1.5 tagged short-answer data with a format instruction so the prompt chooses the style."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== CONNECTORS ===================== -->
+    <section class="sec" id="connectors" data-title="Connectors: what survives the bridge">
+      <div class="slide">
+        <h2>Connectors: what survives the bridge</h2>
+        <div class="prose">
+          <p>The connector maps the encoder's \(N\) patch features of width \(d_v\) to \(T\) vectors of the language model's width \(d\). Its two decisions are <b>how many tokens</b> \(T\) the image costs and <b>what is mixed</b> on the way.</p>
+          <ul>
+            <li><b>Linear or MLP</b> (LLaVA, LLaVA-1.5, most open models): one token per patch, \(T = N\). Nothing is mixed across positions, so all spatial detail the encoder kept reaches the language model; so does the full cost.</li>
+            <li><b>Resampler or Q-Former</b> (Flamingo's 64, BLIP-2's 32, Idefics2's 64, InternVL's QLLaMA with 96): \(k\) learned queries cross-attend to all patches. \(T = k\) whatever the resolution (M2). Every output token is a weighted mixture of patches, so the grid order is lost and small details compete with large ones for a few slots.</li>
+            <li><b>Pixel shuffle</b> (space to depth; InternVL 1.5 and later): each 2 × 2 block of neighbouring patch features is concatenated into one vector of width \(4d_v\), then an MLP projects it. \(T = N/4\) and nothing is averaged away; the MLP must compress four times wider inputs (M3). Qwen2-VL merges 2 × 2 neighbours with an MLP the same way.</li>
+            <li><b>Pooling and convolutional abstractors</b> (MM1's C-Abstractor, average pooling): reduce \(N\) by averaging or strided convolutions, keeping a coarser grid.</li>
+          </ul>
+          <p><b>What the ablations say.</b> MM1 compared average pooling, attention pooling and a convolutional C-Abstractor at 64 and 144 tokens: the number of tokens and the image resolution mattered; the connector's type had comparatively little effect. Idefics2 found that a perceiver resampler cutting SigLIP's 729 tokens to 64 <i>raised</i> its average from 51.8 to 60.3 in the frozen setting, and 128 tokens did no better than 64 (71.2 against 71.7). For text-heavy tasks the picture changes: Idefics2's image splitting into four crops plus the whole image (64 → 320 tokens) raised TextVQA from 70.4 to 73.0 and DocVQA from 67.3 to 74.0.</p>
+        </div>
+        <div class="bench" id="ve4Conn">
+          <header><h3>Connector comparison</h3><span class="eyebrow">Computed · drawn scene is illustrative</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Connector</span><div class="seg ve4-wrap" id="ve4CnT"><button type="button" data-v="0">Linear</button><button type="button" data-v="1">MLP</button><button type="button" data-v="2">Pixel shuffle + MLP</button><button type="button" data-v="3">2 × 2 avg pool + MLP</button><button type="button" data-v="4">Resampler, 64</button><button type="button" data-v="5">Q-Former, 32</button></div></div>
+              <div class="ctl"><span>Vision encoder</span><div class="seg ve4-wrap" id="ve4CnE"><button type="button" data-v="0">CLIP ViT-L/14, 336 px</button><button type="button" data-v="1">InternViT-6B, 448 px</button></div></div>
+              <div class="ctl"><span>Language model</span><div class="seg ve4-wrap" id="ve4CnL"><button type="button" data-v="0">Vicuna-7B</button><button type="button" data-v="1">Qwen2-7B</button><button type="button" data-v="2">Qwen2-72B</button></div></div>
+            </div>
+            <div class="ve4-two">
+              <figure><canvas id="ve4CnA" width="192" height="192" role="img" aria-label="The drawn scene on a 24 by 24 patch grid: a gradient background, a ball, a sign with two rows of one-patch-wide letter strokes, and a post"></canvas><figcaption>Patch grid (24 × 24)</figcaption></figure>
+              <figure><canvas id="ve4CnB" width="192" height="192" role="img" aria-label="What the language model can read back from the connector's output tokens for the drawn scene"></canvas><figcaption id="ve4CnBc">What can be read back</figcaption></figure>
+            </div>
+            <div class="results" id="ve4CnRes"></div>
+            <p class="figcap">Parameters count weight matrices only (biases are under 0.1%). The resampler is an illustrative configuration (6 layers of width \(d_v\), MLP ratio 4, about \(12 \cdot 6 \cdot d_v^2\) weights); the Q-Former's 188 M is BLIP-2's published size plus its output projection. LLM cost: weight FLOPs for the visual tokens alone (\(2\times\) non-embedding parameters per token). The drawn scene is a 24 × 24 grid of patch brightness values, the same for both encoders. "Read back" shows the best a linear read-out could recover: every patch for one token per patch and for pixel shuffle (a rearrangement), 2 × 2 block averages for pooling, and, as an idealization of a resampler whose queries each attend to one region, \(k\) region averages.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> With CLIP ViT-L/14 and Vicuna-7B, the MLP passes all 576 tokens and costs about 7.5 TFLOPs in the language model for the image alone; pixel shuffle cuts that to 144 tokens (1.9 TFLOPs) and the read-back is still exact, because four patches sit side by side in one wider vector. The 2 × 2 average pool also gives 144 tokens, but the one-patch-wide letter strokes on the sign vanish: their contrast drops from 0.90 to 0.06 and 75% of the grid's variance is kept. The 64-query resampler keeps 65% and the strokes are gone too. Switch to InternViT-6B at 448 px: 1,024 patches of width 3,200. Pixel shuffle's MLP now takes 12,800 inputs (69.2 M weights) and cuts the image's cost in Vicuna-7B from 13.3 to 3.3 TFLOPs.</div>
+        </div>
+        <details class="why"><summary data-k="Why">Why does a resampler hurt OCR more than captioning?</summary><div class="why-body">
+          <ol>
+            <li><b>Captioning needs the gist.</b> "A dog on a beach" is a few concepts spread over large areas. A few dozen queries, each attending softly over the whole image, can carry them.</li>
+            <li><b>Reading needs many small, independent details.</b> A receipt has hundreds of characters, each a few patches wide, in exact positions. Softmax attention averages patches with positive weights, which blurs thin strokes; 32 or 64 slots cannot hold hundreds of independent characters; and the output tokens carry no grid order, so "which line was this number on?" is hard to recover.</li>
+            <li><b>Evidence:</b> Idefics2 kept its 64-token resampler but added image splitting (320 tokens) for text-heavy tasks, gaining 6.7 points on DocVQA; InternVL 1.5 and Qwen2-VL moved to pixel shuffle and 2 × 2 merges that keep one token per small block. Lesson <a href="#m12-l05">12.5</a> takes documents further.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "A resampler is a fixed-size summary: fine for gist, lossy for many small independent details like characters, and it discards grid order. For OCR you want a token count that grows with resolution: one token per patch or per 2 × 2 block."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Pixel shuffle loses nothing, so why not shuffle 4 × 4?</summary><div class="why-body">
+          <ol>
+            <li><b>The rearrangement is lossless, the projection is not.</b> Space-to-depth only moves numbers from the token axis to the channel axis. But the next layer is an MLP that maps \(r^2 d_v\) inputs to \(d\) outputs. With \(r = 2\) and \(d_v = 1{,}024\), 4,096 numbers go into Vicuna's 4,096-wide token: no squeeze. With \(r = 4\), 16,384 numbers must fit into 4,096: a 4× compression that the MLP must learn.</li>
+            <li><b>Attention resolution gets coarser.</b> The language model can attend to each output token as a whole. With \(r = 4\), one token covers 56 × 56 pixels at patch size 14; locating a small object or a word inside it depends on the MLP having encoded positions within the block.</li>
+            <li><b>The projector grows with \(r^2\).</b> Its first matrix has \(r^2 d_v \times d\) weights: 16.8 M at \(r = 2\), 67 M at \(r = 4\) for CLIP ViT-L into a 4,096-wide model.</li>
+            <li><b>Practice:</b> \(r = 2\) (a 4× token cut) is the common choice (InternVL, Qwen2-VL's merger); bigger cuts are made with more tiles and smaller tokens, not bigger shuffles.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Pixel shuffle with r = 2 cuts tokens 4× and keeps every number, but the projector must compress r²·d_v inputs into d, and attention works on coarser blocks. That is why r stays at 2."</p>
+        </div></details>
+      </div>
+    </section>
