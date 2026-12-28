@@ -1,0 +1,375 @@
+    <!-- ===================== FLOWS ===================== -->
+    <section class="sec" id="flows" data-title="Normalizing flows">
+      <div class="slide">
+        <h2>Normalizing flows</h2>
+        <div class="prose">
+          <p><b>The idea.</b> Take a simple density \(p_Z\), usually a standard Gaussian, and an invertible, differentiable map \(f\) from images to latents, \(z = f(x)\), of the same dimension. The <b>change of variables</b> gives the exact density of an image:</p>
+          \[ \log p_X(x) = \log p_Z\big(f(x)\big) \]
+          \[ \;+\; \log \left| \det \frac{\partial f}{\partial x} \right| . \]
+          <p>The second term corrects for how much \(f\) stretches or squeezes volume around \(x\) (M3). Training maximizes this exact log-likelihood; sampling draws \(z \sim p_Z\) and returns \(x = f^{-1}(z)\), one pass of the inverse network. A flow is the one family with both an exact likelihood and one-pass sampling.</p>
+          <p><b>The catch is the determinant.</b> For a general network, \(\partial f / \partial x\) is a \(D \times D\) matrix (3,072 × 3,072 on CIFAR-10) and its determinant costs \(O(D^3)\) per image. Flows are designed so that it is cheap, and so that \(f^{-1}\) is easy to compute.</p>
+          <p><b>Coupling layers.</b> NICE (Dinh, Krueger and Bengio, 2014) split the dimensions into two halves \(x_1, x_2\) and used <b>additive coupling</b>: \(y_1 = x_1\), \(y_2 = x_2 + t(x_1)\), with \(t\) any network. The Jacobian is triangular with ones on the diagonal, so its determinant is 1, and the inverse is \(x_2 = y_2 - t(y_1)\): \(t\) never has to be inverted. Because additive layers preserve volume, NICE ended with a diagonal scaling layer. RealNVP (Dinh, Sohl-Dickstein and Bengio, 2016) made it <b>affine</b>: \(y_2 = x_2 \odot e^{s(x_1)} + t(x_1)\), with \(\log|\det| = \sum_j s_j(x_1)\). It alternated which half is transformed with checkerboard and channel-wise masks and added a multi-scale design that factors out half the dimensions at each scale. Glow (Kingma and Dhariwal, 2018) built each flow step from three parts: <b>actnorm</b> (a per-channel scale and bias), an <b>invertible 1 × 1 convolution</b> that mixes channels with a learned matrix \(W\), replacing the fixed permutations of RealNVP, and an affine coupling layer. The 1 × 1 convolution's log-determinant is \(h \cdot w \cdot \log|\det W|\), cheap for a \(c \times c\) matrix and cheaper still with an LU parameterization.</p>
+          <p><b>Numbers.</b> On CIFAR-10, NICE reached 4.48 bits/dim, RealNVP 3.49 and Glow 3.35 (PixelCNN++'s and Glow's tables); Flow++ (Ho et al., 2019) 3.08 (VDM's Table 1). PixelCNN++ was at 2.92. Glow's high-resolution face samples were striking, but on CIFAR-10 its FID is 48.9 (DDGAN, Table 1).</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why is a coupling layer trivially invertible, whatever networks \(s\) and \(t\) are?</summary><div class="why-body">
+          <ol>
+            <li><b>Half the input passes through.</b> \(y_1 = x_1\), so from the output you already know \(x_1\).</li>
+            <li><b>So \(s\) and \(t\) can be recomputed.</b> \(s(x_1) = s(y_1)\) and \(t(x_1) = t(y_1)\) are just evaluated again on the known half.</li>
+            <li><b>The other half is an elementwise affine map</b> with known scale and shift: \(x_2 = (y_2 - t(y_1)) \odot e^{-s(y_1)}\). That is invertible for any values of \(s\) and \(t\).</li>
+            <li><b>The price</b> is that one layer changes only half the dimensions, and the change to \(x_2\) is elementwise given \(x_1\). Expressive flows need many layers that alternate halves and mix channels, which is what Glow's 1 × 1 convolutions do.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Coupling layers put all the expressive power into \(s\) and \(t\), which are arbitrary networks, and keep the inverse and the determinant trivial: the Jacobian is triangular, so the log-determinant is the sum of \(s\)."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why does invertibility cap a flow's sample quality?</summary><div class="why-body">
+          <ol>
+            <li><b>No dimension can be dropped.</b> Every intermediate representation must have exactly \(D\) dimensions, because a map that loses dimensions is not invertible. A CNN classifier or a GAN generator can use wide, narrow or bottleneck layers freely; a flow cannot, so it needs many parameters to be expressive. Glow's models are large for their sample quality.</li>
+            <li><b>Topology.</b> A continuous bijection maps a connected set to a connected set. The Gaussian's support is one connected blob; data with separated modes (say cats and trucks, or the module's ring of 8 Gaussians) must be produced by stretching that blob into a shape whose modes stay joined by thin bridges. The flow puts some density on the bridges, and samples drawn there look like blends of modes. Making bridges thinner needs ever larger Jacobians, which makes training hard.</li>
+            <li><b>Likelihood spends capacity everywhere.</b> As with autoregressive models, the objective rewards modelling every bit of every pixel, including sensor noise, so capacity goes to detail the eye ignores (the next section makes this precise with Theis et al.'s mixture).</li>
+          </ol>
+          <p>Flows did not disappear. A flow whose transformation is defined by an ordinary differential equation (a continuous normalizing flow) has none of the layer constraints, and flow matching (lesson <a href="#m13-l09">13.9</a>) trains such flows without simulating them. The probability-flow form of diffusion (13.7) is one too.</p>
+          <p class="tip"><b>In an interview:</b> "Invertible networks must keep the full dimension in every layer and cannot tear the Gaussian into separate pieces, so they need huge capacity and leak density between modes. Continuous-time flows trained by flow matching removed those limits."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== LIKELIHOOD ===================== -->
+    <section class="sec" id="likelihood" data-title="Measuring likelihood">
+      <div class="slide">
+        <h2>Measuring likelihood</h2>
+        <div class="prose">
+          <p><b>Bits per dimension.</b> Likelihood models are compared by their negative log-likelihood on test images, reported in <b>bits per dimension</b>: the NLL in nats per image divided by \(D \ln 2\), where \(D = H \cdot W \cdot C\) counts every colour channel of every pixel (M2). On 8-bit data, 8 bits/dim is what a model that knows nothing (a uniform distribution over 256 values) scores. The number has a concrete meaning: by Shannon's source coding theorem, \(-\log_2 p(x)\) bits is the length of the best code for \(x\) under the model, and arithmetic coding gets within about 2 bits of it per image. So PixelCNN++'s 2.92 bits/dim on CIFAR-10 means it could store a test image losslessly in about 8,970 bits, 1,121 bytes, against 3,072 bytes of raw pixels: 2.74 times smaller.</p>
+          <p><b>Dequantization.</b> Pixels are integers, but flows (and diffusion models) define continuous densities. A continuous density on integer data can cheat: by putting a narrow spike on every integer value, it makes \(p(x)\) as large as it likes, so the likelihood means nothing. The fix, used since Theis et al. (2016), is to add uniform noise \(u \in [0, 1)^D\) to the integer image and train on \(x + u\). Then the continuous model's expected log-density is a lower bound on the log-probability of a discrete model (M2), so reporting it is honest: it can only overstate the bits/dim, never understate. Flow++ (Ho et al., 2019) learned the noise distribution instead of fixing it uniform ("variational dequantization"), which tightened the bound.</p>
+        </div>
+        <div class="bench" id="gl1Bpd">
+          <header><h3>Bits-per-dimension converter</h3><span class="eyebrow">Exact arithmetic</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Preset</span><div class="seg gl1-wrap" id="gl1BpdP"><button type="button" data-v="0">CIFAR-10</button><button type="button" data-v="1">ImageNet 64</button><button type="button" data-v="2">CelebA-HQ 5-bit</button><button type="button" data-v="3">Binary MNIST</button></div></div>
+            </div>
+            <div class="controls">
+              <label class="ctl"><span>Value</span><input type="number" id="gl1BpdV" step="any"></label>
+              <label class="ctl"><span>Unit</span><select id="gl1BpdU"><option value="0">bits per dimension</option><option value="1">nats per image</option><option value="2">bits per image</option><option value="3">nats per image, density on [0, 1] scale</option></select></label>
+            </div>
+            <div class="controls">
+              <label class="ctl"><span>Height</span><input type="number" id="gl1BpdH" min="1" step="1"></label>
+              <label class="ctl"><span>Width</span><input type="number" id="gl1BpdW" min="1" step="1"></label>
+              <label class="ctl"><span>Channels</span><input type="number" id="gl1BpdC" min="1" step="1"></label>
+              <label class="ctl"><span>Bits per value</span><input type="number" id="gl1BpdB" min="1" max="16" step="1"></label>
+            </div>
+            <div class="results" id="gl1BpdRes"></div>
+            <p class="small muted" id="gl1BpdInfo"></p>
+            <p class="figcap">All conversions go through nats per image of the discrete likelihood. Bits/dim = nats / (D · ln 2). "Density on [0, 1] scale" is the NLL of a continuous model trained on dequantized data divided by \(2^{\text{bits}}\); dividing by \(2^{\text{bits}}\) shrinks volume, so D · bits · ln 2 nats are added back. "As a file" is the ideal code length \(-\log_2 p(x)\) / 8; a real arithmetic coder adds a couple of bits per image.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> The CIFAR-10 preset (2.92 bits/dim) is 6,218 nats or 8,970 bits per image, 2.74 times smaller than the raw 3,072 bytes. ImageNet 64's 3.81 bits/dim (Glow) compresses only 2.10 times: bigger, more varied photos. The 5-bit CelebA-HQ preset (1.03 bits/dim) looks far better, 4.85 times, but against 5-bit raw pixels; it is not comparable with the 8-bit numbers. Switch the unit to "nats per image, density on [0, 1] scale" with the CIFAR-10 size: 17,035 nats separate the two conventions, which is why mixing them in one table is a classic error. Binary MNIST's 79.20 nats (PixelRNN) is 0.146 bits/dim, because each dimension has only 2 values.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Likelihood and sample quality can disagree.</b> Theis, van den Oord and Bethge (2016) made three arguments that still shape evaluation. First, take any good model \(p\) and mix it with white noise: \(q = 0.01\,p + 0.99\,\text{noise}\). Then \(\log q(x) \ge \log p(x) - \log 100\), so the mixture loses at most 4.61 nats per image, 0.002 bits/dim on CIFAR-10 (M5), while 99% of its samples are noise. Differences between real models are hundreds to thousands of nats: Glow and PixelCNN++ differ by 0.43 bits/dim, about 916 nats per image. So a likelihood can be nearly the best possible with terrible samples. The other direction holds too: a model that stores its training images makes perfect samples and has a terrible test likelihood. Second, <b>Parzen-window</b> estimates of likelihood (a kernel density built from samples, then used for GANs) are unreliable in high dimensions: on MNIST, a k-means model with 10,000 centroids scored 313 nats under the Parzen estimate, above the true data distribution's 243 and above every published model, although its true log-likelihood is \(-\infty\). Third, nearest-neighbour checks for memorization are weak, because shifting an image by two pixels already changes its Euclidean nearest neighbour. Their conclusion: evaluate with the criterion of the application.</p>
+          <p><b>Likelihood is not "looks like the training data".</b> Nalisnick et al. (2019) trained Glow on CIFAR-10. It gave CIFAR-10 test images 3.464 bits/dim and SVHN test images (house numbers it never saw) 2.389: about one bit per dimension, 2,289 nats per image, <i>more</i> likely. Constant images got 0.589 bits/dim, the highest likelihood of all. Their analysis ties this to low-level statistics: SVHN images have similar means and smaller variance than CIFAR-10, so they sit near the centre of the learned density. A likelihood threshold alone is a poor out-of-distribution test (lesson <a href="#m09-l04">9.4</a> covers OOD detection).</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does a smooth, low-variance image get high likelihood under a model that never saw it?</summary><div class="why-body">
+          <ol>
+            <li><b>Most of the NLL is local detail.</b> In a natural image, each pixel is close to its neighbours, and the conditional of a pixel given its context is narrow. The bits a model spends are mostly on texture and noise: how much a pixel deviates from what its neighbours predict.</li>
+            <li><b>Smooth images have little detail.</b> A constant image, a blank wall or an SVHN digit on a flat background has tiny local deviations. Any model that learned "pixels are close to their neighbours" predicts them almost perfectly, whatever the content.</li>
+            <li><b>Semantics costs few bits.</b> Whether the picture shows a cat or a truck changes the NLL far less than whether the background is textured. So likelihood ranks images by complexity first and by semantic familiarity a distant second.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> Under Glow trained on CIFAR-10: constant images 0.589 bits/dim, SVHN 2.389, CIFAR-10 test 3.464, random noise 15.773 (Nalisnick et al., Figure 8 and Figure 1). The order follows complexity, not membership in CIFAR-10.</p></div>
+          <p class="tip"><b>In an interview:</b> "Likelihood is dominated by local pixel statistics, so simple images look likely to any image model. For OOD detection I would correct for complexity (a likelihood ratio against a generic model, or typicality tests) or use feature-space methods."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why does uniform dequantization give a bound, and in which direction?</summary><div class="why-body">
+          <p>Define the discrete model \(P(x) = \int_{[0,1)^D} p(x + u)\,du\): the continuous density's mass in the unit cube above integer image \(x\). It is a proper distribution over integer images, because the cubes tile space. Jensen's inequality (log is concave) gives \(\mathbb{E}_{u}[\log p(x+u)] \le \log \int p(x+u)\,du = \log P(x)\). So the training objective is a lower bound on the discrete log-likelihood: the reported continuous NLL is an upper bound on the discrete NLL, and spikes no longer help, since a spike of height \(h\) and width \(w\) holds mass \(h w\), and the cube's total mass is at most 1. M2 works through it.</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== KL ===================== -->
+    <section class="sec" id="kl" data-title="Forward and reverse KL">
+      <div class="slide">
+        <h2>Forward and reverse KL</h2>
+        <div class="prose">
+          <p><b>Two directions.</b> The Kullback–Leibler divergence \(\mathrm{KL}(p \,\|\, q) = \mathbb{E}_{p}[\log p(x) - \log q(x)]\) is zero only when \(p = q\), and it is not symmetric. Let \(p\) be the data and \(q\) the model. <b>Maximum likelihood minimizes the forward KL</b> \(\mathrm{KL}(p \,\|\, q)\): the expected NLL is \(H(p) + \mathrm{KL}(p \,\|\, q)\), and \(H(p)\) does not depend on the model (M1, M4). Forward KL averages \(-\log q\) over the <i>data</i>, so any region where data exists and \(q\) is near zero costs a huge amount: the model is pushed to <b>cover every mode</b>, even at the price of putting mass where there is no data. The <b>reverse KL</b> \(\mathrm{KL}(q \,\|\, p)\) averages over the <i>model's</i> samples, so it punishes samples where the data has no mass and does not care about data the model never produces: it is <b>mode seeking</b>.</p>
+          <p><b>Why it matters for the module.</b> A model that is too simple for the data (one Gaussian for eight modes, or a real generator that cannot represent everything) must give up something, and the direction decides what. Likelihood-trained models (this lesson, VAEs, diffusion through its bound) give up sharpness and cover everything. A GAN's non-saturating generator loss behaves like a reverse-KL objective (Arjovsky and Bottou, 2017, Theorem 2.5: at the optimal discriminator its expected gradient is the gradient of \(\mathrm{KL}(p_g \,\|\, p_{\text{data}}) - 2\,\mathrm{JS}\)), which is one explanation of <b>mode collapse</b> in lesson <a href="#m13-l03">13.3</a>. Diffusion's coverage in lesson <a href="#m13-l06">13.6</a> is the forward-KL side.</p>
+          <p><b>The module's shared toy.</b> Every lesson in this module that measures mode coverage uses the same 2D data: a <b>ring</b> of 8 Gaussians of radius 2 with standard deviation 0.1, centred at angles \(k \cdot 45°\) starting at \((2, 0)\), and a <b>grid</b> of 5 × 5 Gaussians at coordinates −2, −1, 0, 1, 2 with standard deviation 0.1. Three measures on 2,000 samples: <b>modes covered</b> (a mode counts when at least 1% of samples fall within 3 standard deviations, 0.3, of its centre); the <b>share of good samples</b> (within 0.3 of any centre); and a <b>per-mode frequency histogram</b> (each sample assigned to its nearest centre if within 0.3, otherwise to an "outside" bin) compared with the target (12.5% per mode on the ring, 4% on the grid, 0% outside) by the <b>total variation distance</b>, half the sum of absolute differences. The histogram catches what coverage misses: 25 samples at each ring centre, and 144 at one centre plus 8 at each of the other seven, both score 8 of 8 modes and 100% good samples, yet the second has TV distance 0.595.</p>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="bench" id="gl1Kl">
+          <header><h3>Forward against reverse KL on the ring</h3><span class="eyebrow">Exact densities · computed fit</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Target</span><div class="seg" id="gl1KlT"><button type="button" data-v="0">Ring of 8</button><button type="button" data-v="1">Grid of 25</button></div></div>
+              <div class="ctl"><span>Start</span><div class="seg" id="gl1KlSt"><button type="button" data-v="0">Wide (s = 1)</button><button type="button" data-v="1">Narrow (s = 0.3)</button></div></div>
+            </div>
+            <div class="controls">
+              <label class="ctl"><span>μx</span><input type="range" id="gl1KlX" min="-2.8" max="2.8" step="0.01"><output id="gl1KlXo"></output></label>
+              <label class="ctl"><span>μy</span><input type="range" id="gl1KlY" min="-2.8" max="2.8" step="0.01"><output id="gl1KlYo"></output></label>
+              <label class="ctl"><span>s</span><input type="range" id="gl1KlS" min="0.08" max="1.6" step="0.001"><output id="gl1KlSo"></output></label>
+            </div>
+            <div class="controls">
+              <button class="btn sm primary" type="button" id="gl1KlFwd">Fit forward KL (maximum likelihood)</button>
+              <button class="btn sm primary" type="button" id="gl1KlRev">Fit reverse KL</button>
+            </div>
+            <div class="gl1-row">
+              <figure><canvas id="gl1KlCv" width="420" height="420" role="img" aria-label="The target mixture's modes as blue discs, 2,000 samples of the Gaussian q as orange dots, and q's 1 and 2 standard deviation circles"></canvas><figcaption class="small muted">Blue: the target's modes (inner disc 1 sd, outer 3 sd = 0.3). Orange: 2,000 samples of q. Circles: q at 1 and 2 standard deviations; the line is the fit's path.</figcaption></figure>
+              <div class="gl1-side">
+                <div class="readout wrap" id="gl1KlInfo"></div>
+                <div class="results" id="gl1KlRes"></div>
+              </div>
+            </div>
+            <div class="scroll-x"><svg class="diag" id="gl1KlHist" viewBox="0 0 640 170" role="img" aria-label="Per-mode frequency histogram of q's samples against the target share, with an outside-all-modes bin"></svg></div>
+            <p class="figcap">The model is one isotropic Gaussian \(q = \mathcal N(\mu, s^2 I)\). Forward KL is computed exactly from the target's moments; reverse KL is integrated on a 0.03 grid over \([-6.5, 6.5]^2\). Each fit runs 300 Adam steps (learning rate 0.04) on \((\mu_x, \mu_y, \log s)\) from the slider position. The measures use 2,000 samples of \(q\) (seed 1), as defined in the text above.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> On the ring, press "Fit forward KL": \(q\) moves to the centre and widens to \(s = 1.418\), exactly the moment-matching value \(\sqrt{(4 + 0.02)/2}\). Forward KL falls to 3.22 nats, but only 5.8% of samples are good and each mode gets under 1% of them, so "modes covered" reads 0 of 8 and TV is 0.942: covering everything blurrily is not the same as covering it. Press "Fit reverse KL": \(q\) jumps onto the nearest mode at \((1.41, 1.41)\) with \(s \approx 0.10\); reverse KL is 2.08 = log 8, 99.0% of samples are good, 1 of 8 modes is covered, TV is 0.875, and forward KL there is about 390 to 400 nats because seven modes get no mass. Switch to the grid with the wide start and fit reverse KL: it stops at a wide local optimum at the centre (\(s = 0.858\), reverse KL 6.40), far from the one-mode optimum log 25 = 3.22 that the narrow start reaches. Mode-seeking objectives depend on where they start.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <details class="why"><summary data-k="Why">Why does maximum likelihood put mass where there is no data?</summary><div class="why-body">
+          <ol>
+            <li><b>The penalty is asymmetric.</b> Forward KL is \(\mathbb{E}_p[-\log q] - H(p)\). A data point where \(q(x) = \varepsilon\) costs \(-\log \varepsilon\), which goes to infinity as \(\varepsilon \to 0\). A place with no data costs nothing, however much mass \(q\) puts there.</li>
+            <li><b>So a model that cannot fit every mode spreads.</b> One Gaussian cannot place mass on eight separate discs without also covering the space between them. The optimum is the one that makes no data point very unlikely: mean and covariance matched to the data (M4).</li>
+            <li><b>In images</b> the same pressure gives blurry or averaged outputs: a pixel-wise Gaussian decoder trained by likelihood predicts the mean of the plausible images, which is a blur (VAEs, lesson <a href="#m13-l02">13.2</a>), and a likelihood model with limited capacity puts some mass on unrealistic images, so some samples are bad.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Forward KL makes missing a mode infinitely costly and putting mass in empty space free, so a limited model covers everything and blurs. Reverse KL does the opposite: wasted mass is costly and missing modes are free, so it picks one."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why does the histogram distance matter when coverage is already measured?</summary><div class="why-body">
+          <p>"Modes covered" is a yes or no per mode at a 1% threshold, and "good samples" ignores which mode a sample is in. A model that puts 72% of its samples on one ring mode and 4% on each of the others covers all 8 modes and has 100% good samples, yet its mode frequencies are far from the target's 12.5% each. The TV distance between its histogram and the target is \(\tfrac12\big(|0.72 - 0.125| + 7 \times |0.04 - 0.125|\big) = 0.595\) (the brief's example with 200 samples, recomputed here). Real generators fail this way more often than they drop modes outright: GANs over-produce easy modes, guidance in diffusion (13.8) trades diversity for quality. The reverse-KL fit above is the extreme: TV 0.875 with 99% good samples. TV is 0 only when every mode has its share and nothing falls outside.</p>
+          <p class="tip"><b>In an interview:</b> "Coverage is not balance. I measure per-mode frequencies against the target and report a distance, not only how many modes appear."</p>
+        </div></details>
+        <details class="why"><summary data-k="How">How would you minimize reverse KL when you cannot evaluate the data density?</summary><div class="why-body">
+          <p>The widget cheats: it knows \(\log p\) exactly. For images nobody does, and \(\mathrm{KL}(q \,\|\, p)\) needs \(\log p\) at the model's samples. Three ideas avoid that. GANs train a discriminator whose optimum is a function of the density ratio \(p/q\), so it estimates the needed quantity from samples alone (13.3). Variational inference minimizes reverse KL to a posterior known up to a constant, which is all that \(\mathrm{KL}(q \,\|\, p)\) needs, since \(\log Z\) only shifts it (13.2's encoder). Distribution-matching distillation (DMD, 13.7) uses two diffusion models' scores to estimate the reverse-KL gradient for a one-step generator, and inherits its mode-seeking behaviour, which it counters with a regression term. Each time the direction of the KL predicts the failure mode.</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== MAP ===================== -->
+    <section class="sec" id="map" data-title="A map of the module">
+      <div class="slide">
+        <h2>A map of the module</h2>
+        <div class="prose"><p>Each later lesson takes up one family or one cross-cutting question, and places its models on the two threads: what they optimize and what one sample costs.</p></div>
+        <div class="scroll-x">
+          <table class="gl1-tab">
+            <thead><tr><th>Lesson</th><th>Family or question</th><th>Optimizes</th><th>Cost of one sample</th></tr></thead>
+            <tbody>
+              <tr><td><a href="#m13-l02">13.2</a></td><td>Variational autoencoders and discrete latents (VQ-VAE, the dVAE tokenizer of 11.4)</td><td>A lower bound (ELBO)</td><td>1 decoder pass</td></tr>
+              <tr><td><a href="#m13-l03">13.3</a></td><td>GANs: theory and training, mode collapse</td><td>A learned divergence</td><td>1 pass</td></tr>
+              <tr><td><a href="#m13-l04">13.4</a></td><td>Conditional and image-to-image GANs (pix2pix, SPADE)</td><td>Adversarial plus reconstruction</td><td>1 pass</td></tr>
+              <tr><td><a href="#m13-l05">13.5</a></td><td>Style-based generation (StyleGAN)</td><td>A learned divergence</td><td>1 pass</td></tr>
+              <tr><td><a href="#m13-l06">13.6</a></td><td>Denoising diffusion (DDPM)</td><td>A lower bound, trained as denoising</td><td>Hundreds to 1,000 passes</td></tr>
+              <tr><td><a href="#m13-l07">13.7</a></td><td>Score-based view and fast sampling, distillation</td><td>Regression onto a score</td><td>Tens of passes; 1 to 4 distilled</td></tr>
+              <tr><td><a href="#m13-l08">13.8</a></td><td>Latent diffusion and guidance (text to image)</td><td>Bound in a learned latent space</td><td>Passes of a cheaper network</td></tr>
+              <tr><td><a href="#m13-l09">13.9</a></td><td>Flow matching and generative transformers (DiT, token generators)</td><td>Regression onto a velocity; token likelihood</td><td>Euler steps; one pass per token or scale</td></tr>
+              <tr><td><a href="#m13-l10">13.10</a></td><td>Control and personalization (ControlNet, LoRA, DreamBooth)</td><td>The base model's objective</td><td>The base model's cost</td></tr>
+              <tr><td><a href="#m13-l11">13.11</a></td><td>Evaluation, memorization and safety</td><td>–</td><td>–</td></tr>
+              <tr><td><a href="#m13-l12">13.12</a></td><td>Video generation and world models</td><td>Diffusion or flow over space and time</td><td>Steps × frames</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="prose">
+          <p><b>What replaced what.</b> Pixel-level autoregressive models were replaced as image generators by diffusion, but their idea came back in compressed form: predict tokens of a learned discrete code (13.2) with a transformer, as multimodal models do (lesson <a href="#m12-l04">12.4</a>, 13.9). Discrete-layer flows gave way to continuous flows trained by flow matching (13.9), which now drive large text-to-image models. GANs lost text-to-image generation to diffusion (13.8) but their loss survives inside autoencoders for latent diffusion and in one-step distillation (13.7). VAEs became the compressors that latent diffusion works inside. The two threads explain each shift: diffusion won on coverage and stable training; distillation and latents are spent on cost.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== MATH ===================== -->
+    <section class="sec" id="math" data-title="Math deep-dive">
+      <div class="slide">
+        <h2>Math deep-dive</h2>
+        <div class="prose"><p>The chain rule as a sum of cross-entropies, bits per dimension and dequantization, the change of variables for a coupling layer, the two KL directions on a mixture, and how little likelihood says about samples.</p></div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M1</span> The chain rule makes the NLL a sum of per-pixel cross-entropies</h3>
+          <ol class="steps">
+            <li><div><p>For any joint distribution over \(D\) variables and any order, repeated use of \(p(a, b) = p(a)\,p(b \mid a)\) gives</p>
+              \[ p(x) = p(x_1)\,p(x_2 \mid x_1) \cdots p(x_D \mid x_{&lt;D}) \]
+              \[ = \prod_{i=1}^{D} p(x_i \mid x_{&lt;i}). \]
+              <p>No assumption is made: every distribution can be written this way, in every order.</p></div></li>
+            <li><div><p>The model replaces each factor with a network output \(q_\theta(x_i \mid x_{&lt;i})\), a distribution over the 256 values of a sub-pixel. Taking logs,</p>
+              \[ -\log q_\theta(x) = \sum_{i=1}^{D} -\log q_\theta(x_i \mid x_{&lt;i}). \]
+              <p>Each term is the cross-entropy between the one-hot true value of sub-pixel \(i\) and the predicted distribution: exactly a classification loss with 256 classes.</p></div></li>
+            <li><div><p>Averaged over the data, the loss is the cross-entropy between distributions, which splits into entropy and KL:</p>
+              \[ \mathbb{E}_{p}\big[-\log q_\theta(x)\big] \]
+              \[ = H(p) + \mathrm{KL}(p \,\|\, q_\theta). \]
+              <p>\(H(p)\) is fixed, so training by maximum likelihood minimizes the forward KL. The lowest possible loss is \(H(p)\), reached only when \(q_\theta = p\). In the raster widget the full-context model reaches 11.85 nats per image, the data's own entropy estimated on 2,000 images.</p></div></li>
+            <li><div><p>If output \(i\) depends only on \(x_{&lt;i}\) (masks, or a causal mask in attention), all \(D\) terms are computed in one forward pass on the true image. If some output saw \(x_i\) or later inputs, the sum would no longer be the log of a normalized distribution, and the loss would be meaningless (the mask A error).</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M2</span> Bits per dimension and dequantization</h3>
+          <ol class="steps">
+            <li><div><p>For an image with \(D\) dimensions and NLL \(L\) in nats,</p>
+              \[ \text{bits/dim} = \frac{L}{D \ln 2}. \]
+              <p>Example: PixelCNN++ on CIFAR-10, \(D = 32 \cdot 32 \cdot 3 = 3{,}072\). \(L = 2.92 \times 3{,}072 \times 0.6931 = 6{,}218\) nats.</p></div></li>
+            <li><div><p>A continuous density \(p\) fit directly to integer data can grow without bound. Take \(p\) to be a mixture of narrow Gaussians of width \(\sigma\) on the integers: its density at an integer grows like \(1/\sigma\) per dimension, so \(\log p \to \infty\) as \(\sigma \to 0\). The "likelihood" measures nothing.</p></div></li>
+            <li><div><p>Dequantize: train on \(y = x + u\), \(u \sim \mathcal U[0, 1)^D\). The discrete model implied by \(p\) is</p>
+              \[ P(x) = \int_{[0,1)^D} p(x + u)\,du. \]
+              <p>The unit cubes above the integer images tile the space, so \(\sum_x P(x) \le 1\).</p></div></li>
+            <li><div><p>By Jensen's inequality (log is concave, \(u\) has density 1 on the cube),</p>
+              \[ \mathbb{E}_{u}\big[\log p(x + u)\big] \le \log P(x). \]
+              <p>The training objective is a lower bound on the discrete log-likelihood, so the continuous NLL is an upper bound on the discrete one, and spikes no longer pay: a cube holds total mass at most 1.</p></div></li>
+            <li><div><p>Scaling. Models often see \(x' = (x + u)/2^b\) in \([0, 1)\). Dividing each of \(D\) coordinates by \(2^b\) multiplies the density by \(2^{bD}\), so</p>
+              \[ -\log p_x = -\log p_{x'} + D\, b \ln 2 . \]
+              <p>On CIFAR-10 (\(b = 8\)) the correction is \(3{,}072 \times 8 \times 0.6931 = 17{,}035\) nats: forgetting it makes a model look about 8 bits/dim better than it is.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M3</span> Change of variables and the coupling layer's log-determinant</h3>
+          <ol class="steps">
+            <li><div><p>Let \(z = f(x)\) be invertible and differentiable. For a small region \(A\) around \(x\), probability is conserved: \(P(x \in A) = P(z \in f(A))\). The volume of \(f(A)\) is \(|\det J_f(x)|\) times the volume of \(A\), with \(J_f = \partial f / \partial x\). Dividing both sides by the volume of \(A\):</p>
+              \[ p_X(x) = p_Z\big(f(x)\big)\,\big|\det J_f(x)\big|. \]</div></li>
+            <li><div><p>Taking logs and composing \(K\) layers \(f = f_K \circ \cdots \circ f_1\), with \(h_0 = x\), \(h_k = f_k(h_{k-1})\), the chain rule for Jacobians gives a sum:</p>
+              \[ \log p_X(x) = \log p_Z(h_K) \]
+              \[ \;+\; \sum_{k=1}^{K} \log \big|\det J_{f_k}(h_{k-1})\big|. \]</div></li>
+            <li><div><p>Affine coupling: split \(h = (h_1, h_2)\), output \(y_1 = h_1\), \(y_2 = h_2 \odot e^{s(h_1)} + t(h_1)\). The Jacobian is block lower-triangular:</p>
+              \[ J = \begin{pmatrix} I &amp; 0 \\ \partial y_2/\partial h_1 &amp; \mathrm{diag}\big(e^{s(h_1)}\big) \end{pmatrix}. \]</div></li>
+            <li><div><p>The determinant of a triangular matrix is the product of its diagonal, so</p>
+              \[ \log|\det J| = \sum_j s_j(h_1). \]
+              <p>The messy block \(\partial y_2/\partial h_1\), which contains the derivatives of the networks \(s\) and \(t\), never enters. With \(s = 0\) (NICE) the log-determinant is 0: the layer preserves volume.</p></div></li>
+            <li><div><p>Glow's 1 × 1 convolution applies the same \(c \times c\) matrix \(W\) at each of \(h \cdot w\) positions, so its Jacobian is block diagonal with \(h w\) copies of \(W\):</p>
+              \[ \log|\det J| = h \cdot w \cdot \log|\det W|. \]
+              <p>Example: \(16 \times 16\) positions and \(|\det W| = 2\) give \(256 \ln 2 = 177.4\) nats.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M4</span> Forward against reverse KL on a mixture</h3>
+          <ol class="steps">
+            <li><div><p>Forward KL to a Gaussian \(q = \mathcal N(\mu, \Sigma)\) in \(d\) dimensions. Up to the constant \(-H(p)\),</p>
+              \[ \mathbb{E}_p[-\log q] = \tfrac12 \log\det(2\pi\Sigma) \]
+              \[ \;+\; \tfrac12\, \mathbb{E}_p\big[(x-\mu)^\top \Sigma^{-1} (x-\mu)\big]. \]</div></li>
+            <li><div><p>Setting the gradient in \(\mu\) to zero gives \(\Sigma^{-1}(\mathbb{E}_p[x] - \mu) = 0\), so \(\mu = \mathbb{E}_p[x]\). The gradient in \(\Sigma^{-1}\) gives \(\Sigma = \mathrm{Cov}_p[x]\). The best Gaussian matches the mean and covariance, whatever the shape of \(p\).</p></div></li>
+            <li><div><p>The ring. By symmetry \(\mathbb{E}[x] = 0\). With isotropic \(q = \mathcal N(\mu, s^2 I)\) in 2D, the optimum is \(s^2 = \mathbb{E}\|x\|^2/2\), and each mode contributes \(\|c_k\|^2 + 2\sigma^2 = 4 + 0.02\), so</p>
+              \[ s^2 = \frac{4.02}{2} = 2.01, \quad s = 1.418. \]
+              <p>Then \(\mathbb{E}_p[-\log q] = \log(2\pi \cdot 2.01) + 1 = 3.536\) nats and \(H(p) \approx 0.312\) (computed on the grid), so \(\mathrm{KL}(p\,\|\,q) = 3.22\) nats, the widget's value.</p></div></li>
+            <li><div><p>Reverse KL \(\mathrm{KL}(q \,\|\, p) = \mathbb{E}_q[\log q - \log p]\). If \(q\) equals one component \(\mathcal N(c_k, \sigma^2 I)\), then near \(c_k\) the mixture is \(p(x) \approx \tfrac18\,q(x)\), because the other components are 1.5 or more away (their density there is negligible). So</p>
+              \[ \mathrm{KL}(q \,\|\, p) \approx \mathbb{E}_q\big[\log 8\big] = \log 8 = 2.079. \]</div></li>
+            <li><div><p>Compare: the reverse-KL optimum (one mode) scores 2.079 under reverse KL but about 390 to 400 nats under forward KL (the widget shows 388 to 396, depending on where the fit started), since seven modes get \(q \approx 0\). The forward-KL optimum scores 3.22 under forward KL but 50.4 under reverse KL, since most of its mass falls where \(p\) is tiny. Each optimum is terrible under the other divergence. The reverse KL also has several optima (8 on the ring, one per mode, and wide local optima on the grid), while forward KL to a Gaussian has one.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M5</span> Likelihood can mislead: Theis et al.'s mixture, worked out</h3>
+          <ol class="steps">
+            <li><div><p>Let \(p\) be a good model and \(n\) any other density (white noise). Define \(q = 0.01\,p + 0.99\,n\). Because \(n \ge 0\),</p>
+              \[ \log q(x) \ge \log\big(0.01\,p(x)\big) = \log p(x) - \log 100. \]</div></li>
+            <li><div><p>So for every image, \(q\)'s NLL exceeds \(p\)'s by at most \(\ln 100 = 4.605\) nats. In bits per dimension on CIFAR-10:</p>
+              \[ \frac{4.605}{3{,}072 \times 0.6931} = 0.00216 \text{ bits/dim}, \]
+              <p>and on 64 × 64 × 3 images \(4.605 / (12{,}288 \ln 2) = 0.00054\). Both are far below the second decimal that papers report.</p></div></li>
+            <li><div><p>Meanwhile 99% of \(q\)'s samples come from \(n\) and are noise. Real model differences are much larger: Flow++ and PixelCNN++ differ by 0.16 bits/dim, about 341 nats per image, and Glow and PixelCNN++ by about 916. A likelihood can therefore be within 0.002 bits/dim of excellent while its samples are garbage.</p></div></li>
+            <li><div><p>The reverse case: a model that stores the \(N\) training images, \(q(x) = \frac1N \sum_n \delta(x - x_n)\) (smoothed slightly), produces perfect samples, yet gives a test image a likelihood near zero, an NLL near infinity. High likelihood does not imply good samples, and good samples do not imply high likelihood: the two must be measured separately, for the purpose at hand.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== DOMAINS ===================== -->
+    <section class="sec" id="domains" data-title="Domain lens">
+      <div class="slide">
+        <h2>Domain lens</h2>
+        <div class="domains">
+          <article class="domain">
+            <span class="code">CMP · Lossless compression</span>
+            <h4>Bits per dimension is a file size</h4>
+            <p class="small">A likelihood model plus an arithmetic coder is a lossless codec: \(-\log_2 p(x)\) bits per image, within a couple of bits. That is the one place where bits/dim is the product metric. The catch is speed: an autoregressive decoder decodes pixel by pixel, as it samples, so learned lossless codecs favour flows or models with few sequential steps. Medical archives, where lossy compression is often not allowed, are the natural customer.</p>
+          </article>
+          <article class="domain">
+            <span class="code">IND · Industrial inspection</span>
+            <h4>Do not threshold raw likelihood</h4>
+            <p class="small">Training a density on good parts and flagging unlikely images sounds right, but likelihood ranks by image complexity first (Nalisnick et al.): a blank or overexposed frame may score as the most normal of all, and a small defect barely moves an image's bits/dim. Per-pixel NLL maps localize defects better than one number per image, and feature-based detectors on a pretrained backbone are the usual baseline. Judge by recall at a fixed false-alarm rate on real defects.</p>
+          </article>
+          <article class="domain">
+            <span class="code">WX · Weather and nowcasting</span>
+            <h4>The mean forecast is a blur</h4>
+            <p class="small">A network trained with mean squared error on future radar or satellite frames is maximum likelihood under a single Gaussian: it predicts the average of all plausible futures, which smears rain cells exactly as the forward-KL Gaussian smears the ring. Forecasters need samples, an ensemble of sharp plausible futures with the right spread, so generative models (GANs, diffusion) are used, and evaluated both on sharpness and on calibration of the ensemble, the two corners of coverage and quality.</p>
+          </article>
+          <article class="domain">
+            <span class="code">MOB · On-device generation</span>
+            <h4>Passes per sample decide feasibility</h4>
+            <p class="small">On a phone, the cost of one sample is the product of passes and the cost per pass. A GAN or a distilled diffusion model needs one to four passes; an autoregressive model over 1,024 pixels or a 50-step sampler needs 50 to 1,000. That is why on-device features use distilled or latent models (13.7, 13.8) and quantization (lesson <a href="#m05-l04">5.4</a>), and why sampling cost is the first question in a mobile design review.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== SENIOR ===================== -->
+    <section class="sec" id="senior" data-title="Senior discussion">
+      <div class="slide">
+        <h2>Senior discussion points</h2>
+        <div class="senior">
+          <div><h4>Pick the service you need, then the family</h4><p>If the product needs scores (compression, anomaly ranking, model comparison) you need a likelihood or a bound. If it needs samples, likelihood is optional and the choice is about quality, coverage and cost. Saying "we need a generative model" without saying which service is the most common design mistake.</p></div>
+          <div><h4>Likelihood is not quality</h4><p>Theis et al.'s mixture loses only 0.002 bits/dim while 99% of its samples are noise, and Glow gives SVHN higher likelihood than its own test set. Report likelihood for what it measures (code length) and evaluate samples with the criterion of the application: FID and recall as screens, human ratings as the gate (13.11, 16.7).</p></div>
+          <div><h4>Compare inside one protocol</h4><p>FID moves with sample count, reference set, resizing and Inception weights; bits/dim with dequantization and scaling conventions (17,035 nats on CIFAR-10). Take numbers from one table, or state every setting that differs. DDPM's 3.17 in its own paper and 3.21 in DDGAN's table are the same model.</p></div>
+          <div><h4>Know which way your objective fails</h4><p>Forward-KL objectives (likelihood, ELBO, diffusion's bound) cover modes and blur when capacity is short; reverse-KL-like objectives (GANs, distribution-matching distillation) are sharp and drop or under-weight modes. Measure balance, not only coverage: a per-mode histogram and its distance to the target catch what "all modes present" misses.</p></div>
+          <div><h4>Cost per sample is a design input</h4><p>One pass, one per token, or tens to thousands: the number of sequential network evaluations sets latency, and caching does not remove it. Plan the sampling budget first (latency, batch, hardware), then choose the family and the distillation it will need.</p></div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="optional">
+          <span class="eyebrow">Optional practice</span>
+          <p>Train a small PixelCNN (5 to 8 masked layers of 64 channels) on binarized MNIST at 28 × 28 for a few epochs, once with plain masked 3 × 3 layers and once with separate vertical and horizontal stacks. Report test NLL in nats and bits/dim, then sample 64 digits from each, timing the sampling loop with and without caching. Then deliberately put mask B in the first layer and watch the training loss collapse while the samples turn to noise. Finally, mix your model's density with 99% uniform noise and check that the NLL changes by at most ln 100.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== CHEATS ===================== -->
+    <section class="sec" id="cheats" data-title="Cheat sheet">
+      <div class="slide">
+        <h2>Cheat sheet</h2>
+        <p class="muted">Click a card to flip it. Try to answer before flipping.</p>
+        <div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div>
+        <div class="cards" id="cards"></div>
+      </div>
+    </section>
+
+    <!-- ===================== QUIZ ===================== -->
+    <section class="sec" id="quiz" data-title="Check yourself">
+      <div class="slide">
+        <h2>Check yourself</h2>
+        <div class="quiz-summary">
+          <div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div>
+          <div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div>
+          <p class="muted small" style="flex:1 1 240px">Multiple-choice, numeric, code-reading and ordering questions. Every option has an explanation, shown after you check. Results are saved in this browser.</p>
+          <button class="btn sm" type="button" id="qsReset">Reset answers</button>
+        </div>
+      </div>
+      <div class="qlist" id="qlist"></div>
+    </section>
+
+    <!-- ===================== PRACTICE ===================== -->
+    <section class="sec" id="practice" data-title="Interview practice">
+      <div class="slide">
+        <h2>Interview practice</h2>
+        <div class="prose"><p>Answer out loud or in writing first, as you would in an interview. Then reveal the model answer, tick the checklist items your answer covered, and read the follow-up questions an interviewer would ask next.</p></div>
+      </div>
+      <div class="qlist" id="oelist"></div>
+    </section>
+
+    <!-- ===================== NEXT ===================== -->
+    <section class="sec" id="next" data-title="What comes next">
+      <div class="slide">
+        <h2>What comes next</h2>
+        <div class="prose"><p>This lesson covered the exact-likelihood families and the tools to judge any generator: what it optimizes, what a sample costs, what likelihood does and does not say, and which way a KL fails. Lesson 13.2 gives up exactness for a latent space: the VAE's lower bound, and the discrete latents that later turned autoregressive generation into token prediction. Lesson 13.3 gives up the density altogether: GANs, their divergences and the mode collapse this lesson's reverse KL predicts. Lesson 13.6 builds the denoising diffusion model that took the quality and coverage corners together.</p></div>
+        <div class="bridge">
+          <a href="#m13-l02"><span class="eyebrow">13.2 · 2013–2021</span><b>Variational autoencoders and discrete latents</b><span class="muted small">ELBO, posterior collapse, VQ-VAE</span></a>
+          <a href="#m13-l03"><span class="eyebrow">13.3 · 2014–2019</span><b>GANs: theory and training</b><span class="muted small">Divergences, mode collapse, stabilization</span></a>
+          <a href="#m13-l06"><span class="eyebrow">13.6 · 2015–2021</span><b>Denoising diffusion</b><span class="muted small">DDPM, noise schedules, the bound</span></a>
+        </div>
+      </div>
+    </section>
