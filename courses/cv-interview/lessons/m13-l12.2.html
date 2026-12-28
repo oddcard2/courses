@@ -1,0 +1,363 @@
+    <!-- ===================== LONG ===================== -->
+    <section class="sec" id="long" data-title="Longer and streaming video">
+      <div class="slide">
+        <h2>Longer and streaming video</h2>
+        <div class="prose">
+          <p><b>A fixed window.</b> The models of part 1 denoise a whole clip at once, with every frame attending to every other, past and future. That is good for quality and bad for length: a clip longer than the training window costs N² more, and nothing can be shown until the last step of the whole clip is done. CausVid's report measures its bidirectional teacher at 219.2 seconds for a 10-second, 120-frame video at 640 × 352 on one H100.</p>
+          <p><b>Extend in chunks.</b> To go longer, generate a chunk, then generate the next chunk conditioned on the last frames of the previous one, and repeat. VDM did this with reconstruction guidance; an image-to-video model can do it from the last frame alone; a causal model does it natively, with attention only to the past and a <b>KV cache</b> (lesson <a href="#m10-l01">10.1</a>) so that earlier frames are not recomputed. Each step now conditions on frames the model made itself.</p>
+          <p><b>Drift.</b> The model was trained with real frames as context (teacher forcing) and is sampled with its own. Its small errors become the next chunk's context, which is a little outside anything it saw in training, so the next chunk has slightly larger errors, and so on. This mismatch between training and sampling is <b>exposure bias</b>. In video it shows as colours that saturate, textures that turn to noise and scenes that slowly lose structure over tens of seconds.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why do errors in an autoregressive rollout grow geometrically rather than add up?</summary><div class="why-body">
+          <p>Because each chunk does not just add its own error; it also transforms the error it was given.</p>
+          <ol>
+            <li><b>A linear picture.</b> Write the context of chunk k as the true context plus an error e_k. Near the data, the generator responds linearly: \(e_{k+1} = J e_k + \eta_k\), where J is how strongly the output depends on the context (a Jacobian) and η_k the chunk's own new error.</li>
+            <li><b>Unroll it.</b> \(e_K = J^K e_0 + \sum_j J^{K-1-j}\eta_j\). Every past error is multiplied by a power of J. If J's largest gain g is below 1, old errors fade and the total settles; if g is above 1, old errors grow as \(g^k\) and soon dominate.</li>
+            <li><b>Why g can exceed 1.</b> Training on real contexts only constrains J in directions the real contexts actually vary. In directions where real data hardly varies (fine detail, exact colour statistics), J was never pinned down, and nothing stops it from amplifying. Those are exactly the directions where a generator's own errors live. M3 makes this precise.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> In the simulation below with g₀ = 1.25 and no context noise, the detail error grows by a factor of 1.250 per chunk late in the rollout, from 0.033 at chunk 1 to 7.67 at chunk 24 (seed 1; 7.49 to 7.91 over seeds 1 to 5), when real clips have 0.02.</p></div>
+          <p class="tip"><b>In an interview:</b> "Autoregressive video drifts because of exposure bias: trained on real contexts, sampled on its own. Errors are re-fed through the model, so they compound geometrically along directions the training data never constrained."</p>
+        </div></details>
+      </div>
+
+      <div class="slide">
+        <div class="prose">
+          <p><b>Noise on the context.</b> The oldest fix is to stop trusting the context's fine detail. GameNGen (a diffusion model that runs the game DOOM, below) adds Gaussian noise to its context frames during training at a level sampled up to 0.7, discretized into ten buckets with a learned embedding each, and tells the model the level. Its report attributes quick drift without this to the gap between teacher-forced training and autoregressive sampling, and finds that results improve even when no noise is added at sampling time. The model learns to rely on the context's large-scale content and to regenerate detail itself.</p>
+          <p><b>Diffusion Forcing</b> (Chen et al., NeurIPS 2024) turns this into the objective: each token, here each frame, gets its <i>own, independent</i> noise level during training. One causal model then covers every case: a clean past and a noisy future (ordinary next-frame generation), a partly noisy past (a robust context), or all frames equally noisy (full-sequence diffusion). The authors report stable rollouts past the training horizon, where their baselines diverged.</p>
+          <p><b>Distil into a fast causal student.</b> CausVid (Yin et al., CVPR 2025) distils a bidirectional teacher (similar to CogVideoX, 50 steps) into a causal student with 4 denoising steps per chunk of 5 latent frames, using distribution matching distillation (DMD, lesson <a href="#m13-l07">13.7</a>) extended to video, and generates with a KV cache: 9.4 fps after 1.3 seconds of initial latency on one H100. <b>Self Forcing</b> (Huang et al., NeurIPS 2025) attacks exposure bias directly: during training, the model generates each chunk conditioned on its <i>own</i> previous outputs, with a KV cache, and a distribution-matching loss judges the whole rolled-out video. Gradients flow only through the last denoising step of each frame to keep it affordable. Built on Wan2.1-T2V-1.3B, its chunk-wise model reaches 17.0 fps with 0.69 s latency on one H100.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does noise on the context stop drift, and what does it cost?</summary><div class="why-body">
+          <p>Noise makes the low-variance directions of the context useless to the model, so it stops amplifying them; the large-scale content survives because its variance is large.</p>
+          <ol>
+            <li><b>What training pins down.</b> A weight fitted by least squares has a standard error proportional to 1/sd(input). Where real contexts vary by only 0.02 (fine detail), the fitted weight is poorly determined, and its leftover value g₀ can exceed 1.</li>
+            <li><b>Noise raises the input's variance.</b> With noise of standard deviation σ_c on the context, that direction's input sd becomes √(0.02² + σ_c²). The leftover gain shrinks to g = g₀ · 0.02/√(0.02² + σ_c²): for σ_c = 0.1, by a factor 0.196, from 1.25 to 0.245.</li>
+            <li><b>Content barely changes.</b> Directions with variance 1 (the scene's layout and slow motion) are shrunk only by the usual ridge factor 1/(1 + σ_c²), about 1% at σ_c = 0.1. The model sees slightly less of the context, so chunk borders become slightly less smooth.</li>
+            <li><b>The steady state.</b> With g &lt; 1, the detail error settles at RMS √((0.02² + η² + g²σ_c²)/(1 − g²)), where η = 0.01 is each frame's own error: 0.034 for σ_c = 0.1.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> In the widget at seed 1, σ_c = 0.1 holds the detail RMS at 0.033 to 0.035 over 24 chunks (0.033 to 0.035 at chunk 24 over seeds 1 to 5), and the mean jump at chunk borders rises from 0.307 to 0.334 against 0.313 for real clips. At σ_c = 0.3 the jump is 0.436: too much noise and the model loses track of the content.</p></div>
+          <p class="tip"><b>In an interview:</b> "Context noise is a regularizer on the model's dependence on its own fine detail: it kills the unconstrained gain in low-variance directions and leaves content intact. Choose the level as a trade-off between drift and continuity, as GameNGen and Diffusion Forcing do."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why distil a causal student from a bidirectional teacher instead of from a causal one?</summary><div class="why-body">
+          <p>Because the teacher's mistakes are what the student copies, and a bidirectional teacher makes fewer of the mistakes that compound.</p>
+          <ol>
+            <li><b>The teacher sees the whole clip.</b> A bidirectional model denoises all frames jointly, so its clips are consistent from start to end; it does not drift, because it never conditions on its own finished output.</li>
+            <li><b>The student only has to match the result.</b> Distribution matching distillation trains the causal student so that the distribution of its rolled-out videos matches the teacher's. The student learns to produce what a non-drifting model produces, from causal inputs.</li>
+            <li><b>CausVid's report says so directly.</b> It credits the bidirectional teacher as the main defence against error accumulation, adds initialization from the teacher's ODE trajectories for stability, and trains on 10-second clips while generating longer ones with a sliding window. It also notes that quality still degrades for extremely long videos.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> For the same 10-second, 120-frame video at 640 × 352 on one H100, CausVid's teacher takes 219.2 s, a throughput of 0.55 fps; the 4-step causal student streams at 9.4 fps, 17 times the throughput, after 1.3 s, 169 times less time to the first frame.</p></div>
+          <p class="tip"><b>In an interview:</b> "CausVid distils a bidirectional many-step teacher into a causal few-step student with DMD, so the student inherits consistency it could not learn from causal training alone; Self Forcing goes further and trains on the student's own rollouts."</p>
+        </div></details>
+      </div>
+
+      <div class="slide">
+        <div class="bench" id="vg12Dr">
+          <header><h3>Rollout drift</h3><span class="eyebrow">Seeded simulation · labelled assumptions</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Noise on the context σ_c</span><div class="seg vg12-wrap" id="vg12DrSc"><button type="button" data-v="0">0</button><button type="button" data-v="1">0.01</button><button type="button" data-v="2">0.02</button><button type="button" data-v="3">0.05</button><button type="button" data-v="4">0.1</button><button type="button" data-v="5">0.3</button></div></div>
+              <div class="ctl"><span>Unconstrained gain g₀</span><div class="seg" id="vg12DrG"><button type="button" data-v="0">1.1</button><button type="button" data-v="1">1.25</button><button type="button" data-v="2">1.5</button></div></div>
+              <div class="ctl"><span>Seed</span><div class="seg vg12-wrap" id="vg12DrSeed"><button type="button" data-v="1">1</button><button type="button" data-v="2">2</button><button type="button" data-v="3">3</button><button type="button" data-v="4">4</button><button type="button" data-v="5">5</button></div></div>
+              <label class="check"><input type="checkbox" id="vg12DrInf" checked> Same noise at sampling time</label>
+            </div>
+            <svg class="diag vg12-svg" id="vg12DrSvg" viewBox="0 0 360 232" role="img" aria-label="Root-mean-square size of fine-detail error against chunk number on a log scale, for the chosen context noise (solid) and for no context noise (dashed), with the level of real clips marked"></svg>
+            <div class="readout" id="vg12DrOut"></div>
+            <div class="results" id="vg12DrRes"></div>
+            <p class="figcap">A seeded simulation, not a trained model. Each frame has <i>content</i> (a smooth oscillation with a 16-frame period, an AR(2) process with variance 1) and <i>detail</i> (white noise of sd 0.02 in real clips). The model makes 4 frames at a time from the last 4. For content it uses the exact conditional distribution given a context seen with noise σ_c. For detail the right weight is 0, but the model keeps a leftover gain g = g₀ · 0.02/√(0.02² + σ_c²) on the newest context detail (a fitted weight's error scales as 1/sd of its input), and each frame adds its own error of sd 0.01. g₀ is an assumption, the size of the weight that training on clean contexts left unconstrained. Solid line: your σ_c; dashed: σ_c = 0. 600 rollouts of 24 chunks per setting.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> The default (σ_c = 0.1, g₀ = 1.25, seed 1) gives a leftover gain of 0.245: the detail RMS stays at 0.033 to 0.035 for all 24 chunks, matching the predicted steady state of 0.034, while the dashed run without noise grows 1.25 times per chunk to 7.67 (7.49 to 7.91 over seeds 1 to 5). Step σ_c down: at 0.01 the gain is 1.118 and the error still grows; at 0.02, 0.884, and it settles near 0.06. With g₀ = 1.5 even σ_c = 0.02 leaves a gain of 1.061 and growth; 0.05 is needed. The price is at the chunk borders: the mean jump between the last context frame and the first new one is 0.307 without noise, 0.334 at 0.1 and 0.436 at 0.3, against 0.313 for real clips. Untick the box to train with noise but sample without it, as GameNGen found works: at σ_c = 0.1 the detail stays near 0.023 and the jump 0.309, but at 0.3 the content shrinks to an RMS of 0.93, because the model expects noisier context than it gets.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== CONTROL ===================== -->
+    <section class="sec" id="control" data-title="Control in video">
+      <div class="slide">
+        <h2>Control in video</h2>
+        <div class="prose">
+          <p><b>Image-to-video.</b> The most used control is a first frame. With a causal VAE the image is literally the first latent frame, and the model generates the rest; other designs feed the image's latent or embedding as an extra condition. Stable Video Diffusion's image-to-video models make 14 or 25 frames at 576 × 1024 from one image, and its model card describes the clips as short, at most about 4 seconds. Image-to-video also turns any image generator (lesson <a href="#m13-l08">13.8</a>, <a href="#m13-l10">13.10</a>) into the first stage of a video pipeline: control the look in the image, then animate it.</p>
+          <p><b>Camera control.</b> CameraCtrl (He et al., ICLR 2025) adds a plug-in module to a trained video diffusion model and leaves the base model's weights untouched. It represents the camera trajectory with <b>Plücker embeddings</b>: for every pixel of every frame, a 6-number description of the viewing ray through it. It was trained on about 65 thousand clips of RealEstate10K, with AnimateDiff for text-to-video and Stable Video Diffusion for image-to-video. Cosmos post-trains its world model on camera poses in the same spirit.</p>
+          <p><b>Motion and structure.</b> The other controls of 13.10 carry over with a time axis: a sequence of depth maps, poses or edges per frame through a ControlNet-style branch, or trajectories that say where a point should move. Optical flow (lesson <a href="#m14-l01">14.1</a>) is the natural language for motion: a control signal, a training target and an evaluation tool at once.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why encode a camera as a Plücker ray per pixel rather than as one pose matrix per frame?</summary><div class="why-body">
+          <p>Because the denoiser works on spatial tokens, and a per-pixel ray tells each token what it is looking at.</p>
+          <ol>
+            <li><b>A pose matrix is global.</b> A camera's rotation R and position t are 12 numbers per frame. To use them, every token would have to work out, from its own position and the intrinsics, which ray it lies on: a nonlinear computation the network must learn.</li>
+            <li><b>A ray is local.</b> A pixel's viewing ray has direction d (from R, the intrinsics and the pixel coordinates) and passes through the camera centre o. Its Plücker coordinates (o × d, d) are 6 numbers that describe the ray itself, the same whichever point on it you choose. Stacked per pixel, they form a 6-channel image that aligns with the latent grid.</li>
+            <li><b>It varies smoothly in space and time.</b> Neighbouring pixels have similar rays and camera motion changes them gradually, which suits convolutions and attention.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> A camera that translates sideways keeps every ray's direction d but changes its moment o × d; a camera that pans keeps o but rotates every d. The two motions give visibly different 6-channel maps, while their pose matrices differ in entries the network would have to decode.</p></div>
+          <p class="tip"><b>In an interview:</b> "Plücker embeddings turn a camera pose into a per-pixel 6-D ray map aligned with the latent grid, so each token knows its own viewing ray; CameraCtrl feeds them through a plug-in module and leaves the base model frozen."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== WORLD ===================== -->
+    <section class="sec" id="world" data-title="World models">
+      <div class="slide">
+        <h2>World models</h2>
+        <div class="prose">
+          <p><b>Video with actions in the loop.</b> A <b>world model</b> in this sense predicts the next observation from past observations and an action. NVIDIA's Cosmos report defines its world foundation models that way, with the action generalized to any perturbation, and calls such a model a digital twin that a physical AI system can safely interact with. A video generator becomes a world model when it is conditioned on actions and run as a loop: act, generate the next frames, append them, act again. Everything in the previous section applies, because every frame is generated from frames the model made.</p>
+          <p><b>Genie</b> (Bruce et al., Google DeepMind, ICML 2024) learned controllable worlds from video with no action labels. It has three parts: a spatiotemporal video tokenizer, a <b>latent action model</b> that infers, from pairs of consecutive frames, which of 8 discrete actions explains the change, and an autoregressive dynamics model that predicts the next frame's tokens from past tokens and an action. Trained with 11 billion parameters on 30 thousand hours of 2D platformer gameplay (6.8 million 16-second clips at 160 × 90 and 10 fps, filtered from about 244 thousand hours), it lets a user play a generated game, at about 1 frame per second. DeepMind's later Genie 3 post (August 5, 2025) describes worlds navigable in real time at 24 fps and 720p that stay consistent for a few minutes, offered as a limited research preview; it gives no architecture or size.</p>
+          <p><b>GameNGen</b> (Valevski et al., arXiv August 2024) fine-tuned Stable Diffusion 1.4, with text conditioning removed, into a model that generates the next frame of DOOM from the last 64 frames and actions. With 4 DDIM steps it runs at 20 fps on one TPU-v5. In its human study, raters told real from generated 1.6-second clips 58% of the time and 3.2-second clips 60% of the time, near the 50% of chance.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why learn latent actions instead of using recorded controller inputs?</summary><div class="why-body">
+          <p>Because internet video has no action labels, and the actions that matter can be inferred from what changes.</p>
+          <ol>
+            <li><b>Labels are rare.</b> Gameplay videos, driving videos and robot videos online almost never come with the controls that produced them. A model that needs action labels can only use the small labelled part.</li>
+            <li><b>An action is what explains the change.</b> Genie's latent action model sees frames t and t + 1 and must pick one of a few codes that, given frame t, lets a decoder predict frame t + 1. With only 8 codes, the codes must capture the consistent, controllable part of the change (move left, jump), not the details.</li>
+            <li><b>Then the codes become controls.</b> At play time, a user picks one of the 8 codes, and the dynamics model generates the consequence. The controls were discovered, not specified.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> Genie's Platformers dataset: 55 million clips (about 244 thousand hours) collected, 6.8 million (over 30 thousand hours) kept after filtering. None had action labels.</p></div>
+          <p class="tip"><b>In an interview:</b> "A latent action model infers a small discrete action from consecutive frames, forced to be informative by its tiny codebook; it turns unlabelled video into action-conditioned training data."</p>
+        </div></details>
+      </div>
+
+      <div class="slide">
+        <div class="prose">
+          <p><b>Driving and robots.</b> Wayve's <b>GAIA-1</b> (arXiv September 2023) is a driving world model: a 6.5-billion-parameter autoregressive model over discrete tokens of video, text and action, with a 2.6-billion-parameter video decoder, trained on 4,700 hours of driving in London from 2019 to 2023. It generates 288 × 512 driving scenes in which the ego vehicle's behaviour and scene features can be controlled. <b>Cosmos</b> (NVIDIA, January 2025) released diffusion world models of 7 and 14 billion parameters and autoregressive ones of 4 and 12 billion, trained on about 100 million clips curated from about 20 million hours of video, under the NVIDIA Open Model License, with post-training examples for camera control, robotic manipulation and autonomous driving. Its report states plainly that the world-model problem is far from solved, and that it gives no results yet for the downstream uses it lists, such as evaluating policies. Lesson <a href="#m16-l07">16.7</a>'s driving case says where such simulators fit in a safety argument, and lesson <a href="#m16-l02">16.2</a> when generated data helps a model at all.</p>
+          <p><b>What physics does a video model learn?</b> Two studies give careful answers. Kang et al. (ICML 2025) trained diffusion transformers of 22 to 310 million parameters on a 2D simulator of simple mechanics (uniform motion, elastic collisions, parabolic motion) with 30 thousand to 3 million videos. In distribution, errors fell with scale toward the simulator's own error; out of distribution they were about an order of magnitude higher and scaling did not help. The models generalized by retrieving similar training cases rather than by laws, and when matching cases they weighed colour above size, size above velocity and velocity above shape. Physics-IQ (Motamed et al., 2025) tested models including Sora, Runway, Pika, Lumiere, Stable Video Diffusion and VideoPoet on fluid dynamics, optics, solid mechanics, magnetism and thermodynamics, and found physical understanding severely limited and unrelated to visual realism.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why can a video model look physically right and still not "know" physics?</summary><div class="why-body">
+          <p>Because the training loss rewards matching the distribution of real videos, and most of that distribution can be matched by interpolating between familiar cases.</p>
+          <ol>
+            <li><b>What the loss sees.</b> Diffusion and flow matching (13.6, 13.9) minimize a regression error on noisy clips. Any mechanism that reproduces the training clips' statistics scores well; nothing asks for a compact law that extrapolates.</li>
+            <li><b>Case-based generalization.</b> Kang et al. found exactly this: correct predictions inside the training range, failures outside it that scaling did not fix, and outputs that borrow from the most similar training clip, matched mostly by colour and least by shape.</li>
+            <li><b>Realism is a different axis.</b> Physics-IQ found no relation between a model's physical understanding and how real its videos look. A beautiful clip of a glass that does not shatter properly is still beautiful, which is the failure Sora's own report lists.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> In Kang et al.'s combinatorial test, raising the number of training combinations of objects and scenes cut the share of physically implausible outputs judged by humans from 67% to 10%: coverage of cases helped, where scale alone had not helped out of distribution.</p></div>
+          <p class="tip"><b>In an interview:</b> "Current video models generalize by cases, not laws: good in distribution, unreliable out of it, and their visual realism says little about their physics. Use them to propose scenarios, and verify the outcomes elsewhere."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== EVAL ===================== -->
+    <section class="sec" id="eval" data-title="Evaluating video generators">
+      <div class="slide">
+        <h2>Evaluating video generators</h2>
+        <div class="prose">
+          <p><b>FVD.</b> The Fréchet Video Distance (Unterthiner et al., arXiv December 2018) is FID for clips: fit a Gaussian to features of real clips and one to features of generated clips, and take the Fréchet distance between them (lesson <a href="#m13-l11">13.11</a> derives it). The features are the logits of I3D, a video classifier trained on Kinetics-400 (action recognition, lesson <a href="#m14-l02">14.2</a>). The paper notes that FVD values are comparable only at the same sample size, and that in its human study FVD agreed with raters more often than SSIM or PSNR did.</p>
+          <p><b>Its content bias.</b> Ge et al. (CVPR 2024) showed that FVD mostly measures the quality of single frames. On UCF-101, a motion-blur corruption raised FVD by only 16.8% while FID of the frames moved by 0.4%; in one comparison a set with spatial warping scored worse (317.10) than a set with stronger temporal inconsistency (310.52); and resampling a generator's outputs to keep frozen clips lowered FVD by 49.9%, below the score of the normal clips with motion. The cause is the features: a supervised action classifier trained on a dataset where content often reveals the class. With features of a self-supervised video model (VideoMAE-v2), the same frozen-clip trick lowered the distance by only 11.1%.</p>
+          <p><b>Benchmarks of many dimensions.</b> VBench (Huang et al., CVPR 2024) splits quality into 16 dimensions with automatic measures and human preference annotations to check them: temporal quality (subject consistency, background consistency, temporal flickering, motion smoothness, dynamic degree), frame-wise quality (aesthetic and imaging quality), and consistency with the prompt (object class, multiple objects, human action, colour, spatial relationship, scene, appearance style, temporal style, overall consistency). Dynamic degree matters: it catches the frozen clips that fool consistency measures. For a product, the gate is still a paired human evaluation on your own prompts, with the sample sizes of lesson 16.4.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why can an FVD in one paper not be compared with an FVD in another?</summary><div class="why-body">
+          <p>Because FVD is a number about a whole evaluation setup, not about a model, and setups differ.</p>
+          <ol>
+            <li><b>Sample size.</b> Like FID (13.11's bias in N), FVD's estimate depends on how many clips are used; Unterthiner et al. say values are comparable only at the same sample size.</li>
+            <li><b>Clip format.</b> I3D sees a fixed number of frames at a fixed size. Clip length, frame rate, resolution, how frames are subsampled and how they are resized all change the features (as resizing moved FID in lesson <a href="#m00-l01">0.1</a>).</li>
+            <li><b>Reference set.</b> Which real clips are the reference (training set, test set, a different dataset) changes the distance as much as the model does.</li>
+            <li><b>Implementation.</b> Different I3D checkpoints and feature layers give different numbers; the original chose the logits.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> On the lesson's clip toy, two independent sets of 600 real clips differ by a clip Fréchet distance of 0.010 to 0.192 over seeds 1 to 5: that is the measurement's own noise, larger than the video model's 0.007 at seed 1. Differences smaller than the real-against-real distance mean nothing.</p></div>
+          <p class="tip"><b>In an interview:</b> "I report FVD only within one setup: same clip length, frame rate, resolution, sample size, reference set and feature network, with a real-against-real baseline; across papers I compare only the deltas they measured themselves."</p>
+        </div></details>
+      </div>
+
+      <div class="slide">
+        <div class="prose">
+          <p><b>Deepfakes and provenance.</b> Realistic video with synchronized audio makes impersonation cheap. The developers' own documents describe the defences they ship: Veo 3's model card names SynthID watermarking against deepfake risks; Sora 2's system card lists a visible moving watermark on downloaded videos, C2PA content credentials on all assets, internal tools to check whether a video came from OpenAI's products, and restrictions on generating real people except those who consent through its cameo feature. Lesson <a href="#m13-l11">13.11</a> explains what watermarks and detectors can and cannot guarantee (a watermark is a hypothesis test; detectors fail on new generators), and lesson <a href="#m16-l07">16.7</a> covers the duties a product has, including the EU AI Act's Article 50 marking and disclosure duties, at awareness level.</p>
+          <p><b>Evaluate time on its own.</b> The common thread of this lesson: a video can fail in ways no frame shows. Flicker, frozen motion, drift and broken physics each need a measure that looks across frames: clip-level features that are sensitive to motion, VBench's temporal dimensions, per-chunk statistics for long rollouts, and humans watching the clips.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== MATH ===================== -->
+    <section class="sec" id="math" data-title="Math deep-dive">
+      <div class="slide">
+        <h2>Math deep-dive</h2>
+        <div class="prose"><p>Tokens per clip from the compression factors, the cost of full against factorized attention, error accumulation over autoregressive chunks and why context noise helps, FVD as a Fréchet distance and where its content bias comes from, and a frame budget for streaming generation.</p></div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M1</span> Tokens per clip, and 1 + (T − 1)/4 latent frames</h3>
+          <ol class="steps">
+            <li><div><p>A causal temporal convolution with stride c_t is padded only on the past side. Output frame j then depends on input frames up to its own position. With the first frame encoded alone, latent frame 0 covers video frame 0, and each later latent frame covers the next c_t video frames:</p>
+              \[ \text{latent } 0 \leftarrow \{0\},\quad \text{latent } j \leftarrow \{c_t(j-1)+1,\ \dots,\ c_t j\},\ j \ge 1. \]</div></li>
+            <li><div><p>A clip of T frames (frames 0 to T − 1) therefore needs</p>
+              \[ T' = 1 + \frac{T-1}{c_t} \]
+              <p>latent frames, an integer when T − 1 is a multiple of c_t. For c_t = 4: 49 → 13, 81 → 21, 121 → 31, 129 → 33. A non-causal encoder with stride c_t gives T/c_t instead: Movie Gen's 256 frames at c_t = 8 give 32.</p></div></li>
+            <li><div><p>Space compresses by c_s in each direction and the transformer cuts p_t × p × p patches, so the number of tokens is</p>
+              \[ N = \left\lceil \frac{T'}{p_t} \right\rceil \cdot \frac{H}{c_s\,p} \cdot \frac{W}{c_s\,p}. \]</div></li>
+            <li><div><p>The latent holds C values per position, so for long clips (T/T′ ≈ c_t) the compression of values is</p>
+              \[ \frac{3\,H\,W\,T}{C\,T'\,(H/c_s)(W/c_s)} \approx \frac{3\,c_t\,c_s^2}{C} = \frac{3\cdot 4\cdot 64}{16} = 48 \]
+              <p>for a 4 × 8 × 8 VAE with 16 channels, the same factor as Stable Diffusion's image latent (4 channels at 8 × 8) but now with time compressed too.</p></div></li>
+            <li><div><p>Wan at 720p: T = 81, H × W = 720 × 1280, c_t = 4, c_s = 8, p_t = 1, p = 2:</p>
+              \[ T' = 21,\quad N = 21 \cdot 45 \cdot 80 = 75{,}600. \]
+              <p>The values shrink 46.3 times (slightly under 48 because 81 frames make 21 latent frames, not 20.25). Doubling the frame count roughly doubles N; doubling the resolution quadruples it.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M2</span> Full against factorized space–time attention</h3>
+          <ol class="steps">
+            <li><div><p>One self-attention layer of width d over N tokens (lesson 10.1), counting a multiply–add as 2 FLOPs. The projections to Q, K, V and the output are four N × d by d × d products:</p>
+              \[ 4 \cdot 2Nd^2 = 8Nd^2. \]</div></li>
+            <li><div><p>The scores QKᵀ (N × d by d × N) and the weighted sum AV (N × N by N × d) are</p>
+              \[ 2N^2d + 2N^2d = 4N^2d. \]
+              <p>The ratio of the two terms is N/(2d): for N = 118,800 and d = 3,072, the attention products are 19.3 times the projections.</p></div></li>
+            <li><div><p>Factorized: with F time positions and S tokens per latent frame (N = FS), spatial attention runs F independent attentions over S tokens, and temporal attention S attentions over F tokens:</p>
+              \[ F\cdot 4S^2d + S\cdot 4F^2d = 4\,FS\,d\,(S+F) = 4Nd\,(S+F). \]</div></li>
+            <li><div><p>The saving on the attention products is</p>
+              \[ \frac{4N^2d}{4Nd(S+F)} = \frac{FS}{S+F} = \frac{1}{1/F + 1/S}, \]
+              <p>just under the smaller of F and S. For HunyuanVideo at 720p, F = 33 and S = 3,600: 118,800/3,633 = 32.7. The projections are not saved: a factorized block has two attention layers, so 16Nd² against 8Nd².</p></div></li>
+            <li><div><p>What a token can see. In one full layer, all N − 1 others. In one factorized block, S − 1 in its frame and then F − 1 along its position: S + F − 2 = 3,631 directly. Any token can still reach any other after the two layers, but only through one intermediate token, which must carry the information for many pairs at once. That is the bottleneck for large motion.</p></div></li>
+            <li><div><p>Memory. If the N × N score matrix of one head were stored in 16-bit, it would take 2N² bytes: 2 × 118,800² = 28.2 × 10⁹ bytes. Memory-efficient attention computes softmax(QKᵀ)V in blocks with a running normalizer and never stores it, which removes the memory problem but not the 4N²d FLOPs.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M3</span> Error accumulation over chunks, and why noise on the context helps</h3>
+          <ol class="steps">
+            <li><div><p>Let the generator map a context c to the next chunk, x = f(c) + noise. In a rollout, the context of chunk k is the true context plus an error e_k. Linearize around the data, with J = ∂f/∂c and η_k the chunk's own new error:</p>
+              \[ e_{k+1} = J\,e_k + \eta_k . \]</div></li>
+            <li><div><p>Unroll from e_0 = 0:</p>
+              \[ e_K = \sum_{j=0}^{K-1} J^{\,K-1-j}\,\eta_j . \]
+              <p>In a direction where J has gain g and the η_j are independent with variance q, the variance is \(q\,(1 + g^2 + \dots + g^{2(K-1)})\). For g &lt; 1 it converges to q/(1 − g²); for g &gt; 1 it grows like \(g^{2K}\), so the RMS error grows by g per chunk.</p></div></li>
+            <li><div><p>Where does g come from? Teacher forcing fits f on real contexts only. Take one direction of the context with real standard deviation s in which the right weight is 0 (the next chunk does not depend on it). A least-squares fit on n examples with residual sd r gives a weight with standard error</p>
+              \[ \mathrm{se}(\hat w) = \frac{r}{\sqrt{n}\, s}. \]
+              <p>For small s (fine detail) the weight is barely constrained, and its leftover value g₀ can be anything, above 1 included. On real contexts this does no harm: the direction is nearly constant, so g₀ multiplies almost nothing. On the model's own contexts, its errors live in exactly such directions.</p></div></li>
+            <li><div><p>Add noise of sd σ_c to the context in training. The input's sd in that direction becomes √(s² + σ_c²), and the leftover weight shrinks in proportion:</p>
+              \[ g = g_0\,\frac{s}{\sqrt{s^2+\sigma_c^2}} . \]
+              <p>With s = 0.02, g₀ = 1.25 and σ_c = 0.1: g = 1.25 × 0.196 = 0.245.</p></div></li>
+            <li><div><p>For a content direction with variance λ, the optimal weight under context noise is the ridge solution, shrunk by λ/(λ + σ_c²): for λ = 1 and σ_c = 0.1, by under 1%. The model keeps the content, loses the detail, and must regenerate detail itself.</p></div></li>
+            <li><div><p>The steady state with g &lt; 1, when each frame adds detail of sd 0.02 and its own error of sd η = 0.01, and the noisy context adds g²σ_c²:</p>
+              \[ \mathrm{RMS}_\infty = \sqrt{\frac{0.02^2 + \eta^2 + g^2\sigma_c^2}{1-g^2}} = 0.0342 \]
+              <p>for σ_c = 0.1, against 0.033 to 0.035 measured in the simulation over seeds 1 to 5. Without noise, g = 1.25 and the measured RMS grows by 1.250 per chunk.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M4</span> FVD as a Fréchet distance, and where its content bias comes from</h3>
+          <ol class="steps">
+            <li><div><p>Embed each clip v with a fixed network φ (I3D logits in the original FVD). Fit Gaussians N(μ_r, Σ_r) to real and N(μ_g, Σ_g) to generated embeddings. FVD is the Fréchet (Wasserstein-2) distance between them, as FID in 13.11's M1:</p>
+              \[ \mathrm{FVD} = \|\mu_r-\mu_g\|^2 \]
+              \[ \quad + \operatorname{tr}\!\big(\Sigma_r+\Sigma_g-2(\Sigma_r^{1/2}\Sigma_g\Sigma_r^{1/2})^{1/2}\big). \]</div></li>
+            <li><div><p>FVD can only see what φ separates. Suppose φ were a pooled per-frame feature, φ(v) = (1/T) Σ_t ψ(v_t). Then φ is unchanged by any permutation π of the frames:</p>
+              \[ \phi(v_{\pi(1)},\dots,v_{\pi(T)}) = \phi(v_1,\dots,v_T), \]
+              <p>so shuffled clips, with their motion destroyed, score exactly the same FVD as the originals. Order, smoothness and motion are invisible.</p></div></li>
+            <li><div><p>I3D is not exactly such a pooled feature, but it was trained to classify actions on Kinetics-400, where the scene and objects in single frames often reveal the class. Features trained that way respond mostly to per-frame content, so φ is close to permutation-invariant in practice: Ge et al. measured only modest FVD increases under heavy temporal corruption.</p></div></li>
+            <li><div><p>The fix is in φ, not in the distance. With raw clip values as features on the lesson's toy, the 16-dimensional Fréchet distance separates the samplers clearly (seed 1): 0.007 for the video model, 21.5 for independent frames, 0.66 for frozen clips; the 1-dimensional distance on single frames gives 0.000 to 0.005 for all three. Ge et al. likewise found features of a self-supervised video model much more sensitive to time.</p></div></li>
+            <li><div><p>The estimate also carries 13.11's caveats: it is biased in the number of clips N and noisy; on the toy, two independent sets of 600 real clips are 0.010 to 0.192 apart over five seeds. Report a real-against-real baseline and fix N, clip length, frame rate, resolution and φ before comparing.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M5</span> A frame budget for streaming generation</h3>
+          <ol class="steps">
+            <li><div><p>A streaming generator makes chunks of m video frames. Each chunk takes n network passes (denoising steps, doubled if classifier-free guidance runs two passes, 13.8) of time t_pass each, plus t_dec to decode:</p>
+              \[ t_{\text{chunk}} = n\,t_{\text{pass}} + t_{\text{dec}} . \]</div></li>
+            <li><div><p>Throughput is m/t_chunk frames per second. Generation keeps up with playback at f frames per second when</p>
+              \[ \frac{m}{n\,t_{\text{pass}} + t_{\text{dec}}} \ge f \iff t_{\text{pass}} \le \frac{m/f - t_{\text{dec}}}{n}. \]</div></li>
+            <li><div><p>Latency is a different number: the time to the first chunk, which includes the first chunk's passes and decoding and any prompt encoding. A bidirectional model's latency is the time for the whole clip. KV caching keeps t_pass roughly constant per chunk, because a new chunk attends to cached keys and values of the past instead of recomputing them (the attention to the cache still grows with the window length).</p></div></li>
+            <li><div><p>Published examples. GameNGen: 20 fps with 4 denoising steps, so one frame every 50 ms and at most 12.5 ms per step, decoder included, on one TPU-v5. Self Forcing's chunk-wise model generates 3 latent frames per chunk, about 12 video frames after the first chunk with 4× temporal compression; at 17.0 fps that is about 0.71 s per chunk, at most 0.18 s per denoising step including decoding, faster than the 16 fps of the clips Wan was trained on.</p></div></li>
+            <li><div><p>CausVid against its own teacher, same 10-second 120-frame video on one H100: the teacher takes 219.2 s, a throughput of 120/219.2 = 0.55 fps; the student streams at 9.4 fps, 17.2 times more, and shows its first frames after 1.3 s, 169 times sooner. Few steps (13.7) and causality are what make real time reachable; the budget formula says how much of each is needed.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== DOMAINS ===================== -->
+    <section class="sec" id="domains" data-title="Domain lens">
+      <div class="slide">
+        <h2>Domain lens</h2>
+        <div class="domains">
+          <article class="domain">
+            <span class="code">AUTO · Autonomous driving</span>
+            <h4>Generated drives for rare events</h4>
+            <p class="small">Driving teams want the scenarios they rarely log: a child running out, debris at night, a stalled truck behind a bend. World models such as GAIA-1 (video, text and action inputs; 4,700 hours of London driving) and Cosmos (with a driving post-training example) generate such scenes and branch them on ego actions. Use them as lesson <a href="#m16-l07">16.7</a>'s driving case and <a href="#m16-l02">16.2</a>'s synthetic-data section advise: to find and stress candidate failures, with the team's own perception stack checking that the edit appears where the scene says, and with confirmation on logs, in conventional simulation or on a track. Kang et al.'s finding (case-based generalization, worst out of distribution) is a direct warning: rare events are where the generator is least reliable.</p>
+          </article>
+          <article class="domain">
+            <span class="code">ROB · Robotics</span>
+            <h4>Imagined futures for policies</h4>
+            <p class="small">A robot policy can be trained or evaluated inside a world model that predicts what the camera will see after an action. Cosmos's report includes post-training for robotic manipulation and lists policy evaluation and planning among intended uses, while stating that it gives no empirical results for them yet. Genie 3's post describes generated worlds for training agents, with text-promptable events. The open problems are this lesson's: drift over long horizons (part 2), physics that holds only in distribution, and the frame budget of a closed loop (M5).</p>
+          </article>
+          <article class="domain">
+            <span class="code">GAME · Games and interactive media</span>
+            <h4>A game engine made of a diffusion model</h4>
+            <p class="small">GameNGen replaced DOOM's engine with a fine-tuned Stable Diffusion 1.4 conditioned on 64 past frames and actions: 20 fps on one TPU-v5 with 4 DDIM steps (about 50 fps with a 1-step distilled model, at some loss of quality), and raters near chance on short clips. It shows the whole lesson in one system: context noise against drift, few steps for the frame budget, and a teacher-forced next-frame PSNR of 29.43, which its authors compare with lossy JPEG at quality 20 to 30.</p>
+          </article>
+          <article class="domain">
+            <span class="code">MEDIA · Advertising and film</span>
+            <h4>Generated footage with provenance</h4>
+            <p class="small">Closed systems now generate video with synchronized audio (Veo 3's model card, Sora 2's system card). For a studio or an agency, the engineering questions are budget (seconds of footage per GPU-hour, from M1 and M5), control (image-to-video from approved stills, camera paths), human review, and provenance: keep the vendor's watermark (SynthID, a visible mark, C2PA credentials) intact through editing, and meet the disclosure duties taught in 16.7. Choose a vendor on your own paired evaluation, not on a leaderboard.</p>
+          </article>
+          <article class="domain">
+            <span class="code">EDGE · Consumer GPUs</span>
+            <h4>Video generation on one desktop card</h4>
+            <p class="small">Wan 2.1's 1.3B model needs 8.19 GB of VRAM, and its model card reports a 5-second 480P video in about 4 minutes on an RTX 4090; CogVideoX-5B's card lists single-GPU inference from about 5 GB with Diffusers in BF16. The token count (M1) is the main lever: going from 1280 × 720 to 848 × 480 cuts the tokens per latent frame (VAE 8×, patches 2 × 2) from 3,600 to 1,590, 2.26 times, and the attention term about 5.1 times; fewer frames cut tokens linearly and attention quadratically. Quantization (lesson <a href="#m05-l04">5.4</a>) and step distillation (13.7) are the next levers.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== SENIOR ===================== -->
+    <section class="sec" id="senior" data-title="Senior discussion">
+      <div class="slide">
+        <h2>Senior discussion</h2>
+        <div class="senior">
+          <div><h4>Budget tokens before parameters</h4><p>A video model's cost is set by N, the tokens per clip, more than by its parameter count: attention grows with N², and N grows with frames, resolution and the VAE's compression. Before choosing a model, write down the clip you need (length, frame rate, resolution), compute N for each candidate and the attention cost per pass (M1, M2), and multiply by steps and guidance passes. Compression factors are the biggest levers and the easiest to get wrong.</p></div>
+          <div><h4>Evaluate time separately from frames</h4><p>Frame-level metrics cannot see flicker, frozen motion or drift; FVD with I3D features sees them weakly. Keep a separate temporal check: motion-sensitive clip features, VBench's temporal dimensions including dynamic degree, per-chunk statistics for long rollouts, and humans watching clips in pairs. A model that wins on frames and loses on time is a better image model, not a better video model.</p></div>
+          <div><h4>Treat long generation as a train–test problem</h4><p>Drift is exposure bias, not bad luck. Measure it (statistics per chunk), estimate the gain, then choose the fix by cost: noise on the context, anchoring on a clean frame, per-frame noise levels as the objective, a bidirectional teacher, training on the model's own rollouts. Each costs some continuity or training compute; say which.</p></div>
+          <div><h4>Read documents, not leaderboards</h4><p>For closed systems, state only what their reports and cards say, dated, and leave blanks blank; for open systems, read the report and the model card, including the licence. Rankings change weekly and mix settings. For a decision, run a paired evaluation on your own prompts, with your own budget and your own failure cases.</p></div>
+          <div><h4>World models propose, other evidence disposes</h4><p>A world model that looks right can still break physics out of distribution, and generalizes by similar cases. Use it to generate scenarios, train policies cautiously and find candidate failures; confirm anything safety-relevant with logs, conventional simulation or physical tests, and track how far each rollout is from the training distribution.</p></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== CHEATS ===================== -->
+    <section class="sec" id="cheats" data-title="Cheat sheet">
+      <div class="slide">
+        <h2>Cheat sheet</h2>
+        <p class="muted">Click a card to flip it. Try to answer before flipping.</p>
+        <div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div>
+        <div class="cards" id="cards"></div>
+      </div>
+    </section>
+
+    <!-- ===================== QUIZ ===================== -->
+    <section class="sec" id="quiz" data-title="Check yourself">
+      <div class="slide">
+        <h2>Check yourself</h2>
+        <div class="quiz-summary">
+          <div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div>
+          <div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div>
+          <p class="muted small" style="flex:1 1 240px">Multiple-choice, numeric, code-reading and ordering questions. Every option has an explanation, shown after you check. Results are saved in this browser.</p>
+          <button class="btn sm" type="button" id="qsReset">Reset answers</button>
+        </div>
+      </div>
+      <div class="qlist" id="qlist"></div>
+    </section>
+
+    <!-- ===================== PRACTICE ===================== -->
+    <section class="sec" id="practice" data-title="Interview practice">
+      <div class="slide">
+        <h2>Interview practice</h2>
+        <div class="prose"><p>Answer out loud or in writing first, as you would in an interview. Then reveal the model answer, tick the checklist items your answer covered, and read the follow-up questions an interviewer would ask next.</p></div>
+      </div>
+      <div class="qlist" id="oelist"></div>
+    </section>
+
+    <!-- ===================== NEXT ===================== -->
+    <section class="sec" id="next" data-title="What comes next">
+      <div class="slide">
+        <h2>What comes next</h2>
+        <div class="prose"><p>This lesson closes module 13: the generators of 13.6 to 13.9, given a time axis, a compressed spacetime latent and a loop. Module 14 turns to understanding video rather than making it: optical flow (14.1), the motion representation that also serves as a control and a check for generated video; action recognition (14.2), where I3D, the network behind FVD, comes from; and efficient and transformer video models (14.3), where factorized space–time attention returns. Lesson 15.10 takes generation into 3D, and 16.7 designs a generative feature as a product, with its costs, human review and disclosure duties.</p></div>
+        <div class="bridge">
+          <a href="#m14-l01"><span class="eyebrow">14.1 · Video, motion, tracking</span><b>Optical flow</b><span class="muted small">Motion between frames, from classical methods to learned ones</span></a>
+          <a href="#m14-l03"><span class="eyebrow">14.3 · Video, motion, tracking</span><b>Efficient and transformer video models</b><span class="muted small">Space–time attention for recognition</span></a>
+          <a href="#m15-l10"><span class="eyebrow">15.10 · 3D vision</span><b>Feed-forward 3D foundation models and 3D generation</b><span class="muted small">From video to 3D</span></a>
+        </div>
+      </div>
+    </section>
