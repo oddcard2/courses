@@ -518,9 +518,175 @@ const Wm = (function () {
 })();
 
 /* ================= Practice data ================= */
-const CARDS = [];
-const QS = [];
-const OES = [];
+const CARDS = [
+  ["What does FID compute?", "The Fréchet (2-Wasserstein) distance between Gaussians fitted to Inception-v3 pool features of real and generated images: ‖μ_r − μ_g‖² + tr(Σ_r + Σ_g − 2(Σ_rΣ_g)^½). Lower is better; convention: 50,000 samples against the training set."],
+  ["FID's two terms", "Mean term ‖μ_r − μ_g‖²: features shifted on average. Covariance term tr(Σ_r + Σ_g − 2(Σ_rΣ_g)^½): spread differs, e.g. lost variety. In 1D: (μ_r − μ_g)² + (σ_r − σ_g)²."],
+  ["Why is FID biased, and what is FID∞?", "Estimated means and covariances add noise that lands on the positive side: E[FID_N] ≈ FID∞ + K/N with a model-dependent K, so a fixed N can rank models wrongly. FID∞: fit FID against 1/N for N ≥ 5,000 and read it at 0 (Chong and Forsyth)."],
+  ["Inception Score and its flaws", "exp(E KL(p(y|x) ‖ p(y))): confident and class-diverse outputs. Never uses real images, blind to within-class diversity and copying, depends on the exact Inception weights (11.24 vs 9.74 vs 10.85 on CIFAR-10 train), can be gamed adversarially."],
+  ["KID", "MMD² on Inception features with the cubic kernel (xᵀy/d + 1)³, estimated by a U-statistic over distinct pairs: unbiased, can be negative, compares up to third moments, O(N²d), so computed on subsets of 1,000."],
+  ["k-NN precision and recall", "Manifold = union of balls with radius = distance to the k-th nearest neighbour (k = 3 in Kynkäänniemi et al.). Precision: generated samples inside the real manifold. Recall: real samples inside the generated manifold. Truncation raises precision, lowers recall."],
+  ["Density and coverage", "Balls around real points only. Density: real balls per generated sample ÷ k (expectation 1 when equal). Coverage: real points whose ball holds a generated sample (→ 1 − 2⁻ᵏ when equal, 0.969 at k = 5). Robust to generated outliers, which inflate recall."],
+  ["Which features besides Inception?", "FD on DINOv2 ViT-L/14 (Stein et al.: agrees better with people; Inception FID under-ranks diffusion models). CMMD: MMD with an RBF kernel on CLIP ViT-L/14 features (unbiased). For special domains, a domain encoder or the downstream task."],
+  ["CLIPScore's blind spots", "Contrastive CLIP is close to a bag of words: word order, counts and attribute binding barely move it (Winoground group score 7.8% vs chance 16.7%; colour-binding agreement τ = 0.19). Use detector or VQA checks (GenEval, T2I-CompBench, TIFA, DSG, VQAScore)."],
+  ["What did Carlini et al. extract from Stable Diffusion?", "350,000 most-duplicated captions × 500 generations: 94 training images extracted under a strict ℓ2 definition (109 with manual near-copies), concentrated on images duplicated ≥ ~100 times. Diffusion models memorized more than GANs of equal FID on CIFAR-10."],
+  ["Mitigating memorization", "Deduplicate (CIFAR-10: 1,280 → 986 regenerated, not zero), diversify captions (several captions per image cut similarity 0.663 → 0.470 at no FID cost), remove sensitive images, audit with duplicated and specific captions. DP training is principled but did not converge in Carlini et al.'s attempt."],
+  ["Watermark detection as a test", "No watermark ⇒ matches ~ Bin(k, ½). Flag at ≥ τ; FPR = exact binomial tail. 48 bits: τ = 41 → 3.1 × 10⁻⁷ per key; 1,000 keys need τ = 44 (union bound). Measuring 10⁻⁶ empirically needs ~3 million clean images (rule of three)."],
+  ["Watermark, C2PA manifest, detector: what each proves", "Keyed watermark: survives common edits, exact FPR, removable by regeneration (pixel-level marks). C2PA manifest: signed proof of origin and integrity, lost with metadata. Learned detector: no key needed, but learns its training generator's fingerprint and fails on new ones (UnivFD's sink class)."]
+];
+
+const QS = [
+  { id: "gn11q_fid", type: "single", diff: 1,
+    stem: "<p>What exactly does FID compare?</p>",
+    options: [
+      ["The average Inception class confidence of generated images against real ones", "That is closer to the Inception Score's ingredients, and IS does not even use real images."],
+      ["Gaussians fitted to Inception-v3 pooled features of generated and real images, through the Fréchet distance between them", "Correct. Means and covariances of the features, compared with the closed-form 2-Wasserstein distance between Gaussians."],
+      ["Each generated image with its nearest real image, averaged over pixels", "FID works on distribution statistics in feature space, not on per-image pixel matches."],
+      ["The log-likelihood of real images under the generator", "Many generators have no likelihood; FID never evaluates one."]
+    ], correct: [1],
+    explain: "<p>FID = ‖μ_r − μ_g‖² + tr(Σ_r + Σ_g − 2(Σ_rΣ_g)^½) on Inception features. It sees only the first two moments.</p>" },
+  { id: "gn11q_is", type: "single", diff: 1,
+    stem: "<p>A generator outputs one sharp image per ImageNet class, always the same image for a class, each classified with probability 1. What is its Inception Score?</p>",
+    options: [
+      ["About 1: no diversity at all", "Diversity across classes is perfect; IS only measures class diversity, not diversity within a class."],
+      ["1,000, the maximum", "Correct. p(y|x) is one-hot and p(y) uniform, so every KL equals log 1000 and IS = 1,000, although each class has one image."],
+      ["It cannot be computed without real images", "IS never uses real images, which is one of its flaws."],
+      ["0", "IS is at least 1 (the exponential of a non-negative mutual information)."]
+    ], correct: [1],
+    explain: "<p>IS rewards confident, class-diverse outputs and is blind to within-class diversity and copying.</p>" },
+  { id: "gn11q_1d", type: "numeric", diff: 2, answer: 2, tol: 0.001, unit: "",
+    stem: "<p>Compute the Fréchet distance (FID's formula) between two one-dimensional Gaussians N(0, 1) and N(1, 4), where 4 is the variance.</p>",
+    mistakes: { 10: "You squared the difference of variances, (1 − 4)², and added the mean term. The covariance term uses standard deviations: (1 − 2)².", 1: "That is only the covariance term (or only the mean term); FID adds both.", 6: "You dropped the cross term: 1 + (1 + 4) = 6. The covariance term is 1 + 4 − 2√(1·4) = 1." },
+    explain: "<p>(0 − 1)² + (1 − 2)² = 1 + 1 = 2. Equivalently 1 + (1 + 4 − 2√(1·4)) = 2.</p>" },
+  { id: "gn11q_incomp", type: "multi", diff: 2,
+    stem: "<p>Which of these can make two FID numbers incomparable even if the generators are identical? Select all that apply.</p>",
+    options: [
+      ["A different resize function before Inception", "Correct. Parmar et al. measured several FID points from the resize alone (lesson 0.1)."],
+      ["A different number of generated samples N", "Correct. The estimate's bias falls as 1/N and depends on the model."],
+      ["A different reference set (training set against validation set)", "Correct. FID is a distance to a specific set of real images."],
+      ["The order in which the images are fed to the network", "Means and covariances do not depend on order; this changes nothing."],
+      ["A different port of the Inception weights", "Correct. Ports differ slightly, as Barratt and Sharma showed for IS."]
+    ], correct: [0, 1, 2, 4],
+    explain: "<p>Compare only FIDs from the same code, resize, reference set and N, at stated sampling settings.</p>" },
+  { id: "gn11q_out", type: "single", diff: 2,
+    stem: "<p>A generator drops three of the eight ring modes, and one of its 2,000 samples lands far from everything. Which metric jumps toward 1 because of that single sample?</p>",
+    options: [
+      ["Precision", "Precision uses balls around real points; one generated outlier only lowers it slightly."],
+      ["Recall", "Correct. The outlier's k-NN ball among generated points is huge and covers real points in the dropped modes: in the widget recall goes from 0.620 to 0.999."],
+      ["Coverage", "Coverage uses balls around real points only, so it stays at 0.618."],
+      ["Density", "Density counts real balls containing generated points; one outlier inside none barely changes it."]
+    ], correct: [1],
+    explain: "<p>Generated outliers inflate k-NN recall; real outliers inflate precision. Density and coverage use only real balls.</p>" },
+  { id: "gn11q_cov", type: "numeric", diff: 3, answer: 0.875, tol: 0.003, unit: "",
+    stem: "<p>Real and generated samples come from the same distribution, both very large. What is the expected coverage with k = 3?</p>",
+    mistakes: { 0.969: "That is the value for k = 5.", 0.5: "That is the value for k = 1.", 1: "Coverage is below 1 even for identical distributions: a real ball can contain only real points.", 0.125: "That is the probability a ball holds no generated point, (1/2)³; coverage is one minus it." },
+    explain: "<p>The ball around a real point misses all generated points when its k nearest other points are all real, probability → (1/2)^k. Coverage → 1 − 1/8 = 0.875.</p>" },
+  { id: "gn11q_trunc", type: "single", diff: 1,
+    stem: "<p>You raise the truncation strength of a StyleGAN (lesson 13.5). What happens to k-NN precision and recall?</p>",
+    options: [
+      ["Both rise", "Truncation trades diversity for typical samples; it cannot improve coverage of the data."],
+      ["Precision rises, recall falls", "Correct. Samples move toward the dense centre: more realistic, less of the data covered. At maximum truncation recall reaches zero while precision stays high (Kynkäänniemi et al. 2019)."],
+      ["Precision falls, recall rises", "That is the effect of too much spread, the opposite of truncation."],
+      ["Neither changes; only FID moves", "Splitting this trade-off is exactly what precision and recall are for."]
+    ], correct: [1],
+    explain: "<p>The widget's \"too narrow\" set (sd 0.05) shows it in miniature: precision 1.000, recall 0.805.</p>" },
+  { id: "gn11q_kid", type: "single", diff: 3,
+    stem: "<p>Why is KID's standard estimator unbiased while FID's is not?</p>",
+    options: [
+      ["KID uses more images", "KID is usually computed on smaller subsets (1,000 images)."],
+      ["KID averages the kernel over distinct pairs only, so every term has the population expectation; FID plugs noisy estimates into a squared norm and a concave matrix square root", "Correct. The U-statistic drops the i = j terms that would add a positive bias; FID's plug-in estimate is biased by both the norm and the square root."],
+      ["KID uses CLIP features", "KID uses Inception features; CMMD uses CLIP. The feature space does not decide bias."],
+      ["KID ignores covariances", "The cubic kernel compares moments up to order three, more than FID."]
+    ], correct: [1],
+    explain: "<p>Unbiasedness also means KID can be negative when the distributions match.</p>" },
+  { id: "gn11q_code", type: "code", diff: 3,
+    stem: "<p>A colleague compares two models with this script. What is wrong?</p><pre><code>real = feats(train_images)            # 50,000 images\nfa = feats(model_a.sample(50_000))\nfb = feats(model_b.sample(5_000))     # model B is slow\nprint(fid(fa, real), fid(fb, real))   # 3.9 and 4.6\n# conclusion: A is better</code></pre>",
+    options: [
+      ["Nothing: both use the same reference set", "The reference set matches, but the generated sample sizes do not."],
+      ["The FIDs use different N, and FID's bias grows as N shrinks, so B's number is inflated; compare at equal N, extrapolate to FID∞, or use KID", "Correct. With 5,000 samples B carries a larger positive bias than A with 50,000; the gap of 0.7 may be partly or wholly bias."],
+      ["FID must be computed on the validation set, never the training set", "Either is acceptable if stated and used for both; that is not the error here."],
+      ["Model B should be sampled with a different seed", "A seed changes the noise of the estimate, not its bias."]
+    ], correct: [1],
+    explain: "<p>E[FID_N] ≈ FID∞ + K/N with a model-dependent K, so the comparison needs equal N or FID∞.</p>" },
+  { id: "gn11q_clip", type: "multi", diff: 2,
+    stem: "<p>Which statements about CLIPScore are true? Select all that apply.</p>",
+    options: [
+      ["Hessel et al. defined it as 2.5 · max(cos, 0) between CLIP's image and text embeddings", "Correct. Other implementations use 100 · max(cos, 0) or the raw cosine."],
+      ["It reliably checks which colour belongs to which object", "False. On T2I-CompBench colour binding its agreement with people is τ = 0.19, against 0.63 for BLIP-VQA."],
+      ["Scores from different papers are directly comparable", "False. Conventions and CLIP models differ."],
+      ["On Winoground it does worse than chance at getting both directions right", "Correct. A group score of 7.8% against 16.7% for guessing, in the VQAScore paper's table."]
+    ], correct: [0, 3],
+    explain: "<p>CLIP behaves close to a bag of words; use detector or VQA checks for composition.</p>" },
+  { id: "gn11q_dup", type: "single", diff: 1,
+    stem: "<p>In Carlini et al.'s attack on Stable Diffusion, which training images were extracted most?</p>",
+    options: [
+      ["Random images, uniformly", "Extraction was concentrated, not uniform."],
+      ["Images duplicated many times in the training set (about 100 or more), prompted with their own captions", "Correct. Duplicates weigh more in training and a matching caption retrieves them; 94 strict extractions came from 350,000 duplicated captions."],
+      ["Images with the highest resolution", "Resolution was not the factor reported."],
+      ["Outliers far from all other images", "For Stable Diffusion they found none among 10,000 outliers; Imagen had 3 among 500."]
+    ], correct: [1],
+    explain: "<p>Deduplicate, diversify captions and audit with duplicated captions first.</p>" },
+  { id: "gn11q_audit", type: "order", diff: 2,
+    stem: "<p>Put the steps of a memorization audit in order.</p>",
+    items: ["Choose risky prompts: captions of the largest duplicate clusters and very specific captions", "Generate many samples per prompt with the production sampler", "Search the training set for each sample's nearest neighbours in a copy-detection feature space", "Flag pairs above a calibrated threshold and review the top matches by eye", "Fix the data (deduplicate, diversify captions, remove sensitive images) and re-audit"],
+    start: [3, 0, 4, 2, 1],
+    explain: "<p>The audit targets where memorization is likely, measures with calibrated copy detection, and feeds back into the data.</p>" },
+  { id: "gn11q_rule3", type: "numeric", diff: 3, answer: 300000, tol: 6000, unit: "images",
+    stem: "<p>You want to show by measurement, with 95% confidence, that a watermark detector's false-positive rate is below 10⁻⁵. About how many clean images must you test with zero false alarms?</p>",
+    mistakes: { 100000: "1/FPR gives an expected count of one false alarm, not a 95% bound; you need about 3/FPR.", 3: "3 is the numerator of the rule of three; the count is 3 divided by the rate.", 30000: "Off by a factor of ten: 3 / 10⁻⁵ = 300,000." },
+    explain: "<p>With zero events in n trials, the 95% upper bound is about −ln(0.05)/n ≈ 3/n (rule of three). n ≈ 3/10⁻⁵ = 300,000 (299,573 with ln 20).</p>" },
+  { id: "gn11q_det", type: "single", diff: 1,
+    stem: "<p>A classifier trained to tell real images from ProGAN images labels almost all images from a latent diffusion model as real. What is the best explanation?</p>",
+    options: [
+      ["Diffusion images are photographs", "They are generated; the detector simply does not see the cues it learned."],
+      ["It learned ProGAN's own artefacts, so 'real' became a sink class for everything without them; a new generator is a distribution shift", "Correct. This is UnivFD's analysis; frozen CLIP features transfer better but the next generator is still a shift (9.4)."],
+      ["The diffusion images were watermarked", "A watermark does not make a detector call an image real."],
+      ["The classifier was too small", "Capacity is not the issue: it learned the wrong, generator-specific cue."]
+    ], correct: [1],
+    explain: "<p>Detectors need continual updating and calibrated thresholds; provenance should rest on watermarks and credentials.</p>" }
+];
+
+const OES = [
+  { id: "gn11oe_stein", code: "W", label: "Why / mechanism", diff: 2,
+    prompt: "In a large human study, diffusion models produced the most realistic images, yet Inception-based FID ranked them below GANs. Explain how that can happen.",
+    model: "<p>FID is the Fréchet distance between Gaussians fitted to Inception-v3 features. Three things in that definition can disagree with people. First, the features: Inception was trained on ImageNet classes, so its pooled features encode class evidence and texture statistics. Kynkäänniemi et al. (2023) showed that matching the top-1 ImageNet class histogram alone lowered FFHQ FID by 11% with no better images. A model can be closer in 'ImageNet class space' without looking more real, and a model whose images are realistic but trigger classes at different rates looks worse. Second, the Gaussian summary: only means and covariances are compared, and the features are not Gaussian. Third, the reference: FID rewards closeness to the reference set's distribution, not realism; stylistic choices like guidance move away from it. Stein et al. (2023) collected over 207,000 human judgments on 41 models and found that DINOv2 ViT-L/14 features agreed far better with people, and recommended them. So: Inception FID measures a particular feature-statistics distance, which diffusion models' different artefacts and diversity patterns move differently from GANs'.</p>",
+    must: ["FID = Fréchet distance of Gaussians on Inception features", "Inception features encode ImageNet classes", "Stein et al.: DINOv2 features agree better with people"],
+    nice: ["Kynkäänniemi 2023 class-histogram resampling, −11%"],
+    senior: ["Proposes reporting a second feature space and a human study rather than switching blindly"],
+    flags: ["Says diffusion models are 'really worse' because FID says so", "Treats FID as a measure of realism per image"],
+    follow: ["What would you check before trusting FD-DINOv2 on medical images?", "How could a training method game Inception features?", "Why does guidance move FID and preference in opposite directions?"] },
+  { id: "gn11oe_m1", code: "M", label: "Derivation", diff: 3,
+    prompt: "Derive the Fréchet distance between two Gaussians, at least for one dimension and for commuting covariances, and explain how you would compute the matrix square root term robustly.",
+    model: "<p>W₂²(P, Q) = min over couplings of E‖X − Y‖². Writing X = μ₁ + X̃, Y = μ₂ + Ỹ, the cross term vanishes and E‖X − Y‖² = ‖μ₁ − μ₂‖² + tr Σ₁ + tr Σ₂ − 2E[X̃ᵀỸ]. Minimizing means maximizing the correlation. In 1D, Cauchy–Schwarz bounds E[X̃Ỹ] ≤ σ₁σ₂, attained by Ỹ = (σ₂/σ₁)X̃, giving (μ₁ − μ₂)² + (σ₁ − σ₂)². With commuting covariances, couple each shared eigen-direction separately: Σᵢ(√aᵢ − √bᵢ)² = tr(Σ₁ + Σ₂ − 2(Σ₁Σ₂)^½). The general Gaussian case (Dowson and Landau) gives the same formula with the maximal correlation tr(Σ₂^½Σ₁Σ₂^½)^½. Computation: Σ₁Σ₂ is not symmetric, and a general sqrtm can return small imaginary parts from round-off; instead compute the eigenvalues of the symmetric PSD matrix Σ₁^½Σ₂Σ₁^½ (same eigenvalues as Σ₁Σ₂), clip tiny negatives to zero, and sum their square roots. Example: N(0,1) vs N(1,4) gives 1 + 1 = 2.</p>",
+    must: ["Mean term separates", "1D result (μ₁−μ₂)² + (σ₁−σ₂)² via the monotone coupling", "Trace formula for commuting case"],
+    nice: ["Symmetric eigen-route for tr(Σ₁Σ₂)^½"],
+    senior: ["Notes FID only uses two moments and that the features are not Gaussian"],
+    flags: ["Squares the difference of variances", "Ignores the cross term in the expansion"],
+    follow: ["Why does the bias of the estimate grow with dimension?", "What changes if one covariance is singular?", "How does this relate to FVD in 13.12?"] },
+  { id: "gn11oe_debug", code: "D", label: "Debug scenario", diff: 2,
+    prompt: "Your team's reimplementation of a published model gives FID 7.9 on FFHQ-256; the paper reports 5.1. The images look comparable. How do you find out what is going on?",
+    model: "<p>First suspect the evaluation, not the model. (1) Resize and file handling: which library and filter resized to 299, and were images saved as JPEG at any point? Parmar et al. showed the resize alone moves FID by several points on FFHQ and JPEG quality 75 by about 21 (lesson 0.1); use clean-FID or the paper's exact code. (2) Inception port and weights: use the TensorFlow-compatible reference. (3) Reference set: training set or a subset, which resolution, how many images; recompute the real statistics with the same pipeline. (4) N: 50,000 samples, as the paper; fewer inflates FID by a model-dependent bias; check with FID at several N or FID∞. (5) Sampling settings: truncation ψ, noise inputs, EMA weights, guidance or steps for diffusion. Then validate the pipeline by evaluating the authors' released checkpoint or samples with your code: if that also gives about 7.9, the gap is evaluation; if it gives 5.1, the gap is your model. Report both numbers with settings, and add precision/recall or FD-DINOv2 to see whether the difference is fidelity or coverage.</p>",
+    must: ["Resize and compression", "Sample size N and bias", "Reference set and Inception implementation", "Evaluate the released checkpoint with the same code"],
+    nice: ["Truncation, EMA weights, sampling settings"],
+    senior: ["Separates evaluation error from model error before touching training"],
+    flags: ["Starts retraining or tuning before checking the metric pipeline", "Compares FIDs at different N"],
+    follow: ["How many FID points can a resize change cause?", "How would you report the discrepancy in a paper?", "Which second metric tells fidelity from coverage?"] },
+  { id: "gn11oe_sys", code: "S", label: "System design", diff: 3,
+    prompt: "Design the evaluation and release checklist for a new version of a text-to-image model that will be served to the public.",
+    model: "<p>Quality and diversity: Inception FID at 50,000 with a fixed pipeline for comparability, FD-DINOv2 or CMMD as a second opinion, precision/recall or density/coverage to split fidelity from coverage, per-category counts for content that must stay balanced; all as regression screens on every build. Alignment: a versioned prompt suite with detector and VQA checks (GenEval-style objects, counts, colours, positions; VQAScore or DSG for complex prompts), plus a preference model as a cheap proxy, never the gate. Gate: pre-registered pairwise human study against the current model on a fixed gold set, ~385+ pairs per criterion for ±5 points, separate criteria for faithfulness and quality, blind and randomized. Memorization: extraction audit on duplicated and specific captions with copy-detection search and calibrated thresholds; dataset deduplication and caption diversity upstream. Data: provenance and licence records, hash-list filtering for abuse material, documented sources (legal team decides). Safety: prompt and output classifiers covering more than sexual content, red-team rounds, rate limits and abuse monitoring; no reliance on concept erasure alone. Provenance: watermark every output with a keyed scheme at a fixed false-positive rate, attach C2PA manifests, follow marking duties (16.7). Online: A/B test on the product metric, monitoring of filter hit rates and complaints.</p>",
+    must: ["Automatic metrics as screens with fixed settings", "Pairwise human study as the gate with sample size", "Memorization audit", "Safety filters and red teaming", "Watermark and C2PA provenance"],
+    nice: ["Second feature space; split precision/recall", "Detector/VQA alignment suite"],
+    senior: ["Pre-registration, versioned gold sets, and ownership of each check; legal decisions routed to legal"],
+    flags: ["Ships on FID alone", "Relies on concept erasure for safety", "No memorization check"],
+    follow: ["What false-positive rate would you choose for the watermark detector and why?", "How do you keep the prompt suite from being overfitted?", "What do you monitor in the first week?"] },
+  { id: "gn11oe_carlini", code: "P", label: "Paper discussion", diff: 2,
+    prompt: "Discuss Carlini et al., 'Extracting Training Data from Diffusion Models' (2023): method, results, and what it means for training and releasing image generators.",
+    model: "<p>Method: prompt Stable Diffusion with the captions of its 350,000 most-duplicated training images, 500 generations each (175 million), flag prompts whose generations collapse to near-identical images (a sign of memorization), and confirm against the training image with a strict ℓ2-based definition. Results: 94 extracted images (109 with manual near-copies), many of identifiable people, products and logos, concentrated on images duplicated about 100 or more times; 23 from Imagen's top 1,000 duplicated prompts, and 3 among 500 outliers. On CIFAR-10, diffusion models memorized more than GANs of equal FID (232–301 vs 150 per million generations), and membership inference reached 71% TPR at 1% FPR. Deduplicating CIFAR-10 cut regenerated images from 1,280 to 986, and DP-SGD did not converge. Implications: memorization is rare per sample but reliable for duplicated, specific captions; FID does not detect it; deduplicate and diversify captions before training; audit before release; treat models trained on sensitive data as able to leak it. Limits: the attack finds a lower bound; it is targeted at duplicates, so absence of findings is not proof of absence.</p>",
+    must: ["Duplicated captions × many samples, clustering of near-identical outputs", "Results: 94/109 SD images; duplication ≥ ~100", "Diffusion memorizes more than GANs at equal FID", "Mitigations: dedup, caption diversity, audits"],
+    nice: ["Membership inference numbers; DP-SGD difficulty"],
+    senior: ["States the attack gives a lower bound and that FID rewards memorization"],
+    flags: ["Claims memorization is common per random sample", "Thinks a good FID rules it out"],
+    follow: ["How would you set the similarity threshold for your own audit?", "Why might caption randomization reduce copying?", "What changes for a model trained on 300 medical images?"] }
+];
 
 Course.lesson({
   id: "m13-l11",
