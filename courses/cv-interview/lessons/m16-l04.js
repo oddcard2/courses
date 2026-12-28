@@ -377,9 +377,184 @@ const Mc = (function () {
 })();
 
 /* ================= practice data ================= */
-const CARDS = [];
-const QS = [];
-const OES = [];
+const CARDS = [
+  ["Four properties of an evaluation set", "Sampled like production (a random set for rates, an enriched set for rare cases); split by the unit that will be new (site, patient, time); labelled better than training data (two annotators, adjudication); frozen and versioned."],
+  ["Precision from recall, false-positive rate and prevalence", "\\(\\pi r / (\\pi r + (1-\\pi) f)\\). Recall 0.9, FPR 0.05: 94.7% on a balanced set, 26.9% at 2% prevalence."],
+  ["Simpson's paradox in evaluation", "Better on every slice, worse overall, when the two evaluations have different slice mixes. Fix: score both models on the same images, or reweight both to the production mix."],
+  ["Cost-optimal threshold", "On calibrated scores, flag when \\(s > c_{FP}/(c_{FP}+c_{FN})\\). A miss 20× a false alarm: 1/21 = 0.048. 0.5 only when the costs are equal."],
+  ["Threshold after a prevalence change", "Odds threshold \\(\\times \\frac{\\pi_V/(1-\\pi_V)}{\\pi_P/(1-\\pi_P)}\\) on the old scores. 10% → 2% prevalence with costs 1 and 20: 0.048 → 0.214."],
+  ["Rule of three", "Zero failures in \\(n\\) trials: one-sided 95% upper bound ≈ \\(3/n\\), since \\(-\\ln 0.05 = 3.0\\). 0 errors in 300 images means \"below 1%\"."],
+  ["Wald, Wilson, Clopper–Pearson", "Wald collapses at k = 0 and covers 45% at small rates (n = 300). Wilson: score test, near 95% on average. Clopper–Pearson: exact, ≥ 95% everywhere; its one-sided bound for guarantees."],
+  ["Design effect", "\\(1 + (m-1)\\rho\\) for \\(m\\) items per cluster. 20 frames per video, ρ = 0.1: 2.9, so 2,000 frames count as about 690 independent images. Bootstrap over clusters."],
+  ["Images to detect a drop of Δ", "\\(n \\propto 1/\\Delta^2\\). 90% → 87%, two-sided 5%, 80% power: 1,774 per period (one-sided 1,397). Per slice, per period."],
+  ["McNemar's test", "On the same images: \\(b\\) right for A only, \\(c\\) for B only. Under no difference \\(b \\sim \\text{Bin}(b+c, 1/2)\\). 20 against 40 of 1,000: p = 0.0135, where separate sets give 0.118."],
+  ["Bonferroni against Benjamini–Hochberg", "Bonferroni: each test at α/m, controls any false flag. BH: largest k with \\(p_{(k)} \\le k\\alpha/m\\), controls the share of false flags. 20 slices at 5%: 64% chance of a false flag with no control."],
+  ["False alarms per camera per day", "Count alarms on continuous footage with the alarm logic in the loop; Poisson interval. 12 in 500 camera-hours: 0.58 per camera-day (0.30–1.01)."]
+];
+
+/* ================= quiz ================= */
+const QS = [
+  { id: "prec", type: "numeric", diff: 2,
+    stem: "<p>A detector has recall 0.90 and a false-positive rate of 0.05 per image. In production 2% of images contain the target. What precision should the team expect, in percent?</p>",
+    answer: 26.9, tol: 0.5, unit: "%",
+    mistakes: { "94.7": "That is the precision on a balanced (50% positive) test set. Prevalence enters precision directly.", "90": "That is the recall.", "95": "That is 1 − the false-positive rate, the specificity." },
+    explain: "<p>\\(0.02 \\times 0.9 / (0.02 \\times 0.9 + 0.98 \\times 0.05) = 0.018/0.067 = 26.9\\%\\). Three alarms in four are false: quote precision only from a set with production prevalence.</p>" },
+  { id: "split", type: "single", diff: 1,
+    stem: "<p>A shelf-monitoring model will be rolled out to new stores of a chain. The labelled data has 40,000 images from 120 stores, many images per shelf. How should the test set be split off?</p>",
+    options: [
+      ["At random over images, 10% for test.", "Images of the same shelf on both sides make the test measure memory of seen stores; the number will be too high."],
+      ["By store: hold out whole stores (and, if possible, the latest month).", "Correct. Deployment brings new stores, so the test must be stores the model never saw."],
+      ["By product class, so each class appears only in training or only in test.", "Then the test classes are never trained; that measures zero-shot recognition, not the product."],
+      ["Balanced: equal numbers of empty and full shelves.", "Balance is for an enriched recall set; it does not address leakage, and it distorts precision."]
+    ], correct: [1],
+    explain: "<p>Split by the unit that will be new at deployment. Near-duplicates across a random split inflate every metric.</p>" },
+  { id: "tstar", type: "numeric", diff: 1,
+    stem: "<p>A calibrated defect classifier. Shipping a defective part costs $90; discarding a good part costs $10. Above which predicted probability of \"defective\" should a part be discarded?</p>",
+    answer: 0.1, tol: 0.002, unit: "",
+    mistakes: { "0.5": "0.5 is optimal only when both errors cost the same.", "0.9": "You inverted the ratio: the threshold is \\(c_{FP}/(c_{FP}+c_{FN})\\), with the false alarm (discarding a good part) in the numerator.", "0.111": "That is \\(c_{FP}/c_{FN}\\), the threshold's odds, not the threshold itself." },
+    explain: "<p>\\(t^* = 10/(10 + 90) = 0.1\\). Discard when the expected cost of shipping, \\(90 s\\), exceeds that of discarding, \\(10(1-s)\\).</p>" },
+  { id: "shift", type: "numeric", diff: 3,
+    stem: "<p>Scores were calibrated on validation data with 10% positives. Costs: false alarm 1, miss 20. Production has 2% positives (label shift: the class-conditional image distributions are unchanged). Which threshold on the <i>old</i> scores minimizes expected cost in production?</p>",
+    answer: 0.214, tol: 0.004, unit: "",
+    mistakes: { "0.048": "That is the threshold for 10% prevalence. Fewer positives mean every old score overstates the odds.", "0.01": "You moved the threshold in the wrong direction: lower prevalence calls for a higher threshold.", "0.272": "That is the threshold's odds; convert with \\(o/(1+o)\\)." },
+    explain: "<p>Odds threshold \\(= (1/20) \\times (0.1/0.9) \\times (0.98/0.02) = 0.272\\), so \\(t = 0.272/1.272 = 0.214\\) (M1).</p>" },
+  { id: "f1", type: "multi", diff: 2,
+    stem: "<p>A team sets its alarm threshold at the F1 maximum on the validation set. Which statements are true? Select all.</p>",
+    options: [
+      ["F1 weighs a miss and a false alarm equally, whatever they cost.", "Correct. \\(F_1 = 2TP/(2TP+FP+FN)\\) has no costs."],
+      ["F1 ignores true negatives, so it does not see the volume of negatives operators handle.", "Correct. A screening product is mostly negatives."],
+      ["The F1-maximizing threshold minimizes expected cost if the scores are calibrated.", "No: calibration makes the cost rule \\(c_{FP}/(c_{FP}+c_{FN})\\) correct; it does not make F1 cost-aware."],
+      ["The F1-optimal threshold changes with prevalence, even when the costs do not change.", "Correct, and for reasons unrelated to cost."],
+      ["F1 is a reasonable summary to compare models when no costs are known.", "Correct. It is a summary for comparison, not a decision rule for a product with known costs."]
+    ], correct: [0, 1, 3, 4],
+    explain: "<p>Use F1 to compare, not to decide. For the decision, elicit the cost ratio and use M1's threshold.</p>" },
+  { id: "rule3", type: "numeric", diff: 1,
+    stem: "<p>A pill-counting camera made no errors on 600 trays. What is the approximate one-sided 95% upper bound on its error rate per tray, in percent?</p>",
+    answer: 0.5, tol: 0.02, unit: "%",
+    mistakes: { "0": "Zero observed errors does not mean a zero rate; the bound is about 3/n.", "0.17": "That is 1/600. The rule is 3/n, from \\(-\\ln 0.05 \\approx 3\\).", "0.33": "That is 2/n; the 95% bound uses 3/n." },
+    explain: "<p>\\(3/600 = 0.5\\%\\); exactly, \\(1 - 0.05^{1/600} = 0.498\\%\\).</p>" },
+  { id: "wald", type: "single", diff: 2,
+    stem: "<p>A model made 0 errors on 300 audited images. A report states \"error rate 0.0% (95% CI 0.0–0.0%)\". What is wrong?</p>",
+    options: [
+      ["Nothing: no errors, no uncertainty.", "300 images cannot rule out a rate of, say, 0.5%: the chance of seeing no errors at 0.5% is \\(0.995^{300} = 22\\%\\)."],
+      ["It used the Wald interval, which has zero width at zero errors; Wilson gives 0–1.26% and the exact one-sided bound is 0.99%.", "Correct. Wald uses \\(\\hat p\\) to compute its own width, so it collapses at \\(\\hat p = 0\\)."],
+      ["The interval should be ±1.96 percentage points.", "There is no fixed width; it depends on \\(n\\) and the method."],
+      ["It should report a bootstrap interval instead.", "A bootstrap of 300 correct images also returns 0–0%; it has the same flaw."]
+    ], correct: [1],
+    explain: "<p>For small rates use Wilson, or Clopper–Pearson's one-sided bound when you claim a guarantee (M2).</p>" },
+  { id: "nbelow", type: "numeric", diff: 2,
+    stem: "<p>How many consecutive correct images do you need to claim, at one-sided 95% confidence, that an error rate is below 1%? (Exact, not the rule of three.)</p>",
+    answer: 299, tol: 1, unit: "images",
+    mistakes: { "300": "That is the rule of three's approximation \\(3/0.01\\); the exact answer is one fewer.", "100": "That is \\(1/0.01\\). You need \\(0.99^n \\le 0.05\\).", "1941": "That is the size when the true rate is 0.5% and some errors will occur." },
+    explain: "<p>\\(n \\ge \\ln 0.05 / \\ln 0.99 = 298.1\\), so 299.</p>" },
+  { id: "mcn", type: "single", diff: 3,
+    stem: "<p>Two models on the same 1,000 images: A is right on 900, B on 920. B alone is right on 40 images, A alone on 20. A colleague computes two separate 95% intervals, sees them overlap, and says the difference is not significant. What do you answer?</p>",
+    options: [
+      ["They are right: overlapping intervals mean no significant difference.", "Overlap of two separate intervals is a weak test even for independent samples, and here the samples are paired."],
+      ["Use McNemar's test on the discordant images: 40 against 20 gives exact p ≈ 0.013; the paired 95% interval for the gain is about +0.5 to +3.5 points.", "Correct. Pairing removes the 940 images on which the models agree, and the paired standard error is 0.77 points instead of 1.28."],
+      ["Use a two-sample t-test on per-image correctness.", "That treats the two columns as independent samples, which is the colleague's mistake in another form."],
+      ["Collect a new test set for B so the samples are independent.", "Independence is the problem, not the cure: separate sets need almost three times as many images for the same power."]
+    ], correct: [1],
+    explain: "<p>McNemar (M4): under no difference \\(b \\sim \\text{Bin}(60, 1/2)\\); \\(P(X \\le 20) \\times 2 = 0.0135\\).</p>" },
+  { id: "fdr", type: "multi", diff: 3,
+    stem: "<p>A release report tests 20 slices for a regression at the 5% level each. Nothing has really changed. Select all true statements.</p>",
+    options: [
+      ["If the tests are independent, the chance of at least one flagged slice is about 64%.", "Correct. \\(1 - 0.95^{20} = 0.642\\)."],
+      ["On average one slice will be flagged.", "Correct. \\(20 \\times 0.05 = 1\\)."],
+      ["Bonferroni at 0.0025 per slice keeps the chance of any false flag at most 5%, whatever the dependence.", "Correct, by the union bound."],
+      ["Benjamini–Hochberg flags fewer slices than Bonferroni.", "It flags at least as many: its thresholds \\(k\\alpha/m\\) start at Bonferroni's and grow."],
+      ["Slices that block a release should be named in advance and tested on their own.", "Correct. Pre-registering them avoids picking the worst of many after the fact."]
+    ], correct: [0, 1, 2, 4],
+    explain: "<p>Screen the many with FDR (Benjamini–Hochberg), gate on the few named in advance (M5).</p>" },
+  { id: "build", type: "order", diff: 1,
+    stem: "<p>Put the steps of building an evaluation for a new product in order.</p>",
+    items: ["Write the product metric and the error costs", "Sample images like production and split by the unit that will be new", "Label with two annotators and adjudication; add an enriched set for rare cases", "Size each slice from the claim it must support", "Freeze and version the set", "Report per slice with intervals and paired differences"],
+    start: [4, 1, 5, 0, 3, 2],
+    explain: "<p>Start from what the product must achieve, build and label the set to measure it, size it, freeze it, then report.</p>" },
+  { id: "simpson", type: "single", diff: 2,
+    stem: "<p>Last quarter's audit: old model 92.5% overall. This quarter's audit: new model 90.6% overall, but better than the old model on each of the three sites. What most likely explains it?</p>",
+    options: [
+      ["The new model overfits to the sites.", "It is better on every site; overfitting does not explain a lower overall number."],
+      ["This quarter's audit holds a larger share of the hardest site, so the overall average is pulled down by the mix (Simpson's paradox).", "Correct. Compare with the same weights (the production mix), or better, score both models on the same images."],
+      ["Label noise increased this quarter.", "Possible in general, but it would not make the model better on every site."],
+      ["The intervals are too wide to say anything.", "Width is a separate question; the reversal itself comes from the mix."]
+    ], correct: [1],
+    explain: "<p>An overall accuracy is a weighted average of slice accuracies; different weights make overall numbers incomparable.</p>" },
+  { id: "boot", type: "code", diff: 3,
+    stem: "<p>A colleague computes a 95% interval for a detector's AP on 500 frames taken from 25 videos. What is the main problem?</p><pre><code>aps = []\nfor _ in range(1000):\n    idx = rng.integers(0, len(frames), len(frames))\n    aps.append(average_precision([frames[i] for i in idx]))\nlo, hi = np.percentile(aps, [2.5, 97.5])</code></pre>",
+    options: [
+      ["1,000 replicates are too few for a 95% interval.", "1,000 is enough for percentiles at 2.5 and 97.5; the problem is the unit."],
+      ["It resamples frames, but frames of one video share difficulty; resample whole videos, or the interval is too narrow (in a simulation, by half).", "Correct. The independent unit is the video; a frame bootstrap treats correlated frames as independent draws."],
+      ["AP cannot be bootstrapped because it is not an average.", "The bootstrap works for any statistic; that is why it is used for AP."],
+      ["Sampling with replacement duplicates frames, which biases AP.", "Sampling with replacement is how the bootstrap works."]
+    ], correct: [1],
+    explain: "<p>Bootstrap over the unit that was sampled independently. In this lesson's simulation with a per-video difficulty term, the frame bootstrap gave a standard deviation of 0.96 points against a true 1.95.</p>" },
+  { id: "alarms", type: "numeric", diff: 2,
+    stem: "<p>On 500 camera-hours of continuous footage, with the alarm logic in the loop, the system raised 12 false alarms. The site has 200 cameras running 24 hours a day. How many false alarms per day should the operators expect?</p>",
+    answer: 115.2, tol: 1, unit: "alarms/day",
+    mistakes: { "0.576": "That is per camera per day; multiply by 200 cameras.", "4.8": "That is per hour for the whole site; multiply by 24.", "0.024": "That is per camera-hour." },
+    explain: "<p>\\(12/500 = 0.024\\) per camera-hour, \\(\\times 24 \\times 200 = 115.2\\) a day. The exact Poisson 95% interval scales to about 60–201 a day.</p>" }
+];
+
+/* ================= open-ended ================= */
+const OES = [
+  { id: "xray", code: "S", label: "System design", diff: 3,
+    prompt: "A hospital network of six sites wants a chest X-ray triage model that moves suspected pneumothorax to the top of the reading list. Design the evaluation that decides whether it can go live, with numbers.",
+    model: `<p><b>Product metric.</b> Sensitivity for untreated pneumothorax (the clinically important subtype; hidden stratification makes the class average misleading), at a false-positive rate the reading list can absorb, and time to read for true positives.</p>
+<p><b>Set.</b> Random sample of all studies from held-out weeks at each site (rates, specificity), plus an enriched set of pneumothorax cases with subtype labels (with or without a drain), split by patient, one site fully held out. Reference: two radiologists and adjudication, or follow-up imaging.</p>
+<p><b>Size.</b> To show sensitivity above 90% when it is really 95%, the miss rate must be shown below 10% when it is 5%: the calculator gives 179 untreated positives per claim (more per site if the claim must hold per site); with zero misses, 29 positives give only "misses below 10%". Specificity from thousands of normals.</p>
+<p><b>Threshold.</b> From the ratio "false flags per extra case caught" set with the radiologists and the list capacity; calibrated on validation, moved with each site's prevalence.</p>
+<p><b>Report.</b> Per site, scanner, age band and sex, with Clopper–Pearson intervals, release-blocking subgroups named in advance, FDR for the rest. Then shadow mode at one site, comparing flags with the radiologists' reads, before any reordering.</p>`,
+    must: ["Targets the clinically important subtype, not the class average", "Splits by patient and holds out a site; reference labels from adjudication", "Sizes the positive set from the sensitivity claim with an interval"],
+    nice: ["Sets the threshold from costs and reading-list capacity, adjusted per site prevalence", "Reports per subgroup with multiple-testing control"],
+    senior: ["Plans shadow mode and a holdout because outcomes are delayed, and compares the assisted radiologist with the unassisted one"],
+    flags: ["Quotes AUC on a public dataset as the go-live criterion", "Random split over images", "No subgroup or per-site report"],
+    follow: ["One site has 3 times the prevalence of the others. What changes?", "Radiologists disagree on 8% of cases. How does that cap the measurable sensitivity?", "How would you run an online test with six sites?"] },
+  { id: "drop", code: "D", label: "Debug scenario", diff: 2,
+    prompt: "A monthly audit of 400 images shows accuracy fell from 91% to 88%. The product manager wants to roll back the model released this month. What do you check and conclude?",
+    model: `<p><b>Is the drop real?</b> Two periods of 400 images each: the standard error of the difference is about \\(\\sqrt{0.91\\cdot0.09/400 + 0.88\\cdot0.12/400} = 2.2\\) points, so a 3-point drop is 1.4 SE, p ≈ 0.17 two-sided. Not resolved.</p>
+<p><b>Is it the model?</b> The audits use different images. Compare the mix of sites, devices and conditions (Simpson's paradox: a harder mix lowers the average). Run the old and new model on <i>this month's</i> 400 images: a paired comparison (McNemar) answers "is the new model worse" directly and with far fewer images.</p>
+<p><b>Or the data?</b> Check drift signals (9.4): a new site, new cameras, a season. If both models dropped on this month's images, the data moved, not the model.</p>
+<p><b>Conclude.</b> No rollback on this evidence alone; run the paired test now, and size future audits for the drop you need to detect: 1,774 per period for 90 → 87 at 80% power, or use paired re-scoring of the previous model.</p>`,
+    must: ["Computes that a 3-point drop on 400 images per period is not significant", "Separates model change from data change by scoring both models on the same images", "Checks the slice mix of the two audits"],
+    nice: ["Sizes the audit for the required detectable drop", "Uses drift signals to explain the change"],
+    senior: ["Proposes re-scoring the previous model on each new audit as standard practice, making every comparison paired"],
+    flags: ["Rolls back immediately", "Compares the two numbers without intervals", "Ignores that the images differ"],
+    follow: ["The paired test shows the new model is 2 points worse at night only. What now?", "How many images per site to see a 3-point drop per site?", "The audit labels are from a new vendor this month. Does that matter?"] },
+  { id: "thresh", code: "M", label: "Derivation", diff: 2,
+    prompt: "Derive the threshold that minimizes expected cost for a binary detector, and show how it must change when the share of positives in production differs from validation. Give a numeric example.",
+    model: `<p>With calibrated \\(s = P(y=1\\mid x)\\): flagging costs \\((1-s)c_{FP}\\), passing costs \\(s\\,c_{FN}\\). Flag when \\(s > c_{FP}/(c_{FP}+c_{FN})\\); with costs 1 and 20, 0.048.</p>
+<p>Calibrated at prevalence \\(\\pi_V\\), the score's odds are \\(\\text{LR}(x)\\,\\pi_V/(1-\\pi_V)\\). In production the prior odds are \\(\\pi_P/(1-\\pi_P)\\); if \\(p(x\\mid y)\\) is unchanged (label shift), the production odds are the old odds times \\(\\frac{\\pi_P/(1-\\pi_P)}{\\pi_V/(1-\\pi_V)}\\). So the threshold's odds on the old score become \\(\\frac{c_{FP}}{c_{FN}}\\cdot\\frac{\\pi_V}{1-\\pi_V}\\cdot\\frac{1-\\pi_P}{\\pi_P}\\).</p>
+<p>Example: 10% to 2%: odds 0.272, threshold 0.214. In a binormal model with d′ = 2.5, keeping 0.048 costs 54% more per 1,000 items than moving it.</p>
+<p>The production prevalence can be estimated without labels (9.4's EM or BBSE), and capacity may cap the threshold from below.</p>`,
+    must: ["Derives \\(c_{FP}/(c_{FP}+c_{FN})\\) from expected costs", "States that the rule needs calibrated scores", "Derives the prior-odds correction under label shift"],
+    nice: ["Gives a numeric example in the right direction (fewer positives → higher threshold)", "Mentions estimating the new prevalence without labels"],
+    senior: ["Adds the review-capacity constraint and per-version recalibration"],
+    flags: ["Uses 0.5 or the F1 maximum as 'optimal'", "Moves the threshold the wrong way", "Forgets calibration"],
+    follow: ["What if the shift is covariate shift, not label shift?", "How does a per-class threshold generalize this?", "Costs are known only as a range 10–50. What do you report?"] },
+  { id: "compare", code: "X", label: "Compare & contrast", diff: 2,
+    prompt: "Compare three ways to decide whether a new detector is better than the current one: separate test sets, the same test set with separate intervals, and a paired test. When would you use a paired bootstrap instead of McNemar?",
+    model: `<p><b>Separate sets</b> mix model differences with set differences (composition, difficulty, Simpson's paradox) and have the largest variance; only acceptable after reweighting to a common mix.</p>
+<p><b>Same set, separate intervals</b> removes the set difference but still treats the two accuracies as independent; overlapping intervals hide real gains. At 90% against 92% on 1,000 images with mostly shared errors, separate intervals give p = 0.12.</p>
+<p><b>Paired test</b> uses the discordant images: McNemar on 40 against 20 gives p = 0.013, and 80% power needs 1,175 images rather than 3,213 per model.</p>
+<p><b>Paired bootstrap</b> for statistics that are not per-image sums (AP, mean count error, FROC): resample the independent unit (images, or videos) once per replicate and compute both models on it. McNemar for per-image binary outcomes at the deployed threshold.</p>`,
+    must: ["Explains why the same images reduce variance (shared difficulty cancels)", "Describes McNemar from discordant pairs", "Uses a paired bootstrap for AP"],
+    nice: ["Gives numbers for power or sample size", "Mentions Simpson's paradox for separate sets"],
+    senior: ["Bootstraps over videos or patients when items cluster, and makes re-scoring the old model part of every release"],
+    flags: ["Treats overlapping intervals as proof of no difference", "Bootstraps frames from few videos", "Compares with a number from last quarter's set"],
+    follow: ["What if the models fail on completely different images?", "How do you handle 20 slices in the same report?", "How many images for a 1-point difference?"] },
+  { id: "abcam", code: "S", label: "System design", diff: 3,
+    prompt: "A security company wants to know whether a new intrusion model reduces the guards' workload without missing intrusions, across 50 customer sites with 20 to 200 cameras each. Design the offline and online evaluation.",
+    model: `<p><b>Offline.</b> Event-labelled continuous footage per site (day, night, rain), the full alarm pipeline in the loop: per-event recall, time to alert (median and p95), false alarms per camera per day with Poisson intervals. Staged intrusions as an enriched set for recall. Bootstrap over videos; per-site report; paired comparison with the current model on the same footage.</p>
+<p><b>Shadow.</b> Run the new model beside the current one on live streams; label the disagreements first (they are the discordant pairs), check latency under load.</p>
+<p><b>Online.</b> Randomize by site (guards watch all cameras of a site, so per-camera randomization interferes), or by time block per site. Outcome: false alarms per camera-day and guard response time; misses from staged tests and incident reports, which arrive late. With 50 unequal sites, match sites on size and baseline alarm rate.</p>
+<p><b>Gate.</b> Recall non-inferior on the enriched set (named in advance), false-alarm reduction with an interval; the statistics of the online test from the Experimentation course.</p>`,
+    must: ["Event-level metrics on continuous footage with the alarm logic", "False alarms per camera per day with an interval, multiplied to operator load", "Randomizes by site or operator, not by camera, and says why"],
+    nice: ["Shadow mode with labelling of disagreements", "Handles delayed outcomes and few unequal units"],
+    senior: ["Defines release-blocking criteria in advance (non-inferior recall) and separates offline gating from the online product metric"],
+    flags: ["Per-frame AP as the decision metric", "Randomizes cameras within a site", "No plan for misses, which are rare and delayed"],
+    follow: ["Guards start ignoring alarms in week one. How does that bias the test?", "How many sites per arm would you need?", "A site has no intrusions in a month. What do you conclude about recall there?"] }
+];
 
 Course.lesson({
   id: "m16-l04",
