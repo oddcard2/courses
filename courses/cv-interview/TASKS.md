@@ -14,10 +14,10 @@ Status: todo · Owner: agent · From: —
 What: many older widgets draw a wide SVG (viewBox about 680 px) inside `.scroll-x` with no minimum width, so at 390 px the whole diagram shrinks to about half size and its text becomes hard to read (for example 3.2's Inception builder). Lesson 3.1 fixes its own widgets (stacked figures, or a `min-width` so the diagram scrolls sideways). Decide on one approach for the course or for `shared/` and apply it.
 Done when: every widget's text is readable at 390 px, and `tools/screens.py` shows no unintended change at 1280 px.
 
-## T-020 · Write module 12 (Vision–language and open-vocabulary models), 6 lessons
-Status: todo · Lesson: m12-l01 to m12-l06 · Owner: agent · From: T-004
-What: step 6 of the rewrite order (phase 3), see `PLAN.md` → Decisions. Start after T-029 (order changed 2026-12-27: modules 9, 0 and 2 first). First propose outlines for all 6 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. New lessons: add them to `ready` in the catalog when they reach `review`. SAM 3 is taught in full in 7.7 (decision 2026-12-06): 12.6 links back to it, and open-vocabulary segmentation in 12.3 builds on 7.6's mask classification. 10.3 teaches NaViT's packing and any-resolution ViTs and names SoViT-400m as SigLIP's encoder (decision 2026-12-07): 12.2 and 12.4 link back to it.
-Done when: all 6 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
+## T-020 · Write module 12 (Vision–language and open-vocabulary models), 7 lessons
+Status: doing · Lesson: m12-l01 to m12-l07 · Owner: agent · From: T-004
+What: step 6 of the rewrite order (phase 3), see `PLAN.md` → Decisions. Start after T-029 (order changed 2026-12-27: modules 9, 0 and 2 first). First propose outlines for all 6 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. New lessons: add them to `ready` in the catalog when they reach `review`. SAM 3 is taught in full in 7.7 (decision 2026-12-06): 12.6 links back to it, and open-vocabulary segmentation in 12.3 builds on 7.6's mask classification. 10.3 teaches NaViT's packing and any-resolution ViTs and names SoViT-400m as SigLIP's encoder (decision 2026-12-07): 12.2 and 12.4 link back to it. Outlines approved 2026-12-28, recorded in `outlines/module-12.md`; a new lesson 12.7 was added (decision 2026-12-28).
+Done when: all 7 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
 
 ## T-021 · Write module 16 (CV system design and production), 7 lessons
 Status: todo · Lesson: m16-l01 to m16-l07 · Owner: agent · From: T-004

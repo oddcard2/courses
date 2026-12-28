@@ -2,6 +2,11 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-12-28 · Claude · branch cv-interview/module-12-outlines · PR #199
+Done: you approved the module 12 outlines as proposed (T-020, now `doing`) and the three decisions: live labs in 12.1 (tiny CLIP, zero-shot on unseen combinations) and 12.2 (softmax against sigmoid loss across batch sizes); a new lesson 12.7 "Adapting, compressing and securing multimodal models" for the topics 4.5, 5.4 and 9.2 promised module 12 (the course becomes 118 lessons); 12.6 on grounded multimodal models, with SAM 3 only recapped. Recorded in `outlines/module-12.md` with a decision in `PLAN.md`; empty `cv.css` groups 12.1–12.7 added so parallel lesson branches do not conflict. Branched from #198's branch, because both change the tracking files.
+Next: you merge this PR after #198; seven lesson agents, three at a time (branches `cv-interview/rewrite-12-1` … `-12-7`, one pull request each); then the module 12 wrap-up pull request (catalog lines and 12.7's title, PLAN rows and totals, the 5.4 and 9.2 pointers to 12.7).
+Open questions: none.
+
 ## 2026-12-27 · Claude · branch cv-interview/module-02-wrapup · PR #198
 Done: T-029 done. Five agents rewrote module 2, one PR each (#193 2.1, #195 2.2, #196 2.3, #194 2.4, #197 2.5); this wrap-up adds their catalog lines (version 31; module hours 5 → 10 h, 585 minutes), `review` rows and totals in `PLAN.md` (no `rework` lessons left), a decision with the lab results, deviations and corrections, outline corrections, T-060 (your module review, with the open questions), T-061 (browser checks, not possible on this machine) and T-062 (a small CSS prefix rename in 2.4).
 Checks: #192, all five lesson branches and this wrap-up merge without conflicts; `css_ids.py` 0 shared ids; `node --check` on every module 2 script; each agent computed its widgets' numbers in Node and clicked every control in jsdom; the merged result loads all five lessons (both parts) in jsdom without script errors. No browser checks (T-061).
