@@ -28,15 +28,27 @@ function rngU(seed) { let a = seed >>> 0; return () => { a = (a + 0x6D2B79F5) >>
    Ring: 8 Gaussians, radius 2, standard deviation 0.1, centres at angles k·45° starting at (2, 0).
    Grid: 5 × 5 Gaussians at coordinates −2, −1, 0, 1, 2, standard deviation 0.1.
    Modes covered: a mode counts when at least 1% of the samples fall within 0.3 (3 standard deviations) of its centre.
-   Share of good samples: fraction of samples within 0.3 of any centre. Measured on 2,000 samples. */
+   Share of good samples: fraction of samples within 0.3 of any centre.
+   Mode histogram: each sample goes to its nearest centre if it lies within 0.3 of it, otherwise to an
+   "outside all modes" bin; the target puts 1 / (number of modes) in each mode and 0 outside.
+   TV distance: half the sum of absolute differences between the histogram and the target, outside bin included.
+   Measured on 2,000 samples. */
 const TOY = (function () {
   const SD = 0.1, ring = [], grid = [];
   for (let k = 0; k < 8; k++) ring.push([2 * Math.cos(k * Math.PI / 4), 2 * Math.sin(k * Math.PI / 4)]);
   for (const a of [-2, -1, 0, 1, 2]) for (const b of [-2, -1, 0, 1, 2]) grid.push([a, b]);
   function measure(pts, C) {
-    const R2 = 0.09, hits = new Array(C.length).fill(0); let good = 0;
-    for (const [x, y] of pts) { let g = false; for (let k = 0; k < C.length; k++) if ((x - C[k][0]) ** 2 + (y - C[k][1]) ** 2 <= R2) { hits[k]++; g = true; } if (g) good++; }
-    return { modes: hits.filter(h => h >= 0.01 * pts.length).length, good: good / pts.length, hits };
+    const R2 = 0.09, n = pts.length, hits = new Array(C.length).fill(0), hist = new Array(C.length + 1).fill(0);
+    let good = 0;
+    for (const [x, y] of pts) {
+      let g = false, best = -1, bd = Infinity;
+      for (let k = 0; k < C.length; k++) { const d = (x - C[k][0]) ** 2 + (y - C[k][1]) ** 2; if (d <= R2) { hits[k]++; g = true; } if (d < bd) { bd = d; best = k; } }
+      if (g) good++;
+      hist[bd <= R2 ? best : C.length]++;
+    }
+    const freq = hist.map(h => h / n), tgt = 1 / C.length;
+    let tv = 0; for (let k = 0; k < C.length; k++) tv += Math.abs(freq[k] - tgt); tv = (tv + freq[C.length]) / 2;
+    return { modes: hits.filter(h => h >= 0.01 * n).length, good: good / n, hits, freq, tv };
   }
   return { SD, ring, grid, measure };
 })();
@@ -44,7 +56,7 @@ const TOY = (function () {
 /* ================= Widget 1: family map (published numbers) ================= */
 const Fam = (function () {
   /* CIFAR-10 32 × 32, unconditional. FID, recall, NFE and time from Xiao et al. 2022 (DDGAN), Table 1;
-     time = seconds for a batch of 100 images on one V100. bpd from each model's own paper. */
+     time = seconds for a batch of 100 images on one V100. bpd: the source named in each entry. */
   const FAM = [
     { n: "Autoregressive", short: "AR",
       opt: "Exact log-likelihood through the chain rule: the sum of per-pixel cross-entropies (forward KL to the data).",
@@ -57,13 +69,13 @@ const Fam = (function () {
       passes: "One pass of the inverse network per sample.",
       lik: "Exact", fail: "Sample quality lags at equal size; every layer keeps the full dimension, so models are large; thin bridges between modes.",
       pts: [["Glow", 48.9, null, 1, null]],
-      bpd: [["Glow", "3.35", "Glow paper, Table 2"], ["Flow++", "3.08", "Flow++ paper, Table 1"]] },
+      bpd: [["Glow", "3.35", "Glow paper, Table 2"], ["Flow++", "3.08", "VDM paper, Table 1"]] },
     { n: "VAE", short: "VAE",
       opt: "A lower bound on the log-likelihood (the ELBO): reconstruction minus a KL term to the prior. Lesson 13.2.",
       passes: "One decoder pass per sample.",
       lik: "Lower bound", fail: "Blurry samples from a pixel-wise Gaussian decoder; latent dimensions that the model stops using (posterior collapse).",
       pts: [["NVAE", 23.5, 0.51, 1, 0.36]],
-      bpd: [["NVAE", "2.91", "NVAE paper, Table 1"]] },
+      bpd: [["NVAE", "2.91", "VDM paper, Table 1"]] },
     { n: "GAN", short: "GAN",
       opt: "A two-player game: a discriminator estimates a divergence, the generator minimizes it (Jensen–Shannon at the optimum). Lesson 13.3.",
       passes: "One generator pass per sample.",
@@ -298,11 +310,12 @@ const KLW = (function () {
     let negH = 0; for (const v of lp) negH += Math.exp(v) * v; return { lp, negH: negH * H * H };
   }
   function moments(C) { let mx = 0, my = 0, r2 = 0; for (const c of C) { mx += c[0]; my += c[1]; r2 += c[0] ** 2 + c[1] ** 2; } const n = C.length; return { mx: mx / n, my: my / n, r2: r2 / n + 2 * TOY.SD * TOY.SD }; }
-  function evalq(T, M, mx, my, s) {
+  function evalq(T, M, mx, my, s, fwdOnly) {
     const s2 = s * s, lq0 = -Math.log(2 * Math.PI * s2);
     const e2 = M.r2 - 2 * (mx * M.mx + my * M.my) + mx * mx + my * my;
     const fwd = T.negH - (lq0 - e2 / (2 * s2));
     const gf = [-(M.mx - mx) / s2, -(M.my - my) / s2, 2 - e2 / s2];
+    if (fwdOnly) return { fwd, gf };
     let rev = 0, g0 = 0, g1 = 0, g2 = 0;
     const lim = 8 * s; const j0 = Math.max(0, Math.floor((mx - lim - LO) / H)), j1 = Math.min(NG - 1, Math.ceil((mx + lim - LO) / H)), i0 = Math.max(0, Math.floor((my - lim - LO) / H)), i1 = Math.min(NG - 1, Math.ceil((my + lim - LO) / H));
     for (let i = i0; i <= i1; i++) { const y = LO + (i + 0.5) * H, dy = y - my; for (let j = j0; j <= j1; j++) { const x = LO + (j + 0.5) * H, dx = x - mx, r2 = dx * dx + dy * dy, lq = lq0 - r2 / (2 * s2), q = Math.exp(lq), f = q * (lq - T.lp[i * NG + j]); rev += f; g0 += f * dx / s2; g1 += f * dy / s2; g2 += f * (r2 / s2 - 2); } }
@@ -311,7 +324,7 @@ const KLW = (function () {
   function fitter(T, M, start, which, lr = 0.04) {
     const p = [start[0], start[1], Math.log(start[2])], m = [0, 0, 0], v = [0, 0, 0]; let t = 0;
     return function stepN(n) {
-      for (let k2 = 0; k2 < n; k2++) { t++; const r = evalq(T, M, p[0], p[1], Math.exp(p[2])), g = which === "f" ? r.gf : r.gr;
+      for (let k2 = 0; k2 < n; k2++) { t++; const r = evalq(T, M, p[0], p[1], Math.exp(p[2]), which === "f"), g = which === "f" ? r.gf : r.gr;
         for (let k = 0; k < 3; k++) { m[k] = 0.9 * m[k] + 0.1 * g[k]; v[k] = 0.999 * v[k] + 0.001 * g[k] * g[k]; p[k] -= lr * (m[k] / (1 - 0.9 ** t)) / (Math.sqrt(v[k] / (1 - 0.999 ** t)) + 1e-8); }
         p[0] = Math.max(-2.8, Math.min(2.8, p[0])); p[1] = Math.max(-2.8, Math.min(2.8, p[1])); p[2] = Math.max(Math.log(0.08), Math.min(Math.log(1.6), p[2])); }
       return [p[0], p[1], Math.exp(p[2]), t];
@@ -347,9 +360,27 @@ const KLW = (function () {
       ["Forward KL(p ‖ q)", r.fwd.toFixed(2) + " nats", "what maximum likelihood minimizes"],
       ["Reverse KL(q ‖ p)", r.rev.toFixed(2) + " nats", "log of the mode count: " + Math.log(C().length).toFixed(2)],
       ["Modes covered", meas.modes + " of " + C().length, "≥ 1% of 2,000 samples within 0.3"],
-      ["Good samples", pct(meas.good), "within 0.3 of any centre"]]);
+      ["Good samples", pct(meas.good), "within 0.3 of any centre"],
+      ["TV distance", meas.tv.toFixed(3), "mode histogram against the target: 0 is perfect, 1 is disjoint"]]);
+    drawHist(meas.freq);
     $("#gl1KlInfo").textContent = running ? `Fitting ${running === "f" ? "forward" : "reverse"} KL… step ${path.length * 10 - 10} of 300` : path.length ? `Fit finished after 300 Adam steps: μ = (${q[0].toFixed(2)}, ${q[1].toFixed(2)}), s = ${q[2].toFixed(3)}.` : "Move q with the sliders, or press a Fit button.";
     draw(pts);
+  }
+  /* per-mode frequency histogram: bars are the samples' shares, ticks the target's */
+  function drawHist(freq) {
+    const svg = $("#gl1KlHist"); if (!svg) return; svg.innerHTML = "";
+    const n = freq.length, W = 640, H = 170, L = 44, R = 8, T = 12, B = 34, bw = (W - L - R) / n;
+    const ink = css("--ink"), mu = css("--muted"), line = css("--line"), acc = css("--accent"), bad = css("--bad"), hot = css("--hot");
+    const top = Math.max(0.3, ...freq), y = (v) => T + (1 - v / top) * (H - T - B);
+    for (const v of [0, 0.25, 0.5, 0.75, 1]) { if (v > top + 1e-9) continue; svgEl("line", { x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: line }, svg); txt(svg, { x: L - 6, y: y(v) + 4, "text-anchor": "end", "font-size": 12 }, Math.round(v * 100) + "%", `fill:${mu}`); }
+    const tgt = 1 / (n - 1);
+    freq.forEach((f, k) => {
+      const x = L + k * bw, out = k === n - 1;
+      svgEl("rect", { x: x + bw * 0.15, y: y(f), width: bw * 0.7, height: Math.max(0, y(0) - y(f)), fill: out ? bad : acc, "fill-opacity": 0.8 }, svg);
+      const ty = y(out ? 0 : tgt); svgEl("line", { x1: x + 1, x2: x + bw - 1, y1: ty, y2: ty, stroke: hot, "stroke-width": 2.5 }, svg);
+      if (n <= 9 || out || k % 5 === 0) txt(svg, { x: x + bw / 2, y: H - B + 16, "text-anchor": "middle", "font-size": 12 }, out ? "out" : String(k + 1), `fill:${mu}`);
+    });
+    txt(svg, { x: (L + W - R) / 2, y: H - 4, "text-anchor": "middle", "font-size": 12 }, "mode (bars: samples; orange ticks: target share)", `fill:${ink}`);
   }
   function draw(pts) {
     const cv = $("#gl1KlCv"), ctx = cv.getContext && cv.getContext("2d"); if (!ctx) return;
@@ -371,7 +402,7 @@ const CARDS = [
   ["The chain rule for images", "p(x) = ∏ p(xᵢ | x₍&lt;ᵢ₎) in raster order; −log p(x) is a sum of per-pixel cross-entropies, all computed in one masked pass during training, one pass per pixel when sampling."],
   ["Mask A and mask B", "Mask A (first layer) hides the current pixel and everything after it; mask B (later layers) also lets a position see its own features. Mask B in the first layer leaks the answer."],
   ["The PixelCNN blind spot", "Stacked masked 3 × 3 convolutions never see pixels up and to the right beyond the cone: in row r − d only columns up to c + d. Gated PixelCNN splits a vertical and a horizontal stack, which removes it."],
-  ["Why a discretized logistic mixture?", "A 256-way softmax costs 768 logits per pixel, gives sparse gradients and does not know 127 is close to 128. PixelCNN++ uses a mixture of 5 logistics per pixel, binned to the 256 values."],
+  ["Why a discretized logistic mixture?", "A 256-way softmax costs 768 logits per pixel, gives sparse gradients and does not know 127 is close to 128. PixelCNN++ predicts a small mixture of logistics per pixel (the paper says about 5 components suffice), binned to the 256 values."],
   ["Bits per dimension", "NLL in nats / (D · ln 2), D = H·W·C. CIFAR-10: D = 3,072; 8 bits/dim is uniform guessing; PixelCNN++ 2.92, Glow 3.35."],
   ["Why dequantize?", "A continuous density on integer data can put spikes on the integers and reach infinite likelihood. Adding uniform noise u ∈ [0, 1)ᴰ makes the continuous NLL an upper bound on the discrete NLL (Jensen)."],
   ["Change of variables", "log p_X(x) = log p_Z(f(x)) + log |det ∂f/∂x|. Coupling layers make the Jacobian triangular: log det = Σ s(x₁)."],
@@ -405,7 +436,7 @@ const QS = [
   { id: "bpd", type: "numeric", diff: 1,
     stem: "<p>A model's test NLL on CIFAR-10 (32 × 32 × 3, 8-bit) is 6,218 nats per image. What is it in bits per dimension? Two decimals.</p>",
     answer: 2.92, tol: 0.01, unit: "bits/dim",
-    mistakes: { 2.02: "That divides by 3,072 but forgets the ln 2 that turns nats into bits.", 8.76: "That divides by 1,024 pixels, not 3,072 dimensions (each colour channel is a dimension).", 6.07: "That uses log base 10 or another wrong constant; bits/dim = nats / (D · ln 2)." },
+    mistakes: { 2.02: "That divides by 3,072 but forgets the ln 2 that turns nats into bits.", 8.76: "That divides by 1,024 pixels, not 3,072 dimensions (each colour channel is a dimension).", 1.40: "That multiplies by ln 2 instead of dividing by it; bits/dim = nats / (D · ln 2)." },
     explain: "<p>6,218 / (3,072 × 0.6931) = 2.92 bits/dim, PixelCNN++'s published number. The uniform baseline is 8 bits/dim.</p>" },
   { id: "dequant", type: "single", diff: 1,
     stem: "<p>Why do flows add uniform noise to 8-bit pixel values before training a continuous density on them?</p>",
