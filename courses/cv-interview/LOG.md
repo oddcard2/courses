@@ -2,6 +2,11 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-12-28 · Claude · branch cv-interview/module-16-outlines · PR #208
+Done: you approved the module 16 outlines as proposed (T-021, now `doing`) and the three decisions: two case-study lessons, 16.6 and a new 16.7 "More domain case studies", with "Senior judgment" moved to 16.8 (the course becomes 119 lessons, module 16 about 15.5 h); one live lab, in 16.2 (active learning against random on a toy pool, 5 seeds); prices and labelling rates from published sources read in December 2026, dated in the lessons. Recorded in `outlines/module-16.md` with a decision in `PLAN.md`; empty `cv.css` groups 16.1–16.8 added so parallel lesson branches do not conflict. Branched from #207's branch, because both change the tracking files.
+Next: you merge this PR after #207; eight lesson agents, three at a time (branches `cv-interview/rewrite-16-1` … `-16-8`, one pull request each); then the module 16 wrap-up pull request (catalog lines with 16.7's new title and 16.8, PLAN rows and totals, review and browser-check tasks).
+Open questions: none.
+
 ## 2026-12-28 · Claude · branch cv-interview/module-12-wrapup · PR #207
 Done: T-020 done. Seven agents wrote module 12, one PR each (#202 12.1, #201 12.2, #200 12.3, #205 12.4, #203 12.5, #204 12.6, #206 12.7 new); this wrap-up adds their catalog lines and 12.7's title (version 32; module hours 7 → 14 h, 825 minutes), `review` rows, 12.7's row and totals (118 lessons) in `PLAN.md`, a decision with the lab results and deviations, outline corrections, T-063 (your module review, with the open questions), T-064 (browser checks, not possible on this machine) and T-065 (9.2's pointer to 12.7, after #180); 4.5 and 5.4 now point to 12.7 for parameter-efficient tuning and quantizing large models.
 Checks: #199, all seven lesson branches and this wrap-up merge without conflicts; `css_ids.py` 0 shared ids; `node --check` on every module 12 script; each agent computed its widgets' numbers in Node and clicked every control in jsdom; the merged result loads all seven lessons (both parts) in jsdom without script errors. No browser checks (T-064).
