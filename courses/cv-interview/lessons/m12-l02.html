@@ -1,0 +1,411 @@
+    <!-- ===================== OVERVIEW ===================== -->
+    <section class="sec" id="intro" data-title="Overview">
+      <div class="slide hero">
+        <div class="eyebrow">Module 12 · Vision–Language and Open-Vocabulary Models</div>
+        <h1>Better contrastive objectives</h1>
+        <p class="lede">CLIP (lesson 12.1) trains two encoders so that an image and its caption land close together, and it does so with a softmax over the whole batch: each image must pick its own caption out of all the captions in the batch. That one choice ties everything to batch size. Every row of the similarity matrix needs every other pair, so features must be gathered across all devices, the logit matrix grows with the square of the batch, and small batches give few negatives. This lesson follows the objectives that came after. SigLIP (2023) replaces the softmax with an independent yes-or-no decision for every image–caption pair, which works better at small batch, needs less memory and less communication, and copes better with noisy pairs; it needs a learnable bias, and the reason is a neat piece of arithmetic. LiT freezes a pretrained image tower and trains only the text side; FLIP drops most image patches to make each step cheaper. Then captioning returns as an objective: CoCa adds a caption decoder to a contrastive model, CapPa shows that plain captioning competes at scale, and SigLIP 2 (2025) combines the sigmoid loss with a decoder that also predicts locations, plus self-distillation and native aspect ratios. You will train the softmax and the sigmoid loss side by side in your browser, compute what each costs on a cluster, and learn to compare objectives fairly.</p>
+        <div class="meta">
+          <span class="pill core">Core · sigmoid loss, bias, LiT, captioning objectives, SigLIP 2</span>
+          <span class="pill">≈ 115 min</span>
+          <span class="pill">Builds on <a href="#m12-l01">12.1</a>, <a href="#m11-l02">11.2</a></span>
+          <span class="pill">Leads to <a href="#m12-l03">12.3</a>, <a href="#m12-l04">12.4</a></span>
+        </div>
+      </div>
+      <div class="slide">
+        <h3>After this lesson you can</h3>
+        <ul class="objectives">
+          <li><span>explain why the softmax (InfoNCE) loss ties quality and cost to batch size: the shared denominator, the gathered features, the log N ceiling;</span></li>
+          <li><span>write the sigmoid loss with its temperature and bias, derive its gradient, and show why the bias should start near −log(N − 1), which is about −10 at N = 32,768;</span></li>
+          <li><span>compute the memory and communication of a gathered softmax against SigLIP's chunked sigmoid for a given cluster, and say when each matters;</span></li>
+          <li><span>explain what LiT and FLIP trade, and what captioning objectives (CoCa, CapPa, LocCa) add over contrastive ones, with the papers' numbers;</span></li>
+          <li><span>describe SigLIP 2's recipe and the map of other directions (FILIP, NegCLIP, EVA-CLIP, Perception Encoder), and compare objectives fairly before choosing an encoder.</span></li>
+        </ul>
+        <details class="why"><summary data-k="How to use">How the "Why?" blocks in this lesson work</summary><div class="why-body">
+          <p>The main text gives every claim with a short reason. Blocks like this one hold the full explanation: the step-by-step argument, a worked example with numbers, and what to say in an interview. They are optional. Skip them on a first read if the short reason is enough, and open them when you could not defend the claim to an interviewer who keeps asking "why?". The buttons in the overview open or close all of them at once.</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== HISTORY ===================== -->
+    <section class="sec" id="history" data-title="Where this comes from">
+      <div class="slide">
+        <h2>Where this comes from</h2>
+        <div class="prose">
+          <p><b>The problem in 2021.</b> CLIP (Radford et al., 2021; lesson <a href="#m12-l01">12.1</a>) trained on 400 million image–text pairs with a minibatch of 32,768 pairs. Its largest ResNet took 18 days on 592 V100 GPUs, and its largest ViT 12 days on 256. The loss is InfoNCE (lesson <a href="#m11-l02">11.2</a>) applied in both directions: each image is classified among all 32,768 captions of the batch, and each caption among all 32,768 images. The paper sharded the similarity computation so that each GPU computed only the similarities its local batch needed, but each GPU still needed every caption and every image of the batch. That is a requirement few teams can meet, and quality was known to drop with smaller batches.</p>
+          <p><b>Two years of attempts to loosen the tie.</b> Some work changed what is trained: LiT (Zhai et al., late 2021) froze a pretrained image tower and trained only the text tower, and FLIP (Li et al., 2022) dropped half or more of the image patches so each step costs less and a larger batch fits. Some changed what is matched: FILIP (2021) compared individual image patches with individual words. Some added a second objective: CoCa (2022) put a caption decoder on top of a contrastive model. And in March 2023, Zhai, Mustafa, Kolesnikov and Beyer changed the loss itself. SigLIP (ICCV 2023) replaced the batch-wide softmax with a sigmoid on each pair.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why did CLIP need 32,768 pairs in every batch?</summary><div class="why-body">
+          <p>Lesson 11.2 gave three reasons that carry over directly.</p>
+          <ol>
+            <li><b>Negatives are the batch.</b> InfoNCE scores the true caption against the other captions in the batch. With N pairs, each image sees N − 1 negatives. A batch of 256 gives 255 rivals, most of them easy (a dog photo against a caption about a spreadsheet). A batch of 32,768 contains many hard rivals (other dog photos, other captions about dogs), and hard rivals carry most of the useful gradient.</li>
+            <li><b>The loss has a ceiling of log N.</b> The InfoNCE bound on mutual information can never exceed \(\log N\) (11.2, M2): about 5.5 nats at N = 256 and 10.4 nats at N = 32,768. A small batch caps how much the loss can ask for.</li>
+            <li><b>No queue.</b> MoCo (11.2) decoupled negatives from batch size with a queue of old keys and a momentum encoder. CLIP and ALIGN used only in-batch negatives: a queue needs a second, slowly updated copy of the towers to keep the stored keys consistent, which is expensive at this scale, while in-batch negatives are simple and always fresh. The price is that the batch itself must be huge.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "CLIP's loss is InfoNCE in both directions, so its negatives are the batch. Big batches give more and harder negatives and raise the log N ceiling; CLIP used 32,768. That is why the softmax loss and the cluster size are linked."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <ol class="timeline" aria-label="Milestones">
+          <li><span class="yr">2021</span><span class="ev">CLIP and ALIGN: the softmax loss at a batch of 32,768 (lesson 12.1)</span></li>
+          <li><span class="yr">2021</span><span class="ev">LiT: lock the image tower, train only the text tower; FILIP: word–patch matching</span></li>
+          <li><span class="yr">2022</span><span class="ev">CoCa: contrastive plus captioning in one model; ARO and NegCLIP: CLIP as a bag of words</span></li>
+          <li><span class="yr">2022</span><span class="ev">FLIP: drop image patches during CLIP training</span></li>
+          <li class="now"><span class="yr">2023</span><span class="ev">SigLIP: a sigmoid per pair, with a learnable temperature and bias</span></li>
+          <li><span class="yr">2023</span><span class="ev">EVA-CLIP; SoViT-400m, SigLIP's popular encoder (lesson 10.3); CapPa: captioners compete</span></li>
+          <li><span class="yr">2024</span><span class="ev">LocCa: captioning with boxes and referring expressions</span></li>
+          <li><span class="yr">2025</span><span class="ev">SigLIP 2: sigmoid + LocCa decoder + self-distillation + NaFlex; Perception Encoder (inside SAM 3, lesson 7.7)</span></li>
+        </ol>
+      </div>
+      <div class="slide">
+        <h3>Papers for this lesson</h3>
+        <div class="papers">
+          <article class="paper">
+            <span class="tag">Milestone</span>
+            <h4><a href="https://arxiv.org/abs/2303.15343" target="_blank" rel="noopener">Sigmoid Loss for Language Image Pre-Training</a></h4>
+            <span class="cite">Zhai, Mustafa, Kolesnikov &amp; Beyer · ICCV · 2023</span>
+            <p class="read"><b>Read:</b> section 3 (the loss and its chunked implementation), section 4.1 (batch size), table 4 (the bias), section 4.10 (noisy data), and appendix tables 5 and 8.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Milestone</span>
+            <h4><a href="https://arxiv.org/abs/2502.14786" target="_blank" rel="noopener">SigLIP 2: Multilingual Vision-Language Encoders with Improved Semantic Understanding, Localization, and Dense Features</a></h4>
+            <span class="cite">Tschannen et al. · arXiv · 2025</span>
+            <p class="read"><b>Read:</b> section 2 (the training recipe stage by stage) and tables 1–2 (zero-shot, retrieval and dense probing against SigLIP).</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Core</span>
+            <h4><a href="https://arxiv.org/abs/2111.07991" target="_blank" rel="noopener">LiT: Zero-Shot Transfer with Locked-image text Tuning</a></h4>
+            <span class="cite">Zhai et al. · CVPR · 2022</span>
+            <p class="read"><b>Read:</b> the design-choice comparison (locked, unlocked, from scratch) and the limitations.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Core</span>
+            <h4><a href="https://arxiv.org/abs/2205.01917" target="_blank" rel="noopener">CoCa: Contrastive Captioners are Image-Text Foundation Models</a></h4>
+            <span class="cite">Yu et al. · TMLR · 2022</span>
+            <p class="read"><b>Read:</b> section 3 (decoupled decoder, attentional pooling) and the ablation on training cost.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Core</span>
+            <h4><a href="https://arxiv.org/abs/2306.07915" target="_blank" rel="noopener">Image Captioners Are Scalable Vision Learners Too</a></h4>
+            <span class="cite">Tschannen et al. · NeurIPS · 2023</span>
+            <p class="read"><b>Read:</b> the matched-compute setup (table 1), parallel prediction, and the ARO and SugarCrepe results.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Ingredient</span>
+            <h4><a href="https://arxiv.org/abs/2212.00794" target="_blank" rel="noopener">Scaling Language-Image Pre-training via Masking (FLIP)</a></h4>
+            <span class="cite">Li, Fan, Hu, Feichtenhofer &amp; He · CVPR · 2023</span>
+            <p class="read"><b>Read:</b> table 1 (masking ratio, batch size, unmasked tuning) and the speed–accuracy curves.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Context</span>
+            <h4><a href="https://arxiv.org/abs/2210.01936" target="_blank" rel="noopener">When and Why Vision-Language Models Behave like Bags-of-Words, and What to Do About It?</a></h4>
+            <span class="cite">Yuksekgonul, Bianchi, Kalluri, Jurafsky &amp; Zou · ICLR · 2023</span>
+            <p class="read"><b>Read:</b> the ARO benchmark and why retrieval training does not need word order; NegCLIP's hard negatives.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Senior depth</span>
+            <h4><a href="https://arxiv.org/abs/2504.13181" target="_blank" rel="noopener">Perception Encoder: The Best Visual Embeddings Are Not at the Output of the Network</a></h4>
+            <span class="cite">Bolya et al. · arXiv · 2025</span>
+            <p class="read"><b>Read:</b> the layer-by-layer analysis and the two alignment stages (language and spatial).</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== SOFTMAX AND BATCH ===================== -->
+    <section class="sec" id="softbatch" data-title="Why the softmax needs big batches">
+      <div class="slide">
+        <h2>Why the softmax needs big batches</h2>
+        <div class="prose">
+          <p><b>The loss, recalled.</b> A batch holds N pairs. Image \(i\) and caption \(j\) give L2-normalized embeddings \(x_i\) and \(y_j\) and a logit \(\ell_{ij} = t\, x_i\cdot y_j\), where \(t\) is the learned logit scale (one over the temperature; 12.1, M3). CLIP's loss averages two cross-entropies: each image classifies its caption among the N captions (a softmax over row \(i\)), and each caption classifies its image among the N images (a softmax over column \(j\)):</p>
+          \[ \mathcal{L}_{\text{img}\to\text{txt}} = -\frac{1}{N}\sum_{i=1}^{N} \log \frac{e^{\ell_{ii}}}{\sum_{j=1}^{N} e^{\ell_{ij}}} \]
+          <p><b>Three consequences of the shared denominator.</b></p>
+          <ul>
+            <li><b>Every row needs the whole batch.</b> The denominator of row \(i\) sums over all N captions. On a cluster of D devices, each holding \(b = N/D\) pairs, each device must first collect every caption embedding (and, for the other direction, every image embedding) from all other devices: an all-gather.</li>
+            <li><b>Memory grows with N × b per device.</b> Each device computes its b rows against all N columns, and the columns against all its rows for the other direction. On a single device the matrix is N × N: at N = 32,768 that is about 1.07 billion logits, 4 GiB in 32-bit floats, before the copy kept for the backward pass.</li>
+            <li><b>Few negatives at small batch.</b> With N = 64, each image has only 63 rivals. Lesson 11.2 showed why that hurts: the denominator is a sample estimate over negatives, and the loss is capped at \(\log N\) (M4 below).</li>
+          </ul>
+        </div>
+        <details class="why"><summary data-k="Why">Why does the gathered softmax couple all the devices, step by step?</summary><div class="why-body">
+          <p>Take D = 4 devices, each with b = 2 pairs, so N = 8.</p>
+          <ol>
+            <li><b>Local encoders.</b> Device 1 encodes its images \(x_1, x_2\) and captions \(y_1, y_2\). Encoding is independent per example, so this part scales perfectly.</li>
+            <li><b>Rows need all captions.</b> The softmax for image 1 divides by \(\sum_{j=1}^{8} e^{\ell_{1j}}\), which needs \(y_3,\dots,y_8\) from devices 2–4. So every device all-gathers the caption embeddings: each receives \((D-1)\,b\) vectors.</li>
+            <li><b>Columns need all images.</b> The text-to-image term normalizes caption 1 over all 8 images, so the image embeddings are all-gathered too. That is two all-gathers per step.</li>
+            <li><b>The backward pass goes back the same way.</b> The gradient of row 1 reaches \(y_3\), which lives on device 2, so gradients for the gathered embeddings must be sent back to their owners (a reduce-scatter, or each device recomputes them).</li>
+            <li><b>Everyone waits for the slowest.</b> No device can finish its loss until all embeddings have arrived, so the step is synchronized across the whole cluster.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> CLIP-scale numbers: N = 32,768 on 256 devices gives b = 128. With 1,152-wide embeddings in 16-bit floats, each device receives 255 × 128 × 1,152 × 2 bytes ≈ 72 MiB per tower per step, and holds two 128 × 32,768 logit blocks: 32 MiB in 32-bit floats. Not much on its own, but it grows linearly with N for every device, and the full-matrix version on one accelerator would need 4 GiB. Check other set-ups in the calculator below.</p></div>
+          <p class="tip"><b>In an interview:</b> "The softmax's denominator needs every pair, so you all-gather both towers' embeddings and each device's logit block grows with the global batch. Encoding scales, the loss doesn't."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why do small batches hurt the softmax loss specifically?</summary><div class="why-body">
+          <ol>
+            <li><b>The denominator is an estimate.</b> Write row \(i\)'s loss as \(-\ell_{ii} + \log\big(e^{\ell_{ii}} + (N-1)\,\overline{e^{\ell}}_{\text{neg}}\big)\), where \(\overline{e^{\ell}}_{\text{neg}}\) is the mean over the row's negatives. That mean stands in for the average over all captions in the world. With 7 negatives it is noisy; with 32,767 it is close to the population value.</li>
+            <li><b>The hard negatives are rare.</b> The gradient pushes each negative with weight equal to its softmax probability (M1), so a few confusable captions carry most of the signal. In a batch of 8 random web pairs, there is usually no confusable caption at all, and the probabilities of the easy ones quickly go to zero: the gradient vanishes before the fine distinctions are learned.</li>
+            <li><b>The ceiling.</b> Since the loss is at least 0, the most it can certify is \(\log N\): 2.08 nats at N = 8, 10.4 nats at N = 32,768 (11.2, M2). A model that separates the true caption from 7 random ones has nothing left to learn from that batch.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> SigLIP's appendix table 5 trains the same Base model (B/16 image tower, B text tower) for 3 billion examples with the softmax loss at different batch sizes. Zero-shot ImageNet accuracy: 47.7% at a batch of 512, 53.2% at 1k, 59.3% at 2k, 63.8% at 4k, 66.6% at 8k, 69.9% at 32k. Twenty-two points between 512 and 32k, for the same model and the same data.</p></div>
+          <p class="tip"><b>In an interview:</b> "Small batches give the softmax a noisy denominator, almost no hard negatives and a low log N ceiling. That's why CLIP-style training was a big-cluster method."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== SIGMOID ===================== -->
+    <section class="sec" id="sigmoid" data-title="The sigmoid loss">
+      <div class="slide">
+        <h2>The sigmoid loss</h2>
+        <div class="prose">
+          <p><b>One binary decision per pair.</b> SigLIP turns the N × N matrix into N² independent binary classification problems: "is this caption the one for this image, yes or no?". The diagonal pairs are labelled yes (\(z_{ij} = +1\)), all others no (\(z_{ij} = -1\)). Each pair goes through a logistic (sigmoid) loss, and the losses are summed:</p>
+          \[ \mathcal{L} = -\frac{1}{N}\sum_{i=1}^{N}\sum_{j=1}^{N} \log \sigma\big(z_{ij}\,(t\, x_i\cdot y_j + b)\big), \]
+          \[ \sigma(u) = \frac{1}{1+e^{-u}}. \]
+          <p>Here \(t = e^{t'}\) is a learnable scale, as in CLIP, and \(b\) is a learnable <b>bias</b>, which CLIP does not have. SigLIP initializes \(t' = \log 10\) (so \(t = 10\)) and \(b = -10\). The sum runs over all N columns for each of the N rows and is divided by N, so it is a per-image loss.</p>
+          <p><b>What changed.</b> No pair's loss involves any other pair. There is no denominator, so no normalization across the batch, and no need for image and text directions to be computed separately: the matrix is symmetric in roles. The gradient on a logit depends only on that logit (M1). That is the property everything else in this lesson builds on: the loss can be computed in blocks, on any subset of pairs, in any order, and the totals add up.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why is a per-pair gradient such a big change? A side-by-side</summary><div class="why-body">
+          <p>Differentiate each loss with respect to the logit \(\ell_{ij}\) (full derivation in M1).</p>
+          <ul>
+            <li><b>Softmax (one direction):</b> \(\partial\mathcal{L}/\partial\ell_{ij} = (p_{ij} - [i=j])/N\), where \(p_{ij} = e^{\ell_{ij}}/\sum_k e^{\ell_{ik}}\). The probability \(p_{ij}\) depends on every logit in row \(i\). Raising one negative's logit lowers the gradient on all others in the row: the pairs compete.</li>
+            <li><b>Sigmoid:</b> \(\partial\mathcal{L}/\partial\ell_{ij} = -z_{ij}\,\sigma(-z_{ij}\ell_{ij})/N\). Only \(\ell_{ij}\) appears. A negative whose logit is already very low gives almost no gradient, whatever its neighbours do.</li>
+          </ul>
+          <div class="eg"><p><b>Example.</b> Row with logits: positive 2.0, negatives 1.0 and −3.0. Softmax probabilities: \(e^2, e^1, e^{-3}\) normalized give 0.729, 0.268, 0.005, so the gradients are −0.272, +0.268, +0.005. Now raise the second negative from −3 to 1.0. The positive's probability drops to 0.576 and the first negative's gradient becomes +0.212, although nothing about that pair changed. With the sigmoid loss (t and b folded into the logits), the first negative's gradient is \(\sigma(1.0) = 0.731\) before and after.</p></div>
+          <p class="tip"><b>In an interview:</b> "In the softmax every pair in a row competes through the denominator; in the sigmoid each pair is its own logistic regression. That independence is what lets you compute the loss chunk by chunk without gathering the batch."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Why a bias is needed.</b> In every row there is one positive and N − 1 negatives. At N = 32,768 that is a class imbalance of 1 to 32,767. If the logits started near zero (random embeddings have cosine near zero), every negative would sit at \(\sigma(0) = 0.5\), each would cost \(\log 2\) nats, and the row's loss would be about \(32{,}767 \times 0.693 \approx 22{,}700\). The summed gradient from the negatives would be about 33,000 times larger than from the positive (16,383.5 against 0.5), and the first steps would do nothing but push all logits down. The scale \(t\) cannot fix this alone: the logit \(t\,x\cdot y\) can only be very negative for all negatives if almost all cosines are very negative, and N vectors on a sphere cannot all be far from each other (their average pairwise cosine is at least \(-1/(N-1)\)). The bias does it in one parameter: it shifts all logits so that "no" is the default answer.</p>
+          <p><b>The starting value.</b> If every logit equals the same constant \(c\), the row loss is smallest at \(c = -\log(N-1)\) (M2): −1.95 at N = 8 and −10.40 at N = 32,768. SigLIP's \(b = -10\) is that value for its default batch. Starting there, the loss begins close to the best it can be without any learning, and the gradient that remains comes from the positive pair, which is the signal that teaches the embeddings.</p>
+          <p><b>Measured effect.</b> SigLIP's table 4 (Base model, batch 8k, 900 M examples) gives zero-shot ImageNet: 63.0% with \(b = -10, t' = \log 10\); 62.0% with no bias; 61.7% with \(b = 0, t' = \log 10\); 53.7% with \(b = 0, t' = \log 1\). The bias and its starting value are worth 1 to 9 points.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why can't the scale alone push all negatives down? The sphere argument</summary><div class="why-body">
+          <ol>
+            <li>Without a bias, a negative pair's logit is \(t\,x_i\cdot y_j\). To make its probability \(\sigma(\ell)\) small, say 0.001, the logit must be about −6.9. With \(t = 10\) that needs a cosine of −0.69.</li>
+            <li>Suppose training succeeds and each caption embedding sits close to its image, \(y_j \approx x_j\). Then the negatives' cosines are the pairwise cosines among the images.</li>
+            <li>For N unit vectors, \(\big\lVert\sum_i x_i\big\rVert^2 \ge 0\) expands to \(N + \sum_{i\ne j} x_i\cdot x_j \ge 0\), so the average over the \(N(N-1)\) off-diagonal pairs is at least \(-1/(N-1)\). At N = 32,768 that is −0.00003: the average cosine cannot be meaningfully negative.</li>
+            <li>So the typical negative sits near cosine 0, logit near 0, probability near 0.5, and loses \(\log 2\). Raising \(t\) does not help: it makes the few very dissimilar pairs very negative and the similar ones more positive, but the average cosine stays near zero.</li>
+            <li>A bias \(b\) shifts all logits together: with \(b = -10\), a cosine-0 negative has \(\sigma(-10) = 0.00005\). The scale is then free to do its real job, separating the positive from the hardest negatives.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Embeddings on a sphere can't all be anti-aligned; the average pairwise cosine is at least −1/(N−1). So without a bias, most negatives sit at probability one half. The bias moves the decision threshold so that 'no' is the default."</p>
+        </div></details>
+        <details class="why"><summary data-k="Example">Why is b = −10 the right start at batch 32k, and what does it buy?</summary><div class="why-body">
+          <p>At initialization the cosines are near 0, so every logit is about \(b\). Take N = 32,768.</p>
+          <ul>
+            <li><b>b = 0.</b> Positive loss \(\log 2 = 0.69\); the 32,767 negatives together lose 22,712; the total is 22,713 per row. Gradient on the positive's logit: 0.5. Total gradient on the negatives' logits: 16,383.5, pushing all of them down.</li>
+            <li><b>b = −10.</b> The positive loses \(\log(1+e^{10}) \approx 10.0\); the negatives together lose 1.49; the total is 11.49. Gradient on the positive: 1.0; on all negatives together: 1.49. Learning starts from a balanced signal.</li>
+            <li><b>b = −log(32,767) = −10.40.</b> The best constant: total 11.40, gradients 1.00 and 1.00. SigLIP's −10 is within 0.1 nats of it.</li>
+          </ul>
+          <p>Note what this means at a small batch. At N = 8 the best constant is −1.95. Starting at b = −10 there leaves the negatives' total gradient at 0.0003, so the bias must climb on its own (it is learnable). Training still works, but the "balanced start" argument is about the batch the paper used. Try both in the explorer below.</p>
+          <p class="tip"><b>In an interview:</b> "With one positive and N − 1 negatives per row, the loss-minimizing constant logit is −log(N−1). For 32k that's −10.4, so SigLIP starts the bias at −10 and the first steps aren't wasted pushing 32,767 negatives down."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="bcoSig">
+          <header><h3>Sigmoid loss explorer</h3><span class="eyebrow">Exact arithmetic</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Preset</span><div class="seg bco-wrap" id="bcoSigPre"><button type="button" data-v="0">SigLIP start</button><button type="button" data-v="1">Bias at 0</button><button type="button" data-v="2">Best constant bias</button><button type="button" data-v="3">Trained</button></div></div>
+              <label class="ctl"><span>Scale t</span><input type="range" id="bcoSigT" min="0" max="2" step="0.01" value="1"><output id="bcoSigTo"></output></label>
+              <label class="ctl"><span>Bias b</span><input type="range" id="bcoSigB" min="-16" max="4" step="0.1" value="-10"><output id="bcoSigBo"></output></label>
+              <label class="ctl"><span>Batch N</span><input type="range" id="bcoSigN" min="3" max="20" step="1" value="15"><output id="bcoSigNo"></output></label>
+              <label class="ctl"><span>Positive cosine</span><input type="range" id="bcoSigCp" min="-1" max="1" step="0.01" value="0"><output id="bcoSigCpo"></output></label>
+              <label class="ctl"><span>Typical negative cosine</span><input type="range" id="bcoSigCn" min="-1" max="1" step="0.01" value="0"><output id="bcoSigCno"></output></label>
+            </div>
+            <div class="scroll-x"><svg class="diag bco-sigsvg" id="bcoSigSvg" viewBox="0 0 560 250" role="img" aria-label="Loss of a positive pair and of a negative pair as a function of cosine similarity, at the chosen scale and bias"></svg></div>
+            <div class="results" id="bcoSigRes"></div>
+            <p class="figcap">One row of the similarity matrix: one positive pair at the positive cosine and N − 1 negatives, all at the typical negative cosine. Loss per pair is \(\log(1 + e^{-z\ell})\) with \(\ell = t\cos + b\). Gradients are with respect to the logits. "Best constant bias" solves for the bias that minimizes this row's loss at the current cosines.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> The "SigLIP start" preset (t = 10, b = −10, N = 32,768, both cosines 0) gives a row loss of 11.49: 10.00 from the positive, 1.49 from all 32,767 negatives, and gradients of 1.00 and 1.49. Press "Bias at 0": the row loss jumps to 22,713, the negatives take 100.0% of it, and their summed gradient is 16,383.5 against 0.50 on the positive. That is the wasted start. "Best constant bias" sets b = −10.40. Press "SigLIP start" again and move N to 8 (the leftmost position): the negatives' summed gradient falls to 0.0003, and the best constant bias shown below becomes −1.95. Finally press "Trained" (t = 20, positive cosine 0.6, negatives 0, b = −10): the positive's loss falls to 0.13 and the row loss is 1.61.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Robustness to noisy pairs.</b> Web captions are often wrong for their image (lesson <a href="#m09-l05">9.5</a>). SigLIP tested five kinds of corruption: images replaced by noise, captions replaced by random tokens, a share of pairs shuffled within the batch, image and text corruption together, and all of these plus shuffling. Models trained with the sigmoid loss kept their advantage over the softmax baseline as the corruption grew (the paper's figure 7, which reports the trend as plots, not a table).</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why would a per-pair loss tolerate wrong captions better?</summary><div class="why-body">
+          <p>This is a mechanism, not a theorem; the paper shows the effect and does not prove the cause.</p>
+          <ol>
+            <li><b>A wrong positive in the softmax distorts its whole row and column.</b> If caption \(i\) does not describe image \(i\), the loss still demands \(p_{ii} \to 1\), which can only be achieved by pushing down all other \(p_{ij}\), including the caption that does describe image \(i\) if it is in the batch. One bad pair moves 2N − 1 probabilities.</li>
+            <li><b>In the sigmoid it is one bad label among N².</b> The wrong pair's loss pulls \(x_i\) and \(y_i\) together; the other pairs in the row are untouched, because their gradients do not depend on \(\ell_{ii}\).</li>
+            <li><b>Its gradient is bounded.</b> A positive pair that the model confidently rejects has logit \(\ell \ll 0\) and gradient magnitude \(\sigma(-\ell) \to 1\), never more. In the softmax the gradient on a positive is also at most 1, but the row's other gradients are pushed too.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "A mislabelled pair in a softmax distorts its whole row and column through the denominator; in the sigmoid it's one bad binary label among N². SigLIP showed the sigmoid degrades more gracefully under five kinds of corruption. The lab below tests 20% shuffled pairs in miniature."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== CHUNKED ===================== -->
+    <section class="sec" id="chunked" data-title="Chunked across devices">
+      <div class="slide">
+        <h2>Chunked across devices</h2>
+        <div class="prose">
+          <p><b>The chunked loop.</b> Because the loss is a plain sum over pairs, SigLIP never gathers the batch. Each of the D devices keeps its b = N/D images. It first computes the b × b block of its own images against its own captions: b positives and b² − b negatives. Then the caption embeddings are passed to the neighbouring device (a <b>collective permute</b>), and each device computes the block of its images against its neighbour's captions: all negatives. After D − 1 permutes, every device has seen every caption once, and the partial sums add up to the full loss. The image embeddings never move.</p>
+          <ul>
+            <li><b>Memory:</b> one b × b block at a time, instead of b × N. Peak memory per device no longer grows with the global batch.</li>
+            <li><b>Communication:</b> D − 1 permutes of b caption vectors, which is the same as gathering one tower instead of two. The paper reports that the permutes are typically faster than the two all-gathers.</li>
+            <li><b>What it allowed:</b> batches above one million on a modest number of devices, so the batch size could be studied as a variable instead of a constraint.</li>
+          </ul>
+        </div>
+        <details class="why"><summary data-k="How">The chunked loop with four devices, step by step</summary><div class="why-body">
+          <p>D = 4 devices, b = 2 pairs each, N = 8. Device k holds images \(I_k\) and captions \(T_k\).</p>
+          <ol>
+            <li><b>Step 0.</b> Device k computes \(I_k \times T_k\): a 2 × 2 block with the 2 positives on its diagonal. Loss and gradients for these 4 pairs are final.</li>
+            <li><b>Permute 1.</b> Each device sends its captions to device k + 1 (mod 4). Device 1 now holds \(T_4\), device 2 holds \(T_1\), and so on. Each computes \(I_k \times T_{k-1}\): 4 negative pairs.</li>
+            <li><b>Permutes 2 and 3.</b> The same, with \(T_{k-2}\) and \(T_{k-3}\). After 3 permutes every device has scored its 2 images against all 8 captions: 16 pairs per device, 64 in all, the full 8 × 8 matrix.</li>
+            <li><b>Gradients.</b> The image-side gradients accumulate locally. The caption-side gradients belong to whichever device owns that caption; they travel with the captions, so after the loop they are returned (or the loop is run in reverse in the backward pass).</li>
+            <li><b>Overlap.</b> While device k computes one block, the next permute can already be in flight, so communication hides behind compute.</li>
+          </ol>
+          <p>Nothing like this works for the softmax: the normalizer of row \(i\) is only known after the last block, and every block's gradient depends on it. Implementations exist that run the softmax in chunks with running maxima and sums (as FlashAttention does, 10.1), but they need two passes or extra bookkeeping, and the denominator still couples all blocks.</p>
+          <p class="tip"><b>In an interview:</b> "Sigmoid loss is a sum over pairs, so each device scores its images against one chunk of captions at a time, passing captions around a ring. Memory is b² per device, and only one tower moves."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="bcoComm">
+          <header><h3>Communication and memory calculator</h3><span class="eyebrow">Exact arithmetic</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <label class="ctl"><span>Devices D</span><input type="range" id="bcoCommD" min="0" max="11" step="1" value="8"><output id="bcoCommDo"></output></label>
+              <label class="ctl"><span>Per-device batch b</span><input type="range" id="bcoCommB" min="3" max="16" step="1" value="7"><output id="bcoCommBo"></output></label>
+              <div class="ctl"><span>Embedding width</span><div class="seg" id="bcoCommW"><button type="button" data-v="512">512</button><button type="button" data-v="768">768</button><button type="button" data-v="1152">1,152</button><button type="button" data-v="1536">1,536</button></div></div>
+              <div class="ctl"><span>Embedding precision</span><div class="seg" id="bcoCommP"><button type="button" data-v="4">32-bit</button><button type="button" data-v="2">16-bit</button></div></div>
+            </div>
+            <div class="scroll-x"><svg class="diag bco-commsvg" id="bcoCommSvg" viewBox="0 0 560 190" role="img" aria-label="Bars comparing bytes received and logit memory per device for the gathered softmax and the chunked sigmoid, on a logarithmic scale"></svg></div>
+            <div class="results" id="bcoCommRes"></div>
+            <p class="figcap">Per device, forward pass only (the backward pass roughly doubles the traffic of both). Gathered softmax: two all-gathers (images and captions), logit blocks of b × N for each direction. Chunked sigmoid: D − 1 permutes of b caption vectors, one b × b logit block at a time. Logits are counted in 32-bit floats; activations of the encoders are not counted. MiB = 2²⁰ bytes.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> At the default (256 devices × 128 = global batch 32,768, width 1,152, 16-bit embeddings), each device receives 143.4 MiB per step for the softmax and 71.72 MiB for the sigmoid, and holds 32 MiB of logits against 64 KiB. Halving is all you get on traffic, because one tower still has to travel. Now push b to 1,024 with 1,024 devices (global batch 1,048,576): the softmax needs 8 GiB of logits per device and 4.5 GiB of gathered features, the sigmoid 4 MiB of logits. The full matrix on one device would be 4 TiB. Then set D = 1: both columns read zero traffic, and memory is the only difference.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Results across batch sizes.</b> With the loss no longer tied to memory, SigLIP measured zero-shot ImageNet across batch sizes, with the number of examples seen held fixed (so a larger batch means fewer steps). Two settings: SigLIP (both towers trained from scratch, Base size, B/16 images) and SigLiT (a frozen ViT-g image tower, a Base text tower; LiT, below).</p>
+        </div>
+        <div class="scroll-x">
+          <table class="bco-tab">
+            <thead><tr><th>Batch</th><th class="num">SigLIP, 9 B ex.<br>sigmoid</th><th class="num">softmax</th><th class="num">SigLiT, 18 B ex.<br>sigmoid</th><th class="num">softmax</th></tr></thead>
+            <tbody>
+              <tr><td>2k</td><td class="num">–</td><td class="num">–</td><td class="num">82.2</td><td class="num">81.2</td></tr>
+              <tr><td>4k</td><td class="num">68.4</td><td class="num">66.6</td><td class="num">83.0</td><td class="num">82.0</td></tr>
+              <tr><td>8k</td><td class="num">70.6</td><td class="num">69.4</td><td class="num">83.6</td><td class="num">83.1</td></tr>
+              <tr><td>16k</td><td class="num">72.3</td><td class="num">71.7</td><td class="num">84.2</td><td class="num">84.1</td></tr>
+              <tr><td>32k</td><td class="num">73.4</td><td class="num">72.9</td><td class="num">84.6</td><td class="num">84.4</td></tr>
+              <tr><td>98k / 64k</td><td class="num">73.0</td><td class="num">73.2</td><td class="num">84.7</td><td class="num">84.4</td></tr>
+              <tr><td>307k / 256k</td><td class="num">71.6</td><td class="num">72.6</td><td class="num">84.7</td><td class="num">84.6</td></tr>
+              <tr><td>1M</td><td class="num">–</td><td class="num">–</td><td class="num">84.7</td><td class="num">–</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="figcap">Zero-shot ImageNet top-1 (%), from SigLIP's appendix tables 5 (SigLIP Base) and 8 (SigLiT). The two tables use different large batch sizes: the left columns are at 98k and 307k, the right at 64k and 256k.</p>
+        <div class="prose">
+          <p><b>Reading the table.</b> (1) Below 16k the sigmoid wins clearly: 1.8 points at 4k for SigLIP. With 3 B examples (table 5) the gap at 1k is 4.1 points (57.3 against 53.2). (2) The softmax catches up as the batch grows; at 98k and 307k it is ahead by 0.2 and 1.0 points. (3) Both saturate around 32k: SigLiT gains nothing from 64k to one million. The headline results follow from this: SigLiT with a ViT-g/14 reached 84.5% zero-shot on four TPUv4 chips in two days, and SigLIP Base 73.4% on 32 chips in five days (72.1% in two days).</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does accuracy saturate around 32k, and fall at the largest batches?</summary><div class="why-body">
+          <ol>
+            <li><b>Diminishing returns from negatives.</b> Each new negative is another random web caption. Once the batch holds most of the confusable captions a typical image has, more negatives add mostly easy ones, whose gradients are near zero in both losses.</li>
+            <li><b>Fixed examples means fewer steps.</b> At 9 B examples, a batch of 307k gives about 29,000 steps, against about 275,000 at 32k. With fewer updates, the optimizer has less chance to refine, and learning-rate schedules tuned for one batch size do not transfer perfectly. This, not the loss, explains most of the decline at the right of table 5.</li>
+            <li><b>Why the softmax recovers at the top.</b> The softmax's denominator is a better estimate with more negatives (M4), and hard negatives become common, so its weakness disappears. The sigmoid's per-pair independence is no longer an advantage when there is no shortage of negatives to compete against.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "SigLIP's own tables show the sigmoid wins below 16k and saturates at 32k; at 98k and beyond the softmax is level or slightly ahead. The practical message isn't 'sigmoid is better'; it's 'you no longer need a giant batch, and 32k is enough'."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== LIVE LAB ===================== -->
+    <section class="sec" id="lab" data-title="Live lab">
+      <div class="slide">
+        <h2>Live lab: softmax against sigmoid</h2>
+        <div class="prose">
+          <p><b>The toy.</b> The same kind of toy as lesson 12.1's lab: small drawn shapes with generated captions. Each 16 × 16 image shows one shape described by five words, such as "a small outlined cyan cross at the top right": 2 sizes × 2 styles × 6 colours × 4 shapes × 4 positions, so 384 different captions. The image tower is a two-layer network (768 inputs, 48 hidden units, 16-dimensional output); the text tower sums one learned vector per word. Both outputs are L2-normalized. Two copies start from identical weights and see identical batches; one is trained with CLIP's softmax loss (scale starting at 1/0.07 ≈ 14.3, capped at 100), the other with the sigmoid loss (t = 10, b = −10, both learned).</p>
+          <p><b>What is held fixed.</b> Every run sees 16,384 training pairs, whatever the batch, so a batch of 8 takes 2,048 Adam steps and a batch of 256 takes 64. The learning rate is 0.003 at batch 32 and scales with the square root of the batch. <b>Retrieval recall@1</b> is the share of 400 new test images whose own caption is the closest of all 384 captions. "Mismatched pairs" gives 20% of training images a random wrong caption. A run took 1 to 2.5 seconds per batch size when timed in Node on a laptop-class machine; expect roughly 3 to 5 times longer on a phone.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why hold examples fixed, and why scale the learning rate?</summary><div class="why-body">
+          <ol>
+            <li><b>Fixed examples is the paper's protocol.</b> SigLIP's batch-size tables keep the number of examples seen fixed (3 B or 9 B), which is also what a team with a fixed data and compute budget faces: the same pairs, cut into larger or smaller batches.</li>
+            <li><b>The cost of large batches is fewer steps.</b> At 16,384 examples, batch 256 leaves only 64 updates. That is a real effect at any scale (it explains the decline at the right of SigLIP's table 5), and in the toy it is strong.</li>
+            <li><b>Square-root scaling</b> is a common rule for Adam: a larger batch has a less noisy gradient, so a somewhat larger step is safe. Linear scaling (tried while building the lab) made the small batches much worse for both losses, which would have favoured large batches for a reason unrelated to the loss.</li>
+            <li><b>Same initialization, same batches.</b> The two models differ only in the loss and its two scalars, so the difference you see is the loss, not luck in the data.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "When comparing losses across batch sizes, fix the examples seen and say how the learning rate scales; otherwise you are comparing schedules, not losses."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="bcoLab">
+          <header><h3>Softmax against sigmoid, trained in your browser</h3><span class="eyebrow">Live training · measured</span></header>
+          <div class="bench-body">
+            <div class="bco-strip" id="bcoLabStrip" aria-label="Six training images with their captions"></div>
+            <div class="controls">
+              <div class="ctl"><span>Batch size</span><div class="seg bco-wrap" id="bcoLabB"><button type="button" data-v="8">8</button><button type="button" data-v="16">16</button><button type="button" data-v="32">32</button><button type="button" data-v="64">64</button><button type="button" data-v="128">128</button><button type="button" data-v="256">256</button></div></div>
+              <div class="ctl"><span>Seed</span><div class="seg bco-wrap" id="bcoLabSeed"><button type="button" data-v="1">1</button><button type="button" data-v="2">2</button><button type="button" data-v="3">3</button><button type="button" data-v="4">4</button><button type="button" data-v="5">5</button></div></div>
+              <label class="check"><input type="checkbox" id="bcoLabNoise"> 20% mismatched pairs</label>
+              <button class="btn sm primary" type="button" id="bcoLabRun">Train</button>
+            </div>
+            <div class="scroll-x"><svg class="diag bco-labsvg" id="bcoLabSvg" viewBox="0 0 560 240" role="img" aria-label="Retrieval recall at 1 against training pairs seen, for the softmax model and the sigmoid model"></svg></div>
+            <div class="rs-legend" id="bcoLabLeg"></div>
+            <div class="results" id="bcoLabRes"></div>
+            <div class="scroll-x"><table class="bco-tab bco-seedtab" id="bcoLabTab"></table></div>
+            <p class="figcap">The table holds recall@1 over seeds 1–5 for every batch size, measured offline with this same code (min–max, and how many of the 5 seeds the sigmoid won). Your selected batch is highlighted. Shapes are drawn in their own colours because the colour is part of the caption.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> Train batch 8, seed 1: the sigmoid model ends near 63.7% and the softmax near 54.5%. Over 5 seeds the sigmoid wins every time at batches 8 and 16 (by 11.5 and 7.1 points on average), 4 of 5 times at 32, and the two are level at 64 (73.0% and 73.2% on average). At 128 the softmax is ahead by 1.9 points, and at 256, with only 64 steps, by 7.6. Now tick "20% mismatched pairs": both lose 10 to 15 points, but the sigmoid's lead grows at batch 32 (2.4 → 6.3 points) and 64 (0.2 → 2.2), and its deficit shrinks at 128 and 256. The learned bias stays within 0.2 of −10 in every run: the model uses the scale and the cosines to cross the threshold instead.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>What the lab shows, and what it does not.</b> The shape matches SigLIP's tables: a large sigmoid advantage at small batches that shrinks as the batch grows, a crossover, and a softmax slightly ahead at the largest batches. The crossover sits near 64 here and near 32k in the paper because the toy has only 384 captions: a batch of 64 already holds most of the confusions an image can have. The large gap at 256 is mostly the 64-step budget: with 32,768 pairs (128 steps), measured offline over the same 5 seeds, recall rises to 82.5–83.8% for the softmax and 80.0–82.0% for the sigmoid. Two things the toy cannot show: the communication and memory savings (it runs on one device; use the calculator) and noise of the kinds real web data has (wrong captions are often half-right, not random).</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does the sigmoid win so clearly at batch 8 in the toy?</summary><div class="why-body">
+          <ol>
+            <li><b>The softmax runs out of signal.</b> With 7 negatives, most rows contain no caption that shares more than two words with the true one. Once the true caption's probability passes about 0.9, the gradient \(1 - p_{ii}\) is small and the row teaches little. Fine distinctions (small against large, filled against outlined) are rarely forced.</li>
+            <li><b>The sigmoid keeps a fixed target.</b> Its positive must clear a fixed threshold (logit above 0, so \(t\cos > 10\)), whatever the other captions in the batch are. A positive at cosine 0.6 with \(t = 15\) still has logit −1 and loses 1.3 nats, so it keeps pulling. The target is absolute, not relative to a handful of rivals.</li>
+            <li><b>Duplicates.</b> With 384 captions, a batch of 256 contains on average about 0.66 other copies of each caption, which both losses treat as negatives (false negatives, lesson 12.1). At batch 8 there are almost none.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "The softmax target is relative to the negatives in the batch; with few negatives it's satisfied too early. The sigmoid's target is absolute, a threshold set by the bias, so it keeps learning with any batch."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== LIT ===================== -->
+    <section class="sec" id="lit" data-title="Locking a tower: LiT">
+      <div class="slide">
+        <h2>Locking a tower: LiT</h2>
+        <div class="prose">
+          <p><b>The idea.</b> CLIP trains both towers from scratch on noisy pairs. LiT ("locked-image tuning"; Zhai et al., CVPR 2022) starts from an image tower that is already very good, trained with labels on a large dataset, and <b>locks</b> it (no gradient updates). Only the text tower is trained, contrastively, to map captions into the image tower's existing embedding space. The paper compared three set-ups: both towers from scratch, a pretrained image tower that is fine-tuned, and a pretrained image tower that is locked. Locking almost always worked best for zero-shot classification.</p>
+          <p><b>Numbers.</b> With a ViT-g/14 image tower pretrained on JFT-3B and a text tower trained on about 4 billion image–alt-text pairs, LiT reached 85.2% zero-shot on ImageNet and 82.5% on ObjectNet. It reached 81.7% after seeing only 300 million pairs, where CLIP needed 12.8 billion pairs, about 40 times more, for 76.2%. With public data only (a ViT-L/16 pretrained on ImageNet-21k, text tuned on YFCC100m and CC12M) it reached 75.7%. SigLiT, the combination with the sigmoid loss, is the 84.5% in two days on four TPUv4 chips above.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does a locked image tower give strong zero-shot so quickly?</summary><div class="why-body">
+          <ol>
+            <li><b>Half the problem is already solved.</b> A ViT-g trained on billions of labelled images already separates thousands of visual concepts. The text tower only has to learn where each concept lives in that space, which is a much smaller task than learning vision from captions.</li>
+            <li><b>Cheaper steps.</b> No gradients flow through the image tower, so its backward pass and optimizer state disappear. Without augmentation, the image embeddings can even be computed once and reused for every epoch.</li>
+            <li><b>Noisy captions cannot damage the image features.</b> The paper's explanation for why locking beats fine-tuning: contrastive tuning on web pairs makes the image tower better on that data and worse elsewhere. Freezing keeps the general representation and lets two data sources do separate jobs (curated labels for vision, web text for language).</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> LiT's 81.7% at 300 M pairs against CLIP's 76.2% at 12.8 B pairs: the 40× saving comes mostly from the image tower's prior training on JFT-3B, which is not free. The fair statement is that LiT reuses compute already spent, not that it learns vision more cheaply.</p></div>
+          <p class="tip"><b>In an interview:</b> "LiT freezes a strong labelled image tower and teaches only the text tower to read its space. It's fast and keeps the image features general; the image tower's pretraining is where the cost went."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">What does locking cost?</summary><div class="why-body">
+          <ul>
+            <li><b>The image tower's blind spots stay.</b> On VTAB's structured tasks (counting, distance estimation) LiT was close to random. A tower trained to classify objects never learned to count, and a text tower cannot add what the image features do not contain.</li>
+            <li><b>Narrow pretraining transfers narrowly.</b> Towers pretrained only on ImageNet or Places did well on their own kind of images and fell behind on general image–text tasks.</li>
+            <li><b>Retrieval gains less.</b> The paper saw no clear advantage of the locked set-up over unlocked ones on image–text retrieval, and on very long schedules unlocked towers sometimes overtook it.</li>
+            <li><b>Not a general encoder for dense tasks.</b> LiT evaluated zero-shot classification and retrieval only; detection, segmentation and captioning were left open.</li>
+          </ul>
+          <p class="tip"><b>In an interview:</b> "Locking trades adaptability for speed: whatever the frozen tower can't see, like counts or your domain's fine details, the text tower can't learn. If you need those, unfreeze or use a tower pretrained on the right data."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== FLIP ===================== -->
+    <section class="sec" id="flip" data-title="Cheaper steps: FLIP">
+      <div class="slide">
+        <h2>Cheaper steps: FLIP</h2>
+        <div class="prose">
+          <p><b>The idea.</b> MAE (lesson <a href="#m11-l04">11.4</a>) showed that a ViT encoder can work on a small random subset of patches, because images are highly redundant. FLIP (Li, Fan, Hu, Feichtenhofer and He, CVPR 2023) applied this to CLIP training: randomly <b>remove</b> 50% or 75% of the image patches before the image encoder, keep the contrastive loss unchanged, and use the saved compute to see more pairs or a larger batch. There is no reconstruction loss; masking is used only to make each step cheaper.</p>
+          <p><b>Numbers.</b> On LAION-400M, a step with 50% masking took about half the time of an unmasked step, and with 75% about a third. With 50% masking the memory saved allowed a batch of 32k instead of 16k. At the same 6.4 epochs, 50% masking gave 69.6% zero-shot ImageNet against 68.6% without masking (ViT-L/16 ablation), in half the time. A short final phase on unmasked images (0.32 epochs) closes part of the train–test gap: +1.3 points at 75% masking (68.2% to 69.5%). The full ViT-L/14 model reached 74.6%, against 73.1% for the authors' CLIP reproduction and 72.8% for OpenCLIP on the same data.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why can you drop half the patches and still gain, and why tune unmasked at the end?</summary><div class="why-body">
+          <ol>
+            <li><b>The caption is about the whole image.</b> "A dog on a beach" stays true with half the patches gone. The contrastive target is global, so a random half usually still contains the evidence.</li>
+            <li><b>Cost scales with tokens.</b> A ViT's cost is roughly linear in the number of tokens for the MLPs and quadratic for attention (lesson 10.1), so 50% of the tokens costs a bit less than half. Removing (not zeroing) the masked tokens is what makes this real.</li>
+            <li><b>The batch is the lever.</b> Contrastive learning likes big batches; FLIP's table 1b shows 68.5% at 16k, 69.6% at 32k and 70.4% at 64k with 50% masking. Masking buys the memory for those batches.</li>
+            <li><b>A distribution gap.</b> At test time the model sees all patches, a token count and a statistics mix it never saw in training. The short unmasked phase adapts it. The gap is larger at 75% masking, so the gain from tuning is larger there (+1.3 against +0.5 at 50%).</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "FLIP drops 50–75% of image patches during CLIP training; each step is 2–3× cheaper, and the saved memory goes into a bigger batch or more epochs. A short unmasked phase at the end fixes the train–test mismatch. EVA-CLIP used the same trick at 50%."</p>
+        </div></details>
+      </div>
+    </section>

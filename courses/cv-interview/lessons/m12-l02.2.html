@@ -1,0 +1,363 @@
+    <!-- ===================== CAPTIONING ===================== -->
+    <section class="sec" id="captioning" data-title="Captioning as an objective">
+      <div class="slide">
+        <h2>Captioning as an objective</h2>
+        <div class="prose">
+          <p><b>What a contrastive loss cannot ask for.</b> A contrastive loss only needs the image embedding to be closer to the right caption than to the others in the batch. If no other caption in the batch differs only in word order ("a dog chasing a cat" against "a cat chasing a dog"), nothing forces the model to encode who chases whom. Yuksekgonul et al. (ICLR 2023) built the ARO benchmark (attribution, relation, order; over 50,000 test cases) and found that CLIP-style models often behave like <b>bags of words</b>: on Visual Genome relations, a two-way choice where chance is 50%, CLIP ViT-B/32 scored 59%. Their explanation: retrieval on existing datasets can be solved without word order, so contrastive training on retrieval has little reason to learn it. A <b>captioning</b> loss is different: to predict every word of the caption, the model must encode everything the caption says, including order, counts, relations and any text written in the image.</p>
+          <p><b>CoCa (Yu et al., 2022): both in one model.</b> An image encoder (ViT-g, about 1 B parameters) and a text decoder of 36 layers split in two. The first 18 layers are <b>unimodal</b>: causal self-attention over the text only, with no access to the image, ending in an embedding used for the contrastive loss. The last 18 layers are <b>multimodal</b>: they cross-attend to the image tokens and predict the next word. One forward pass gives both losses, weighted 1 (contrastive) and 2 (captioning). Two attentional poolers (lesson <a href="#m12-l01">12.1</a>) read the image tokens: one query for the contrastive embedding, 256 queries for the decoder. Trained from scratch on JFT-3B and ALIGN's alt-text data with a batch of 65,536, CoCa (2.1 B parameters) reached 86.3% zero-shot ImageNet, 90.6% with a frozen encoder and a learned head, and 91.0% fine-tuned.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why split the decoder into unimodal and multimodal layers?</summary><div class="why-body">
+          <ol>
+            <li><b>The contrastive embedding must not see the image.</b> A text embedding computed with cross-attention to the image would make the comparison circular: the caption's embedding would depend on the very image it is being compared with, and you could not precompute text embeddings for zero-shot classes or retrieval.</li>
+            <li><b>So the bottom half is a text encoder.</b> With causal masking and no cross-attention, the first 18 layers process the caption alone. A learned token appended at the end of the caption gathers the sentence into one vector: the contrastive text embedding.</li>
+            <li><b>The top half reuses that work.</b> The multimodal layers start from the unimodal layers' outputs and add cross-attention to the image, so the caption loss does not need a second text encoder.</li>
+            <li><b>Cost.</b> In CoCa's ablation with a Base-sized model (12 decoder layers), training cost relative to a contrastive-only model was 1.17× for captioning alone and 1.18× for both: the second objective came almost for free once the decoder existed.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "CoCa's decoder is a text encoder at the bottom, used for the contrastive embedding, and an image-conditioned captioner on top. Both losses come from one forward pass, about 18% more training compute than contrastive alone in their Base ablation."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>CapPa (Tschannen et al., NeurIPS 2023): captioning alone, compared fairly.</b> Earlier comparisons had shown captioning losing to contrastive training. CapPa trained both on the same data (about 1 B English pairs from WebLI), for up to 9 B examples, at nearly the same compute: per billion examples, 454 TPUv4-hours for the B/16 captioner and 444 for the matched contrastive model (CLIP*). The captioner is a ViT encoder plus a decoder of the same width and half the depth. "Pa" stands for <b>parallel prediction</b>: on 75% of training examples, every decoder input token is replaced by a mask token and the causal mask is removed, so the decoder must predict the whole caption at once from the image alone.</p>
+          <p><b>What they found.</b> As a frozen vision encoder for other tasks, CapPa matched or beat CLIP*: with a frozen T5 decoder on top (B/16), 57.8 against 50.2 on OCR-VQA and 63.3 against 56.8 on VQAv2; 10-shot linear probes on ImageNet were 70.6% against 69.8% (L/14). On ARO it was far ahead: 86.7% against 39.7% on relations and 85.7% against 53.2% on attributes (B/16), above NegCLIP too. But on zero-shot ImageNet classification it was behind: 52.7% against 64.1% (B/16) and 63.8% against 71.2% (L/14), without prompts.</p>
+        </div>
+        <details class="why"><summary data-k="How">How does a captioner classify zero-shot, and why is it expensive?</summary><div class="why-body">
+          <ol>
+            <li><b>Score, don't embed.</b> A captioner has no text embedding to compare. To classify an image among K classes, run the decoder on each class name ("a photo of a goldfish") conditioned on the image, and pick the class whose caption has the highest likelihood \(\sum_t \log p(w_t \mid w_{&lt;t}, \text{image})\).</li>
+            <li><b>K decoder passes per image.</b> CLIP computes the K class embeddings once and then needs one dot product per class. A captioner must rerun its decoder for every class on every image, because the decoder reads the image through cross-attention. For ImageNet that is 1,000 decoder passes per image.</li>
+            <li><b>Likelihood is biased by the wording.</b> Short, common class names get higher likelihood regardless of the image, so scores need normalizing (for example by length or by the class prior).</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> Count it as in M5 for a B/16 captioner (width 768, 196 image tokens, a 6-layer decoder). The keys and values of the image tokens can be computed once per image (about 2.8 GFLOPs). Each 10-token class name then costs about 1.0 GFLOP of decoder work, so 1,000 classes cost about 1.0 TFLOP per image, against one image encoding (about 35 GFLOPs) plus 1,000 dot products for CLIP: roughly 30 times more compute per image.</p></div>
+          <p class="tip"><b>In an interview:</b> "A captioner classifies by scoring each class name's likelihood given the image: K decoder passes per image, versus one encoding and K dot products for CLIP. That's why captioners are rarely used for zero-shot classification even when their features are better."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why does captioning learn word order, relations and text in images?</summary><div class="why-body">
+          <ol>
+            <li><b>The loss is per word.</b> Predicting "cat" after "a dog chasing a" requires knowing which animal is chasing. A contrastive loss only asks for that if the batch happens to contain the swapped caption, which is rare.</li>
+            <li><b>Text in images is literally in the target.</b> Alt-texts often repeat the words printed in the image (a product name, a sign). To predict them, the encoder must read them; a contrastive model can match the image with fewer cues.</li>
+            <li><b>Why parallel prediction helps.</b> With teacher forcing, a decoder can predict many words from the previous words alone ("United States of …"), leaning on language rather than the image. Masking all inputs removes that crutch: every word must come from the image, which makes the encoder do more of the work. That is the point: the decoder is thrown away, and what is kept is the encoder.</li>
+            <li><b>Why ARO is a test this favours.</b> ARO asks which of two captions fits the image. A captioner can score both captions word by word, so a scrambled order looks unlikely; a bag-of-words embedding gives both captions nearly the same vector.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Contrastive loss only learns what the batch forces it to discriminate; captioning must explain every token. That's why captioners win on word order, relations and OCR-heavy tasks, and lose on cheap zero-shot classification."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== SIGLIP 2 ===================== -->
+    <section class="sec" id="siglip2" data-title="SigLIP 2">
+      <div class="slide">
+        <h2>SigLIP 2: one recipe, several objectives</h2>
+        <div class="prose">
+          <p><b>The recipe</b> (Tschannen et al., February 2025), stage by stage:</p>
+          <ol>
+            <li><b>Sigmoid loss plus LocCa, from the start.</b> SigLIP's loss on image–text pairs, plus a transformer decoder that cross-attends to the image encoder's patch tokens (before the attention-pooling head) and is trained on three tasks from LocCa (Wan et al., 2024): plain captioning; <i>automatic referring expressions</i>, where the decoder is given a short region description and writes the region's box coordinates; and <i>grounded captioning</i>, where it is given a box and writes the description. The boxes are pseudo-labels: n-grams are extracted from the alt-text and located by an open-vocabulary detector, following OWLv2's self-training recipe (lesson <a href="#m12-l03">12.3</a>). Half the captioning examples use parallel prediction, as in CapPa. The two losses have equal weight. The decoder serves only for training and is not released.</li>
+            <li><b>Self-distillation and masked prediction in the last 20% of training.</b> A teacher (an exponential moving average of the model, as in DINO, lesson <a href="#m11-l03">11.3</a>) sees the full image; the student sees 8 local crops and must match the teacher's features (SILC-style), and with 50% of its patch embeddings masked must predict the teacher's features at those positions (TIPS-style).</li>
+            <li><b>Variable resolution.</b> Checkpoints are adapted to several resolutions, and a <b>NaFlex</b> variant handles native aspect ratios at sequence lengths of 128, 256, 576, 784 or 1,024 patches.</li>
+            <li><b>Distillation for small models.</b> The B-sized models get extra training on examples chosen by a teacher (ACID: keep the half of each super-batch that is most "learnable").</li>
+          </ol>
+          <p><b>Data and sizes.</b> WebLI: 10 billion images and 12 billion alt-texts in 109 languages, mixed 90% English and 10% other languages, with a multilingual Gemma tokenizer (256k vocabulary) and 64 text tokens. Batch 32k, 40 billion examples. Released encoders: B (86 M), L (303 M), So400m (400 M, the SoViT shape of lesson <a href="#m10-l03">10.3</a>) and g (1 B).</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why add a decoder with location tasks to a contrastive encoder?</summary><div class="why-body">
+          <ol>
+            <li><b>Contrastive features are global.</b> The sigmoid loss only touches the pooled embedding. Nothing asks individual patch tokens to know where objects are, so dense and localization tasks suffer (lesson <a href="#m11-l05">11.5</a> showed SigLIP 2 g at 42.7 ADE20k mIoU against DINOv3's 55.9).</li>
+            <li><b>Boxes as text force spatial patch features.</b> To write the coordinates of "the red mug on the left", the decoder must find the patch tokens that hold it; gradients flow back into those tokens, which learn to encode position and extent.</li>
+            <li><b>Measured.</b> LocCa alone: on RefCOCO validation with a frozen encoder, 88.34% against 60.64% for a plain captioner on the same data. In SigLIP 2 (L/16 at 256 px): 86.04% against SigLIP's 67.33%.</li>
+            <li><b>Cheap at inference.</b> The decoder is discarded, so the released encoder costs exactly what SigLIP's did.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "SigLIP 2 trains a LocCa decoder next to the sigmoid loss: captions, boxes from phrases and phrases from boxes. It's thrown away after training, but the gradients make patch tokens spatial. RefCOCO jumps from 67 to 86 at L/16."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why add self-distillation and masked prediction only in the last 20%?</summary><div class="why-body">
+          <ol>
+            <li><b>They fix the local features, not the global ones.</b> Matching a teacher from local crops and predicting masked patches' features push each patch token to carry meaningful local content, which is what segmentation and depth probes read (lesson <a href="#m11-l03">11.3</a> for DINO, <a href="#m11-l04">11.4</a> for masked prediction).</li>
+            <li><b>They are expensive.</b> Eight local views plus a teacher pass multiply the image-side compute. Running them for a fifth of training keeps the total cost manageable.</li>
+            <li><b>A teacher needs something to teach.</b> The EMA teacher is only useful once the model is good; at the start it would distil noise.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> SigLIP 2's table 2, So400m at 224 px, frozen features: ADE20k segmentation 41.8 mIoU against SigLIP's 37.6, NYUv2 depth error 0.493 against 0.576 RMSE, PASCAL segmentation 77.1 against 72.0. These come from the whole recipe (decoder plus distillation plus masking), not from one part.</p></div>
+          <p class="tip"><b>In an interview:</b> "The late self-distillation and masked prediction borrow from DINO and masked modeling to make patch tokens good for dense probes, and they're expensive, so they run only in the final 20%."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Results against SigLIP</b> (table 1 of the paper, zero-shot ImageNet and COCO retrieval recall@1): at B/16 and 224 px, 78.2% against 76.2% on ImageNet and 52.1% against 47.2% for text-to-image retrieval; at So400m/14 and 384 px, 84.1% against 83.2% and 55.8% against 52.0%. The g/16 model reaches 85.0% at 384 px. The gains are largest where the new objectives aim: localization and dense features. One trade-off: on XM3600 multilingual retrieval, the So400m/16 SigLIP 2 scores 48.1% (text to image) against 50.0% for mSigLIP, the multilingual SigLIP variant; SigLIP 2 gives up a little multilingual retrieval to be good at English and localization too.</p>
+          <p><b>NaFlex.</b> Standard checkpoints resize every image to a square. NaFlex resizes the image so that its height and width are multiples of the patch size and the number of patches fits the chosen sequence length, keeping the aspect ratio up to rounding. Position embeddings, stored as a 16 × 16 grid, are resized bilinearly to the actual patch grid, and attention ignores padding tokens. This is NaViT's idea of native aspect ratio (lesson <a href="#m10-l03">10.3</a>) in a single checkpoint that serves several sequence lengths.</p>
+        </div>
+        <details class="why"><summary data-k="Example">NaFlex on a receipt: why aspect ratio matters</summary><div class="why-body">
+          <p>A receipt photo is 600 × 1,800 pixels (1 : 3). Take patch size 16 and a sequence length of 256 patches.</p>
+          <ul>
+            <li><b>Square resize to 256 × 256:</b> 16 × 16 = 256 patches. The receipt is squeezed 3 times horizontally relative to vertically, so each 16-pixel patch covers 37.5 pixels across and 112.5 pixels down of the original. A 20-pixel-tall line of text occupies under a fifth of a patch row.</li>
+            <li><b>NaFlex:</b> keep 1 : 3 with at most 256 patches: 9 × 27 = 243 patches (144 × 432 pixels). Each patch now covers about 67 × 67 original pixels, the same scale in both directions, so letters keep their shape.</li>
+          </ul>
+          <p>Same compute, but the shapes the encoder sees are undistorted. For documents, screenshots and panoramas this is the difference between legible and illegible; lesson <a href="#m12-l05">12.5</a> returns to resolution for documents.</p>
+          <p class="tip"><b>In an interview:</b> "Square resizing distorts tall or wide images; NaFlex keeps the aspect ratio within a patch budget and resizes the position embeddings. It's NaViT's flexibility in a single-image form."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== OTHER DIRECTIONS ===================== -->
+    <section class="sec" id="directions" data-title="Other directions">
+      <div class="slide">
+        <h2>Other directions, at map level</h2>
+        <div class="scroll-x">
+          <table class="bco-tab bco-maptab">
+            <thead><tr><th>Method</th><th>What it changes</th><th>What it buys</th><th>What it costs</th></tr></thead>
+            <tbody>
+              <tr><td>FILIP (Yao et al., 2021)</td><td>Token-level late interaction: each patch is matched with its most similar word and each word with its most similar patch; the averages of these maxima are the similarity</td><td>Finer word–region alignment, still with separate encoders</td><td>A similarity over all token pairs instead of one dot product; more memory per pair in the loss</td></tr>
+              <tr><td>NegCLIP (Yuksekgonul et al., 2022)</td><td>Fine-tunes CLIP on COCO with hard negatives: captions with swapped words, and the image's nearest neighbours in the batch</td><td>VG-Relation 59% → 81%, COCO order 46% → 86% (ViT-B/32)</td><td>Zero-shot ImageNet 75% → 72%; fixes what the negatives cover, not compositionality in general</td></tr>
+              <tr><td>EVA-CLIP (Sun et al., 2023)</td><td>Image tower initialized from EVA, a masked-image-modeling model; LAMB optimizer, 50% patch dropping as in FLIP, FlashAttention</td><td>Better zero-shot for the samples seen: B/16 74.7% (8 B samples), L/14 79.8% (4 B), E/14+ 82.0% (5.0 B parameters, 9 B samples)</td><td>Depends on a strong MIM-pretrained starting point</td></tr>
+              <tr><td>Perception Encoder (Bolya et al., 2025)</td><td>A heavily tuned CLIP recipe at scale (5.4 B pairs, batch up to 131k, progressive resolution, 2D RoPE), then two alignment stages that pull out features from inside the network</td><td>PE core G: 85.4% zero-shot ImageNet; PE lang for language models, PE spatial for dense tasks; the encoder inside SAM 3 (lesson <a href="#m07-l07">7.7</a>)</td><td>The best features are not at the output, so each use needs the right layer or the right aligned variant</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <details class="why"><summary data-k="Why">FILIP's token-wise maximum: what it buys and what it costs</summary><div class="why-body">
+          <ol>
+            <li><b>The similarity.</b> With \(n_1\) image tokens \(x_k\) and \(n_2\) text tokens \(y_r\), the image-to-text similarity is \(\frac{1}{n_1}\sum_k \max_r x_k\cdot y_r\): each patch finds its best word. The text-to-image direction swaps the roles.</li>
+            <li><b>Why it helps.</b> A global embedding averages the whole image into one vector; a small object's contribution is diluted. The token-wise maximum lets "a red kite in the corner" match the few patches that hold the kite.</li>
+            <li><b>Why it stays efficient.</b> The two encoders are still separate, so token embeddings can be precomputed offline for retrieval, unlike a cross-attention model that must see each image–text pair together.</li>
+            <li><b>The cost.</b> Each pair needs an \(n_1 \times n_2\) similarity block instead of one dot product: for 196 patches and 32 words, 6,272 dot products per pair, and the loss needs this for every pair in the batch. FILIP reduced it with 256-dimensional embeddings, 16-bit features in the loss, and only the top 25% of each sample's tokens sent between devices.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "FILIP replaces the single dot product with an average of token-wise maxima, a late interaction like ColBERT in text retrieval. Better fine-grained matching, encoders still separate, but the similarity costs n₁×n₂ per pair."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why NegCLIP's hard negatives work, and why the fix is partial</summary><div class="why-body">
+          <ol>
+            <li><b>Make the batch contain the swap.</b> The bag-of-words behaviour comes from batches that never contrast "dog chasing cat" with "cat chasing dog". NegCLIP adds such captions (made by swapping nouns, adjectives or phrases with a parser, up to 5 per caption) as negatives, and adds visually similar images (the 3 nearest neighbours by CLIP similarity) so that the captions must distinguish them.</li>
+            <li><b>It works on what it targets.</b> On ARO (ViT-B/32): relations 59% → 81%, attributes 62% → 71%, COCO order 46% → 86%, Flickr30k order 59% → 91%. Fine-tuning took 5 epochs of COCO on one consumer GPU.</li>
+            <li><b>It does not generalize everywhere.</b> The model learns to reject the perturbations it was shown. SugarCrepe (Hsieh et al., 2023) later showed that rule-made negatives like these can often be rejected by a text-only model that never sees the image, because the scrambled captions read as unlikely sentences; with fluent hard negatives written by a language model, the gains of compositionality methods were much smaller than reported. And NegCLIP's zero-shot ImageNet fell from 75% to 72%.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "NegCLIP puts word-swapped captions and look-alike images into the batch, so the contrastive loss finally has to care about order. It fixes ARO, but it's a patch on the data, not a change of objective; captioners get there without being shown the swaps."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why are Perception Encoder's best features inside the network?</summary><div class="why-body">
+          <ol>
+            <li><b>The output is shaped by the loss.</b> The last layers of a contrastive encoder are trained to produce one pooled vector that matches a caption. They discard what captions do not mention: exact positions, fine textures, layout.</li>
+            <li><b>Middle layers keep more.</b> PE's layer-by-layer probes on the 50-layer G model found task-specific peaks inside the network: tracking around layer 32, depth around 39, segmentation around 44. Lesson <a href="#m11-l04">11.4</a> made a similar point about where masked models keep their best features.</li>
+            <li><b>Two ways to bring them out.</b> PE lang feeds layer 47's features through a projector into a language model and tunes for that use. PE spatial trains the last layer to reproduce a middle layer's features (layer 41 of its initialization) and to match the similarity structure of SAM 2.1's masks, so dense tasks can read the output again.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "For a contrastive encoder, the final layer is specialized for matching captions; spatial and fine-grained information peaks earlier. Perception Encoder documents this and ships aligned variants, PE lang and PE spatial, that move those features to the output."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== COMPARING ===================== -->
+    <section class="sec" id="compare" data-title="Comparing and choosing">
+      <div class="slide">
+        <h2>Comparing objectives fairly</h2>
+        <div class="prose">
+          <p><b>Three things must be equal.</b> Most headline comparisons between image–text models change the objective, the data and the compute at once. A fair comparison of objectives holds the same <b>data</b> (same pairs, same filtering), the same <b>compute</b> (examples seen, model size, resolution) and the same <b>evaluation</b> (same prompts, same probes, same resolution at test time). Within a paper this is sometimes done: SigLIP's batch tables, CapPa's matched captioner and contrastive models, SigLIP against SigLIP 2 at the same size. Across papers it almost never is: CLIP trained on 400 M pairs of WIT, SigLIP on WebLI, EVA-CLIP from a MIM start on LAION and COYO, CoCa on JFT-3B. Lesson <a href="#m12-l01">12.1</a> showed that data explains much of CLIP's robustness; it also explains much of the spread below.</p>
+        </div>
+        <div class="bench" id="bcoMap">
+          <header><h3>Objectives map</h3><span class="eyebrow">Published numbers only</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Source table</span><div class="seg bco-wrap" id="bcoMapSet"><button type="button" data-v="0">SigLIP 2 paper, B/16</button><button type="button" data-v="1">SigLIP against SigLIP 2, So400m</button><button type="button" data-v="2">CapPa paper, same data</button><button type="button" data-v="3">Largest models</button></div></div>
+              <div class="ctl"><span>Metric</span><div class="seg bco-wrap" id="bcoMapCol"></div></div>
+            </div>
+            <div class="scroll-x"><svg class="diag bco-mapsvg" id="bcoMapSvg" viewBox="0 0 560 230" role="img" aria-label="Bars of the selected metric for each model in the selected table"></svg></div>
+            <div class="readout wrap" id="bcoMapOut"></div>
+            <p class="figcap" id="bcoMapCap"></p>
+          </div>
+          <div class="note"><b>What to notice.</b> In the B/16 table, SigLIP 2 leads every column (78.2% zero-shot ImageNet, 52.1% COCO text-to-image), but each row was trained on different data, so this ranks recipes plus data, not losses. In "SigLIP against SigLIP 2" (same size, same data family) switch the metric from ImageNet to ADE20k: the gain grows from 1.0 point (82.2 → 83.2) to 4.2 (37.6 → 41.8) at 224 px, which is where the new objectives aim. In the CapPa table, pick "Zero-shot ImageNet (L/14)": the contrastive model wins by 7.4 points (71.2 against 63.8); pick "ARO relation": the captioner wins by 47 points (86.7 against 39.7). In "Largest models", the top four sit within 1.3 points of each other on ImageNet (85.0 to 86.3) with different objectives, data and sizes: zero-shot ImageNet no longer separates them.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>What zero-shot ImageNet does and does not measure.</b> It measures how well the pooled image embedding matches 1,000 short object names: global recognition of common objects, with prompts. It says nothing about patch features (segmentation, depth, detection), reading text, counting, relations and word order, other languages, or how the encoder behaves inside a language model (lesson <a href="#m12-l04">12.4</a>). A model can gain on ImageNet and lose on all of these, or the reverse: CapPa is 11 points behind on ImageNet and ahead on OCR-VQA, VQAv2 and ARO.</p>
+          <p><b>Choosing an image–text encoder today, against DINOv2/v3.</b> Use lesson <a href="#m11-l05">11.5</a>'s backbone chooser as the procedure: shortlist from published numbers on tasks like yours, then confirm with a probe on your own data. As rules of thumb: if you need text (zero-shot labels, retrieval by query, an encoder for a language model), take an image–text encoder, and SigLIP 2 is a common open default, with NaFlex for documents and odd aspect ratios. If you need dense geometry (segmentation, depth, correspondence) and no text, DINOv3 or DINOv2 features are stronger. If you need both, compare SigLIP 2, PE spatial and agglomerative models such as RADIO (11.5). Choosing for a product, with latency and licences, is lesson <a href="#m16-l03">16.3</a>.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why is "same data" the hardest part of a fair comparison?</summary><div class="why-body">
+          <ol>
+            <li><b>Data effects are larger than loss effects.</b> In the B/16 table, the spread from CLIP to SigLIP 2 is 9.9 points on ImageNet. SigLIP's own same-data comparison of the two losses at 32k is 0.5 points (73.4 against 72.9).</li>
+            <li><b>Data interacts with the objective.</b> Captioning benefits from long, descriptive captions; contrastive learning from many distinct pairs. A dataset of short alt-texts favours one, a dataset of rich synthetic captions the other. Even "same data" can favour one objective.</li>
+            <li><b>Evaluation leaks.</b> Web datasets contain near-copies of benchmark images; the papers de-duplicate against their test sets, but to different standards.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> CapPa against CLIP*: same 1 B WebLI pairs, 9 B examples, 454 against 444 TPUv4-hours per billion examples at B/16, 192 M against 197 M parameters. Even then the paper notes small differences in batch size (8k for the captioner, 8k and 16k for CLIP*). That is what a careful comparison looks like, and it still has caveats.</p></div>
+          <p class="tip"><b>In an interview:</b> "Before believing 'objective A beats B', ask: same data, same examples seen, same model size and resolution, same prompts? Across papers the data difference usually dwarfs the loss difference."</p>
+        </div></details>
+        <details class="why"><summary data-k="Example">SigLIP 2 or DINOv3 for a warehouse robot? A worked choice</summary><div class="why-body">
+          <p>Task: a robot must find "the blue tote with a damaged corner" on shelves, and segment it for grasping.</p>
+          <ol>
+            <li><b>Text query → image–text encoder.</b> The query is free text, so some part of the system must map text and image into one space. DINOv3 alone has no text interface (11.5 notes its later text alignment).</li>
+            <li><b>Segmentation → dense features.</b> Frozen ADE20k probes: SigLIP 2 g 42.7 against DINOv3 7B 55.9 (11.5's table). For accurate masks, SigLIP 2's patches are weaker.</li>
+            <li><b>A sensible design.</b> Use SigLIP 2 (or an open-vocabulary detector built on such an encoder, lesson <a href="#m12-l03">12.3</a>) to find the tote from the text query, and a dense model or a promptable segmenter (SAM, lesson <a href="#m07-l07">7.7</a>) for the mask. Or try one model that does both (PE spatial, RADIO) and measure on your shelves.</li>
+            <li><b>Confirm on your data.</b> "Damaged corner" is a fine detail that web captions rarely describe; probe both on a few hundred labelled shelf images before deciding.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "I'd separate 'which object does the text mean' from 'where exactly are its pixels'. Image–text encoders are best at the first, DINO-family features at the second; I'd measure both on my data and consider a model that offers both."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== MATH ===================== -->
+    <section class="sec" id="math" data-title="Math deep-dive">
+      <div class="slide">
+        <h2>Math deep-dive</h2>
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M1</span> The sigmoid loss and its gradient, against the softmax</h3>
+          <ol class="steps">
+            <li><div><p>Set up. Image \(i\) and caption \(j\) have unit embeddings \(x_i, y_j\). The logit is \(\ell_{ij} = t\,x_i\cdot y_j + b\) with \(t = e^{t'}\), and the label is \(z_{ij} = +1\) if \(i = j\), else \(-1\). The loss is</p>
+            \[ \mathcal{L} = \frac{1}{N}\sum_{i,j} \log\big(1 + e^{-z_{ij}\ell_{ij}}\big). \]</div></li>
+            <li><div><p>Derivative of one term. With \(u = -z\ell\), \(\frac{d}{d\ell}\log(1+e^{u}) = \sigma(u)\cdot(-z)\), so</p>
+            \[ g_{ij} \equiv \frac{\partial\mathcal{L}}{\partial\ell_{ij}} = -\frac{z_{ij}}{N}\,\sigma(-z_{ij}\ell_{ij}). \]
+            <p>For a positive, \(g = (\sigma(\ell) - 1)/N \in (-1/N, 0)\); for a negative, \(g = \sigma(\ell)/N \in (0, 1/N)\). Only \(\ell_{ij}\) appears.</p></div></li>
+            <li><div><p>Chain rule to the embeddings and scalars:</p>
+            \[ \frac{\partial\mathcal{L}}{\partial x_i} = t\sum_j g_{ij}\,y_j, \]
+            \[ \frac{\partial\mathcal{L}}{\partial t'} = t\sum_{i,j} g_{ij}\,x_i\cdot y_j, \qquad \frac{\partial\mathcal{L}}{\partial b} = \sum_{i,j} g_{ij}. \]
+            <p>(Through the L2 normalization the gradient on the raw feature is this vector with its component along \(x_i\) removed, divided by the raw norm.) Each \(g_{ij}\) can be computed from one block of the matrix, so \(\partial\mathcal{L}/\partial x_i\) is a sum of per-block contributions: the basis of the chunked implementation.</p></div></li>
+            <li><div><p>The softmax for contrast. For the image-to-text term, \(\mathcal{L} = \frac1N\sum_i\big(-\ell_{ii} + \log\sum_k e^{\ell_{ik}}\big)\), so</p>
+            \[ \frac{\partial\mathcal{L}}{\partial\ell_{ij}} = \frac{1}{N}\big(p_{ij} - [i=j]\big), \]
+            \[ p_{ij} = \frac{e^{\ell_{ij}}}{\sum_k e^{\ell_{ik}}}. \]
+            <p>\(p_{ij}\) depends on every logit in row \(i\): the gradient on one pair cannot be known until the whole row has been computed.</p></div></li>
+            <li><div><p>Numbers. Row with logits 2, 1, −3 (positive first). Softmax gradients ×N: −0.272, +0.268, +0.005. Sigmoid gradients ×N on the same logits: \(\sigma(2) - 1 = -0.119\), \(\sigma(1) = 0.731\), \(\sigma(-3) = 0.047\). The sigmoid still pushes the negative at logit 1 hard, because 1 is above its threshold of 0; the softmax only cares that it is below the positive's 2.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M2</span> The bias at initialization: −log(N − 1)</h3>
+          <ol class="steps">
+            <li><div><p>At initialization the cosines are near 0, so every logit in a row is about the same constant \(c\) (the bias). One row has one positive and \(N-1\) negatives:</p>
+            \[ f(c) = \log(1+e^{-c}) + (N-1)\log(1+e^{c}). \]</div></li>
+            <li><div><p>Differentiate and set to zero, using \(\frac{d}{dc}\log(1+e^{\pm c}) = \pm\sigma(\pm c)\):</p>
+            \[ f'(c) = -\sigma(-c) + (N-1)\,\sigma(c) = 0 \]
+            \[ \Rightarrow\; \frac{\sigma(c)}{\sigma(-c)} = e^{c} = \frac{1}{N-1}. \]
+            <p>\(f''(c) = \sigma(c)\sigma(-c)\,N > 0\), so this is the minimum.</p></div></li>
+            <li><div><p>The answer:</p>
+            \[ c^* = -\log(N-1), \]
+            \[ f(c^*) = \log N + (N-1)\log\frac{N}{N-1} \approx \log N + 1. \]
+            <p>\(c^*\) is −1.95 at N = 8, −5.54 at 256, −9.70 at 16,384 and −10.40 at 32,768. At \(c^*\) the positive's gradient and the negatives' summed gradient are equal (both \(1 - 1/N\)): a balanced start.</p></div></li>
+            <li><div><p>What a wrong start costs. At N = 32,768: \(f(0) = 32{,}768\log 2 = 22{,}713\), and the negatives' summed gradient is 16,383.5 against 0.5 for the positive. \(f(-10) = 11.49\), within 0.1 of \(f(c^*) = 11.40\). Interesting aside: the minimum row loss \(\approx \log N + 1\) grows like \(\log N\), just like the softmax's starting loss \(\log N\) at equal logits.</p></div></li>
+            <li><div><p>Why the scale cannot replace the bias. Without \(b\) the negatives' logits are \(t\,x_i\cdot y_j\). If captions align with their images, these are approximately the images' pairwise cosines, and for unit vectors</p>
+            \[ 0 \le \Big\lVert\sum_i x_i\Big\rVert^2 = N + \sum_{i\ne j} x_i\cdot x_j \]
+            \[ \Rightarrow\; \overline{x_i\cdot x_j} \ge -\frac{1}{N-1}. \]
+            <p>The average negative logit cannot be pushed below about 0 by the embeddings, whatever \(t\) is. Only a shared offset can put the bulk of negatives at low probability.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M3</span> Cost of the gathered softmax against the chunked sigmoid</h3>
+          <ol class="steps">
+            <li><div><p>Set up. D devices, b pairs each, global batch \(N = Db\), embedding width d, \(\beta\) bytes per embedding number, 4 bytes per logit. Count per device, forward pass.</p></div></li>
+            <li><div><p>Gathered softmax. Two all-gathers (images and captions); each device receives the other \(D - 1\) devices' vectors of both towers:</p>
+            \[ \text{bytes in} = 2(D-1)\,b\,d\,\beta, \]
+            \[ \text{features held} = 2N d\beta, \qquad \text{logits} = 2\,bN\cdot 4. \]
+            <p>The logits are the \(b\times N\) block for the image rows and the \(N\times b\) block for the caption columns.</p></div></li>
+            <li><div><p>Chunked sigmoid. D − 1 permutes of b caption vectors; images stay put; one \(b \times b\) block at a time:</p>
+            \[ \text{bytes in} = (D-1)\,b\,d\,\beta, \]
+            \[ \text{features held} \approx 3bd\beta, \qquad \text{logits} = b^2\cdot 4. \]
+            <p>(Own images, own captions, and the chunk in flight.)</p></div></li>
+            <li><div><p>Ratios. Traffic: exactly 2× less for the sigmoid. Logit memory: \(2bN / b^2 = 2N/b = 2D\) times less, so the gap grows with the number of devices. Gathered features: \(2Nd / 3bd = 2D/3\) times less.</p></div></li>
+            <li><div><p>Numbers. D = 256, b = 128 (N = 32,768), d = 1,152, 16-bit features: softmax receives 143.4 MiB and holds 32 MiB of logits and 144 MiB of gathered features; sigmoid receives 71.72 MiB and holds 64 KiB of logits and 0.84 MiB of features. Both are small next to a ViT's activations at this per-device batch, which is why the memory argument matters most at very large global batches, as in SigLIP's one-million batch.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M4</span> Why the softmax needs many negatives</h3>
+          <ol class="steps">
+            <li><div><p>Rewrite one row of the softmax loss with the negatives' mean \(\hat m = \frac{1}{N-1}\sum_{j\ne i} e^{\ell_{ij}}\):</p>
+            \[ \mathcal{L}_i = -\ell_{ii} + \log\big(e^{\ell_{ii}} + (N-1)\,\hat m\big). \]
+            <p>\(\hat m\) is a sample mean over N − 1 random captions: an unbiased estimate of the population mean \(m = \mathbb{E}_{\text{neg}}[e^{\ell}]\), with variance \(\operatorname{Var}(e^{\ell})/(N-1)\).</p></div></li>
+            <li><div><p>The log of a noisy mean is biased. By Jensen's inequality, \(\mathbb{E}[\log(a + (N-1)\hat m)] \le \log(a + (N-1)m)\): small batches systematically underestimate the loss the model would have against all captions. The underestimate is largest when \(e^{\ell}\) is heavy-tailed, that is when a few hard negatives dominate the population, exactly the case a small batch tends to miss.</p></div></li>
+            <li><div><p>The gradient weights are the probabilities. Negative \(j\) is pushed with weight \(p_{ij}\) (M1). In a small batch the positive's probability quickly approaches 1 and every \(p_{ij}\) goes to 0, so learning stops on the batch even though harder captions exist outside it.</p></div></li>
+            <li><div><p>The ceiling (lesson <a href="#m11-l02">11.2</a>, M2). The loss is at least 0, so the mutual-information estimate \(\log N - \mathcal{L}\) is at most \(\log N\):</p>
+            \[ \log 8 = 2.08,\quad \log 256 = 5.55, \]
+            \[ \log 32{,}768 = 10.40 \text{ nats}. \]
+            <p>The sigmoid has no such ceiling: each pair's loss is measured against a fixed threshold (the bias), not against the rest of the batch.</p></div></li>
+            <li><div><p>What MoCo did instead. A queue makes \(\hat m\) a mean over K stored keys, independent of N (11.2, M5). The sigmoid takes another route: it stops estimating a normalizer at all.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M5</span> The captioning loss, and what a decoder costs per image</h3>
+          <ol class="steps">
+            <li><div><p>Autoregressive captioning with teacher forcing: for a caption \(w_1\dots w_T\),</p>
+            \[ \mathcal{L}_{\text{cap}} = -\sum_{t=1}^{T}\log p_\theta\big(w_t \mid w_{&lt;t},\, \text{image}\big). \]
+            <p>Parallel prediction (CapPa) replaces every input \(w_{&lt;t}\) with a mask token and drops the causal mask: \(-\sum_t \log p_\theta(w_t \mid \text{image})\). Every token is supervised, so a caption of 64 tokens gives 64 classification losses, where the contrastive loss gives one per pair and direction.</p></div></li>
+            <li><div><p>FLOPs of a transformer layer over \(n\) tokens of width d (lesson <a href="#m10-l01">10.1</a>): about \(2(12d^2 n + 2n^2 d)\) (projections and MLP, then attention). A decoder layer over T text tokens adds cross-attention to M image tokens:</p>
+            \[ 2\big(2d^2T + 2d^2M + 2TMd\big) \]
+            <p>(query and output projections, key and value projections of the image tokens, scores and weighted sum).</p></div></li>
+            <li><div><p>B/16 at 224 px: d = 768, M = 196. The image encoder (12 layers) costs about 34.7 GFLOPs per image. A captioning decoder of half that depth (6 layers) with T = 64 costs about 9.4 GFLOPs; a CLIP-style 12-layer text encoder on 64 tokens about 11.0 GFLOPs.</p></div></li>
+            <li><div><p>So a captioner and a contrastive model of matched size cost about the same to train, which is what CapPa measured (454 against 444 TPUv4-hours per billion examples at B/16). Adding a decoder to a contrastive model costs extra: CoCa's Base ablation measured 1.18× the contrastive-only cost.</p></div></li>
+            <li><div><p>Inference is where they differ. The decoder is discarded after training in SigLIP 2 and CapPa's encoder evaluations, so it costs nothing at deployment. Used for zero-shot classification, it costs one decoder pass per class per image (about 1.0 GFLOP for a 10-token class name with cached image keys and values), against one dot product per class for a contrastive model.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== DOMAINS ===================== -->
+    <section class="sec" id="domains" data-title="Domain lens">
+      <div class="slide">
+        <h2>Domain lens</h2>
+        <div class="domains">
+          <article class="domain"><span class="code">MED · Medical imaging</span><h4>Small clusters, paired reports</h4><p class="small">Hospitals have image–report pairs (radiographs and reports, slides and pathology notes) and rarely more than a few GPUs, so a softmax at 32k is out of reach. The sigmoid loss loses less at small batches, and a LiT-style set-up with a frozen domain encoder (a self-supervised pathology or radiology model, lesson <a href="#m11-l05">11.5</a>) trains only the text side. Locking has a cost here too: findings the frozen encoder never learned to see cannot be taught through the text tower.</p></article>
+          <article class="domain"><span class="code">RET · E-commerce search</span><h4>Many languages, noisy titles</h4><p class="small">Product titles are keyword lists, often wrong for the photo, in dozens of languages. Multilingual training (SigLIP 2's 109 languages) serves several markets with one index, and the sigmoid loss's tolerance of mismatched pairs suits seller-written data. Text-side embeddings for the catalogue are computed once; queries are encoded at search time (lesson <a href="#m08-l05">8.5</a> for the index).</p></article>
+          <article class="domain"><span class="code">DOC · Documents and screens</span><h4>Reading needs a generative signal</h4><p class="small">Receipts, forms and screenshots are tall or wide and full of small text. Square resizing makes it illegible; NaFlex keeps the aspect ratio. Captioning objectives force the encoder to read (CapPa's OCR-VQA gain over its matched contrastive model), which is why document models favour encoders trained with a decoder (lesson <a href="#m12-l05">12.5</a>).</p></article>
+          <article class="domain"><span class="code">ROB · Robotics and driving</span><h4>Language plus geometry</h4><p class="small">A robot told to "pick the blue tote" needs text matching and precise masks. Contrastive patch features are weak at geometry; SigLIP 2's location tasks and distillation, and Perception Encoder's spatial variant, narrow the gap but do not close it against DINO-family features. Many systems pair a text–image encoder with a dense or promptable model (lesson <a href="#m07-l07">7.7</a>).</p></article>
+          <article class="domain"><span class="code">EDGE · Mobile</span><h4>Fixed label sets, small towers</h4><p class="small">On a phone, the text embeddings of a fixed set of labels or prompts can be computed once and shipped; only the image tower runs. That favours small image towers (SigLIP 2's 86 M B-size, which got extra teacher-selected training for exactly this) and objectives whose extra parts, such as a caption decoder, are dropped after training.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== SENIOR ===================== -->
+    <section class="sec" id="senior" data-title="Senior discussion">
+      <div class="slide">
+        <h2>Senior discussion</h2>
+        <div class="senior">
+          <div><h4>The sigmoid is a budget tool, not a free win</h4><p>SigLIP's own tables show the sigmoid ahead below 16k and level or slightly behind from 98k. Say so. The strong claims are about cost: no gathered normalizer, b² logits per device, half the traffic, and a good model at small batch. If you already run at 32k with memory to spare, switching loss buys little accuracy.</p></div>
+          <div><h4>Set the bias for your batch, then watch it</h4><p>The best constant start is −log(N − 1). The paper's −10 fits 32k; at 1k it is −6.9. A badly placed bias wastes the first steps (or, too low, starves the negatives of gradient). Log the learned bias and scale; a bias drifting upward means the negatives are getting hard.</p></div>
+          <div><h4>Lock, unlock, or initialize</h4><p>LiT is the fastest route when a strong image tower already covers your domain. If it does not (medical, industrial, satellite), lock only after checking a probe on your data, or unlock with a small learning rate, or initialize from a MIM model as EVA-CLIP did. The image tower's blind spots are inherited by every locked model.</p></div>
+          <div><h4>Add a generative objective for what captions say</h4><p>If your downstream needs word order, relations, reading or localization, a decoder (CoCa-style, LocCa-style) is worth its 18% training cost and is dropped at deployment. If you only need zero-shot labels and retrieval, contrastive alone is cheaper to evaluate and simpler.</p></div>
+          <div><h4>Compare like with like, with seeds</h4><p>Same data, same examples seen, same size and resolution, same prompts. In the lab, one loss's recall over 5 seeds spreads by 3 to 10 points at batches 8 to 128 and by up to 22 points at 256; a one-point difference between losses on one seed is noise. In a design review, ask for the matched comparison before accepting "our objective is better".</p></div>
+          <div><h4>The engineering that makes large batches possible</h4><p>Chunked or ring losses, gradient checkpointing in the towers, patch dropping as in FLIP (2–3× cheaper steps) and 16-bit embeddings in the loss are what let a team reach 16k–32k on a modest cluster. Know which of these your framework already does before redesigning the objective.</p></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== CHEATS ===================== -->
+    <section class="sec" id="cheats" data-title="Cheat sheet">
+      <div class="slide">
+        <h2>Cheat sheet</h2>
+        <p class="muted">Click a card to flip it. Try to answer before flipping.</p>
+        <div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div>
+        <div class="cards" id="cards"></div>
+      </div>
+    </section>
+
+    <!-- ===================== QUIZ ===================== -->
+    <section class="sec" id="quiz" data-title="Check yourself">
+      <div class="slide">
+        <h2>Check yourself</h2>
+        <div class="quiz-summary">
+          <div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div>
+          <div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div>
+          <p class="muted small" style="flex:1 1 240px">Every option has an explanation, shown after you check. Results are saved in this browser.</p>
+          <button class="btn sm" type="button" id="qsReset">Reset answers</button>
+        </div>
+      </div>
+      <div class="qlist" id="qlist"></div>
+    </section>
+
+    <!-- ===================== PRACTICE ===================== -->
+    <section class="sec" id="practice" data-title="Interview practice">
+      <div class="slide">
+        <h2>Interview practice</h2>
+        <div class="prose"><p>Answer out loud or in writing before opening the model answer, then tick the checklist items you covered. The "senior" items are what separates a good answer from a strong one: numbers from the papers, the conditions under which a claim holds, and what you would measure.</p></div>
+      </div>
+      <div class="qlist" id="oelist"></div>
+    </section>
+
+    <!-- ===================== NEXT ===================== -->
+    <section class="sec" id="next" data-title="What comes next">
+      <div class="slide">
+        <h2>What comes next</h2>
+        <div class="prose"><p>This lesson and 12.1 joined image and text late, in one shared embedding space, with one vector per image. That gives a cheap interface (precompute the text, compare with a dot product) and little spatial detail; SigLIP 2's location tasks were a first step towards regions. Lesson 12.3 matches text with regions directly: open-vocabulary detectors use these encoders' text embeddings as their classifier, and OWLv2's self-training recipe, which produced the pseudo-boxes behind SigLIP 2's decoder, is one of its topics. Lesson 12.4 joins image and text early, inside a language model, and SigLIP-family encoders are the usual visual front end there.</p></div>
+        <div class="bridge">
+          <a href="#m12-l03"><span class="eyebrow">12.3 · Module 12</span><b>Open-vocabulary detection</b><span class="muted small">Text embeddings as the classifier for regions</span></a>
+          <a href="#m12-l04"><span class="eyebrow">12.4 · Module 12</span><b>Vision encoders for LLMs</b><span class="muted small">SigLIP and CLIP towers feeding a language model</span></a>
+          <a href="#m12-l05"><span class="eyebrow">12.5 · Module 12</span><b>Document understanding</b><span class="muted small">Resolution, aspect ratio and reading</span></a>
+        </div>
+      </div>
+    </section>
