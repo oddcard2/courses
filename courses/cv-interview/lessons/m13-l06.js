@@ -533,7 +533,182 @@ const Lab = (function () {
   return { init, render };
 })();
 
-const CARDS = [], QS = [], OES = [];
+/* ================= Flashcards ================= */
+const CARDS = [
+  ["The forward step", "q(x_t | x_{t−1}) = N(√(1 − β_t)·x_{t−1}, β_t I). Fixed, not learned. DDPM: T = 1,000, β linear from 10⁻⁴ to 0.02. The √(1 − β) shrink keeps unit variance (variance preserving)."],
+  ["Closed form at any step", "q(x_t | x₀) = N(√ᾱ_t x₀, (1 − ᾱ_t) I), ᾱ_t = ∏(1 − β_s). So x_t = √ᾱ_t x₀ + √(1 − ᾱ_t) ε: train at any t with one draw of ε. Linear schedule: ᾱ_T = 4.04 × 10⁻⁵."],
+  ["SNR and schedules", "SNR(t) = ᾱ_t/(1 − ᾱ_t). Linear: ᾱ < 0.5 at t = 260, 327 of 1,000 steps with ᾱ < 0.01. Cosine (s = 0.008, β ≤ 0.999): ᾱ < 0.5 at t = 497, 65 such steps. Higher resolution needs more noise (shift log SNR by 2 log(64/d))."],
+  ["The posterior q(x_{t−1} | x_t, x₀)", "Gaussian. Mean (√ᾱ_{t−1}β_t/(1 − ᾱ_t))·x₀ + (√α_t(1 − ᾱ_{t−1})/(1 − ᾱ_t))·x_t = (x_t − β_t/√(1 − ᾱ_t)·ε)/√α_t. Variance β̃_t = (1 − ᾱ_{t−1})β_t/(1 − ᾱ_t)."],
+  ["ELBO to the ε loss", "L = L_T + Σ KL(q(x_{t−1}|x_t,x₀) ‖ p_θ(x_{t−1}|x_t)) + L₀. Same-variance Gaussians: squared mean difference = λ_t‖ε − ε_θ‖², λ_t = β_t²/(2σ_t²α_t(1 − ᾱ_t)). L_simple sets λ_t = 1."],
+  ["What L_simple changes", "Down-weights tiny-noise steps (true weight 59× average at t = 2, linear) and up-weights high noise. Worse bits/dim, better images: DDPM table 2, FID 13.51 with the bound vs 3.17 with L_simple (ε-prediction)."],
+  ["DDPM's denoiser", "U-Net (PixelCNN++ backbone), sinusoidal timestep embedding added in every residual block, GroupNorm, self-attention at 16 × 16, dropout 0.1. 35.7M params (CIFAR-10), 114M (256²). ADM: attention at 32/16/8, more heads, AdaGN."],
+  ["Sampling cost", "One network pass per step: DDPM 1,000 (17 s per 256 CIFAR-10 images, TPU v3-8); ADM 250. Respacing: K evenly spaced steps with β' = 1 − ᾱ_{τ_i}/ᾱ_{τ_{i−1}}. Learned variances: ~100 steps near-full FID."],
+  ["ε, x₀, v", "x_t = αx₀ + σε. x̂₀ = (x_t − σε̂)/α = αx_t − σv̂, v = αε − σx₀. Output error δ → x̂₀ error σδ/α, δ, σδ. Implied weight on ‖x₀ − x̂₀‖²: SNR, 1, SNR + 1."],
+  ["Min-SNR-γ", "Weight x₀ error by min(SNR, γ), γ = 5: on the ε loss min(SNR, γ)/SNR, on x₀ min(SNR, γ), on v min(SNR, γ)/(SNR + 1). 3.4× faster to FID 10 on ImageNet 256 (Hang et al.)."],
+  ["Zero terminal SNR", "Stable Diffusion's schedule ends at √ᾱ_T = 0.068 (SNR 0.0047): the image mean leaks into x_T, so no very bright or dark images. Fix: rescale to SNR 0, v-prediction, sample from step T, rescale CFG (Lin et al.)."],
+  ["Why diffusion trains stably and covers modes", "Regression onto known noise, no adversary; maximizes a likelihood bound = forward KL, so missed data costs. Pays hundreds of passes per sample. Toy: all 8 ring modes, ≤ 16% per mode; failure when capacity is short is blur (grid), not collapse."]
+];
+
+/* ================= Quiz ================= */
+const QS = [
+  { id: "dd6q_xt", type: "numeric", diff: 1,
+    stem: "<p>At some step, ᾱ_t = 0.64. A clean value x₀ = 1.5 gets the noise draw ε = −0.5. What is x_t?</p>",
+    answer: 0.9, tol: 0.005, unit: "",
+    mistakes: { "0.78": "That uses ᾱ_t and 1 − ᾱ_t as the coefficients. They are variances; the coefficients are their square roots, 0.8 and 0.6.", "1.2": "That is only the signal part, √ᾱ_t·x₀ = 0.8 · 1.5; the noise part √(1 − ᾱ_t)·ε = 0.6 · (−0.5) = −0.3 is missing.", "1": "That adds the noise unscaled: x₀ + ε. The variance-preserving process shrinks the signal and scales the noise." },
+    explain: "<p>x_t = √ᾱ_t·x₀ + √(1 − ᾱ_t)·ε = 0.8 · 1.5 + 0.6 · (−0.5) = 1.2 − 0.3 = 0.9.</p>" },
+  { id: "dd6q_closed", type: "single", diff: 1,
+    stem: "<p>Why can DDPM train at step t = 700 without running 700 noising steps?</p>",
+    options: [
+      ["Because the network is trained only at a few fixed steps, and 700 is not one of them.", "No: t is drawn uniformly from 1..1,000 at every training step."],
+      ["Because sums of independent Gaussians are Gaussian, so q(x_t | x₀) has a closed form and x_t is one draw away.", "Correct. x_t = √ᾱ_t x₀ + √(1 − ᾱ_t) ε with a single ε."],
+      ["Because the reverse process is used to produce training inputs.", "The reverse process is what is being learned; training inputs come from the fixed forward process."],
+      ["Because the noise schedule is learned jointly with the network.", "DDPM's schedule is fixed. Even with a learned schedule, the closed form is what makes any t cheap."]
+    ], correct: [1],
+    explain: "<p>M1: the T forward steps compose into one Gaussian with mean √ᾱ_t x₀ and variance 1 − ᾱ_t, so any noise level costs one line of arithmetic.</p>" },
+  { id: "dd6q_target", type: "single", diff: 1,
+    stem: "<p>In DDPM's recommended setup, what does the network output, and with what loss?</p>",
+    options: [
+      ["The clean image x₀, with the exact variational bound.", "x₀-prediction was tried and gave worse samples in Ho et al.'s early experiments; the exact bound was not the chosen loss either."],
+      ["The mean of the reverse step, with an L1 loss.", "Mean prediction was the baseline in their table 2 (with the bound or a mean squared error), not the recommendation."],
+      ["The added noise ε, with an unweighted squared error averaged over uniform t.", "Correct. That is L_simple: FID 3.17 on CIFAR-10 in their ablation."],
+      ["A real/fake score, with a cross-entropy loss.", "That is a GAN discriminator (13.3); diffusion has no adversary."]
+    ], correct: [2],
+    explain: "<p>ε_θ(x_t, t) regressed onto ε with ‖ε − ε_θ‖², t uniform: the simple loss, a reweighted ELBO.</p>" },
+  { id: "dd6q_order", type: "order", diff: 1,
+    stem: "<p>Put one iteration of DDPM's ancestral sampler (step t &gt; 1) in order.</p>",
+    items: [
+      "Run the network on (x_t, t) to get ε_θ",
+      "Compute x̂₀ = (x_t − √(1 − ᾱ_t)·ε_θ)/√ᾱ_t and clip it to the data range",
+      "Compute the posterior mean μ̃_t(x_t, x̂₀)",
+      "Draw z ~ N(0, I) and set x_{t−1} = μ̃ + σ_t z"
+    ],
+    start: [3, 1, 0, 2],
+    explain: "<p>Network, then the implied clean estimate (clipped), then the Gaussian posterior's mean, then fresh noise scaled by the step's standard deviation. At t = 1 the last step returns the mean without noise.</p>" },
+  { id: "dd6q_amp", type: "numeric", diff: 2,
+    stem: "<p>At a step with ᾱ_t = 0.2, an ε-prediction network is off by 0.1 in one coordinate. How far off is the implied x̂₀ in that coordinate?</p>",
+    answer: 0.2, tol: 0.005, unit: "",
+    mistakes: { "0.05": "That is (α/σ)·0.1, the inverse factor. x̂₀ = (x_t − σε̂)/α, so the error is (σ/α)·0.1.", "0.4": "That uses the variance ratio (1 − ᾱ)/ᾱ = 4 instead of its square root, 2.", "0.1": "That is x₀-prediction, where an output error passes through unchanged." },
+    explain: "<p>σ/α = √0.8/√0.2 = 2, so the x̂₀ error is 2 · 0.1 = 0.2. As ᾱ_t → 0 the factor grows without bound: the reason ε-prediction fails at very high noise and v-prediction (factor σ) does not.</p>" },
+  { id: "dd6q_simple", type: "multi", diff: 2,
+    stem: "<p>Which statements about L_simple are true? Select all.</p>",
+    options: [
+      ["It is the ε-form of the bound with each step's weight λ_t replaced by 1.", "True: M3, last step."],
+      ["Each step's term still has the posterior mean as its minimizer, so a perfect network is the same under both losses.", "True: reweighting changes how capacity is shared between steps, not what each step's optimum is."],
+      ["It gives better bits per dimension than training on the true bound.", "False: Ho et al. found the true bound gives better codelengths; L_simple gives better samples."],
+      ["It trains the reverse variances.", "False: L_simple does not depend on Σ_θ. Improved DDPM adds 0.001·L_vlb to learn them."],
+      ["Relative to the bound, it down-weights the steps with the least noise.", "True: the bound's weight at t = 2 on the linear schedule is 59 times the average."]
+    ], correct: [0, 1, 4],
+    explain: "<p>L_simple is a reweighted ELBO: same per-step targets, flatter weights, better FID, worse likelihood, and no signal for the variance.</p>" },
+  { id: "dd6q_code", type: "code", diff: 2,
+    stem: "<p>This sampler step produces samples that drift and blur. Which line is wrong?</p><pre><code>eps = net(x, t)                                       # line 1\nmean = (x - beta[t] / sqrt(1 - abar[t]) * eps) / sqrt(abar[t])   # line 2\nif t &gt; 1:\n    x = mean + sqrt(beta_tilde[t]) * randn_like(x)        # line 4\nelse:\n    x = mean                                            # line 6</code></pre>",
+    options: [
+      ["Line 1: the network should get x₀, not x.", "The network only ever sees the noisy x_t; x₀ is what it estimates."],
+      ["Line 2: the mean must be divided by √α_t, not √ᾱ_t.", "Correct. μ̃ = (x_t − β_t/√(1 − ᾱ_t)·ε)/√α_t. Dividing by √ᾱ_t inflates every step's mean, more at larger t."],
+      ["Line 4: the noise should use β_t, never β̃_t.", "Both fixed choices are valid (Ho et al. found them similar); this is not the bug."],
+      ["Line 6: noise must be added at the last step too.", "The last step returns the mean; adding noise would leave visible noise in the sample."]
+    ], correct: [1],
+    explain: "<p>Per step the scale should be 1/√α_t ≈ 1 + β_t/2. With 1/√ᾱ_t it is up to 1/0.0064 at t = T on the linear schedule: the chain is wrong from the first step.</p>" },
+  { id: "dd6q_gn", type: "single", diff: 2,
+    stem: "<p>Why do diffusion U-Nets use GroupNorm rather than BatchNorm?</p>",
+    options: [
+      ["Because GroupNorm has fewer parameters.", "Parameter count is not the reason; both have a scale and shift per channel."],
+      ["Because each image in a batch has its own noise level, so batch statistics would mix nearly clean and nearly pure-noise inputs, and batches are small.", "Correct. GroupNorm normalizes each sample on its own."],
+      ["Because BatchNorm cannot be combined with attention layers.", "It can; that is not why."],
+      ["Because GroupNorm makes the network invariant to t.", "The network must not be invariant to t; it gets t through the embedding in every block."]
+    ], correct: [1],
+    explain: "<p>Lesson 4.3's argument, with an extra twist: in a diffusion batch the samples are not even from the same input distribution, because t differs per sample.</p>" },
+  { id: "dd6q_guid", type: "single", diff: 2,
+    stem: "<p>In ADM, raising the classifier-guidance scale from 1 to 10 on the conditional ImageNet model did what to precision and recall?</p>",
+    options: [
+      ["Both rose.", "Guidance is a trade-off, not a free gain."],
+      ["Precision rose (0.82 → 0.88) and recall fell (0.52 → 0.32).", "Correct: fidelity up, diversity down, FID best in between (their table 4)."],
+      ["Precision fell and recall rose.", "The other way round: guidance pushes samples toward class-typical regions."],
+      ["Neither changed; only the Inception score changed.", "Both moved strongly."]
+    ], correct: [1],
+    explain: "<p>The guided mean μ + sΣ∇ log p(y | x_t) sharpens the class-conditional distribution, which is a fidelity–diversity knob like BigGAN's truncation.</p>" },
+  { id: "dd6q_ratio", type: "numeric", diff: 3,
+    stem: "<p>For DDPM's linear schedule (β₁ = 10⁻⁴, β₂ ≈ 1.199 × 10⁻⁴), what is β̃₂/β₂, the ratio of the posterior variance to the forward variance at t = 2? Three decimals.</p>",
+    answer: 0.455, tol: 0.004, unit: "",
+    mistakes: { "1": "β̃_t ≈ β_t holds at most steps, but not at the first ones: the ratio is (1 − ᾱ_{t−1})/(1 − ᾱ_t).", "0.5": "That would be exact if β₁ = β₂; β₂ is about 20% larger.", "0.982": "That is the ratio at t = 100." },
+    explain: "<p>β̃₂/β₂ = (1 − ᾱ₁)/(1 − ᾱ₂) = 10⁻⁴ / (1 − (1 − 10⁻⁴)(1 − 1.199 × 10⁻⁴)) = 10⁻⁴ / 2.199 × 10⁻⁴ ≈ 0.455. This is why the choice between β and β̃ matters only near t = 0, and why Improved DDPM's learned interpolation between them is an easy target.</p>" },
+  { id: "dd6q_v", type: "single", diff: 3,
+    stem: "<p>With x_t = αx₀ + σε (α² + σ² = 1) and v = αε − σx₀, which expression recovers x₀ from a predicted v̂?</p>",
+    options: [
+      ["x̂₀ = (x_t − σv̂)/α", "That is the ε formula with v̂ in place of ε̂; it divides by α and is wrong for v."],
+      ["x̂₀ = αx_t − σv̂", "Correct: α(αx₀ + σε) − σ(αε − σx₀) = (α² + σ²)x₀ = x₀. No division, so no blow-up as α → 0."],
+      ["x̂₀ = σx_t + αv̂", "That expression recovers ε, not x₀."],
+      ["x̂₀ = x_t − v̂", "Only true at α = 1, σ = 0 with v̂ = 0."]
+    ], correct: [1],
+    explain: "<p>(x_t, v) is (x₀, ε) rotated by the angle φ with cos φ = α: x₀ = αx_t − σv and ε = σx_t + αv. An output error δ in v becomes σδ in x̂₀.</p>" },
+  { id: "dd6q_lin", type: "multi", diff: 3,
+    stem: "<p>Lin et al. (2024) found that Stable Diffusion could not make very bright or very dark images. Which of these were among their fixes? Select all.</p>",
+    options: [
+      ["Rescale the noise schedule so that the terminal SNR is exactly zero.", "Yes: removes the signal leak at step T."],
+      ["Train with v-prediction and the v loss.", "Yes: at zero SNR ε-prediction is trivial (ε = x_T), while v_T = x₀ still asks for the data."],
+      ["Always start sampling from the last step T.", "Yes: some samplers started a few steps earlier."],
+      ["Rescale classifier-free guidance.", "Yes: with zero terminal SNR, guidance overexposes images unless rescaled."],
+      ["Switch to the linear DDPM schedule.", "No: the problem is any schedule whose ᾱ_T is not zero, and the linear schedule's is not zero either."]
+    ], correct: [0, 1, 2, 3],
+    explain: "<p>The leak was √ᾱ_T = 0.068: the image's mean brightness survives into x_T during training and is absent at sampling, so outputs stay at medium brightness.</p>" },
+  { id: "dd6q_lab", type: "single", diff: 3,
+    stem: "<p>In the lab, x₀-prediction with the cosine schedule reached up to 99.0% good samples on the ring, but its spread inside modes fell to 0.063 (target samples: 0.097). What is the best explanation?</p>",
+    options: [
+      ["The sampler is too short; with more steps the spread would recover.", "The 1,000-step sampler shows it; 100 steps give similar spreads. The cause is the trained network."],
+      ["The flat x₀ loss gives the low-noise steps a weight of 1 where ε-prediction gives SNR, so the network barely learns the fine corrections that set the within-mode spread and pulls points toward the centres.", "Correct. M5's implied weights; the larger Node run (64 units, 20,000 steps) made it worse, 100.0% good with spread 0.051."],
+      ["The clipping of x̂₀ to [−3, 3] squeezes the modes.", "Clipping only removes values beyond ±3; the modes sit at radius 2 with spread 0.1."],
+      ["The good-sample measure is broken.", "The measure counts samples within 0.3 of a centre; it is working, and it cannot see spread inside that radius, which is why the lesson added the spread number."]
+    ], correct: [1],
+    explain: "<p>A high good share with too little spread is under-dispersion: samples land in the right places but without the data's variation. Only a within-mode measure catches it; on images the analogue is low recall at high precision.</p>" },
+  { id: "dd6q_minsnr", type: "numeric", diff: 3,
+    stem: "<p>Min-SNR with γ = 5, for an ε-prediction network: what weight goes on the ε loss at a step with SNR = 20?</p>",
+    answer: 0.25, tol: 0.005, unit: "",
+    mistakes: { "5": "That is the weight on the x₀ loss, min(SNR, γ). On the ε loss it is divided by SNR.", "1": "That would be the plain ε loss with no Min-SNR weighting.", "0.238": "That is the v-loss weight, min(SNR, γ)/(SNR + 1) = 5/21." },
+    explain: "<p>The target weight on ‖x₀ − x̂₀‖² is min(20, 5) = 5. The ε loss already carries a factor SNR = 20 on x₀ errors, so its weight must be 5/20 = 0.25.</p>" }
+];
+
+/* ================= Open-ended ================= */
+const OES = [
+  { id: "dd6oe_eps", code: "W", label: "Why / mechanism", diff: 2,
+    prompt: "Why does DDPM predict the noise ε with an unweighted squared error, rather than predicting the reverse mean with the exact variational bound? What does that choice cost, and where does it break?",
+    model: "<p>The reverse step's target mean is μ̃_t = (x_t − β_t/√(1 − ᾱ_t)·ε)/√α_t, so predicting ε and predicting μ̃ are equivalent up to a known affine map. Predicting μ̃ directly means outputting nearly x_t plus a tiny correction; ε has unit scale at every step, which suits one network shared across 1,000 noise levels, and ε_θ/√(1 − ᾱ_t) is an estimate of minus the score, linking DDPM to denoising score matching. The exact bound weights step t by λ_t = β_t²/(2σ_t²α_t(1 − ᾱ_t)), which is largest at the smallest t (about 59 times the average at t = 2 on the linear schedule). Those steps remove imperceptible noise; they matter for bits per dimension, not for appearance. Setting λ_t = 1 (L_simple) moves capacity to high-noise steps that decide content. In Ho et al.'s ablation: μ̃ with the bound and fixed variances, FID 13.22; ε with the bound, 13.51; ε with L_simple, 3.17.</p><p>Costs: worse likelihood (3.75 bits/dim, not competitive with likelihood models), no training signal for the variances (Improved DDPM adds 0.001·L_vlb), and at very high noise ε-prediction is trivial (ε ≈ x_t) while x̂₀ = (x_t − σε̂)/α amplifies errors by σ/α, which explodes at zero terminal SNR or in few-step sampling. Hence clipping x̂₀, v-prediction, and Min-SNR weighting.</p>",
+    must: ["ε and μ̃ are affinely equivalent; ε has unit scale", "L_simple drops λ_t, which is largest at small t", "Better FID (3.17 vs ~13), worse likelihood"],
+    nice: ["ε as a scaled score estimate", "L_simple does not train variances; hybrid loss"],
+    senior: ["Names the high-noise failure (σ/α amplification, zero terminal SNR) and the fixes: clipping, v-prediction, Min-SNR"],
+    flags: ["Says L_simple is a different model rather than a reweighted bound", "Claims ε-prediction is best at every noise level"],
+    follow: ["What is the implied weight of the ε loss on x₀ errors?", "Why does L_simple not train the variances?", "What does v-prediction fix?"] },
+  { id: "dd6oe_derive", code: "M", label: "Derivation", diff: 3,
+    prompt: "Derive q(x_t | x₀) for the DDPM forward process, then derive the mean and variance of q(x_{t−1} | x_t, x₀), and show how the mean can be written in terms of ε.",
+    model: "<p><b>Closed form.</b> Induction: assume x_{t−1} = √ᾱ_{t−1}x₀ + √(1 − ᾱ_{t−1})ε̄. Then x_t = √α_t x_{t−1} + √(1 − α_t)ε_t = √ᾱ_t x₀ + [√(α_t(1 − ᾱ_{t−1}))ε̄ + √(1 − α_t)ε_t]. The bracket is a sum of independent Gaussians with variance α_t − ᾱ_t + 1 − α_t = 1 − ᾱ_t. So q(x_t | x₀) = N(√ᾱ_t x₀, (1 − ᾱ_t)I).</p><p><b>Posterior.</b> q(x_{t−1} | x_t, x₀) ∝ q(x_t | x_{t−1}) q(x_{t−1} | x₀), both Gaussian in x_{t−1}. Precision: α_t/β_t + 1/(1 − ᾱ_{t−1}) = (1 − ᾱ_t)/(β_t(1 − ᾱ_{t−1})), so β̃_t = (1 − ᾱ_{t−1})β_t/(1 − ᾱ_t). Mean = β̃_t × (√α_t x_t/β_t + √ᾱ_{t−1}x₀/(1 − ᾱ_{t−1})) = (√ᾱ_{t−1}β_t/(1 − ᾱ_t))x₀ + (√α_t(1 − ᾱ_{t−1})/(1 − ᾱ_t))x_t. Substituting x₀ = (x_t − √(1 − ᾱ_t)ε)/√ᾱ_t, the x_t coefficients sum to 1/√α_t and μ̃ = (x_t − β_t/√(1 − ᾱ_t)·ε)/√α_t.</p><p>Check numerically (linear schedule, t = 100, x₀ = 2, ε = 1): x_t = 2.215, μ̃ = 0.0191·2 + 0.9809·2.215 = 2.211 both ways; β̃/β = 0.982.</p>",
+    must: ["Induction with sum of independent Gaussians, variance 1 − ᾱ_t", "Product of Gaussians: precision and mean", "β̃_t formula and μ̃ in x₀/x_t form", "ε form of μ̃"],
+    nice: ["Numerical check or limiting cases (β̃ ≈ β except near t = 0)"],
+    senior: ["Explains why conditioning on x₀ makes the posterior tractable, and what the model must estimate instead (E[x₀ | x_t])"],
+    flags: ["Adds standard deviations instead of variances", "Forgets the Markov property when applying Bayes"],
+    follow: ["What happens to β̃_t/β_t at t = 2?", "How do you sample with 50 respaced steps?", "Why is q(x_{t−1} | x_t) itself intractable?"] },
+  { id: "dd6oe_gan", code: "X", label: "Compare & contrast", diff: 2,
+    prompt: "Compare diffusion models and GANs on training stability, mode coverage and sampling cost. Use numbers where you can.",
+    model: "<p><b>Stability.</b> Diffusion training is a regression onto noise that the fixed forward process computed exactly; the target does not move as the network learns, the loss decreases, and standard optimizers and EMA work (DDPM: Adam 2 × 10⁻⁴, EMA 0.9999). A GAN is a two-player game: the generator's target is a discriminator that changes at the same time, which brings saturation, oscillation and collapse, and needs penalties and careful balancing (13.3).</p><p><b>Coverage.</b> Diffusion maximizes a likelihood bound, i.e. minimizes the forward KL, so every missed data point costs; GAN generators follow a reverse-KL-like signal that tolerates missing modes. On the module's ring toy, every diffusion run covered all 8 modes with no mode above 16% of samples and 1–48% outside the modes at 1,000 steps; the GANs of 13.3 also covered the ring but left 35–62% outside. ADM's classifier-guided diffusion beat BigGAN-deep on ImageNet 256 (FID 4.59 vs 6.95) while keeping higher recall at matched precision.</p><p><b>Cost.</b> A GAN draws a sample in one network pass; DDPM needs 1,000 (17 s per 256 CIFAR-10 images on a TPU v3-8), ADM 250. Improved DDPM's learned variances get to ~100 steps; ODE solvers and distillation (13.7) to tens and one to four. Diffusion's failure mode when capacity is short is blur between modes (the toy grid: 30.8–49.6% good, near a uniform smear), not collapse.</p>",
+    must: ["Regression vs game", "Forward KL / likelihood bound → coverage", "One pass vs hundreds of passes"],
+    nice: ["Concrete numbers: ADM vs BigGAN FID, toy outside shares, DDPM timing"],
+    senior: ["Notes the comparison depends on guidance/truncation settings and NFE, and that diffusion's characteristic failure is blur, not collapse"],
+    flags: ["Says diffusion cannot fail to cover modes", "Compares FIDs without the number of network passes or guidance"],
+    follow: ["How would you get diffusion to one step, and what does it cost?", "Why did unguided ADM lose to BigGAN at 256?", "Where do GANs still win in 2026?"] },
+  { id: "dd6oe_dark", code: "D", label: "Debug scenario", diff: 3,
+    prompt: "You fine-tune a latent diffusion model for product photos. It cannot produce a clean pure-white background or a very dark night scene, even when the prompt asks for it; everything ends up mid-grey and washed out. Separately, when you cut sampling to 8 steps, some samples have extreme colour blotches. Diagnose both and say what you change.",
+    model: "<p><b>Brightness.</b> Check the schedule's terminal SNR: compute √ᾱ_T. If it is not near zero (Stable Diffusion's is 0.068, SNR 0.0047), the image's mean (shared across all 16,384 latent values of a 64 × 64 × 4 latent) is readable in x_T during training, with an SNR about N times the per-value one. The model learns to keep that mean; at sampling it gets zero-mean noise and keeps 'medium brightness'. Fix (Lin et al.): rescale the schedule to zero terminal SNR; switch to v-prediction and v loss, because ε-prediction is trivial at zero SNR; make the sampler start at step T; rescale classifier-free guidance to avoid overexposure. Fine-tune, then verify on prompts that demand extreme brightness.</p><p><b>Blotches at 8 steps.</b> With ε-prediction, x̂₀ = (x_t − σε̂)/α amplifies errors by σ/α, which is huge at the first steps of a short schedule; with only 8 steps there is no time for later steps to correct. Check whether x̂₀ is clipped or thresholded, and whether the sampler's first step lands at a near-zero α. Fixes: v- (or x₀-) prediction, which has bounded amplification; a better few-step sampler (DDIM or DPM-Solver, 13.7) instead of ancestral steps with fixed variances; or distillation. The lesson's toy shows the same mechanism: without clipping, the cosine schedule with ε-prediction at 10 steps put 2.5–41.6% of samples far off the data.</p>",
+    must: ["Non-zero terminal SNR leaks mean brightness; check √ᾱ_T", "Fixes: zero terminal SNR, v-prediction, start at T, rescale CFG", "ε-prediction's σ/α amplification at few steps"],
+    nice: ["Why the mean is leaked most (averaging raises SNR)", "Clipping or a parameterization without division by α"],
+    senior: ["Plans verification with targeted prompts and notes that fixing the schedule forces a change of parameterization and a fine-tune"],
+    flags: ["Blames the VAE decoder or colour grading without checking the schedule", "Raises the guidance scale to force contrast"],
+    follow: ["Why can't ε-prediction be used with zero terminal SNR?", "What does CFG rescaling do?", "How would you measure the brightness range of generated images?"] },
+  { id: "dd6oe_sys", code: "S", label: "System design", diff: 3,
+    prompt: "A factory wants 20,000 extra training images of 6 rare defect types (a few dozen real examples each) to train an on-line inspection classifier. Design a diffusion-based generation pipeline: model choice, conditioning, sampling budget and the checks before the images are used.",
+    model: "<p><b>Model.</b> Fine-tune a pretrained latent diffusion model (13.8) rather than training from scratch on a few hundred images; condition on defect type (class token or text) and, where defects must sit on real parts, on an inpainting mask over a real defect-free image so the background and part geometry stay real (13.10 for control). Use v-prediction with a zero-terminal-SNR schedule if the base supports it, and keep a held-out set of real defects per type.</p><p><b>Budget.</b> Cost = images × passes × cost per pass (× 2 with classifier-free guidance). 20,000 images at 50 steps with guidance is 2 million network passes; measure seconds per image on the target GPU and decide whether a few-step sampler or distilled model is needed (13.7). Generation is offline, so quality usually beats speed here.</p><p><b>Checks</b> (the lab's measures, at image scale): a per-type histogram of generated images using an independent classifier, against the intended mix, with an 'unrecognized' bin (the outside share) and a TV distance; within-type variety (the spread: feature-space dispersion or recall against real examples), because diffusion can under-disperse; near-duplicate search against the real training images (memorization, 13.11); and human review of a sample per type. Finally, the only check that matters for the goal: train the classifier with and without the synthetic images and compare on real held-out defects (16.2, 16.4), with several seeds.</p>",
+    must: ["Fine-tune a pretrained model with type conditioning", "Network-pass budget estimate", "Per-type counts with an independent classifier and off-type share", "Downstream evaluation on real held-out data"],
+    nice: ["Inpainting on real parts; within-type variety; memorization check"],
+    senior: ["Connects the toy's measures (histogram, TV, spread) to production checks and treats synthetic data as an experiment with a real-data ablation"],
+    flags: ["Trusts FID alone", "Evaluates the classifier on synthetic images"],
+    follow: ["How would you set the guidance scale?", "What if the classifier improves on synthetic tests but not on real ones?", "How do you detect that generated defects copy the training examples?"] }
+];
 
 Course.lesson({
   id: "m13-l06",
