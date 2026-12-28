@@ -14,11 +14,6 @@ Status: todo · Owner: agent · From: —
 What: many older widgets draw a wide SVG (viewBox about 680 px) inside `.scroll-x` with no minimum width, so at 390 px the whole diagram shrinks to about half size and its text becomes hard to read (for example 3.2's Inception builder). Lesson 3.1 fixes its own widgets (stacked figures, or a `min-width` so the diagram scrolls sideways). Decide on one approach for the course or for `shared/` and apply it.
 Done when: every widget's text is readable at 390 px, and `tools/screens.py` shows no unintended change at 1280 px.
 
-## T-020 · Write module 12 (Vision–language and open-vocabulary models), 7 lessons
-Status: doing · Lesson: m12-l01 to m12-l07 · Owner: agent · From: T-004
-What: step 6 of the rewrite order (phase 3), see `PLAN.md` → Decisions. Start after T-029 (order changed 2026-12-27: modules 9, 0 and 2 first). First propose outlines for all 6 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. New lessons: add them to `ready` in the catalog when they reach `review`. SAM 3 is taught in full in 7.7 (decision 2026-12-06): 12.6 links back to it, and open-vocabulary segmentation in 12.3 builds on 7.6's mask classification. 10.3 teaches NaViT's packing and any-resolution ViTs and names SoViT-400m as SigLIP's encoder (decision 2026-12-07): 12.2 and 12.4 link back to it. Outlines approved 2026-12-28, recorded in `outlines/module-12.md`; a new lesson 12.7 was added (decision 2026-12-28).
-Done when: all 7 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
-
 ## T-021 · Write module 16 (CV system design and production), 7 lessons
 Status: todo · Lesson: m16-l01 to m16-l07 · Owner: agent · From: T-004
 What: step 7 of the rewrite order (phase 4), see `PLAN.md` → Decisions. Start after T-020. First propose outlines for all 7 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. New lessons: add them to `ready` in the catalog when they reach `review`.
@@ -205,7 +200,28 @@ Status: todo · Lesson: m02-l04 · Owner: agent · From: T-029
 What: 2.4's `.ag-stage` (old 2.4 block in `assets/cv.css`) and 4.4's `.ag-tiles` share the `ag-` prefix. They are different classes, so nothing breaks today; rename 2.4's to its own `a24-` prefix so a later rule on `ag-` cannot leak between them.
 Done when: the class is renamed in 2.4's files and `cv.css`, and 2.4 looks the same.
 
+## T-063 · Review module 12
+Status: todo · Lesson: m12-l01 to m12-l07 · Owner: you · From: T-020
+What: read the seven new lessons of module 12 (PRs #202 12.1, #201 12.2, #200 12.3, #205 12.4, #203 12.5, #204 12.6, #206 12.7, merged with the wrap-up PR #207) and approve the module or write feedback in `FEEDBACK.md`. No browser could be installed on the writing agents' machine, so nobody has looked at these pages yet (T-064): please open a few on a phone and a laptop, including the two live labs (12.1 and 12.2; phone times of about 3 to 15 s are estimates from Node) and the rendered equations. Open questions from the agents: 12.1's lab shows zero-shot on unseen colour–shape combinations working only partly (42–51% against 71–79% on seen ones): is that the right emphasis? CLIP's final learned temperature is not stated (the paper does not report it). 12.2 has 13 flashcards; its lab's batch crossover is near 64, far below SigLIP's (explained in the lesson). 12.3: RegionCLIP does not say whether its LVIS AP is box or mask AP (labelled "not stated"); YOLO-World's speed setup is not described in its table. 12.4: LLaVA-NeXT's set of tile grids comes from the blog and model card (released configs may list fewer); Flamingo's paper says 6 of 16 tasks in one place and 7 in another (the lesson says 6 and notes it); Llama 3.2 Vision's details could not be read in the Llama 3 paper and are kept out. 12.5: keep the planner's rough legibility labels (below 10 px x-height "strokes merge", from 16 px "comfortable"), or show only the ratio to a 10 pt scan at 300 dpi? 12.6: SAM 3 Agent's four tool names come from a third-party copy of the repository's docs, and PaliGemma's y-before-x box order and 16 mask tokens from a community copy of its parsing code (neither stated in the papers); Kosmos-2's grid is drawn on the photo rather than in its 224-pixel input frame (acceptable?); is the toy model in the reasoning-segmentation widget labelled clearly enough? 12.7: QLoRA's trainable parameters are counted at 12 bytes each (65 B model at 44.9 GB against the paper's 48 GB), and full fine-tuning of 65 B at 16 bytes per parameter comes to about 1,045 GB against the paper's ">780 GB" (the note says so). Several venues (CRNN, Donut, DocVQA, ST-VQA, CoOp, Tip-Adapter, ToMe and some in 12.6) are from the agents' memory, not the fetched pages.
+Done when: you approve the module (its lessons become `done`) or your feedback is in `FEEDBACK.md`.
+
+## T-064 · Browser checks for module 12
+Status: todo · Lesson: m12-l01 to m12-l07 · Owner: agent · From: T-020
+What: the module 12 agents could not run a browser (downloads were blocked on their machine); they exercised every control with jsdom instead. On a machine with Playwright and Chromium, load every module 12 lesson (both parts) at 1280 px light and 390 px dark: no page errors, `scrollWidth` equal to the viewport, equations rendered and no wider than their column, canvas widgets drawn, every control exercised and both live labs (12.1, 12.2) run to the end; fix what is wrong; run `tools/screens.py` on the course against the commit before module 12. Can be done together with T-056, T-058 and T-061.
+Done when: all seven lessons pass those checks, with fixes in one pull request.
+
+## T-065 · Point 9.2's attacks on vision–language models to 12.7
+Status: todo · Lesson: m09-l02 · Owner: agent · From: T-020
+What: after PR #180 (9.2) is merged, its pointers for attacks on vision–language models beyond typographic attacks still name lesson 12.4 (in the text, the "Leads to" line and the bridge card titled "Attacks on vision–language models"). Since decision 2026-12-28 those attacks are taught in 12.7 "Adapting, compressing and securing multimodal models": change the links to `#m12-l07` and the eyebrow to 12.7. Not done in the module 12 wrap-up because #180 changes the same files.
+Done when: 9.2 has no pointer to 12.4 for attacks, and its links to 12.7 work.
+
 ## Done
+
+## T-020 · Write module 12 (Vision–language and open-vocabulary models), 7 lessons
+Status: done (2026-12-28, PR #207) · Lesson: m12-l01 to m12-l07 · Owner: agent · From: T-004
+What: step 6 of the rewrite order (phase 3), see `PLAN.md` → Decisions. Start after T-029 (order changed 2026-12-27: modules 9, 0 and 2 first). First propose outlines for all 6 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. New lessons: add them to `ready` in the catalog when they reach `review`. SAM 3 is taught in full in 7.7 (decision 2026-12-06): 12.6 links back to it, and open-vocabulary segmentation in 12.3 builds on 7.6's mask classification. 10.3 teaches NaViT's packing and any-resolution ViTs and names SoViT-400m as SigLIP's encoder (decision 2026-12-07): 12.2 and 12.4 link back to it. Outlines approved 2026-12-28, recorded in `outlines/module-12.md`; a new lesson 12.7 was added (decision 2026-12-28).
+Done when: all 7 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
+Result: outlines approved 2026-12-28 (PR #199), with a new lesson 12.7; lessons in PRs #202 12.1, #201 12.2, #200 12.3, #205 12.4, #203 12.5, #204 12.6, #206 12.7; wrap-up PR #207. Review task T-063.
 
 ## T-029 · Rewrite module 2 (The birth and breakthrough of CNNs), 5 lessons
 Status: done (2026-12-27, PR #198) · Lesson: m02-l01 to m02-l05 · Owner: agent · From: T-004

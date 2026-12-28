@@ -4,7 +4,7 @@
  * Lesson ids are m<module, 2 digits>-l<lesson, 2 digits>, e.g. m03-l05 is lesson 3.5.
  */
 window.COURSE = {
-  version: "31",
+  version: "32",
   title: "CV Interview Prep",
   storeKey: "cvprep",
   home: {
@@ -55,9 +55,10 @@ window.COURSE = {
     { n: 11, title: "Self-Supervised Representation Learning", era: "2019–2025", pri: "important", hours: 10, lessons: [
       "Why self-supervision", "Contrastive learning", "Learning without negatives", "Masked image modeling",
       "General-purpose features at scale"] },
-    { n: 12, title: "Vision–Language and Open-Vocabulary Models", era: "2021–2025", pri: "important", hours: 7, lessons: [
+    { n: 12, title: "Vision–Language and Open-Vocabulary Models", era: "2021–2025", pri: "important", hours: 14, lessons: [
       "Contrastive image–text pretraining", "Better contrastive objectives", "Open-vocabulary detection",
-      "Vision encoders for LLMs", "Document understanding", "Concept-level foundation models"] },
+      "Vision encoders for LLMs", "Document understanding", "Concept-level foundation models",
+      "Adapting, compressing and securing multimodal models"] },
     { n: 13, title: "Generative Models for Vision", era: "2013–2024", pri: "important", hours: 13, lessons: [
       "The generative modeling landscape", "Variational autoencoders and discrete latents", "GANs: theory and training",
       "Conditional and image-to-image GANs", "Style-based generation", "Denoising diffusion",
@@ -148,6 +149,13 @@ window.COURSE = {
     "m11-l02": { q: 14, min: 115, html: 2 },
     "m11-l03": { q: 14, min: 120, html: 2 },
     "m11-l04": { q: 14, min: 115, html: 2 },
-    "m11-l05": { q: 14, min: 120, html: 2 }
+    "m11-l05": { q: 14, min: 120, html: 2 },
+    "m12-l01": { q: 14, min: 120, html: 2 },
+    "m12-l02": { q: 14, min: 115, html: 2 },
+    "m12-l03": { q: 14, min: 120, html: 2 },
+    "m12-l04": { q: 14, min: 120, html: 2 },
+    "m12-l05": { q: 14, min: 115, html: 2 },
+    "m12-l06": { q: 14, min: 115, html: 2 },
+    "m12-l07": { q: 14, min: 120, html: 2 }
   }
 };

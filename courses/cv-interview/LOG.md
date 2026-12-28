@@ -2,6 +2,13 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-12-28 · Claude · branch cv-interview/module-12-wrapup · PR #207
+Done: T-020 done. Seven agents wrote module 12, one PR each (#202 12.1, #201 12.2, #200 12.3, #205 12.4, #203 12.5, #204 12.6, #206 12.7 new); this wrap-up adds their catalog lines and 12.7's title (version 32; module hours 7 → 14 h, 825 minutes), `review` rows, 12.7's row and totals (118 lessons) in `PLAN.md`, a decision with the lab results and deviations, outline corrections, T-063 (your module review, with the open questions), T-064 (browser checks, not possible on this machine) and T-065 (9.2's pointer to 12.7, after #180); 4.5 and 5.4 now point to 12.7 for parameter-efficient tuning and quantizing large models.
+Checks: #199, all seven lesson branches and this wrap-up merge without conflicts; `css_ids.py` 0 shared ids; `node --check` on every module 12 script; each agent computed its widgets' numbers in Node and clicked every control in jsdom; the merged result loads all seven lessons (both parts) in jsdom without script errors. No browser checks (T-064).
+Merge order: modules 9, 0 and 2 first (#177, #179–#184, #185–#191, #192–#198), then #199, then #200–#206 (any order), this PR last.
+Next: T-063 (your review) and T-064; then T-021 (module 16 outlines).
+Open questions: see T-063.
+
 ## 2026-12-28 · Claude · branch cv-interview/module-12-outlines · PR #199
 Done: you approved the module 12 outlines as proposed (T-020, now `doing`) and the three decisions: live labs in 12.1 (tiny CLIP, zero-shot on unseen combinations) and 12.2 (softmax against sigmoid loss across batch sizes); a new lesson 12.7 "Adapting, compressing and securing multimodal models" for the topics 4.5, 5.4 and 9.2 promised module 12 (the course becomes 118 lessons); 12.6 on grounded multimodal models, with SAM 3 only recapped. Recorded in `outlines/module-12.md` with a decision in `PLAN.md`; empty `cv.css` groups 12.1–12.7 added so parallel lesson branches do not conflict. Branched from #198's branch, because both change the tracking files.
 Next: you merge this PR after #198; seven lesson agents, three at a time (branches `cv-interview/rewrite-12-1` … `-12-7`, one pull request each); then the module 12 wrap-up pull request (catalog lines and 12.7's title, PLAN rows and totals, the 5.4 and 9.2 pointers to 12.7).
