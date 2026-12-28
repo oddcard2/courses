@@ -1,0 +1,380 @@
+    <!-- ===================== OVERVIEW ===================== -->
+    <section class="sec" id="intro" data-title="Overview">
+      <div class="slide hero">
+        <div class="eyebrow">Module 12 · Vision–Language and Open-Vocabulary Models</div>
+        <h1>Contrastive image–text pretraining</h1>
+        <p class="lede">An ImageNet classifier can only say one of the 1,000 words it was trained on. CLIP (OpenAI, 2021) and ALIGN (Google, 2021) removed that list. They trained an image encoder and a text encoder side by side on hundreds of millions of image–caption pairs from the web, with one simple task: in a batch of N images and N captions, find which caption goes with which image. After training, any class can be named in words: write "a photo of a dog", encode it, and the text vector becomes the classifier's weight vector. With no ImageNet training image, CLIP's largest model reached 76.2% on ImageNet, the accuracy of a supervised ResNet-50, and it kept much more of that accuracy on sketches, renditions and hard photos. This lesson explains the recipe (data, symmetric loss, learned temperature, batch of 32,768), zero-shot classification and its prompts, what CLIP learned and where it fails (counting, word order, typography, bias), why data rather than the loss explains its robustness, the open datasets that followed (LAION, DataComp, MetaCLIP), and how CLIP is used and fine-tuned today. You will also train a tiny CLIP in your browser and test it on colour–shape combinations it has never seen.</p>
+        <div class="meta">
+          <span class="pill core">Important · CLIP, ALIGN, zero-shot, data curation</span>
+          <span class="pill">≈ 120 min</span>
+          <span class="pill">Builds on <a href="#m11-l02">11.2</a>, <a href="#m08-l04">8.4</a>, <a href="#m08-l01">8.1</a></span>
+          <span class="pill">Leads to <a href="#m12-l02">12.2</a>, <a href="#m12-l03">12.3</a>, <a href="#m12-l04">12.4</a></span>
+        </div>
+      </div>
+      <div class="slide">
+        <h3>After this lesson you can</h3>
+        <ul class="objectives">
+          <li><span>describe CLIP's data, dual encoder, symmetric contrastive loss and learned temperature, and say why each choice was made, with the paper's numbers;</span></li>
+          <li><span>derive the loss's gradient for one image embedding, show that zero-shot classification is a cosine classifier whose weights are written in text, and explain prompt templates, ensembling and polysemy;</span></li>
+          <li><span>explain why the learned temperature needs a cap and why a too-large or too-small temperature hurts, and compute the memory and traffic of the similarity matrix when features are gathered across devices;</span></li>
+          <li><span>compare zero-shot, linear probes and few-shot classifiers, and explain CLIP's effective robustness and what actually causes it;</span></li>
+          <li><span>name CLIP's failure modes (counting, word order, typographic attacks, social bias) and the reason behind each;</span></li>
+          <li><span>compare data scale with data curation (ALIGN, LAION, DataComp, MetaCLIP), and choose how to use, evaluate and fine-tune a CLIP model for a product.</span></li>
+        </ul>
+        <details class="why"><summary data-k="How to use">How the "Why?" blocks in this lesson work</summary><div class="why-body">
+          <p>The main text gives every claim with a short reason. Blocks like this one hold the full explanation: the step-by-step argument, a worked example with numbers, and what to say in an interview. They are optional. Skip them on a first read if the short reason is enough, and open them when you could not defend the claim to an interviewer who keeps asking "why?". The buttons in the overview open or close all of them at once.</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <h3>Where this lesson sits in module 12</h3>
+        <div class="prose">
+          <p>Two threads run through the module.</p>
+          <ul>
+            <li><b>How language becomes the interface.</b> Here, in its simplest form: <i>class names become classifier weights</i>. Later lessons ask more of the words: phrases matched to image regions (12.3), free-form questions answered in text (12.4), page content read out (12.5), locations written as words (12.6).</li>
+            <li><b>Where image and text meet.</b> In CLIP they meet <i>late</i>: each encoder works alone, and the two only meet in a dot product between two vectors. That choice is cheap (encode each image once, encode each class name once and cache it), lets the vocabulary be any size, and makes retrieval over billions of images possible with an index. It costs spatial detail and fine relations: one vector per image cannot say which object is left of which. 12.3 moves the meeting point to regions, and 12.4–12.6 move it inside one network.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== HISTORY ===================== -->
+    <section class="sec" id="history" data-title="Where this comes from">
+      <div class="slide">
+        <h2>Where this comes from</h2>
+        <div class="prose">
+          <p><b>The problem in 2020.</b> The best vision backbones were trained to predict labels from a fixed list: ImageNet's 1,000 classes, Google's internal JFT-300M, or 3.5 billion Instagram images with hashtags (lesson 2.3). Each new task needed new labels and a new output layer, and a label is a poor description of an image: "dog" says nothing about the frisbee, the beach or the drawing style. Meanwhile the web holds billions of images with text written by people: titles, captions, alt-text. The question was whether that text could replace labels as supervision, and whether the resulting model could be told about new classes in words.</p>
+          <p><b>Zero-shot by embedding class names (2013).</b> DeViSE (Frome et al., NeurIPS 2013) trained a skip-gram language model on 5.7 million Wikipedia documents (5.4 billion words), then trained an ImageNet CNN to output the word vector of its label (500 or 1,000 dimensions) with a hinge rank loss. A new class could then be recognized by its word vector alone. It was a proof of the idea, not a usable classifier: on the 20,841 ImageNet-21K classes it had never trained on, hit@1 was 0.8%. The labels still came from a fixed list; only the class representation came from language.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why did DeViSE generalize so weakly, and what did CLIP change?</summary><div class="why-body">
+          <ol>
+            <li><b>The visual side never saw language.</b> DeViSE's CNN was trained on 1,000 labels, so its features only had to separate those classes. Projecting them into word space cannot create distinctions the features never learned (two breeds of dog absent from the 1,000 classes may map to the same point).</li>
+            <li><b>The word side never saw images.</b> Skip-gram vectors come from which words appear near each other in text. "Crane" sits between birds and machines, and "jaguar" between cats and cars, so visual similarity is only partly reflected.</li>
+            <li><b>CLIP trains both towers together, on image–text pairs, at web scale.</b> The image features must separate whatever captions mention (hundreds of thousands of concepts), and the text features must group what looks alike. The alignment is learned, not bolted on.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "DeViSE mapped a label-trained CNN into a text-trained word space, so neither side learned what the other needed. CLIP learns both encoders jointly from paired data, at a scale where captions cover far more concepts than any label set."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Image–text tasks (2014–2019).</b> Captioning (Show and Tell, 2015; Show, Attend and Tell, 2015) and visual question answering (VQA, 2015) made image–text pairs a research area of their own. These models generate or classify text from an image; they were trained on curated sets of about 100,000 images such as MS-COCO, and they were used as tasks, not as a way to learn general visual features. Lesson 12.4 returns to them.</p>
+          <p><b>Learning visual features from text.</b> Li, Jabri, Joulin and van der Maaten (ICCV 2017) trained a CNN to predict which of 142,806 n-grams (phrases of one to five words) appear in the user comments of about 30 million Flickr photos (YFCC100M). It could classify ImageNet zero-shot by scoring class names as n-grams: 11.5%. In 2020 two papers showed that captions can teach features as good as labels: <b>VirTex</b> (Desai and Johnson, CVPR 2021) trained a ResNet with a transformer that writes the caption, in both directions, on the 118,000 images of COCO Captions, and its features matched or beat ImageNet-supervised features on transfer tasks (88.7 against 87.6 mAP for linear classification on PASCAL VOC) with ten times fewer images. <b>ICMLM</b> (Bulent Sariyildiz et al., ECCV 2020) predicted masked words of a caption from the image.</p>
+          <p><b>The direct ancestor of the loss.</b> <b>ConVIRT</b> (Zhang et al., arXiv 2020; MLHC 2022) paired chest X-rays with their radiology reports: about 217,000 image–report pairs from MIMIC-CXR. A ResNet-50 and a BERT encoder (ClinicalBERT) were trained with a bidirectional contrastive loss, image-to-text and text-to-image, weighted 0.75 and 0.25, at temperature 0.1. The pretrained image encoder needed only 10% of the labelled data of an ImageNet-initialized model to match or beat it on four medical classification tasks. CLIP's authors describe their loss as a simplified ConVIRT, trained from scratch, at a far larger scale.</p>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>CLIP and ALIGN (2021).</b> In January 2021 OpenAI released <b>CLIP</b> (Contrastive Language–Image Pre-training; Radford et al., ICML 2021): 400 million pairs collected for the purpose, a symmetric contrastive loss over a batch of 32,768 pairs, ResNet and ViT image encoders, and an evaluation on more than 30 datasets with no training images at all. In February Google published <b>ALIGN</b> (Jia et al., ICML 2021): the same loss on 1.8 billion noisy alt-text pairs with almost no cleaning, reaching about the same ImageNet zero-shot accuracy (76.4%) with an EfficientNet-L2. Both showed that a simple contrastive objective, enough pairs and enough compute give a model that can be told about classes in words.</p>
+          <p><b>What came after.</b> Open reproductions needed open data: LAION-400M (2021) and LAION-5B (2022), and the OpenCLIP models trained on them, whose scaling laws Cherti et al. measured (2023). DataComp (2023) turned dataset construction into a benchmark, and MetaCLIP (2023) rebuilt CLIP's own curation recipe. Analyses explained what CLIP had learned: its robustness comes from its data (Fang et al., 2022), and it largely ignores word order (Winoground 2022, ARO 2023). Better objectives followed (SigLIP, CoCa, SigLIP 2; lesson 12.2), and CLIP-style encoders became the vision side of open-vocabulary detectors (12.3) and multimodal language models (12.4).</p>
+        </div>
+      </div>
+      <div class="slide">
+        <ol class="timeline" aria-label="Milestones">
+          <li><span class="yr">2013</span><span class="ev">DeViSE: ImageNet CNN mapped into word-vector space; zero-shot on unseen labels</span></li>
+          <li><span class="yr">2015</span><span class="ev">Show and Tell, Show, Attend and Tell; VQA (lesson 12.4)</span></li>
+          <li><span class="yr">2017</span><span class="ev">Visual n-grams from 30 M Flickr comments: 11.5% zero-shot ImageNet</span></li>
+          <li><span class="yr">2020</span><span class="ev">VirTex and ICMLM learn features from captions; ConVIRT's bidirectional contrastive loss on X-rays and reports</span></li>
+          <li class="now"><span class="yr">2021</span><span class="ev">CLIP (400 M pairs) and ALIGN (1.8 B pairs); LAION-400M; WiSE-FT</span></li>
+          <li><span class="yr">2022</span><span class="ev">LAION-5B; data determines robustness (Fang et al.); Winoground</span></li>
+          <li><span class="yr">2023</span><span class="ev">OpenCLIP scaling laws; ARO and NegCLIP; DataComp; MetaCLIP; SigLIP (12.2)</span></li>
+        </ol>
+      </div>
+      <div class="slide">
+        <h3>Papers for this lesson</h3>
+        <div class="papers">
+          <article class="paper">
+            <span class="tag">Milestone</span>
+            <h4><a href="https://arxiv.org/abs/2103.00020" target="_blank" rel="noopener">Learning Transferable Visual Models From Natural Language Supervision (CLIP)</a></h4>
+            <span class="cite">Radford et al. · ICML · 2021</span>
+            <p class="read"><b>Read:</b> section 2 (data, the efficiency comparison of figure 2, the pseudocode of figure 3, training), 3.1.4 (prompts and ensembling), 3.3 (robustness, figures 13 and 14), section 6 (limitations).</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Milestone</span>
+            <h4><a href="https://arxiv.org/abs/2102.05918" target="_blank" rel="noopener">Scaling Up Visual and Vision-Language Representation Learning With Noisy Text Supervision (ALIGN)</a></h4>
+            <span class="cite">Jia et al. · ICML · 2021</span>
+            <p class="read"><b>Read:</b> section 3 (the light filtering), section 4 (the loss and temperature), the ablations on embedding size, temperature and data size.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Core</span>
+            <h4><a href="https://arxiv.org/abs/2010.00747" target="_blank" rel="noopener">Contrastive Learning of Medical Visual Representations from Paired Images and Text (ConVIRT)</a></h4>
+            <span class="cite">Zhang, Jiang, Miura, Manning &amp; Langlotz · MLHC · 2022 (arXiv 2020)</span>
+            <p class="read"><b>Read:</b> section 2 (the bidirectional loss) and the label-efficiency results.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Core</span>
+            <h4><a href="https://arxiv.org/abs/2304.14108" target="_blank" rel="noopener">DataComp: In Search of the Next Generation of Multimodal Datasets</a></h4>
+            <span class="cite">Gadre et al. · NeurIPS Datasets and Benchmarks · 2023</span>
+            <p class="read"><b>Read:</b> section 3 (the benchmark rules and scales), section 4 (baseline filters), the DataComp-1B results.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Core</span>
+            <h4><a href="https://arxiv.org/abs/2205.01397" target="_blank" rel="noopener">Data Determines Distributional Robustness in Contrastive Language Image Pre-training (CLIP)</a></h4>
+            <span class="cite">Fang et al. · ICML · 2022</span>
+            <p class="read"><b>Read:</b> the introduction and the experiments that rule out the loss, language supervision and prompts.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Follow-up</span>
+            <h4><a href="https://arxiv.org/abs/2309.16671" target="_blank" rel="noopener">Demystifying CLIP Data (MetaCLIP)</a></h4>
+            <span class="cite">Xu et al. · ICLR · 2024</span>
+            <p class="read"><b>Read:</b> section 3 (metadata, substring matching and balancing) and the matched comparison with CLIP's data.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Follow-up</span>
+            <h4><a href="https://arxiv.org/abs/2212.07143" target="_blank" rel="noopener">Reproducible Scaling Laws for Contrastive Language-Image Learning</a></h4>
+            <span class="cite">Cherti et al. · CVPR · 2023</span>
+            <p class="read"><b>Read:</b> figure 1 and section 4: power laws for OpenCLIP and CLIP, and why the exponents differ by task.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Senior depth</span>
+            <h4><a href="https://arxiv.org/abs/2210.01936" target="_blank" rel="noopener">When and Why Vision-Language Models Behave like Bags-of-Words, and What to Do About It? (ARO)</a></h4>
+            <span class="cite">Yuksekgonul, Bianchi, Kalluri, Jurafsky &amp; Zou · ICLR · 2023</span>
+            <p class="read"><b>Read:</b> the benchmark, the argument that retrieval does not need word order, and NegCLIP's hard negatives.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Senior depth</span>
+            <h4><a href="https://arxiv.org/abs/2109.01903" target="_blank" rel="noopener">Robust Fine-Tuning of Zero-Shot Models (WiSE-FT)</a></h4>
+            <span class="cite">Wortsman et al. · CVPR · 2022</span>
+            <p class="read"><b>Read:</b> the method (two lines) and the plots of in-distribution against shifted accuracy as the mixing weight changes.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== RECIPE ===================== -->
+    <section class="sec" id="recipe" data-title="The CLIP recipe">
+      <div class="slide">
+        <h2>The CLIP recipe</h2>
+        <div class="prose">
+          <p><b>The data: 400 million pairs, collected by query.</b> Existing image–text sets were too small or too noisy: MS-COCO and Visual Genome have about 100,000 training photos each, and YFCC100M's 100 million photos shrink by a factor of 6, to 15 million, once you keep only those with English titles or descriptions. OpenAI built its own set, which the paper calls WIT (WebImageText). It searched for pairs whose text contains one of 500,000 queries, and kept up to 20,000 pairs per query. The query list was every word that occurs at least 100 times in English Wikipedia, plus frequent two-word phrases, the names of popular Wikipedia articles and all WordNet synsets. The result: 400 million pairs, with roughly as many words of text as the WebText corpus used to train GPT-2. The dataset was never released.</p>
+          <p>The cap of 20,000 pairs per query is a balancing step. Web text is dominated by a few concepts; without the cap, "photo", "shirt" or "car" would supply most pairs and rare concepts would be swamped. Part 2 of this lesson shows that MetaCLIP rebuilt this step openly and that it matters as much as the size of the pool.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why build a new dataset instead of using labels or existing captions?</summary><div class="why-body">
+          <ol>
+            <li><b>Coverage.</b> A label set fixes the vocabulary in advance. Captions name objects, scenes, styles, brands, text in the image, actions and attributes, so the model learns all of them without anyone deciding the list.</li>
+            <li><b>Scale.</b> Labelled datasets cost money per image; web pairs cost only crawling and filtering. 400 million pairs is about 300 times ImageNet-1k.</li>
+            <li><b>The supervision is weak but cheap.</b> Captions are noisy: "my holiday 2019" says nothing about the image. Contrastive training tolerates this, because a pair whose text carries no information is simply hard to match and contributes a roughly constant loss.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> CLIP's query list was built from words, not from an image taxonomy. "Tabby" and "Golden Gate" are queries because they occur in Wikipedia; the model therefore learns them, although neither is an ImageNet class (ImageNet has "tabby cat", not the bridge). This is why CLIP can recognize landmarks, celebrities and logos that no classification dataset contains, which is also the root of privacy and misuse concerns.</p></div>
+          <p class="tip"><b>In an interview:</b> "CLIP's data was built by searching for 500,000 Wikipedia- and WordNet-derived queries and capping each at 20,000 pairs: a broad, balanced vocabulary rather than a fixed label set. The balancing is part of the recipe, as MetaCLIP later showed."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Why a contrastive objective, not captioning.</b> CLIP's first attempt was VirTex-like: a ResNet-50 and a 63-million-parameter transformer trained to write each image's caption. The transformer already used twice the compute of the image encoder, and it learned to recognize ImageNet classes (measured zero-shot) three times more slowly than a simpler model that only predicted which words occur in the caption, a bag of words. Replacing word prediction with the contrastive task, "which of these N captions belongs to this image", was a further four times more efficient. Together, about 12 times less compute for the same zero-shot accuracy.</p>
+          <p><b>The reason</b> is what each objective asks for. A captioning model must predict the exact words, and an image has many valid captions ("a dog on a beach", "Max at the lake, summer 2019"), so most of its effort goes into word choice and style that say little about the image. The bag of words drops order. The contrastive task drops the rest: it only needs a description good enough to tell this caption from the other 32,767 in the batch.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why is predicting words harder than matching captions, in numbers?</summary><div class="why-body">
+          <p><b>The output space.</b> A captioning model scores sequences over a vocabulary of about 49,000 tokens, token after token; its loss is the sum of cross-entropies over every word, including "a", "the" and the photographer's name. A contrastive model scores N candidates once per image; its loss is one cross-entropy over N options, about \(\ln 32{,}768 = 10.4\) nats at chance.</p>
+          <p><b>What the gradient rewards.</b> In captioning, a better guess of an unpredictable word ("Max" instead of "dog") lowers the loss as much as a better visual understanding. In the contrastive loss, only information that distinguishes this image from the others in the batch helps: the names of things, their colours, the scene type. Style and word choice are ignored for free.</p>
+          <p><b>What it costs.</b> The contrastive model cannot write text, and it learns only what distinguishes pairs within a batch: if batches rarely contain two captions that differ only in word order, it never needs to read order (part 2). Lesson 12.2 shows models that add a captioning objective back (CoCa, SigLIP 2) to recover such details.</p>
+          <p class="tip"><b>In an interview:</b> "Captioning must model every word of a highly variable caption; the contrastive task only needs to identify the right caption among N. CLIP measured roughly 3 times better zero-shot efficiency for a bag-of-words predictor over a transformer captioner, and another 4 times for contrastive over bag-of-words."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>The dual encoder.</b> Two separate encoders, one per kind of input: the "two towers" of lesson 8.1, used there for sketches and photos, here for images and sentences.</p>
+          <ul>
+            <li><b>Image encoder:</b> five ResNets (ResNet-50, ResNet-101, and EfficientNet-style scaled versions with 4, 16 and 64 times the compute of a ResNet-50) and three Vision Transformers (ViT-B/32, ViT-B/16 and ViT-L/14; lesson 10.3). The ResNets end with <i>attention pooling</i> instead of global average pooling (lesson 2.2): one multi-head attention layer whose query is the average-pooled feature and whose keys and values are all positions. The ViTs use the output at the class token, after a final layer norm, and add a layer norm before the transformer.</li>
+            <li><b>Text encoder:</b> a transformer of 63 million parameters, 12 layers, width 512, 8 heads, over lower-cased byte-pair-encoded text with a vocabulary of 49,152 tokens and at most 76 tokens per caption. Its self-attention is masked like a language model's (each token sees only earlier tokens), to keep the option of initializing it from a pretrained language model or adding a language-modelling objective; the paper did not use either. The feature is the activation at the end-of-text token of the last layer.</li>
+            <li><b>Linear projections</b> map both features into one shared space (512 dimensions for ViT-B/32, 768 for ViT-L/14, 1,024 for ResNet-50, in the released code), and both are L2-normalized. CLIP dropped ConVIRT's non-linear projection heads (lesson 11.2's SimCLR head) because it saw no difference in training efficiency.</li>
+            <li><b>Training from scratch</b>, with no ImageNet weights and no pretrained language model. The only augmentation is a random square crop of the resized image. With 400 million pairs, overfitting is not the problem.</li>
+          </ul>
+        </div>
+        <details class="why"><summary data-k="Why">Why two separate towers rather than one network that reads both?</summary><div class="why-body">
+          <ol>
+            <li><b>Cost at inference.</b> With separate towers, each image is encoded once and each class name or query is encoded once; comparing M images with K texts costs M + K encoder passes and an M × K matrix product. A fused model (one network reading the pair) needs M × K full passes: for 1 million images and 1,000 classes, 1 billion passes instead of about 1 million.</li>
+            <li><b>Cost in training.</b> The contrastive loss compares every image with every caption in the batch: 32,768² ≈ 1.07 billion pairs per step. That is only affordable if a pair's score is a dot product of precomputed vectors.</li>
+            <li><b>Indexing.</b> Separate embeddings can be stored and searched with an approximate nearest-neighbour index (lesson 8.5), so text-to-image search over billions of images is practical.</li>
+            <li><b>The price</b> is that the two inputs never look at each other: the image vector is computed without knowing the question. Fusion models (12.3's GLIP, 12.4's language models) pay the cost to recover detail.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Late fusion makes the score a dot product, so training can compare N² pairs per batch and inference can cache text embeddings and index images. The cost is that the image is encoded without knowing the query."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>The loss.</b> Take a batch of N pairs. Encode the images to unit vectors \(u_1,\dots,u_N\) and the captions to unit vectors \(v_1,\dots,v_N\). Fill an N × N matrix with logits \(\ell_{ij} = s\, u_i^\top v_j\), where \(s = 1/\tau\) is the logit scale. Row \(i\) asks "which caption belongs to image \(i\)?"; column \(j\) asks "which image belongs to caption \(j\)?". The correct answer is on the diagonal in both cases. CLIP averages the two cross-entropies:</p>
+          \[ \mathcal{L}_{I\to T} = -\frac{1}{N}\sum_{i=1}^{N} \log \frac{e^{\ell_{ii}}}{\sum_{j} e^{\ell_{ij}}}, \]
+          \[ \mathcal{L}_{T\to I} = -\frac{1}{N}\sum_{j=1}^{N} \log \frac{e^{\ell_{jj}}}{\sum_{i} e^{\ell_{ij}}}, \]
+          \[ \mathcal{L} = \tfrac12\big(\mathcal{L}_{I\to T} + \mathcal{L}_{T\to I}\big). \]
+          <p>Each term is InfoNCE (lesson 11.2) with one positive and N − 1 in-batch negatives; the matrix is just N anchors at once in each direction. The paper's pseudocode is about ten lines: encode, project, normalize, multiply, scale by \(e^{t}\), and apply cross-entropy with labels 0…N − 1 along both axes.</p>
+          <div class="eg"><p><b>Example.</b> With N = 32,768, the chance level of each term is \(\ln 32{,}768 = 10.40\) nats. If the true caption has cosine 0.30 and every other caption 0.20, at scale 100 the logits are 30 and 20: \(p = e^{30}/(e^{30} + 32{,}767\,e^{20}) = 1/(1 + 1.49) = 0.40\), a loss of 0.91 nats for that row. At scale 10 the same cosines give logits 3 and 2, and \(p = 1/(1 + 32{,}767\,e^{-1}) = 0.00008\), a loss of 9.4 nats, almost the chance level, although the ranking is perfect. Many negatives need a large scale: each one adds \(e^{-s\,\Delta}\) to the denominator, where \(\Delta\) is its cosine gap to the positive. Cosines between CLIP embeddings are small (CLIPScore, part 2, multiplies them by 2.5 to bring typical values to roughly 0–1), so the scale has to be large.</p></div>
+        </div>
+        <details class="why"><summary data-k="Why">Why two directions? Isn't one cross-entropy enough?</summary><div class="why-body">
+          <p><b>The two terms normalize over different sets.</b> Image-to-text asks the model to rank all captions for one image; it says nothing about whether one caption attracts every image. Text-to-image asks it to rank all images for one caption. A model trained in one direction only can learn a "hub" caption (a generic sentence such as "image") that scores high with every image: harmless to the image-to-text loss if each image's own caption is a little higher, but bad for text-to-image retrieval.</p>
+          <p><b>Both tasks are used.</b> Zero-shot classification ranks texts for an image (row direction); search ranks images for a text (column direction). Training both gives both.</p>
+          <p><b>History.</b> ConVIRT weighted the two directions 0.75 and 0.25; CLIP used equal weights. The gradient (M1) shows that each pair then receives one row term and one column term.</p>
+          <p class="tip"><b>In an interview:</b> "Rows normalize over captions, columns over images. One direction alone allows hub captions or hub images that match everything. The symmetric loss trains both classification and retrieval."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="c1Sim">
+          <header><h3>Similarity-matrix explorer</h3><span class="eyebrow">Exact softmax · six pairs</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <label class="ctl"><span>Temperature τ</span><input type="range" id="c1SimT" min="0" max="7" step="1" value="3"><output id="c1SimTo"></output></label>
+              <label class="ctl"><span>Training progress</span><input type="range" id="c1SimQ" min="0" max="100" step="5" value="60"><output id="c1SimQo"></output></label>
+              <div class="ctl"><span>Show</span><div class="seg c1-wrap" id="c1SimV"><button type="button" data-v="0">cosine</button><button type="button" data-v="1">rows: image → text</button><button type="button" data-v="2">columns: text → image</button></div></div>
+              <label class="check"><input type="checkbox" id="c1SimDup"> Make pair 6 a second "a red circle" (false negative)</label>
+            </div>
+            <svg class="diag c1-sim" id="c1SimSvg" viewBox="0 0 330 340" role="img" aria-label="A six by six matrix of similarities between six drawn images (rows) and six captions (columns), with the true pairs on the diagonal"></svg>
+            <div class="c1-caps" id="c1SimCaps"></div>
+            <div class="results" id="c1SimRes"></div>
+            <p class="figcap">Toy embeddings in 8 dimensions: 4 for the colour and 4 for the shape. "Training progress" mixes each image's and caption's true attribute vector with a fixed random direction (0% = random, 100% = only the attributes), then normalizes. At 100%, an image and a caption that share the colour or the shape have cosine 0.5, and those that share both have cosine 1. Identical captions always get identical embeddings, because the text encoder is deterministic.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> At the defaults (τ = 0.07, progress 60%), image I1 gives its own caption 96.5% and the hardest negative, T5 "a red square" (same colour, cosine 0.38), 2.5%; the loss is 0.322, but the two directions differ: 0.045 for image → text and 0.600 for text → image, because some captions sit closer to another image than to their own. Set τ = 1: the loss rises to 1.320 and I1's own caption gets only 24.1% (chance is 16.7%), with the ranking unchanged; even at 100% progress the loss stays at 1.147. Set τ = 0.01 at 0% progress: random embeddings give a loss of 29.8, confident and wrong. Back at τ = 0.07 and 60%, tick the false negative: rows I1 and I6 now split between T1 and T6 (49.2% and 47.8% on their own caption), the loss rises to 0.560, and no embedding can bring it below 0.231 per direction.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>The learned temperature.</b> The logit scale \(s = 1/\tau\) is not tuned by hand. CLIP stores \(t = \ln s\) as a trainable scalar, initializes it to the equivalent of τ = 0.07 (s = 14.3, the value used by Wu et al.'s instance discrimination and MoCo, lesson 11.2), and clips it so that the logits are never multiplied by more than 100. ALIGN did the same with a different start: initialized at τ = 1, its learned temperature converged to about 1/64. In ALIGN's ablation (MSCOCO image-to-text recall@1), the learned value gave 51.7, fixed 1/64 gave 52.2 and fixed 1/128 gave 52.2, but fixed 1/32 gave only 39.6: too warm a softmax hurts badly, while the learned value lands close to the best fixed one without a sweep.</p>
+          <p>Lesson 8.4 called the scale of a normalized softmax "the temperature that cosines need"; lesson 11.2 showed that τ decides how much of the push goes to the hardest negatives. Two new things happen here. First, the scale is learned, and M3 shows why it would grow forever without a cap: whenever every positive already outranks its negatives, a larger scale always lowers the loss. Second, the cap is a safety rail: at scale 100 a cosine gap of 0.05 is already a logit gap of 5, so a few hard pairs dominate the gradient, and the toy lab below shows how unstable a fixed scale of 100 can be.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why learn \(\ln s\) rather than s or τ directly?</summary><div class="why-body">
+          <ol>
+            <li><b>Positivity for free.</b> \(s = e^{t}\) is positive for any real \(t\); no clamp is needed at zero.</li>
+            <li><b>Multiplicative steps.</b> A gradient step changes \(t\) by an amount, so it changes \(s\) by a factor: going from 14 to 28 takes the same effort as from 50 to 100. The scale spans two orders of magnitude, so this matches how it should move.</li>
+            <li><b>Well-scaled gradient.</b> \(\partial\mathcal{L}/\partial t = s\,\partial\mathcal{L}/\partial s\); with Adam, which normalizes per-parameter step sizes, a scalar parameter in log space behaves like the other weights.</li>
+          </ol>
+          <p>The same reason is why OpenCLIP's training code clamps \(t\) to \(\ln 100 = 4.6052\) after every optimizer step: the clamp acts on the stored parameter.</p>
+          <p class="tip"><b>In an interview:</b> "The logit scale is stored as its log, initialized at ln(1/0.07), learned with everything else and clipped at ln 100. Learning it removes a sweep; the cap stops it from growing without bound once the batch is separable."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Scale.</b> All CLIP models were trained for 32 epochs over the 400 million pairs (12.8 billion samples seen) with a batch of 32,768, Adam with decoupled weight decay and a cosine learning-rate schedule. The largest ResNet (RN50x64) took 18 days on 592 V100 GPUs; the largest ViT (ViT-L/14) took 12 days on 256 V100 GPUs, plus one extra epoch at 336 × 336 pixels for the ViT-L/14@336px model, CLIP's best. To fit this in memory the authors used mixed precision, gradient checkpointing, half-precision Adam statistics and half-precision text-encoder weights.</p>
+          <p><b>The matrix across devices.</b> Every image must be compared with every caption of the global batch, but each GPU holds only its local slice. CLIP <i>sharded</i> the similarity computation: each GPU gathers the embeddings of all devices (an all-gather of 32,768 vectors per tower), then computes only the rows for its own images and the columns for its own captions. With 256 GPUs, a GPU holds 128 pairs and computes a 128 × 32,768 block in each direction instead of the full 32,768 × 32,768 matrix. Lesson 11.2's M5 counted the cost of in-batch negatives; M5 here counts the bytes. Lesson 12.2 shows SigLIP's way around the all-gather.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does the batch need to be so large, and why gather features instead of keeping each GPU's batch local?</summary><div class="why-body">
+          <p><b>Negatives come from the batch.</b> Each image's negatives are the other captions in the same softmax. If each of 256 GPUs computed the loss on its own 128 pairs, every softmax would have 127 negatives, and the chance level, the most the loss can tell apart (lesson 11.2's \(\log N\) bound), would be \(\ln 128 = 4.85\) nats instead of \(\ln 32{,}768 = 10.40\).</p>
+          <p><b>Harder negatives.</b> With 32,768 captions, an image of a golden retriever on a beach is likely to meet "a labrador on a beach" in the same batch; with 128, almost never. Distinguishing such near misses is what forces fine-grained features.</p>
+          <p><b>What it costs.</b> The gather moves every embedding to every device and back again in the backward pass, and the softmax couples all devices. That coupling is the motivation for SigLIP's pairwise sigmoid loss (12.2). The toy lab below and M5 put numbers on both sides.</p>
+          <p class="tip"><b>In an interview:</b> "Negatives are in-batch, so the softmax must span the global batch: all-gather the embeddings, compute local rows and columns against all of them. The all-gather is cheap next to the encoders but it couples every device, which is what SigLIP removes."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== ZERO-SHOT ===================== -->
+    <section class="sec" id="zeroshot" data-title="Zero-shot classification">
+      <div class="slide">
+        <h2>Zero-shot classification</h2>
+        <div class="prose">
+          <p><b>The classifier is written in text.</b> To classify into K classes without any training image:</p>
+          <ol>
+            <li>Turn each class name into a sentence with a template, for example "a photo of a {dog}.".</li>
+            <li>Encode the K sentences with the text tower and normalize: K unit vectors \(w_1,\dots,w_K\). Stack them as the rows of a weight matrix \(W\). This is done once and cached.</li>
+            <li>Encode the image and normalize: \(u\).</li>
+            <li>The logits are \(s\,W u\), and the prediction is their softmax.</li>
+          </ol>
+          <p>This is exactly the normalized softmax of lesson 8.4 (a cosine classifier with scale \(s\)), with sentences in the role of the class vectors. M2 writes it out. The only thing that has changed from a trained classifier is where \(W\) comes from: not from gradient descent on labelled images, but from the text encoder. Swapping the class list costs K text-encoder passes.</p>
+          <p><b>How well it works.</b> CLIP's best model, ViT-L/14@336px, reached 76.2% top-1 on ImageNet zero-shot, the accuracy of the original supervised ResNet-50, without using any of ImageNet's 1.28 million training labels. Visual n-grams reached 11.5% in 2017. Zero-shot CLIP beat a fully supervised linear probe on ResNet-50 features on 16 of the 27 datasets in the paper's evaluation suite.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Is it really zero-shot? CLIP may have seen the test images on the web.</summary><div class="why-body">
+          <p><b>The concern.</b> 400 million web images may include copies of test images, and the model would then be remembering, not generalizing.</p>
+          <p><b>What the authors measured.</b> They ran a duplicate detector between the pretraining data and 35 evaluation datasets. 9 had no detected overlap; the median overlap was 2.2% (mean 3.2%). Comparing accuracy on the overlapping and clean subsets, only 7 datasets moved by more than 0.1%, and the largest gain was 0.6% (Birdsnap, with 12.1% overlap). Country211 had the most overlap, 21.5%, and gained only 0.2%.</p>
+          <p><b>The broader point.</b> "Zero-shot" here means no training examples <i>for this task</i>. CLIP certainly saw many dogs captioned "dog" on the web; the claim is only that it was never trained on the benchmark's label set. Lesson 12.3 meets the same question for open-vocabulary detection, where the "novel" classes were often present in the image–text pretraining data.</p>
+          <p class="tip"><b>In an interview:</b> "Zero-shot means no labelled examples for the target task, not that the concepts were never seen. CLIP's overlap analysis found a median of 2.2% test images in the pretraining data and at most 0.6% accuracy change."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Prompt engineering.</b> The text encoder was trained on captions, which are sentences, and a bare word is rare as a whole caption. On ImageNet, the template "A photo of a {label}." instead of the bare class name raised accuracy by 1.3 points. Context about the dataset helps more: "A photo of a {label}, a type of pet." on Oxford-IIIT Pets; specifying food or aircraft on Food-101 and FGVC Aircraft; "a satellite photo of a {label}." for satellite images; quotation marks around the text or number for OCR datasets.</p>
+          <p><b>Polysemy.</b> A class name alone can be ambiguous. ImageNet contains both "crane" the bird and "crane" the construction machine; in Oxford-IIIT Pets, "boxer" is a dog breed, but in captions it is often an athlete. Two classes with the same name get the same text embedding and the same weight row: the classifier cannot tell them apart at all. CLIP's released ImageNet class names fix such cases by hand: "construction crane" and "crane bird", "metal nail" (CLIP read "nail" as a fingernail), "kite (bird of prey)" (not the toy). OpenAI's notes report that these edits added 1.5 points of top-1 for ViT-B/32; they were tuned by trial and error on ImageNet's <i>training</i> set, a reminder that "zero-shot" numbers can contain some tuning on the target data. Dataset context such as "a type of pet" pushes "boxer" towards the dog in the same way.</p>
+          <p><b>Ensembling.</b> CLIP used 80 templates for ImageNet ("a bad photo of a {}.", "a sculpture of a {}.", "a photo of the large {}." and so on), encoded every template for every class, and averaged the normalized embeddings per class, then normalized again. The averaged vector is still one weight row per class, so it is computed once and cached: the classifier costs the same as with one template. Ensembling added 3.5 points on ImageNet; together with the template, almost 5 points. OpenAI later reported that a greedy search kept only 7 of the 80 templates ("itap of a {}.", "a bad photo of the {}.", "a origami {}.", "a photo of the large {}.", "a {} in a video game.", "art of the {}.", "a photo of the small {}.") and did slightly better than all 80: different scales, a hard view and abstract renditions. Averaging embeddings is not the same as averaging the K-way probabilities of each template (M4).</p>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="bench" id="c1Zs">
+          <header><h3>Zero-shot classifier builder</h3><span class="eyebrow">Toy text encoder · exact arithmetic</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Image</span><div class="seg c1-wrap" id="c1ZsImg"><button type="button" data-v="0">crane by a lake</button><button type="button" data-v="1">construction crane</button><button type="button" data-v="2">boxer (dog)</button><button type="button" data-v="3">heron, a drawing</button></div></div>
+              <div class="ctl"><span>Class names</span><div class="seg" id="c1ZsName"><button type="button" data-v="0">raw</button><button type="button" data-v="1">edited</button></div></div>
+              <div class="ctl"><span>Templates</span><span class="c1-checks"><label class="check"><input type="checkbox" id="c1ZsT0" checked> {}</label><label class="check"><input type="checkbox" id="c1ZsT1"> a photo of a {}.</label><label class="check"><input type="checkbox" id="c1ZsT2"> a drawing of a {}.</label></span></div>
+              <div class="ctl"><span>Ensemble by</span><div class="seg" id="c1ZsMode"><button type="button" data-v="0">averaging embeddings</button><button type="button" data-v="1">averaging probabilities</button></div></div>
+              <div class="ctl"><span>Logit scale s</span><div class="seg" id="c1ZsS"><button type="button" data-v="0">10</button><button type="button" data-v="1">30</button><button type="button" data-v="2">100</button></div></div>
+            </div>
+            <div class="c1-zsgrid">
+              <div class="scroll-x"><svg class="diag c1-zsw" id="c1ZsW" viewBox="0 0 500 236" role="img" aria-label="Heat map of the classifier's weight matrix: one row per class, one column per dimension of the toy embedding space, with the image embedding as the last row"></svg></div>
+              <svg class="diag c1-zsp" id="c1ZsP" viewBox="0 0 340 170" role="img" aria-label="Bar chart of the predicted probability of each of the six classes"></svg>
+            </div>
+            <div class="readout wrap" id="c1ZsRes"></div>
+            <p class="figcap">A toy embedding space with 14 named dimensions, so you can read what each vector contains. The text encoder adds the vectors of the words it knows ("crane" is half bird, half machine; "boxer" leans to "person"; "photo" and "drawing" add a style dimension) and normalizes. The image vectors are fixed. The six classes are those of a dataset with two "crane" classes, as in ImageNet. The bars name the dataset's classes; the matrix rows show the text actually encoded.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> With raw names, the two "crane" rows of W are identical, so on the crane photo the two crane classes tie at 42.3% each at s = 10 (heron 15.1%); at s = 100 they tie at exactly 50.0%: the scale changes confidence, never the tie. Switch to edited names ("crane bird", "construction crane"): 85.6% for the right crane at s = 10. On the boxer photo, the raw name "boxer" leans to athletes, and the dog gets 77.7% against 21.6% for beagle; "boxer dog" gives 93.7%. Pick the heron drawing with edited names: "a photo of a {}." gives heron 93.4%, "a drawing of a {}." 96.3%; ticking both gives 96.7% by averaging embeddings but 94.9% by averaging probabilities.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Why ensembling and context work.</b> A single template puts the class name in one particular context, and the text encoder's output depends on that context: "a photo of a crane" and "a drawing of a crane" are different points. Averaging over many contexts cancels the parts that come from the template and keeps the part that comes from the class, much as test-time augmentation averages over crops. Dataset context does the opposite: it adds information the class name lacks, such as "pet" for "boxer".</p>
+          <p><b>What prompts cannot fix.</b> A prompt can only select among concepts the encoders already separate. If the image features do not distinguish two classes, no wording helps; that is where few-shot linear probes or fine-tuning come in (part 2), and where learned prompts (CoOp, lesson 12.7) search the text embedding space directly instead of the space of English sentences.</p>
+        </div>
+        <details class="why"><summary data-k="Example">Writing a zero-shot classifier for a product, step by step</summary><div class="why-body">
+          <ol>
+            <li><b>Start from the label names you have</b> and look for duplicates and ambiguous names ("crane", "mouse", "apple", "boxer", "Java"). Rename them with a disambiguating word.</li>
+            <li><b>Add context that is true of the whole dataset:</b> "a product photo of a {}", "a close-up photo of a {} on a white background", "a satellite photo of {}".</li>
+            <li><b>Ensemble 5 to 80 templates</b> by averaging normalized embeddings, then normalize again; cache the K vectors.</li>
+            <li><b>Add a background or "other" class</b> if images may contain none of the K classes: a softmax over K classes always picks one. Better, calibrate a threshold on the top cosine on held-out data.</li>
+            <li><b>Measure on 100–500 labelled images</b> before trusting it: zero-shot accuracy varies widely between datasets (the paper reports strong results on many natural-image sets and weak ones on satellite images, tumour detection and counting).</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Fix duplicated or ambiguous class names, add dataset context, ensemble templates in embedding space, handle the none-of-the-above case explicitly, and validate on a small labelled set."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== LIVE LAB ===================== -->
+    <section class="sec" id="toylab" data-title="Live lab: a tiny CLIP">
+      <div class="slide">
+        <h2>Live lab: a tiny CLIP</h2>
+        <div class="prose">
+          <p>This lab trains a dual encoder from scratch in your browser, with CLIP's loss and learned temperature, on 10 × 10 pictures of coloured shapes and generated captions such as "a small red circle". Six colours, four shapes and two sizes give 24 colour–shape classes. Six of them, one per colour (for example red triangle and blue cross), never appear in training, neither as an image nor in a caption: every word is seen, but never in that combination. After training, the 24 classes are written as text and the model classifies pictures of all of them, including the six it has never seen. That is zero-shot classification in miniature: the classifier for "red triangle" exists only because the text encoder can combine "red" and "triangle".</p>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="bench" id="c1Lab">
+          <header><h3>Live lab: zero-shot on colour–shape combinations it never saw</h3><span class="eyebrow">Trained in your browser · CLIP loss · 5 seeds measured</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Batch B</span><div class="seg" id="c1LabB"><button type="button" data-v="16">16</button><button type="button" data-v="64">64</button><button type="button" data-v="256">256</button></div></div>
+              <div class="ctl"><span>Budget</span><div class="seg" id="c1LabBud"><button type="button" data-v="0">16,384 pairs</button><button type="button" data-v="1">128 steps</button></div></div>
+              <div class="ctl"><span>Temperature</span><div class="seg" id="c1LabT"><button type="button" data-v="0">learned</button><button type="button" data-v="1">τ = 1</button><button type="button" data-v="2">τ = 0.01</button></div></div>
+              <div class="ctl"><span>Seed</span><div class="seg c1-wrap" id="c1LabSeed"><button type="button" data-v="1">1</button><button type="button" data-v="2">2</button><button type="button" data-v="3">3</button><button type="button" data-v="4">4</button><button type="button" data-v="5">5</button></div></div>
+              <button class="btn sm primary" type="button" id="c1LabRun">Train</button>
+              <button class="btn sm" type="button" id="c1LabStop" disabled>Stop</button>
+            </div>
+            <div class="c1-labgrid">
+              <svg class="diag" id="c1LabLoss" viewBox="0 0 345 170" role="img" aria-label="Training loss divided by ln B, and the logit scale on a log axis, against training progress"></svg>
+              <svg class="diag" id="c1LabGrid" viewBox="0 0 320 182" role="img" aria-label="Zero-shot accuracy for each of the 24 colour and shape classes, with the six classes never seen in training outlined"></svg>
+              <svg class="diag" id="c1LabImg" viewBox="0 0 334 190" role="img" aria-label="Eight training pictures with their captions"></svg>
+            </div>
+            <div class="readout wrap" id="c1LabStat"></div>
+            <div class="results" id="c1LabRes"></div>
+            <p class="figcap">Pictures: one shape near the centre (±1 px), small or large, in one of six hues with random saturation, brightness and background, plus pixel noise. Training pairs are drawn fresh at every step from the 18 seen colour–shape combinations × 2 sizes, 36 distinct captions. Image tower: the 300 pixel values → 48 ReLU units → a linear projection to 16 dimensions. Text tower: the sum of learned vectors for the 13 words, 16 dimensions. Both outputs are L2-normalized; the loss is CLIP's symmetric cross-entropy over the B × B matrix; Adam, learning rate 0.01 × √(B/64) with cosine decay; the logit scale starts at 14.3 (τ = 0.07) and is clipped at 100. Zero-shot test: each of the 24 classes is the normalized average of its "small" and "large" caption embeddings (a two-template ensemble); 300 test pictures of the six new combinations and 300 of the seen ones; chance is 1 in 24, 4.2%. Ranges are seeds 1–5, measured in Node with this exact code; seed 1 here reproduces them. A run takes 1 to 4 s on a desktop CPU, a few times longer on a phone.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> Train the defaults (batch 64, 16,384 pairs, learned τ, seed 1). On the six combinations it never saw, zero-shot accuracy goes from 11.3% (untrained) to 42.0%, against 4.2% chance; the colour is right 99.0% of the time and the shape 43.0%. On seen combinations it reaches 76.7%. The logit scale climbs from 14.3 to 22.4 and stops far below the cap. Over seeds 1–5: 42–51% on new and 71–79% on seen combinations. Now set τ = 1: the loss stalls at 3.31 against a chance level of 4.16, and seen accuracy only reaches 45–56%. Set τ = 0.01: seen accuracy scatters from 39% to 73% across seeds, and at batch 256 from 0% to 28%.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>What the lab shows.</b></p>
+          <ul>
+            <li><b>Zero-shot works because the classifier is composed in text.</b> At the defaults, the six never-seen combinations are classified at 42–51% (seeds 1–5), ten times chance, by a weight vector that no picture of that class ever trained. The text tower learned "red" from red circles, squares and crosses, and "triangle" from triangles of other colours; their sum points close enough to where the image tower puts a red triangle.</li>
+            <li><b>Composition is partial.</b> Seen combinations reach 71–79%, so about 30 points are lost on new ones. The colour of a new combination is almost always right; the shape is where it fails, and the wrong answer is a shape the model has seen in that colour. The image tower partly learned "red triangle" as a whole rather than "red" plus "triangle". The same gap, at web scale, is why CLIP struggles with rare attribute–object pairs (part 2).</li>
+            <li><b>The learned temperature finds its own level.</b> From 14.3 the scale rises to 20.0–22.6 at batch 64, 23–28 at batch 16 and 15–17 at batch 256 (16,384 pairs). It stops far below the cap of 100. Fixed values show why it matters: at τ = 1 the softmax is too flat to learn quickly (seen 45–56%, loss stuck near 3.31); at τ = 0.01 training becomes erratic (seen 39–73%, and 0–28% at batch 256).</li>
+            <li><b>Batch size has to be compared at a fixed budget.</b> At 16,384 pairs, batch 16 and batch 64 tie (seen 71–78% and 71–79%), and batch 256 falls behind (35–56%) because it makes only 64 updates. At a fixed 128 steps, larger batches win on seen combinations, from 43–60% at batch 16 to 52–70% at 64 and 54–73% at 256, but the step from 64 to 256 adds little: with only 36 distinct captions, 83% of the rows in a batch of 64, and 100% in a batch of 256, share their caption with another row.</li>
+          </ul>
+        </div>
+        <details class="why"><summary data-k="Why">Why does a bigger batch stop helping in the lab, when CLIP needed 32,768?</summary><div class="why-body">
+          <p><b>A new row is only useful if it is a new negative.</b> The lab has 36 distinct captions. In a batch of 256, each caption appears about 7 times on average (256 / 36 = 7.1), and the probability that a row's caption appears elsewhere in the batch is \(1 - (35/36)^{255} \approx 99.9\%\). The duplicates are false negatives: the loss asks an image to prefer its own copy of "a small red circle" over an identical sentence, which is impossible. The similarity explorer above shows the floor this creates.</p>
+          <p><b>At web scale this rarely happens.</b> CLIP's 400 million captions are almost all distinct, so a batch of 32,768 holds 32,767 different negatives, and the more there are, the more likely some are hard (another dog breed, another beach). The value of a large batch is the supply of hard negatives, which grows with the diversity of the data.</p>
+          <p><b>But exact duplicates do exist on the web</b> ("image", "photo", product names, stock-photo captions), and near-duplicates more so. They are one reason the learned temperature stays finite (M3), and one reason SigLIP's per-pair loss (12.2) degrades more gracefully.</p>
+          <p class="tip"><b>In an interview:</b> "A big batch helps because it brings more and harder negatives, which needs diverse captions. With repeated captions extra rows add false negatives instead. Always compare batch sizes at a fixed budget: at a fixed number of pairs, a big batch means fewer updates."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why does the learned scale stop at about 20 instead of hitting the cap?</summary><div class="why-body">
+          <ol>
+            <li><b>The gradient on the scale</b> is \(\partial\mathcal{L}/\partial s = \tfrac{1}{2N}\sum_{ij}(P_{ij} + Q_{ij} - 2\delta_{ij})\,c_{ij}\), with \(c_{ij}\) the cosines and \(P, Q\) the row and column softmaxes. Read it as "expected cosine under the softmax minus the cosine of the positive": a sharper softmax helps exactly when the positive has the highest cosine.</li>
+            <li><b>If every positive wins</b>, the expected cosine is below the positive's, the derivative is negative, and the scale grows forever (M3). This is why CLIP needs a cap: on clean, separable data nothing stops it.</li>
+            <li><b>Here, many rows cannot win.</b> Duplicated captions tie exactly, and small shapes are often confused. For those rows, a sharper softmax puts more weight on a wrong or tied candidate, so they push the scale down. The scale settles where the two pushes balance: about 22 at batch 64.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "The learned temperature keeps sharpening while positives outrank negatives, so it needs a cap. Ambiguous or duplicated pairs push back, and with enough of them it settles below the cap; a temperature pinned at the cap is a hint that the batch is easy."</p>
+        </div></details>
+      </div>
+    </section>
