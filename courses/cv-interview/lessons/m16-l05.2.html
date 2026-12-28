@@ -1,0 +1,465 @@
+    <!-- ===================== MONITORING ===================== -->
+    <section class="sec" id="watch" data-title="Monitoring as a running system">
+      <div class="slide">
+        <h2>Monitoring as a running system</h2>
+        <div class="prose">
+          <p>Lesson <a href="#m09-l04">9.4</a> listed the signals to watch after deployment: input statistics and feature-distribution distances, the predicted-class histogram and label-shift estimates, confidence and OOD reject rates, and labelled audits per slice. This section turns that list into a system: what is computed where, against which reference, how often, and who is woken up.</p>
+          <ol>
+            <li><b>Log the right things at serving.</b> For every request: model release, client or camera, site, time, a few image statistics, the top scores and the decision. For a random share: the embedding (or a low-dimensional projection), and on consent and within retention limits, the image itself for audits. Logging embeddings for all traffic is rarely needed; a 1% sample gives thousands per hour.</li>
+            <li><b>Aggregate into windows.</b> Per slice (site, device type, model release) and per window (an hour, a day), compute histograms and counts. Choose the window so that it holds enough images for the statistic to be stable (M1 shows the noise floor), and slice before you aggregate: a shift at one site is diluted to nothing in a global histogram, as a canary is diluted in global error rates.</li>
+            <li><b>Compare with a reference.</b> The reference is the evaluation-time distribution for the deployed release, or a recent healthy period. It must be much larger than a window, or its own sampling noise becomes a permanent offset (the widget below shows this at large windows).</li>
+            <li><b>Turn distances into alarms.</b> A threshold on each window (PSI, KS, a domain classifier's AUROC, MMD), or a CUSUM that accumulates small persistent changes (M2). Each alarm has an owner, a runbook and a severity.</li>
+            <li><b>Close the loop.</b> An alarm triggers an investigation and, if it is real, an early audit of the affected slice. The audit, not the drift statistic, decides whether to retrain (next sections), and its images go to the labelling queue (lesson <a href="#m16-l02">16.2</a>).</li>
+          </ol>
+          <p><b>Multivariate inputs.</b> PSI and KS look at one number at a time: a brightness statistic, one embedding coordinate, the top score. For whole embeddings, use the kernel two-sample test (MMD, Gretton et al., JMLR 2012) on a projection, or train a domain classifier to tell reference from recent windows: an AUROC near 0.5 means no detectable shift, and the images it finds most "recent" show what changed, which Rabanser et al. found useful for judging whether a shift is harmful.</p>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="bench" id="dm5Drift">
+          <header><h3>Drift monitor on a simulated stream</h3><span class="eyebrow">Seeded simulation · computed in your browser</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Detector</span><div class="seg" id="dm5DrKind"><button type="button" data-v="0">PSI</button><button type="button" data-v="1">KS test</button><button type="button" data-v="2">CUSUM</button></div></div>
+              <div class="ctl"><span>Images per window</span><div class="seg" id="dm5DrM"><button type="button" data-v="0">100</button><button type="button" data-v="1">1,000</button><button type="button" data-v="2">10,000</button></div></div>
+            </div>
+            <div class="controls">
+              <div class="ctl"><span>Shift (in SD)</span><div class="seg" id="dm5DrD"><button type="button" data-v="0">0</button><button type="button" data-v="1">0.05</button><button type="button" data-v="2">0.1</button><button type="button" data-v="3">0.3</button><button type="button" data-v="4">1</button></div></div>
+              <div class="ctl"><span>Seed</span><div class="seg" id="dm5DrSeed"><button type="button" data-v="1">1</button><button type="button" data-v="2">2</button><button type="button" data-v="3">3</button><button type="button" data-v="4">4</button><button type="button" data-v="5">5</button></div></div>
+            </div>
+            <div class="controls">
+              <label class="ctl"><span id="dm5DrThrL">CUSUM threshold h</span><input type="range" id="dm5DrThr" min="1" max="15" step="0.5" value="5"><output id="dm5DrThrO"></output></label>
+            </div>
+            <div class="scroll-x"><svg class="diag dm5-svg" id="dm5DrSvg" viewBox="0 0 480 240" role="img" aria-label="The detector's statistic over 240 windows, with the threshold, the start of the shift and the alarms"></svg></div>
+            <div class="results" id="dm5DrRes"></div>
+            <p class="figcap">A monitored statistic per image (think of a standardized brightness score, or one coordinate of an embedding) is Gaussian with mean 0 and SD 1 in a reference of 20,000 images. 240 windows follow; from window 160 the mean moves by the chosen shift. PSI uses 10 equal-mass bins of the reference; the KS test compares the window's distribution with the reference at level α; the CUSUM accumulates the window's standardized mean with \(k = 0.5\) and restarts after each alarm. Red dots are false alarms (before the shift), green dots alarms after it.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> The default (CUSUM, 1,000 images per window, a 0.1-SD shift, seed 1) has no false alarm and detects the shift 2 windows after it starts. Switch to PSI: its mean rises only from 0.009 to 0.017 and it never reaches 0.1. Switch to the KS test: 8 false alarms before the shift, then detection in 1 window. Now PSI with 100 images per window and no shift: 53 false alarms in 160 windows (53 to 65 over the five seeds), because the noise floor (B − 1)/m is 0.090, right under the usual 0.1. Raise the PSI threshold to 0.25: 0 to 4 false alarms. At 10,000 images per window and a 0.05-SD shift, KS and CUSUM fire within 1 or 2 windows on all five seeds, on a change of one twentieth of an SD, while PSI stays at 0.004. A 0.3-SD shift gives a PSI near 0.09 at 1,000 and 10,000 images, under the 0.1 rule whatever the sample size. Seed 3 at 10,000 images per window shows 11 CUSUM false alarms with no shift: the reference mean is itself off by sampling noise, and big windows turn that small offset into a persistent signal.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <h3>Alert design: false alarms against detection delay</h3>
+        <div class="prose">
+          <p>Every threshold trades false alarms against delay. The widget shows it for one monitor; a system has hundreds, and the false alarms add up. Design from the budget backwards.</p>
+          <ol>
+            <li><b>Count the monitors.</b> 200 cameras × 3 statistics with hourly windows is 600 monitors producing 14,400 windows a day.</li>
+            <li><b>Set the budget.</b> How many false pages a day can the on-call person handle and still take them seriously? One is a reasonable target for a page; dashboards can be noisier.</li>
+            <li><b>Derive the threshold.</b> One false alarm a day over 14,400 windows needs about 14,400 windows between false alarms per monitor. For a CUSUM with \(k = 0.5\), that is \(h \approx 7.7\) (M2), and a 1-SD shift is then detected after about 16 windows instead of 10 at \(h = 5\). At \(h = 5\) the same 600 monitors would page about 15 times a day.</li>
+            <li><b>Tier the response.</b> Page for what costs money now (the cascade's pass rate tripled, the reject rate jumped at many sites, a model crashed); open a ticket for slow drift at one site; put the rest on a dashboard. Aggregate first: a fleet-level monitor on all cameras together catches a common change with far fewer windows, and per-camera monitors with stricter thresholds catch local ones.</li>
+          </ol>
+        </div>
+        <details class="why"><summary data-k="Why">Why does a drift alarm not mean that the model got worse?</summary><div class="why-body">
+          <ol>
+            <li><b>The statistic watches the input, not the error.</b> A brightness shift matters only if the model is sensitive to brightness there. A model trained with strong colour augmentation may not care about a 0.3-SD change at all.</li>
+            <li><b>Large samples make every change significant.</b> At 10,000 images per window, the KS test flags a 0.05-SD shift every time (M1). Significance says the distribution moved, not that it matters.</li>
+            <li><b>Some harmful changes do not move the inputs.</b> Concept shift (the meaning of a label changes) and a new class that looks like an old one leave input statistics unchanged; lesson <a href="#m09-l04">9.4</a> explains why only labelled audits catch them, and 0.1's EXIF incident left the channel statistics unchanged too.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> A retailer's cameras get a new white balance in spring. Every colour monitor fires across 40 stores in a day. An early audit of 300 frames from those stores shows counting accuracy within its interval of the last month's. The correct action is to update the reference to the new period, record why, and close the alert, not to retrain.</p></div>
+          <p class="tip"><b>In an interview:</b> "Drift monitors decide when to look; the labelled audit decides whether it matters. I size thresholds from a false-alarm budget, not from a textbook constant."</p>
+        </div></details>
+        <details class="why"><summary data-k="How">How do you track performance per site after deployment?</summary><div class="why-body">
+          <p>Lesson <a href="#m09-l03">9.3</a> showed that a model can learn a site's label rate as a shortcut, and that a new site with a different case mix can break it. After deployment, per-site tracking has three parts.</p>
+          <ol>
+            <li><b>Per-site monitors</b> on inputs, outputs and the predicted positive rate. A site whose positive rate jumps with no change in its referrals is a shortcut signal.</li>
+            <li><b>A per-site audit sized for the drop that matters.</b> Near 90% accuracy, 400 labelled images give ±1.5 points of standard error (lesson <a href="#m09-l04">9.4</a>'s rule); per site, that is 400 per site per period. Sites with little traffic are pooled over longer periods, and their interval is shown, not hidden.</li>
+            <li><b>Multiple comparisons.</b> With 50 sites, a 5%-level test per site flags about 2.5 sites by chance each period. Control the false discovery rate across sites (lesson <a href="#m16-l04">16.4</a>, M5), or follow up only sites that stay low for two periods.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Each site gets monitors, an audit sized from the drop I need to see, and a multiple-comparison correction across sites. A new site starts in shadow or with a heavier audit until its interval is narrow."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why must the reference window be much larger than the monitoring window?</summary><div class="why-body">
+          <p><b>The reference is a sample too.</b> Its mean differs from the true mean by about \(\sigma/\sqrt{n_{\text{ref}}}\). With \(n_{\text{ref}} = 20{,}000\), that is 0.007 SD. A window of \(m\) images has its own error \(\sigma/\sqrt{m}\). The statistic compares the two, so its variance includes both: \(\sigma^2(1/m + 1/n_{\text{ref}})\).</p>
+          <p><b>The reference error does not average out.</b> It is the same for every window. With \(m = 10{,}000\), the windows' own error is 0.010 SD, comparable to the reference's 0.007: a CUSUM sees a constant offset in every window and accumulates it, which is what seed 3 shows in the widget (11 false alarms with no shift). A test on a single window accounts for the variance, but a detector that accumulates evidence over windows cannot remove a fixed bias.</p>
+          <p><b>What to do.</b> Make the reference at least ten times larger than a window (a month of traffic for hourly windows), or refresh the reference periodically and treat it as an estimate; for a CUSUM, use a reference from the same period of the week to avoid daily and weekly cycles.</p>
+          <p class="tip"><b>In an interview:</b> "The reference has noise of its own; at big windows that noise looks like a permanent shift, so I keep the reference ten times larger than the window."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== FEEDBACK LOOPS ===================== -->
+    <section class="sec" id="loops" data-title="Feedback loops">
+      <div class="slide">
+        <h2>Feedback loops and the random audit</h2>
+        <div class="prose">
+          <p><b>Labels exist only for what the model flagged.</b> In moderation, fraud, inspection and medical triage, people review what the model flags. Every flagged item gets a label, so <i>precision</i> is measured exactly. An item the model did not flag is never reviewed. Its errors (the misses) appear only if someone complains, a customer returns a product, or a patient comes back. <i>Recall</i> cannot be measured from the review queue at all.</p>
+          <p><b>Two kinds of loop</b> (Sculley et al., section 4). In a <i>direct</i> loop, the model chooses its own next training data: a product search trained on purchases after searches learns only from queries it already answered well (lesson <a href="#m16-l01">16.1</a>'s example), and a defect model retrained on flagged parts never sees the defect type it misses. In a <i>hidden</i> loop, two systems influence each other through the world, and neither team sees it. Ensign et al. showed how a loop runs away: a system that sends officers where crime was recorded records more crime there, and the allocation never corrects itself; reports from the public weaken the loop but do not remove it.</p>
+          <p><b>The fix is randomization.</b> Sculley et al.'s remedy is to keep part of the data outside the model's influence. For a vision system that means a <b>random audit</b>: a sample of items the model did <i>not</i> flag, reviewed by people, with known sampling rates. Weighting each audited item by the inverse of its sampling probability gives an unbiased estimate of the number of misses (M4).</p>
+        </div>
+        <div class="bench" id="dm5Fb">
+          <header><h3>Feedback-loop simulator</h3><span class="eyebrow">Seeded simulation · assumptions in the caption</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <label class="ctl"><span>Audit near the threshold</span><input type="range" id="dm5FbBand" min="0" max="20" step="0.5" value="5"><output id="dm5FbBandO"></output></label>
+              <label class="ctl"><span>Audit floor, everywhere else</span><input type="range" id="dm5FbRest" min="0" max="3" step="0.05" value="0.5"><output id="dm5FbRestO"></output></label>
+            </div>
+            <div class="controls">
+              <div class="ctl"><span>Seed</span><div class="seg" id="dm5FbSeed"><button type="button" data-v="1">1</button><button type="button" data-v="2">2</button><button type="button" data-v="3">3</button><button type="button" data-v="4">4</button><button type="button" data-v="5">5</button></div></div>
+              <label class="check"><input type="checkbox" id="dm5FbNaive" checked> Recall from complaints</label>
+              <label class="check"><input type="checkbox" id="dm5FbPrec" checked> Precision</label>
+            </div>
+            <div class="scroll-x"><svg class="diag dm5-svg" id="dm5FbSvg" viewBox="0 0 480 250" role="img" aria-label="True recall, recall estimated from complaints, precision and the audit estimate with its interval over 26 weeks"></svg></div>
+            <div class="results" id="dm5FbRes"></div>
+            <p class="figcap">All numbers are assumptions for illustration. 200,000 items a week. Known defect type A: 1% of items, caught with recall 0.85. A new type B grows from 0 to 0.5% of items over 26 weeks; the model catches only 15% of it. The model also flags 0.2% of good items. Every flagged item is reviewed. Customers report 10% of the misses. Unflagged items split into a band just under the threshold (2% of them, holding half the missed A items and 5% of the missed B items) and the rest. The audit reviews the band and the rest at the chosen rates; the estimate pools the last 4 weeks and weights each audited miss by 1 / its sampling rate (M4), with a 95% interval.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> With the defaults (seed 1), true recall falls from 0.850 to 0.608 as type B grows. Recall from complaints still says 0.934, and precision, the one number the review queue measures exactly, <i>improves</i> from 0.806 to 0.826, because the flags that remain are a purer set of type A. The audit (1,167 items a week, about half the size of the review queue) estimates 0.633, with an interval of 0.556 to 0.735 that contains the truth; over the five seeds the estimates range from 0.597 to 0.648 and every interval contains the true value. Now set the floor to 0: the audit, now only near the threshold, says 0.912 with a narrow interval of 0.887 to 0.939, confidently wrong, because the new failure mode sits at low scores where nobody looks. Raise the floor to 2%: 0.617 (0.575 to 0.665), at 4,075 audited items a week.</div>
+      </div>
+      <div class="slide">
+        <details class="why"><summary data-k="Why">Why does precision go up while the system gets worse?</summary><div class="why-body">
+          <ol>
+            <li><b>Precision is computed over what the model flags.</b> \(\text{TP} / (\text{TP} + \text{FP})\). The misses are not in the formula.</li>
+            <li><b>A new failure mode adds misses, not flags.</b> Type B items are mostly not flagged, so the flagged set barely changes in size; the few B items that are caught are true positives, so precision ticks up.</li>
+            <li><b>The team sees good news.</b> Reviewer workload is stable, precision is up, complaints rise slowly (only 10% of misses are reported). Every dashboard built on the review queue says the model is fine.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> In the simulator's week 26: about 1,850 true positives and 1,150 misses. Recall is 1,850 / 3,000 = 0.62. Complaints cover about 115 of the misses, so recall "from complaints" is 1,850 / (1,850 + 115) = 0.94. The gap between the two is the selection bias of labels that exist only for what someone chose to look at.</p></div>
+          <p class="tip"><b>In an interview:</b> "Precision from the review queue is exact and recall from it is impossible. I measure recall with a random audit of unflagged items, with a floor everywhere, not only near the threshold."</p>
+        </div></details>
+        <details class="why"><summary data-k="How">How big must the audit be, and where should it look?</summary><div class="why-body">
+          <p><b>Positives are rare among unflagged items,</b> so most audited items are negatives and the audit is expensive per miss found. In week 26 of the simulator, 1,167 audited items a week find about 15 misses. Pooling four weeks gives about 60, and the interval on recall is still about ±0.09.</p>
+          <p><b>Stratify by score, with a floor.</b> Sampling more where misses are dense (just under the threshold) is efficient for the failure modes you already know. In week 1, with only type A misses, the stratified audit's variance is about 1.5 times smaller than a uniform audit of the same size (M4). By week 26, the new type B misses sit far from the threshold, and the same stratified audit is no better than a uniform one. With no floor at all, it is blind (0.912 when the truth is 0.608).</p>
+          <p><b>Size it from the change you must see.</b> With a small audit rate, the miss count found is nearly Poisson, so its relative error is about \(1/\sqrt{X}\) for \(X\) audited misses, and recall's standard error is about \(\text{rec}(1-\text{rec})/\sqrt{X}\). To see a drop from 0.85 to 0.75 at about 2.8 standard errors you need about 25 audited misses in the period before and 55 in the period after. At 1% prevalence and recall 0.85, one unflagged item in 660 is a miss, so that is roughly 15,000 to 25,000 audited items per period, spread over the time you can wait. If that is too expensive, audit by slice where the risk is, and accept a longer period elsewhere.</p>
+          <p class="tip"><b>In an interview:</b> "I audit unflagged items with known rates, heavier near the threshold and with a floor everywhere, weight by inverse probability, and size it from the recall drop I need to detect over the time I can wait."</p>
+        </div></details>
+        <details class="why"><summary data-k="How">How does production data return to the labelling queue?</summary><div class="why-body">
+          <p>Lesson <a href="#m16-l02">16.2</a> builds the labelling pipeline; monitoring decides what enters it. A healthy queue has several sources, each with a cap and a known sampling rule:</p>
+          <ul>
+            <li><b>The random audit</b> (the only unbiased source; it is also the evaluation stream).</li>
+            <li><b>Model disagreement</b> between the production model and a candidate or a larger model (shadow mode).</li>
+            <li><b>Low confidence and OOD rejects</b> (lesson <a href="#m09-l04">9.4</a>), and uncertainty sampling (lesson <a href="#m16-l02">16.2</a>'s active learning).</li>
+            <li><b>Slices flagged by drift monitors</b> and new sites, sampled at a higher rate for a while.</li>
+            <li><b>User reports, complaints and reviewer overrides</b>, which are biased towards visible errors but cheap.</li>
+          </ul>
+          <p><b>Keep the sources apart.</b> Everything except the random audit is selected by the model or by users, so it is good training data but biased evaluation data. Tag every item with how it was selected, use only the random audit (or its inverse-propensity weights) for the metrics, and keep a share of training data random too, or the next model learns only the cases the current one found hard.</p>
+          <p class="tip"><b>In an interview:</b> "The labelling queue has a random stream for measurement and targeted streams for training, each tagged with its selection rule, so I never compute a metric on data the model chose."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== RETRAINING ===================== -->
+    <section class="sec" id="retrain" data-title="Retraining">
+      <div class="slide">
+        <h2>Retraining: a trigger against a fixed cadence</h2>
+        <div class="prose">
+          <p>A model in a changing world loses accuracy over time. Retraining restores it, at a cost: compute, new labels, engineer time, and the risk that the new release is worse (every retrain is a release, and goes through the gates of part 1). Two policies:</p>
+          <ul>
+            <li><b>A fixed cadence:</b> retrain every \(T\) weeks. Simple to staff and plan. If accuracy decays steadily, the best \(T\) follows a square-root rule (M5): \(T^* = \sqrt{2K/(c\,d)}\), where \(K\) is the cost of one retrain, \(c\) the cost of one point of accuracy lost for one week, and \(d\) the decay in points per week.</li>
+            <li><b>A drift trigger:</b> retrain when the monitored loss (from the audit, with its noise) passes a level \(L\), after a lead time \(w\) for labelling and training. It reacts to sudden changes (a new camera model, a product launch), at the price of an audit precise enough to trigger on.</li>
+          </ul>
+          <p>Some products cannot retrain freely. A medical device's software can be changed after clearance only within what was authorized; the FDA's final guidance on predetermined change control plans for AI-enabled device software (published 4 December 2024) lets a manufacturer agree in advance on planned modifications, how they will be developed and validated, and an assessment of their impact, so that those changes need no new submission each time. Retraining there is a planned, validated release, not a nightly job.</p>
+        </div>
+        <div class="bench" id="dm5Rt">
+          <header><h3>Retraining cadence planner</h3><span class="eyebrow">Seeded simulation · published price · your own numbers</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>World</span><div class="seg" id="dm5RtPre"><button type="button" data-v="0">Slow decay only</button><button type="button" data-v="1">Decay and jumps</button></div></div>
+            </div>
+            <h4 class="dm5-sub">How the model ages</h4>
+            <div class="dm5-fields">
+              <label class="ctl"><span>Decay (points per week)</span><input type="number" id="dm5RtD" min="0" step="0.05" value="0.1"></label>
+              <label class="ctl"><span>Jump size (points)</span><input type="number" id="dm5RtJ" min="0" step="0.5" value="3"></label>
+              <label class="ctl"><span>Jumps per year</span><input type="number" id="dm5RtLam" min="0" step="0.5" value="3"></label>
+            </div>
+            <h4 class="dm5-sub">Cost of one retrain, K</h4>
+            <div class="dm5-fields">
+              <label class="ctl"><span>GPU-hours</span><input type="number" id="dm5RtGpuH" min="0" step="1" value="50"></label>
+              <label class="ctl"><span>$ per GPU-hour</span><input type="number" id="dm5RtGpuP" min="0" step="0.01" value="4.59"></label>
+              <label class="ctl"><span>New labels</span><input type="number" id="dm5RtLab" min="0" step="100" value="5000"></label>
+              <label class="ctl"><span>$ per label</span><input type="number" id="dm5RtLabP" min="0" step="0.05" value="0.5"></label>
+              <label class="ctl"><span>Engineer-days</span><input type="number" id="dm5RtEng" min="0" step="0.5" value="5"></label>
+              <label class="ctl"><span>$ per engineer-day</span><input type="number" id="dm5RtEngP" min="0" step="50" value="800"></label>
+              <label class="ctl"><span>Bad-release chance (%)</span><input type="number" id="dm5RtBad" min="0" max="100" step="1" value="5"></label>
+              <label class="ctl"><span>Cost of a bad release ($)</span><input type="number" id="dm5RtBadC" min="0" step="1000" value="50000"></label>
+            </div>
+            <h4 class="dm5-sub">Cost of lost accuracy, c, and the trigger</h4>
+            <div class="dm5-fields">
+              <label class="ctl"><span>Positives per week</span><input type="number" id="dm5RtPos" min="0" step="100" value="3000"></label>
+              <label class="ctl"><span>$ per missed positive</span><input type="number" id="dm5RtMiss" min="0" step="1" value="20"></label>
+              <label class="ctl"><span>Audit noise (SD, points)</span><input type="number" id="dm5RtSig" min="0" step="0.1" value="0.5"></label>
+              <label class="ctl"><span>Trigger level L (points)</span><input type="number" id="dm5RtL" min="0.1" step="0.5" value="2.5"></label>
+              <label class="ctl"><span>Lead time w (weeks)</span><input type="number" id="dm5RtW" min="0" max="26" step="1" value="1"></label>
+            </div>
+            <div class="scroll-x"><svg class="diag dm5-svg" id="dm5RtSvg" viewBox="0 0 480 240" role="img" aria-label="Cost per week for each fixed retraining interval from 1 to 52 weeks, with the drift-trigger policy's cost and the square-root rule"></svg></div>
+            <div class="results" id="dm5RtRes"></div>
+            <p class="figcap">Accuracy loss grows by the decay every week; jumps arrive at random at the chosen rate. A retrain resets the loss to zero at the end of its week. Cost per week = K × retrains + c × loss, averaged over 10 years and 20 seeds. The trigger sees the loss plus Gaussian audit noise and retrains w weeks after the first reading above L. The $4.59 per GPU-hour is Lambda's on-demand price for an HGX H100, read on 28 December 2026 (the same price lesson <a href="#m16-l03">16.3</a> uses); every other default is an assumption for illustration.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> The defaults give K = $9,230 (of which $4,000 is engineer time and $2,500 the expected cost of a bad release; the GPUs are only $230) and c = $600 per point-week. With decay and jumps, the best fixed interval is 10 weeks, at $1,821 a week and 5.2 retrains a year; the square-root rule with the jumps folded into the decay rate gives 10.6. The drift trigger costs $1,459 a week with 4.0 retrains a year, 20% less, because it reacts to a jump within about a week instead of waiting on average half an interval. Switch to <i>Slow decay only</i>: the best fixed interval is 11 weeks ($1,731), the rule says 11.1, and the trigger ($1,746) no longer beats it. The curve is flat near its minimum: halving or doubling the interval costs 18% to 28% more here (the formula says 25%), so the rule's job is to get the order of magnitude right. Set the audit noise to 1.5 with jumps: the trigger costs $1,766, as it starts to fire on noise.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== ABUSE ===================== -->
+    <section class="sec" id="abuse" data-title="Security and abuse">
+      <div class="slide">
+        <h2>Security and abuse in production</h2>
+        <div class="prose">
+          <p>Lesson <a href="#m09-l02">9.2</a> taught threat models and attacks; lesson <a href="#m12-l07">12.7</a> taught attacks through the image channel of vision–language models and design with trust boundaries. In production, the question is what the system does about them every day.</p>
+          <ol>
+            <li><b>Write the threat model for the deployed system.</b> Who can send inputs (anyone with the app, a camera in a public place, a partner's API key), what they gain from a wrong output (an approved claim, an undetected item, a hidden face), and what the output can trigger (a payment, a ban, an alert).</li>
+            <li><b>Validate inputs before the model.</b> File type by content, not extension; pixel and byte limits before decoding (a compressed image can expand to gigabytes: Pillow 13.0 warns above 89,478,485 pixels and refuses at twice that, and 89 megapixels of RGB are already 268 MB as bytes and 1.07 GB as float32); strip or apply EXIF once; reject animated or multi-page files you did not plan for.</li>
+            <li><b>Make query attacks expensive.</b> Lesson <a href="#m09-l02">9.2</a>'s estimate: a naive finite-difference gradient on a 224 × 224 image takes about 300,000 queries per step. Smarter score-based and decision-based attacks need far fewer, but still many queries on near-identical images. Rate limits per key and per account, returning a decision instead of raw scores where the product allows it, and an alarm on many near-duplicate queries from one source all raise the attacker's cost. None of them stops a transfer attack, which needs no queries at all (9.2).</li>
+            <li><b>Watch for physical and typographic attacks.</b> A printed patch or a sticker works wherever it is placed (9.2). In camera systems, a sudden cluster of low-confidence or missed detections at one location or on one kind of object is worth an alert; text in images that a vision–language model reads as instructions is the image-channel prompt injection of 12.7.</li>
+            <li><b>Keep the trust boundaries.</b> The model proposes; code validates against independent sources; a person or a policy decides anything with money or rights attached (12.7). Monitoring cannot replace that design; it tells you when someone is trying.</li>
+            <li><b>Rerun the attack suites on every release.</b> The red-team sets of 12.7 are a regression suite: a quantized or fine-tuned model can react differently to the same attack. They belong in the offline gate of part 1.</li>
+          </ol>
+        </div>
+        <details class="why"><summary data-k="Why">Why are rate limits worth having if they do not stop transfer attacks?</summary><div class="why-body">
+          <ol>
+            <li><b>Defence is about cost.</b> A transfer attack needs a surrogate model trained on similar data and succeeds less often than a query attack against the real model (9.2). A rate limit pushes the attacker towards the weaker attack.</li>
+            <li><b>Queries are visible.</b> A query attack sends many slightly different versions of one image. That pattern is unusual for real users and can be detected and blocked, which a transfer attack does not give you.</li>
+            <li><b>Limits protect against other abuse too.</b> Scraping the model's outputs to train a copy, cost attacks that send huge images, and brute-force probing of a face verifier all need volume.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> At 1,000 queries per key per day, one naive finite-difference step of 300,000 queries takes 300 days. An attack that needs a thousand times fewer queries, 300 per image, is still limited to about three images per key per day, so the attacker must open many accounts, which account-level monitoring sees.</p></div>
+          <p class="tip"><b>In an interview:</b> "Rate limits and decision-only outputs do not make the model robust; they make attacks slower, louder and weaker. The real protection is that a fooled model cannot do damage on its own."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== PRIVACY ===================== -->
+    <section class="sec" id="privacy" data-title="Privacy and compliance">
+      <div class="slide">
+        <h2>Privacy and compliance</h2>
+        <div class="prose">
+          <p class="muted small">Awareness level only: this is what an engineer should know to ask the right questions, from the official texts and regulators' pages read on 28 December 2026. It is not legal advice; the product's lawyers and data protection officer decide.</p>
+          <p><b>Engineering defaults that reduce risk everywhere.</b></p>
+          <ul>
+            <li><b>Collect less.</b> The GDPR's principle of data minimisation (Article 5(1)(c)) asks that personal data be limited to what the purpose needs. For vision: process on the device and send counts or statistics; crop to the region you need; do not keep frames that produced no event.</li>
+            <li><b>Keep it for less time.</b> Storage limitation (Article 5(1)(e)). The European Data Protection Board's guidelines on video devices (Guidelines 3/2019, version 2.0 adopted 29 January 2020) say that in most cases footage should be deleted after a few days, ideally automatically, and that keeping it longer than 72 hours needs more justification. Monitoring logs that contain images are footage too: keep statistics, and sample images only for audits, with their own short retention.</li>
+            <li><b>Blur what you do not need.</b> Google's Street View system (Frome et al., ICCV 2009) blurred more than 89% of faces and 94–96% of licence plates on its evaluation sets. At that scale, the faces it misses, up to one in ten, are a great many people, so automatic blurring is paired with a conservative threshold, a way for people to request blurring, and an audit of misses. The EDPB guidelines likewise recommend masking or pixelating areas that are not relevant.</li>
+            <li><b>Design for it from the start.</b> Article 25 of the GDPR is "data protection by design and by default"; Article 35(3)(c) requires a data protection impact assessment for systematic monitoring of a publicly accessible area on a large scale, which covers many camera products.</li>
+          </ul>
+          <p><b>When images become biometric data.</b> Article 9(1) of the GDPR lists "biometric data for the purpose of uniquely identifying a natural person" among the special categories. The EDPB guidelines explain that video of a person is not biometric data just because it shows them; it becomes so when it is technically processed to identify someone uniquely. Counting people or detecting that a person is present is a different purpose from recognising who they are, and the design should keep it that way.</p>
+        </div>
+      </div>
+      <div class="slide">
+        <h3>The EU AI Act for vision systems</h3>
+        <div class="prose">
+          <p>Regulation (EU) 2024/1689 entered into force on 1 August 2024. It sorts uses, not models, into levels of risk. The Commission's AI Act Service Desk and the Council's timeline (read 28 December 2026, after the 2026 amendment by Regulation (EU) 2026/1744) give these dates:</p>
+        </div>
+        <div class="scroll-x"><table class="dm5-tab">
+          <thead><tr><th>Date</th><th>What applies</th></tr></thead>
+          <tbody>
+            <tr><td>2 February 2025</td><td>Prohibited practices and AI literacy</td></tr>
+            <tr><td>2 August 2025</td><td>Obligations for providers of general-purpose AI models; governance</td></tr>
+            <tr><td>2 August 2026</td><td>Most rules apply and enforcement starts, including the transparency rules of Article 50</td></tr>
+            <tr><td>2 December 2026</td><td>New prohibitions added in 2026 (non-consensual sexual deepfakes, child sexual abuse material); transition ends for marking AI-generated content of systems already on the market</td></tr>
+            <tr><td>2 December 2027</td><td>Rules for high-risk systems listed in Annex III (postponed from 2 August 2026)</td></tr>
+            <tr><td>2 August 2028</td><td>Rules for high-risk AI in products covered by Annex I legislation, such as medical devices, in vitro diagnostics and toys</td></tr>
+          </tbody>
+        </table></div>
+        <div class="prose">
+          <p><b>Prohibited practices that concern vision</b> (Article 5(1)): building or expanding facial recognition databases by untargeted scraping of facial images from the internet or CCTV footage; inferring emotions in workplaces and education institutions, except for medical or safety reasons; biometric categorisation to deduce sensitive attributes such as race, political opinions or sexual orientation; and real-time remote biometric identification in publicly accessible spaces for law enforcement, apart from narrow exceptions with prior authorisation.</p>
+          <p><b>High-risk uses that concern vision</b> (Annex III, point 1): remote biometric identification, biometric categorisation by sensitive attributes, and emotion recognition, where they are allowed at all; biometric verification that only confirms a person is who they claim to be is excluded. Other Annex III areas (critical infrastructure, education, employment, essential services, law enforcement, migration, justice) catch vision systems by their use, for example proctoring during exams. Annex I brings in products already regulated, so a vision model in a medical device is high-risk through the device rules.</p>
+          <p><b>Regulated medical software.</b> In the EU, software that gives information used for diagnostic or therapeutic decisions is class IIa under Rule 11 of the Medical Device Regulation, class IIb if a wrong decision could cause serious deterioration of health or surgery, and class III if it could cause death or irreversible deterioration (MDCG 2019-11, revision 1, June 2025). In the US, the FDA's change control plans (previous section) govern how a cleared model may be updated. Either way, monitoring and retraining are part of the regulated process, not an engineering afterthought.</p>
+        </div>
+        <details class="why"><summary data-k="How">How do you raise compliance in a design round without pretending to be a lawyer?</summary><div class="why-body">
+          <ol>
+            <li><b>Ask the question that changes the design.</b> "Where are the users and the cameras, and may images leave the device or the country?" "Will we identify people, or only detect them?" "Is the output used for a decision about a person, such as hiring, exams or access?"</li>
+            <li><b>Name the category, not the article.</b> "Face identification in public spaces is either prohibited or high-risk in the EU; counting people without identifying them is not biometric identification." "A diagnostic aid is a regulated medical device; retraining needs a plan agreed with the regulator."</li>
+            <li><b>Turn it into engineering.</b> On-device processing, statistics instead of images in logs, short retention with automatic deletion, blurring with an audit of misses, a DPIA before launch, model and data versions recorded for every release (regulators and auditors ask for them).</li>
+            <li><b>Hand the rest to the right people.</b> "Our data protection officer and lawyers sign off the legal basis; I make sure the system can do what they decide, including deleting a person's data from training sets."</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "I don't give legal opinions; I ask early whether we identify people and where data may go, because those answers move processing to the edge, shorten retention and add a DPIA, and they are expensive to change later."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== MATH ===================== -->
+    <section class="sec" id="math" data-title="Math deep-dive">
+      <div class="slide">
+        <h2>Math deep-dive</h2>
+        <div class="prose"><p>Five results behind the widgets: what PSI and the KS statistic measure and why they fire on harmless changes, the CUSUM trade-off between delay and false alarms, the labels a canary needs, the inverse-propensity estimate from a random audit, and the square-root rule for retraining.</p></div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M1</span> PSI and the KS statistic, and why both fire on harmless changes</h3>
+          <ol class="steps">
+            <li><div><p><b>PSI is a symmetric KL divergence.</b> With bin shares \(a_b\) in the window and \(e_b\) in the reference,</p>
+              \[ \text{PSI} = \sum_{b=1}^{B} (a_b - e_b)\ln\frac{a_b}{e_b} \]
+              \[ = \mathrm{KL}(a \,\|\, e) + \mathrm{KL}(e \,\|\, a). \]
+              <p>The common rule of thumb (below 0.1 small, 0.1 to 0.25 moderate, above 0.25 significant) is used, as Yurdakul and Naranjo (2020) point out, without reference to error rates.</p></div></li>
+            <li><div><p><b>Its noise floor.</b> Write \(a_b = e_b + \varepsilon_b\). To second order, \((a_b - e_b)\ln(a_b/e_b) \approx \varepsilon_b^2 / e_b\), so PSI is close to Pearson's \(\chi^2\) divided by the window size \(m\). With no shift, \(m \sum_b \varepsilon_b^2/e_b\) follows a \(\chi^2_{B-1}\) distribution when the reference is large, so</p>
+              \[ \mathbb{E}[\text{PSI}] \approx (B-1)\Big(\frac{1}{m} + \frac{1}{n_{\text{ref}}}\Big). \]
+              <p>With \(B = 10\) and \(m = 100\): 0.090, the value the widget measures, just under the 0.1 rule, so PSI fires on noise at small windows.</p></div></li>
+            <li><div><p><b>Its signal does not depend on \(m\).</b> For a shift of \(\delta\) standard deviations in a Gaussian, each KL term is \(\delta^2/2\), so the continuous PSI is \(\delta^2\). A 0.3-SD shift gives 0.09 (the widget's binned value: about 0.09 at 1,000 and 10,000 images). PSI measures the <i>size</i> of the change; a 0.1 threshold means "about a third of an SD", whatever the model's sensitivity to it.</p></div></li>
+            <li><div><p><b>The KS statistic is a test.</b> \(D = \sup_x |F_m(x) - F_{\text{ref}}(x)|\), rejected at level \(\alpha\) when</p>
+              \[ D > c(\alpha)\sqrt{\frac{m + n_{\text{ref}}}{m\, n_{\text{ref}}}}, \qquad c(0.05) = 1.358 . \]
+              <p>For a Gaussian shift, \(D \to 2\Phi(\delta/2) - 1 \approx 0.399\,\delta\). The smallest detectable shift is then about \(1.358 / (0.399\sqrt{m}) = 3.4/\sqrt{m}\) SD (for a large reference): 0.11 SD at \(m = 1{,}000\) and 0.034 SD at \(m = 10{,}000\).</p></div></li>
+            <li><div><p><b>Why both fire on harmless changes.</b> The test's threshold shrinks like \(1/\sqrt{m}\), so with enough images any change is significant, harmful or not. PSI's threshold is fixed, but it is a threshold on the input change, not on the model's error. Neither knows whether the model cares. That is why the audit decides and the monitors only trigger it, and why the domain-classifier or MMD versions on embeddings are better than many univariate tests: they test the representation the model uses.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M2</span> CUSUM: detection delay against the time between false alarms</h3>
+          <ol class="steps">
+            <li><div><p><b>From the likelihood ratio.</b> Let \(z_t\) be the standardized window mean: \(\mathcal{N}(0, 1)\) before the change, \(\mathcal{N}(\mu_1, 1)\) after. The log-likelihood ratio of one window is \(\mu_1 z_t - \mu_1^2/2\). Page's scheme accumulates it and restarts at zero when it turns negative; dividing by \(\mu_1\),</p>
+              \[ S_t = \max\big(0,\ S_{t-1} + z_t - k\big), \qquad k = \mu_1/2, \]
+              <p>with an alarm when \(S_t > h\). \(k = 0.5\) is tuned to a 1-SD change of the window mean.</p></div></li>
+            <li><div><p><b>The average run length.</b> For increments of mean \(\mu\), with \(\Delta = \mu - k\) and \(b = h + 1.166\), a standard approximation is</p>
+              \[ \text{ARL}(\mu) \approx \frac{e^{-2\Delta b} + 2\Delta b - 1}{2\Delta^2}. \]
+              <p>For \(k = 0.5\), \(h = 5\): 938 windows between false alarms (\(\mu = 0\)) and 10.3 windows to detect \(\mu = 1\). A simulation with 4,000 runs gives 941 and 10.5; NIST's engineering statistics handbook tabulates 930 and 10.4.</p></div></li>
+            <li><div><p><b>The trade-off is logarithmic.</b> For \(\mu = 0\) and large \(h\), \(\Delta = -0.5\) and \(\text{ARL}_0 \approx 2e^{b}\). After a change, \(\Delta > 0\) and \(\text{ARL}_1 \approx b/\Delta\). Eliminating \(b\):</p>
+              \[ \text{delay} \approx \frac{\ln(\text{ARL}_0/2)}{\mu - k}. \]
+              <p>Multiplying the time between false alarms by 10 adds only \(\ln 10 / 0.5 = 4.6\) windows of delay for a 1-SD change. In the approximation: \(h = 5\) gives 938 and 10.3; \(h = 7.7\) gives 14,154 and 15.7.</p></div></li>
+            <li><div><p><b>The alert budget.</b> \(M\) monitors with windows of length \(\tau\) produce false alarms at about</p>
+              \[ \text{false alarms per day} = \frac{M \cdot 24\,\text{h}/\tau}{\text{ARL}_0}. \]
+              <p>600 hourly monitors at \(h = 5\): \(600 \times 24 / 938 = 15.3\) a day. For one a day, \(\text{ARL}_0 = 14{,}400\), so \(h \approx 7.7\) and a 1-SD change takes about 16 windows. Smaller changes are slower: at \(h = 7.7\), a 0.5-SD change takes about 79 windows, since \(\Delta = 0\) there and the run length is \(b^2\).</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M3</span> Canary size: labels before the regression spreads</h3>
+          <ol class="steps">
+            <li><div><p><b>The test.</b> The old model's error \(p_0\) is known from weeks of labelled history. The new model's error is estimated from \(n\) labelled images as \(\hat p\). Raise the alarm when</p>
+              \[ \hat p > p_0 + z_{1-\alpha}\sqrt{p_0(1-p_0)/n}. \]</div></li>
+            <li><div><p><b>Power.</b> If the true error is \(p_1 = p_0 + \Delta\), the alarm fires with probability \(1 - \beta\) when</p>
+              \[ \sqrt{n}\,\Delta = z_{1-\alpha}\sqrt{p_0 q_0} + z_{1-\beta}\sqrt{p_1 q_1}, \]
+              \[ n = \frac{\big(z_{1-\alpha}\sqrt{p_0 q_0} + z_{1-\beta}\sqrt{p_1 q_1}\big)^2}{\Delta^2}, \]
+              <p>with \(q = 1 - p\). For \(p_0 = 5\%\), \(\Delta = 1\) point, \(\alpha = 5\%\) one-sided, power 80%: \(n = 3{,}118\). For \(\Delta = 0.5\): 12,116, about four times as many; for \(\Delta = 5\): 149.</p></div></li>
+            <li><div><p><b>Harm before the alarm.</b> If a share \(r\) of the new model's traffic is labelled, the alarm needs \(n / r\) served predictions, and the extra errors before it are about</p>
+              \[ E = \Delta \cdot \frac{n}{r}. \]
+              <p>The canary share \(f\) is absent: at 1% labelling, \(n/r = 311{,}768\) predictions and about 3,118 extra errors, for any plan. Labelling 10% of the canary divides both by 10.</p></div></li>
+            <li><div><p><b>Time to the alarm.</b> At \(T\) images an hour, the canary collects \(T f r\) labels an hour:</p>
+              \[ t = \frac{n}{T f r}. \]
+              <p>10,000 images an hour, \(f = 5\%\), \(r = 10\%\): 62 hours. A concurrent control of the same size instead of a known baseline roughly doubles \(n\); a sequential test that looks every hour needs its own boundaries (the Experimentation course, <a href="../ab-testing/lessons/5-1.html">Peeking and sequential testing</a>); labelling only the images where shadow and production disagree uses the paired test of lesson <a href="#m16-l04">16.4</a> and needs far fewer labels.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M4</span> Selection bias and the inverse-propensity estimate</h3>
+          <ol class="steps">
+            <li><div><p><b>What the review queue gives.</b> Every flagged item is reviewed, so TP and FP are known and precision is exact. Misses (FN) are seen only through complaints, a share \(c\) of them, so the naive recall is</p>
+              \[ \widehat{\text{rec}}_{\text{naive}} = \frac{\text{TP}}{\text{TP} + c\,\text{FN}} . \]
+              <p>With TP = 1,850, FN = 1,150 and \(c = 0.1\): 0.941, against a true 1,850/3,000 = 0.617.</p></div></li>
+            <li><div><p><b>The audit.</b> Unflagged items fall into strata \(s\) (by score, say), each audited with a known probability \(a_s\). If \(X_s\) audited items in stratum \(s\) turn out positive,</p>
+              \[ \widehat{\text{FN}} = \sum_s \frac{X_s}{a_s}, \qquad \mathbb{E}\big[\widehat{\text{FN}}\big] = \sum_s \text{FN}_s . \]
+              <p>Each audited positive stands for \(1/a_s\) misses: the Horvitz–Thompson, or inverse-propensity, estimator. It is unbiased only if every unflagged item has \(a_s > 0\).</p></div></li>
+            <li><div><p><b>Its variance.</b> \(X_s\) is binomial with \(\text{FN}_s\) trials and probability \(a_s\), so</p>
+              \[ \mathrm{Var}\big[\widehat{\text{FN}}\big] = \sum_s \text{FN}_s\,\frac{1 - a_s}{a_s} . \]
+              <p>Week 26 of the simulator: 192.5 misses in the band (audited at 5%) and 957.5 in the rest (0.5%): variance \(192.5 \times 19 + 957.5 \times 199 = 194{,}200\), a standard deviation of 441 misses a week. Pooling four weeks halves the relative error, to about 19%.</p></div></li>
+            <li><div><p><b>When stratifying helps.</b> In week 1, all 300 misses are type A, half in the band: stratified variance \(150 \times 19 + 150 \times 199 = 32{,}700\), against 49,900 for a uniform audit of the same 1,183 items, 1.5 times smaller. In week 26, 83% of the misses are type B, far from the threshold, and the stratified and uniform variances are equal (194,200 and 193,700). The floor \(a_{\text{rest}} > 0\) is what keeps the estimate unbiased; the band only makes it cheaper for known failure modes.</p></div></li>
+            <li><div><p><b>Recall and its interval.</b> \(\widehat{\text{rec}} = \text{TP} / (\text{TP} + \widehat{\text{FN}})\). Since recall decreases with FN, a 95% interval for FN, \(\widehat{\text{FN}} \pm 1.96\,\text{SD}\), maps to an interval for recall by plugging in its two ends, which is what the widget does.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M5</span> The cost-optimal retraining interval</h3>
+          <ol class="steps">
+            <li><div><p><b>One cycle.</b> Accuracy loss grows linearly, \(\ell(t) = d\,t\) points after \(t\) weeks; a retrain costs \(K\) and resets it. A cycle of length \(T\) costs</p>
+              \[ K + c\int_0^T d\,t\;dt = K + \frac{c\,d\,T^2}{2}. \]</div></li>
+            <li><div><p><b>Per week, and its minimum.</b></p>
+              \[ C(T) = \frac{K}{T} + \frac{c\,d\,T}{2}, \qquad C'(T) = -\frac{K}{T^2} + \frac{c\,d}{2} = 0 , \]
+              \[ T^* = \sqrt{\frac{2K}{c\,d}}, \qquad C(T^*) = \sqrt{2Kcd}. \]
+              <p>It is the same square root as the economic order quantity in inventory planning: a fixed cost per action against a cost that grows with the time between actions.</p></div></li>
+            <li><div><p><b>Example.</b> \(K = \$9{,}230\), \(c = \$600\) per point-week, \(d = 0.25\): \(T^* = \sqrt{2 \times 9{,}230 / 150} = 11.1\) weeks and \(\$1{,}664\) a week. With weekly steps the loss is counted at the end of each week, which adds \(c\,d/2 = \$75\): the planner's best fixed interval is 11 weeks at about $1,730.</p></div></li>
+            <li><div><p><b>Flat near the optimum.</b> \(C(T)/C(T^*) = \tfrac{1}{2}\,(T^*/T + T/T^*)\). At \(T = 2T^*\) or \(T^*/2\): 1.25. Getting the interval within a factor of two costs at most 25%; the input that matters most is \(K/c\), and \(T^*\) moves only with its square root.</p></div></li>
+            <li><div><p><b>Jumps and triggers.</b> Jumps of \(J\) at rate \(\lambda\) a year add \(\lambda J/52\) to the average decay, \(d_{\text{eff}} = 0.1 + 3 \times 3/52 = 0.27\) for the planner's default, and the rule gives 10.6 weeks. But a fixed cadence leaves each jump in place for half an interval on average, while a trigger removes it after the lead time, so with jumps the trigger wins (20% cheaper in the planner) and with pure linear decay it does not.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== DOMAINS ===================== -->
+    <section class="sec" id="domains" data-title="Domain lens">
+      <div class="slide">
+        <h2>Domain lens</h2>
+        <div class="domains">
+          <article class="domain">
+            <span class="code">VID · Camera fleets</span>
+            <h4>Statistics leave the site, pixels mostly do not</h4>
+            <p class="small">Edge processing for bandwidth and privacy, with per-camera histograms, reject rates and model versions as telemetry. Cameras move, get cleaned and change firmware, so per-camera monitors with a fleet-level aggregate and a false-alarm budget; short retention and blurring for the audit sample; a DPIA for large-scale monitoring of public places (lesson <a href="#m16-l06">16.6</a>).</p>
+          </article>
+          <article class="domain">
+            <span class="code">MED · Medical imaging</span>
+            <h4>A locked model, audited per site</h4>
+            <p class="small">The released model is part of a regulated device: Rule 11 classes, change control plans, and every update a validated release. Monitoring is per hospital and scanner (lesson <a href="#m09-l03">9.3</a>'s shortcuts), with audits sized from the drop that matters and confidence intervals per site. Labels come late (pathology, follow-up), so the audit is a planned study, not a dashboard.</p>
+          </article>
+          <article class="domain">
+            <span class="code">MOD · Content moderation and fraud</span>
+            <h4>Labels only for what was flagged</h4>
+            <p class="small">The feedback loop in its purest form: precision is exact, recall needs a random audit with a floor, and adversaries adapt, so new failure modes appear far from the threshold. Rate limits and decision-only outputs against probing; the attack suites of lesson <a href="#m12-l07">12.7</a> rerun on every release.</p>
+          </article>
+          <article class="domain">
+            <span class="code">MFG · Manufacturing inspection</span>
+            <h4>Jumps, not drift</h4>
+            <p class="small">A new supplier, a lens change or a new product variant moves the images at once: the planner's "jumps" world, where a trigger beats a fixed cadence. False rejects are visible (operators complain), misses are not (they ship), so a random audit of passed parts is the recall measurement. Shadow mode on one line before the rest (lesson <a href="#m16-l06">16.6</a>).</p>
+          </article>
+          <article class="domain">
+            <span class="code">EDGE · Phones and AR</span>
+            <h4>Many versions in the field</h4>
+            <p class="small">Model updates ship with app releases and users update late, so several model versions run at once and every metric is per version. Rollback is a new download, which makes the offline gate and the staged rollout by device cohort the main protection. Telemetry must be small, consented and aggregated on the device (lesson <a href="#m16-l07">16.7</a>).</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== SENIOR ===================== -->
+    <section class="sec" id="senior" data-title="Senior discussion">
+      <div class="slide">
+        <h2>Senior discussion points</h2>
+        <div class="senior">
+          <div><h4>Plan the labels with the release</h4><p>A silent regression is visible only through labels. Say how many labels the decision needs (M3), where they come from, and how many bad predictions you accept before the decision; then choose shadow mode, the canary's labelled share and the stage gates from that, not from habit.</p></div>
+          <div><h4>The release is a manifest</h4><p>Weights, export, preprocessing, thresholds, class map, data versions, evaluation report, dependent indexes: versioned together, gated together, rolled back together. Most "the model got worse" incidents are one part of the manifest changing without the others.</p></div>
+          <div><h4>Monitors trigger, audits decide</h4><p>Drift statistics are cheap and sensitive and say nothing about harm. Size thresholds from a false-alarm budget, slice before aggregating, and let a labelled audit decide whether to act. Say which failures input statistics cannot see (geometry bugs, concept shift).</p></div>
+          <div><h4>Break the loop on purpose</h4><p>Any label that exists because the model chose it is biased evaluation data. Keep a random audit with known rates and a floor everywhere, tag every label with how it was selected, and compute metrics only on the random stream.</p></div>
+          <div><h4>Retrain by economics</h4><p>Give the square-root rule and its inputs, note that the curve is flat, and say when a trigger beats a calendar (sudden changes, a precise audit) and when the product forbids free retraining (regulated software).</p></div>
+          <div><h4>Design for a fooled model and for the law</h4><p>Validate inputs, limit queries, keep trust boundaries so that a wrong output cannot act alone, and rerun attack suites per release. Ask early whether the system identifies people and where pixels may go; those answers change the architecture.</p></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== CHEATS ===================== -->
+    <section class="sec" id="cheats" data-title="Cheat sheet">
+      <div class="slide">
+        <h2>Cheat sheet</h2>
+        <p class="muted">Click a card to flip it. Try to answer before flipping.</p>
+        <div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div>
+        <div class="cards" id="cards"></div>
+      </div>
+    </section>
+
+    <!-- ===================== QUIZ ===================== -->
+    <section class="sec" id="quiz" data-title="Check yourself">
+      <div class="slide">
+        <h2>Check yourself</h2>
+        <div class="quiz-summary">
+          <div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div>
+          <div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div>
+          <p class="muted small" style="flex:1 1 240px">Every option has an explanation, shown after you check. Results are saved in this browser.</p>
+          <button class="btn sm" type="button" id="qsReset">Reset answers</button>
+        </div>
+      </div>
+      <div class="qlist" id="qlist"></div>
+    </section>
+
+    <!-- ===================== PRACTICE ===================== -->
+    <section class="sec" id="practice" data-title="Interview practice">
+      <div class="slide">
+        <h2>Interview practice</h2>
+        <div class="prose"><p>Answer out loud or in writing first, as you would in an interview, with a timer: about 15 minutes for the system design prompt, 5 to 10 for the others. Then reveal the model answer, tick the checklist items your answer covered, and read the follow-up questions an interviewer would ask next.</p></div>
+      </div>
+      <div class="qlist" id="oelist"></div>
+    </section>
+
+    <!-- ===================== NEXT ===================== -->
+    <section class="sec" id="next" data-title="What comes next">
+      <div class="slide">
+        <h2>What comes next</h2>
+        <div class="prose"><p>This lesson closed the loop: release, monitoring, and the path back to data. Lessons 16.6 and 16.7 apply the whole framework to complete designs, each with its own deployment and monitoring plan (documents, smart-city video, retail, manufacturing, medical; then driving, satellites, AR and a generative feature). Lesson 16.8 turns to judgment: build against buy, the cost of errors, risk analysis with failure modes, and how to defend these decisions under pushback.</p></div>
+        <div class="bridge">
+          <a href="#m16-l06"><span class="eyebrow">16.6</span><b>Domain case studies</b><span class="muted small">Five complete designs, from requirements to monitoring</span></a>
+          <a href="#m16-l07"><span class="eyebrow">16.7</span><b>More domain case studies</b><span class="muted small">Driving, satellites, on-device AR and a generative feature</span></a>
+          <a href="#m16-l08"><span class="eyebrow">16.8</span><b>Senior judgment</b><span class="muted small">Build or buy, risk analysis, reviewing and defending decisions</span></a>
+        </div>
+      </div>
+    </section>
