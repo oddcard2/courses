@@ -1,0 +1,382 @@
+    <!-- ===================== OVERVIEW ===================== -->
+    <section class="sec" id="intro" data-title="Overview">
+      <div class="slide hero">
+        <div class="eyebrow">Module 13 · Generative Models for Vision</div>
+        <h1>Style-based generation</h1>
+        <p class="lede">By 2018 GANs could make 1024 × 1024 faces, but nobody could steer them: the random vector went in at the bottom, and every attribute of the face depended on every number in it. StyleGAN (Karras, Laine and Aila, 2018) rebuilt the generator around one idea. A separate mapping network turns the random vector into an intermediate code w, and w enters every layer as a "style" that rescales the channels of that layer (AdaIN, from lesson 4.3). Layers at 4 × 4 then decide pose and face shape, layers at 1024 × 1024 decide colour and skin texture, and you can mix them between two faces. StyleGAN2 (2019) found that AdaIN's normalization caused blob-shaped "droplet" artifacts and replaced it with weight demodulation; StyleGAN2-ADA (2020) trained on a few thousand images with augmentation that the generator cannot copy; StyleGAN3 (2021) removed aliasing so that details move with the object. The learned space W became a tool of its own: invert a real photo into it and edit age, smile or pose by moving along a direction. Interviewers ask what the mapping network buys, why demodulation fixed droplets, what truncation trades away, and why diffusion replaced StyleGAN on diverse data but not everywhere.</p>
+        <div class="meta">
+          <span class="pill core">Core · mapping network, AdaIN styles, demodulation, ADA, inversion</span>
+          <span class="pill">≈ 115 min</span>
+          <span class="pill">Builds on <a href="#m04-l03">4.3</a>, <a href="#m13-l03">13.3</a></span>
+          <span class="pill">Leads to <a href="#m13-l06">13.6</a>, <a href="#m13-l10">13.10</a>, <a href="#m13-l11">13.11</a></span>
+        </div>
+      </div>
+      <div class="slide">
+        <h3>After this lesson you can</h3>
+        <ul class="objectives">
+          <li><span>draw StyleGAN's generator (mapping network, learned constant, a style and a noise input per layer) and say what each part is for and what the paper's ablation measured;</span></li>
+          <li><span>explain why an intermediate latent space W is less entangled than Z, and how perceptual path length and linear separability measure that;</span></li>
+          <li><span>derive the output scale of a modulated convolution and the demodulation factor, and explain how AdaIN's normalization let the generator make droplets;</span></li>
+          <li><span>say what truncation in W trades away, why a single mean fails on multimodal data, and what per-class or per-cluster truncation changes;</span></li>
+          <li><span>explain the path length regularizer, lazy regularization, adaptive discriminator augmentation and the leaking condition, and alias-free layers;</span></li>
+          <li><span>compare inversion methods (optimization, encoders, pivotal tuning) and W against W+, and judge when a StyleGAN still beats a diffusion model.</span></li>
+        </ul>
+        <details class="why"><summary data-k="How to use">How the "Why?" blocks in this lesson work</summary><div class="why-body">
+          <p>The main text gives every claim with a short reason. Blocks like this one hold the full explanation: the step-by-step argument, a worked example with numbers, and what to say in an interview. They are optional. Skip them on a first read if the short reason is enough, and open them when you could not defend the claim to an interviewer who keeps asking "why?". The buttons in the overview open or close all of them at once.</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== HISTORY ===================== -->
+    <section class="sec" id="history" data-title="Where this comes from">
+      <div class="slide">
+        <h2>Where this comes from</h2>
+        <div class="prose">
+          <p><b>The problem in 2017.</b> Lesson <a href="#m13-l03">13.3</a> ended with GANs that trained reliably at small sizes (DCGAN, spectral normalization, R1) and with BigGAN's class-conditional ImageNet models. Two things were still missing. High resolution was unstable: a discriminator at 1024 × 1024 can tell real from fake by tiny details long before the generator has learned the overall layout. And there was no control: the latent vector z entered once, at the bottom of the generator, so changing one of its 512 numbers changed everything a little.</p>
+          <p><b>Progressive growing (2017).</b> Tero Karras, Timo Aila, Samuli Laine and Jaakko Lehtinen at NVIDIA attacked the first problem. Both networks start at 4 × 4 pixels. When training at one resolution has settled, a new block for twice the resolution is added to both, and faded in: its output is blended with the upsampled output of the old top layer with a weight α that rises linearly from 0 to 1. The schedule shows the discriminator 800k real images per phase (fade in, then stabilize). The same paper added a minibatch standard deviation feature to the discriminator (one extra map holding the average spread of features across the batch, so a generator that collapses to one image is easy to spot), an equalized learning rate (weights drawn from N(0, 1) and scaled at run time by He's constant), and pixelwise normalization of the generator's feature vectors. It built CelebA-HQ, 30,000 faces at 1024 × 1024, and trained its largest model in 4 days on 8 Tesla V100 GPUs.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does growing the networks make high-resolution training stable?</summary><div class="why-body">
+          <ol>
+            <li><b>Easy questions first.</b> At 4 × 4 an image has 48 numbers. The generator only has to get the coarse layout right, the discriminator can only judge the coarse layout, and the two learn it quickly. Each later stage starts from networks that already agree on everything coarser.</li>
+            <li><b>The discriminator cannot win early on details.</b> When both networks see full-resolution images from the start, the discriminator can separate real from fake by high-frequency texture while the layout is still nonsense. Its gradient then tells the generator about texture, not layout. Growing withholds the high frequencies until the low ones are settled.</li>
+            <li><b>Fading avoids a shock.</b> A freshly initialized block would hand the discriminator a sudden, easy-to-spot change. Blending it in with α from 0 to 1 keeps the generated distribution continuous across the switch.</li>
+            <li><b>Most steps are cheap.</b> Early stages run at tiny resolutions, so a large share of the images are processed at a fraction of the full cost.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Progressive growing is a curriculum over spatial frequency: learn layout at 4 × 4, then add detail one octave at a time with a fade-in. StyleGAN kept the idea, and StyleGAN2 dropped it because growing left details stuck to pixel positions."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>A style-transfer idea moves into the generator.</b> In 2017 Huang and Belongie showed that a feature map's per-channel mean and standard deviation carry much of an image's style, and that adaptive instance normalization (AdaIN) can impose a new style by normalizing each channel and then setting its scale and bias (lesson <a href="#m04-l03">4.3</a>, "What each one removes"). Karras, Laine and Aila (December 2018) applied the same operation inside a GAN: the "style" became a learned function of the latent code, applied after every convolution. Their paper also introduced FFHQ, 70,000 faces at 1024 × 1024 with much more variety in age, ethnicity and background than CelebA-HQ.</p>
+          <p><b>Four more papers in three years.</b> StyleGAN2 (December 2019) analysed the artifacts and fixed them. StyleGAN2-ADA (June 2020) made training work with a few thousand images. StyleGAN3 (June 2021) made the generator alias-free. In parallel, a line of work learned to put real photos into the latent space and edit them there. Then diffusion models (<a href="#m13-l06">13.6</a>) overtook GANs on diverse data; StyleGAN-XL (2022) and StyleGAN-T (2023) were the family's answers, and its descendants still ship where one network pass per image matters.</p>
+        </div>
+      </div>
+      <div class="slide">
+        <ol class="timeline" aria-label="Milestones">
+          <li><span class="yr">2017</span><span class="ev">AdaIN for arbitrary style transfer (lesson 4.3)</span></li>
+          <li><span class="yr">2017</span><span class="ev">Progressive growing of GANs: 1024 × 1024 faces, CelebA-HQ</span></li>
+          <li class="now"><span class="yr">2018</span><span class="ev">StyleGAN: mapping network, AdaIN styles, noise inputs, FFHQ</span></li>
+          <li><span class="yr">2019</span><span class="ev">Image2StyleGAN (W+); InterFaceGAN; StyleGAN2: weight demodulation</span></li>
+          <li><span class="yr">2020</span><span class="ev">StyleGAN2-ADA: adaptive augmentation; pSp encoder; GANSpace</span></li>
+          <li><span class="yr">2021</span><span class="ev">e4e, StyleCLIP, pivotal tuning; Diffusion Models Beat GANs; StyleGAN3</span></li>
+          <li><span class="yr">2022</span><span class="ev">StyleGAN-XL on ImageNet; multi-modal truncation</span></li>
+          <li><span class="yr">2023</span><span class="ev">StyleGAN-T for text-to-image; DragGAN point dragging</span></li>
+        </ol>
+      </div>
+      <div class="slide">
+        <h3>Papers for this lesson</h3>
+        <div class="papers">
+          <article class="paper">
+            <span class="tag">Milestone</span>
+            <h4><a href="https://arxiv.org/abs/1812.04948" target="_blank" rel="noopener">A Style-Based Generator Architecture for Generative Adversarial Networks</a></h4>
+            <span class="cite">Karras, Laine &amp; Aila · CVPR · 2019 (arXiv 2018)</span>
+            <p class="read"><b>Read:</b> section 2 (the generator), table 1 (the ablation), section 3 (style mixing and noise), section 4 (perceptual path length and separability), appendix B (truncation).</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Core</span>
+            <h4><a href="https://arxiv.org/abs/1912.04958" target="_blank" rel="noopener">Analyzing and Improving the Image Quality of StyleGAN</a></h4>
+            <span class="cite">Karras, Laine, Aittala, Hellsten, Lehtinen &amp; Aila · CVPR · 2020 (arXiv 2019)</span>
+            <p class="read"><b>Read:</b> section 2 (droplets and demodulation), section 3 (path length regularization, lazy regularization), section 4 (why progressive growing was dropped), table 1.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Core</span>
+            <h4><a href="https://arxiv.org/abs/2006.06676" target="_blank" rel="noopener">Training Generative Adversarial Networks with Limited Data</a></h4>
+            <span class="cite">Karras, Aittala, Hellsten, Laine, Lehtinen &amp; Aila · NeurIPS · 2020</span>
+            <p class="read"><b>Read:</b> section 2 (leaking and non-leaking augmentations), section 3 (the overfitting heuristic and the controller), figure 11 (small datasets).</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Senior depth</span>
+            <h4><a href="https://arxiv.org/abs/2106.12423" target="_blank" rel="noopener">Alias-Free Generative Adversarial Networks</a></h4>
+            <span class="cite">Karras, Aittala, Laine, Härkönen, Hellsten, Lehtinen &amp; Aila · NeurIPS · 2021</span>
+            <p class="read"><b>Read:</b> section 1 (texture sticking and its causes), section 2 (signals as continuous functions), section 3.2 (filtered nonlinearities).</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Editing</span>
+            <h4><a href="https://arxiv.org/abs/2102.02766" target="_blank" rel="noopener">Designing an Encoder for StyleGAN Image Manipulation</a></h4>
+            <span class="cite">Tov, Alaluf, Nitzan, Patashnik &amp; Cohen-Or · SIGGRAPH · 2021</span>
+            <p class="read"><b>Read:</b> section 3 (the latent spaces W, W<sup>k</sup> and W<sup>k</sup><sub>*</sub>, and the distortion–editability trade-off). Then <a href="https://arxiv.org/abs/2106.05744" target="_blank" rel="noopener">pivotal tuning (Roich et al., 2021)</a>.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Context</span>
+            <h4><a href="https://arxiv.org/abs/1710.10196" target="_blank" rel="noopener">Progressive Growing of GANs for Improved Quality, Stability, and Variation</a></h4>
+            <span class="cite">Karras, Aila, Laine &amp; Lehtinen · ICLR · 2018</span>
+            <p class="read"><b>Read:</b> section 2 (growing and fade-in) and section 3 (minibatch standard deviation).</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== MAPPING ===================== -->
+    <section class="sec" id="mapping" data-title="The mapping network and W">
+      <div class="slide">
+        <h2>The mapping network and W</h2>
+        <div class="prose">
+          <p><b>The generator in one picture.</b> StyleGAN splits the generator in two. The <b>mapping network</b> f is an 8-layer MLP that turns z ∈ ℝ<sup>512</sup> (drawn from a standard Gaussian) into w ∈ ℝ<sup>512</sup>. The <b>synthesis network</b> g starts from a learned 4 × 4 × 512 constant and builds the image up to 1024 × 1024 with 18 convolution layers, two per resolution from 4 × 4 to 1024 × 1024. Each layer receives w through its own learned affine transform A, which turns w into a style (a scale and a bias per channel), and a single-channel noise image scaled per channel by learned factors B. The input z never touches the synthesis network directly.</p>
+          <p><b>What W buys.</b> z must have the fixed distribution you sample from, a Gaussian. The data does not: some combinations of attributes are common, some rare, some missing. A generator that maps a Gaussian straight onto the data has to bend its input space to fit, so moving along one direction in Z changes several attributes at once. W has no fixed distribution. Its density is whatever f(z) produces, so the mapping can "unwarp" the space and make factors of variation closer to linear. The paper's measure of this, linear separability, fell from 10.78 for the traditional generator's Z to 3.61 for the style-based generator's W (their table 3; lower is better).</p>
+          <div class="eg">
+            <p><b>Example: the paper's own case.</b> Suppose the training set has no long-haired men. In Z, every point must still map to some face, and the region where "long hair" and "male" would overlap has to be squeezed out by curving the space: the hair-length direction then bends depending on where you are, and pushing hair longer near the male side changes the gender too. In W the mapping can simply leave that region empty, so hair length and gender can stay roughly straight, independent directions.</p>
+          </div>
+        </div>
+        <details class="why"><summary data-k="Why">Why is an intermediate space less entangled, step by step?</summary><div class="why-body">
+          <ol>
+            <li><b>The constraint on Z.</b> The sampling distribution of z is chosen in advance: every region of Z is visited with Gaussian probability. The generator must map that whole distribution onto the data distribution. If the data's factors (say hair length and gender) have a hole or an odd shape in their joint distribution, a smooth map from a round Gaussian cannot reproduce it without warping: straight lines in Z become curves in attribute space.</li>
+            <li><b>W is free.</b> The distribution of w = f(z) is learned. Nothing forces it to be round, and f can place probability mass anywhere. So g only needs to map a space whose shape already fits the data, and the paper argues that the generator has an incentive to make that map simple, because a linear-ish relation between w and attributes is easier to synthesize from.</li>
+            <li><b>No guarantee.</b> This is a pressure, not a proof. The paper says so: it cannot force disentanglement without supervision, and it measures the result instead (perceptual path length and linear separability, next block).</li>
+            <li><b>Depth helps.</b> In their table 4, a style-based generator with 0 mapping layers had separability 9.88 and FID 5.06; with 8 layers, 3.79 and 4.40. Even the traditional generator improved when given an 8-layer mapping: its W scored 6.52 while the same network's Z scored 170.29.</li>
+          </ol>
+          <div class="eg"><p><b>Example of the scale of the change.</b> 10.78 → 3.61 is a factor of 3.0. The score is the exponential of a sum of 40 conditional entropies, so a factor of 3.0 means the total entropy fell by ln 3.0 ≈ 1.1 nats across 40 attributes.</p></div>
+          <p class="tip"><b>In an interview:</b> "Z must follow the prior, so missing or skewed attribute combinations force the generator to warp it. W's distribution is learned, so the mapping network can unwarp it, and attributes become closer to linear directions. The paper measured this with linear separability, which dropped by about three times."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <h3>Measuring disentanglement: path length and separability</h3>
+        <div class="prose">
+          <p><b>Perceptual path length (PPL).</b> Take two latent points, walk a short step ε = 10<sup>−4</sup> along the interpolation between them, and measure how much the image changes, with a perceptual distance built on VGG16 features (the LPIPS idea from lesson <a href="#m03-l01">3.1</a>), divided by ε². Average over 100,000 pairs. A space where a small step sometimes causes a large jump (a face suddenly gaining glasses) has a long path; a smooth, disentangled space has a short one. In Z the interpolation is spherical (slerp), in W linear (lerp), because W has no spherical prior. "Full" measures anywhere on the path, "end" only near the endpoints, where samples are most realistic.</p>
+          <p><b>Linear separability.</b> Generate 200,000 images, label them for 40 CelebA attributes with a separately trained classifier, keep the more confident half, and fit a linear SVM per attribute that predicts the label from the latent code. If an attribute is a linear direction, the SVM's prediction explains the label well and the conditional entropy H(Y | X) is small. The score is the exponential of the sum of the 40 entropies; lower is better.</p>
+        </div>
+        <div class="scroll-x">
+          <table class="sg5-tab">
+            <thead><tr><th>StyleGAN paper, FFHQ</th><th>Space</th><th class="num">PPL full</th><th class="num">PPL end</th><th class="num">Separability</th></tr></thead>
+            <tbody>
+              <tr><td>Traditional generator (config B)</td><td>Z</td><td class="num">412.0</td><td class="num">415.3</td><td class="num">10.78</td></tr>
+              <tr><td>Style-based (config D)</td><td>W</td><td class="num">446.2</td><td class="num">376.6</td><td class="num">3.61</td></tr>
+              <tr><td>+ noise inputs (E)</td><td>W</td><td class="num">200.5</td><td class="num">160.6</td><td class="num">3.54</td></tr>
+              <tr><td>+ mixing 90% (F)</td><td>W</td><td class="num">234.0</td><td class="num">195.9</td><td class="num">3.79</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="figcap">Karras, Laine and Aila (2019), table 3. Lower is better for all three columns. Config F is the final StyleGAN.</p>
+        <details class="why"><summary data-k="Why">Why did the noise inputs halve the path length, and why is "end" lower than "full" for W?</summary><div class="why-body">
+          <p><b>Noise takes over stochastic detail.</b> The paper reports the drop without a detailed mechanism; a natural reading is this. Without noise inputs, the network must produce the exact placement of every hair and pore from w. Then a tiny step in w moves those details, and the perceptual distance registers the change: the path looks long. With per-pixel noise, those details come from the noise images, which do not depend on w, so a step in w changes mainly the meaningful attributes. PPL full fell from 446.2 to 200.5.</p>
+          <p><b>The ends of the path are where W is dense.</b> w₁ and w₂ are real samples of f(z). The middle of the straight line between them may cross regions that f never produces, where the generator was never trained and images change abruptly. "End" samples only near t = 0 or 1, so it measures the space where real samples live: 376.6 against 446.2 full for config D. In Z the two are similar (412.0 against 415.3), because slerp stays on the high-density shell of the Gaussian.</p>
+          <p><b>Mixing costs a little.</b> Mixing regularization (next section) raises PPL slightly (200.5 → 234.0) while it improves localization of styles, which PPL does not measure.</p>
+          <p class="tip"><b>In an interview:</b> "PPL is the expected perceptual jump per unit latent step, measured with LPIPS-style VGG distances. Noise inputs cut it because stochastic detail no longer depends on w. StyleGAN2 later found that low PPL also correlates with image quality and regularized for it directly."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== STYLES ===================== -->
+    <section class="sec" id="styles" data-title="Styles, constant input and noise">
+      <div class="slide">
+        <h2>Styles, constant input and noise</h2>
+        <div class="prose">
+          <p><b>AdaIN in every layer.</b> After each convolution, every channel i of the feature map is normalized to zero mean and unit variance over its spatial positions, then scaled and shifted by the style y = A(w) = (y<sub>s</sub>, y<sub>b</sub>):</p>
+          \[ \text{AdaIN}(x_i, y) = y_{s,i}\,\frac{x_i - \mu(x_i)}{\sigma(x_i)} + y_{b,i}. \]
+          <p>The normalization comes from lesson <a href="#m04-l03">4.3</a>: InstanceNorm erases each image's per-channel statistics, which is where style lives. Here the style is not copied from another image but computed from w, a different one for each layer (M1). Because the statistics set by one layer are erased by the next normalization, each style controls one convolution only, which is why styles localize by layer.</p>
+          <p><b>A learned constant.</b> With styles carrying all the information, the generator no longer needs z at its input. StyleGAN starts from a learned 4 × 4 × 512 tensor, the same for every image; the ablation found it no worse (FFHQ FID 4.85 → 4.88, within noise) and better on CelebA-HQ (5.34 → 5.07).</p>
+          <p><b>Noise for stochastic detail.</b> A single-channel image of Gaussian noise is added after each convolution, scaled per channel by learned factors B. The paper shows that this noise moves hair strands, stubble, freckles and pores while leaving pose and identity intact. Generating that randomness from w would waste capacity and, as the PPL table showed, make the latent space bumpier.</p>
+        </div>
+        <div class="scroll-x">
+          <table class="sg5-tab">
+            <thead><tr><th>StyleGAN ablation (table 1)</th><th class="num">CelebA-HQ FID</th><th class="num">FFHQ FID</th></tr></thead>
+            <tbody>
+              <tr><td>A · Progressive GAN baseline</td><td class="num">7.79</td><td class="num">8.04</td></tr>
+              <tr><td>B · + tuning (incl. bilinear up/down)</td><td class="num">6.11</td><td class="num">5.25</td></tr>
+              <tr><td>C · + mapping network and styles</td><td class="num">5.34</td><td class="num">4.85</td></tr>
+              <tr><td>D · + remove traditional input</td><td class="num">5.07</td><td class="num">4.88</td></tr>
+              <tr><td>E · + noise inputs</td><td class="num">5.06</td><td class="num">4.42</td></tr>
+              <tr><td>F · + mixing regularization</td><td class="num">5.17</td><td class="num">4.40</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="figcap">FID at 1024 × 1024, lower is better; computed without truncation. A to F lowers FFHQ FID by 45%, and more than half of that drop (8.04 → 5.25) is tuning, not the style architecture.</p>
+        <details class="why"><summary data-k="Why">Why does normalization make each style control exactly one convolution?</summary><div class="why-body">
+          <ol>
+            <li><b>What a style sets.</b> After AdaIN, channel i has mean y<sub>b,i</sub> and standard deviation y<sub>s,i</sub>, whatever it had before (M1). So the style decides how strongly each channel speaks in the next convolution.</li>
+            <li><b>What the next layer does with it.</b> The next convolution mixes channels and its output is normalized again. Whatever overall scale and offset the previous style gave each channel is erased at that point; only the spatial pattern inside each channel survives.</li>
+            <li><b>So the influence is local in depth.</b> Style k decides the relative importance of features for convolution k + 1, and then its statistics are overridden. The paper puts it this way: each style controls only one convolution before the next AdaIN replaces it.</li>
+            <li><b>And local in scale.</b> A layer at 8 × 8 can only shape structure at 8 × 8 resolution; later layers refine it but rarely move it. So styles at low-resolution layers end up controlling large-scale properties.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "AdaIN overwrites each channel's mean and spread, so a style only weights the features for the next convolution; the next normalization erases it. That makes the 18 styles act at 18 depths, and the low-resolution ones control coarse structure."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why is a constant input enough, and what is lost by removing z from the bottom?</summary><div class="why-body">
+          <p><b>The input carries no information anyway.</b> In a traditional generator, z enters through a dense layer that produces the first 4 × 4 feature map. In StyleGAN every layer's channels are rescaled by styles computed from w, and the very first convolution is followed by AdaIN. Any information a 4 × 4 input could carry can equally be injected by the first style. The constant only has to provide a starting set of feature maps that the styles can weight.</p>
+          <p><b>What it costs.</b> Nothing measurable in the ablation (FFHQ 4.85 → 4.88). The cost came later: StyleGAN3 found that a fixed tensor in pixel coordinates gives the network a positional reference, one cause of details sticking to the screen. It replaced the constant with Fourier features (part 2).</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <h3>Style mixing: coarse, middle and fine</h3>
+        <div class="prose">
+          <p><b>Two codes, one image.</b> Run the mapping network on two latents, z₁ and z₂, to get w₁ and w₂. Feed w₁ to the layers before a crossover point and w₂ to the layers after it. The paper's figure 3 shows what each group of layers controls on FFHQ:</p>
+          <ul>
+            <li><b>Coarse styles (4 × 4 to 8 × 8, layers 0–3):</b> pose, general hair style, face shape, eyeglasses.</li>
+            <li><b>Middle styles (16 × 16 to 32 × 32, layers 4–7):</b> smaller facial features, hair style, eyes open or closed.</li>
+            <li><b>Fine styles (64 × 64 to 1024 × 1024, layers 8–17):</b> mainly the colour scheme and microstructure.</li>
+          </ul>
+          <p><b>Mixing as a regularizer.</b> During training, the final model mixes styles from two latents for 90% of the images, with the crossover at a random layer. Without it, the network could let neighbouring layers' styles depend on each other ("the style at layer 5 assumes layer 4 got the same w"). Mixing breaks that assumption, so styles stay independent and can be swapped at test time.</p>
+        </div>
+        <div class="bench" id="sg5Mix">
+          <header><h3>Style mixing explorer</h3><span class="eyebrow">Drawn illustration</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Take from B</span><div class="seg sg5-wrap" id="sg5MixG"><button type="button" data-v="0">nothing</button><button type="button" data-v="1">coarse 0–3</button><button type="button" data-v="2">middle 4–7</button><button type="button" data-v="3">fine 8–17</button><button type="button" data-v="4">all from layer k</button></div></div>
+              <label class="ctl"><span>Crossover k = <output id="sg5MixKo">8</output></span><input type="range" id="sg5MixK" min="0" max="18" step="1" value="8"></label>
+              <div class="ctl"><span>Source A</span><div class="seg" id="sg5MixA"><button type="button" data-v="1">1</button><button type="button" data-v="2">2</button><button type="button" data-v="3">3</button></div></div>
+              <div class="ctl"><span>Source B</span><div class="seg" id="sg5MixB"><button type="button" data-v="4">4</button><button type="button" data-v="5">5</button><button type="button" data-v="6">6</button></div></div>
+            </div>
+            <div class="scroll-x"><svg class="diag sg5-svg" id="sg5MixSvg" viewBox="0 0 380 180" role="img" aria-label="Three drawn faces: source A, the mixed result, and source B"></svg></div>
+            <div class="scroll-x"><svg class="diag sg5-svg" id="sg5MixLay" viewBox="0 0 380 86" role="img" aria-label="The 18 style inputs of the synthesis network, coloured by which source supplies each one"></svg></div>
+            <div class="readout" id="sg5MixOut"></div>
+            <p class="figcap">A drawing, not a network: each source is a set of face attributes from a seed, and each attribute is wired to one of the 18 style inputs so that the three groups behave as figure 3 of the StyleGAN paper describes. Which attribute sits on which layer inside a group is this drawing's choice; the paper reports the groups only.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> With source A = 1 and B = 4, "coarse 0–3" takes pose, hair volume, face shape and glasses from B: 4 of the 12 attributes change and the colours stay A's. "Middle 4–7" changes the fringe, the size of the eyes and nose and the smile (both sources have open eyes, so that one stays). "Fine 8–17" changes the skin tone, the background and the freckles (these two sources share a hair colour) while the geometry of the face stays A's: 10 of the 18 layers, but only colour and texture. Slide k under "all from layer k": k = 0 gives B entirely (10 attributes differ from A), k = 18 gives A, and k = 8 is the classic "A's face in B's colours". Try sources 3 and 6 for a pair that differs in the eyes.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== TRUNCATION ===================== -->
+    <section class="sec" id="truncation" data-title="Truncation in W">
+      <div class="slide">
+        <h2>Truncation in W</h2>
+        <div class="prose">
+          <p><b>The formula.</b> A GAN is trained less on rare latents, so samples from the tails of the latent distribution are worse. StyleGAN's truncation pulls each w toward the centre of mass of W:</p>
+          \[ \bar w = \mathbb E_{z}\,[f(z)], \qquad w' = \bar w + \psi\,(w - \bar w), \quad \psi \lt 1. \]
+          <p>At ψ = 1 nothing changes; at ψ = 0 every sample becomes the "average face" g(w̄); the paper's figures use ψ = 0.7. Lesson <a href="#m13-l03">13.3</a> showed BigGAN's version, which resamples large components of z; in W the move is a plain interpolation, because W has no Gaussian shape to cut (M3). Two properties matter in practice: truncation can be applied <b>to the low-resolution layers only</b>, so the overall structure becomes typical while high-resolution details are untouched; and every FID in the StyleGAN papers is computed <b>without</b> truncation, because truncation trades diversity for typicality, which FID penalizes.</p>
+          <p><b>When the average is not a sample.</b> On faces the mean of W renders as a plausible face, so pulling toward it makes faces more typical. On data with separate modes the mean can land between them. StyleGAN-XL (2022) therefore truncates toward a per-class mean of w on ImageNet, and Mokady et al. (2022) cluster 60,000 samples of W with k-means (64 clusters) and truncate each sample toward its nearest cluster centre; they report that a single global mean collapses diversity toward the mode the mean happens to sit in.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does truncation improve individual samples, and what exactly does it take away?</summary><div class="why-body">
+          <ol>
+            <li><b>Training density.</b> The generator sees w's in proportion to how often f produces them. Regions of W that f rarely visits get few gradient updates, so g renders them badly: a strange background, a half-formed accessory.</li>
+            <li><b>Pulling inward.</b> w' = w̄ + ψ(w − w̄) shrinks every deviation from the mean by ψ. The expected squared distance to the mean falls by ψ²: at ψ = 0.7 to 49% of its value (M3). Rare latents move into well-trained territory.</li>
+            <li><b>The cost is spread.</b> The same shrinkage applies to the legitimate variation. Ages, poses and backgrounds become more average. A metric like FID, which compares the whole distribution, gets worse at strong truncation even though each image looks better, and precision rises while recall falls (lesson <a href="#m13-l11">13.11</a>).</li>
+            <li><b>Why the mean is the right target only for one mode.</b> Interpolating toward w̄ is a good idea only if the segment from w to w̄ stays in high-density, well-rendered territory. For a single cloud of faces it does. For two clusters (cats and cars), the mean lies between them and the segment crosses empty space; the renderings there can be bad, and all samples drift toward whatever g(w̄) looks like. The fix is to choose a nearer centre: the class mean, or the nearest k-means cluster.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Truncation in W interpolates toward the mean latent: variance falls by ψ², samples get more typical and better, diversity falls, and FID usually gets worse. On multimodal data use class or cluster centres, because the global mean can sit between modes."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="sg5Tr">
+          <header><h3>Truncation on the 2D toy</h3><span class="eyebrow">Trained offline · seeded</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Target</span><div class="seg" id="sg5TrToy"><button type="button" data-v="0">ring of 8</button><button type="button" data-v="1">5 × 5 grid</button></div></div>
+              <div class="ctl"><span>Pull toward</span><div class="seg sg5-wrap" id="sg5TrMode"><button type="button" data-v="0">global mean w̄</button><button type="button" data-v="1">per-mode mean w̄<sub>k</sub></button><button type="button" data-v="2">z = 0 (in Z)</button></div></div>
+              <label class="ctl"><span>ψ = <output id="sg5TrPo">1.00</output></span><input type="range" id="sg5TrP" min="0" max="1" step="0.05" value="1"></label>
+              <label class="check"><input type="checkbox" id="sg5TrTg"> Show target samples instead</label>
+            </div>
+            <div class="sg5-two">
+              <figure class="sg5-cv"><canvas id="sg5TrCv" width="360" height="360" aria-label="Scatter plot of 2,000 generated points on the toy, with the mode circles and the rendered mean marked"></canvas></figure>
+              <div><svg class="diag sg5-svg" id="sg5TrHist" viewBox="0 0 360 210" role="img" aria-label="Per-mode frequency histogram against the target's reference bars, with an outside-all-modes bin"></svg></div>
+            </div>
+            <div class="results" id="sg5TrRes"></div>
+            <p class="figcap">The generator has StyleGAN's shape at toy size: a mapping MLP from z ∈ ℝ² to w ∈ ℝ⁴ and a synthesis MLP from w to a 2D point (32 hidden units each). It was trained offline with a copy of lesson 13.3's lab code (non-saturating loss with R1 on real samples, 3,000 steps, seed 1; about 4–6 s per run in Node) and its weights are stored in the page. The same 2,000 latents are drawn every time. w̄ comes from 10,000 other latents; "per-mode mean" averages the w's whose untruncated sample lands nearest to each mode, the toy's stand-in for a class label. Crosses mark where the means render. Points within 0.3 of a centre (the dashed circles) are drawn in the accent colour, the others in the warm colour.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> Ring, global mean: at ψ = 1 the generator covers 8 of 8 modes with 80.1% good samples and TV distance 0.199. The mean renders at (−0.80, 0.97), inside the ring and outside every mode, so pulling toward it is a disaster: at ψ = 0.8 only 6 modes and 42.0% good, at ψ = 0.5 none. Switch to per-mode means: ψ = 0.5 gives 99.8% good, TV 0.033, still 8 modes, but the spread inside the modes falls from 0.073 to 0.052 (the target's is 0.098) and reaches 0 at ψ = 0, where each mode is a single point. Truncating in Z toward z = 0 does not help either: 76.2% good at ψ = 0.7, down from 80.1%. On the grid the global mean renders outside every mode too, and per-mode truncation lifts good samples from 39.8% to 76.0% at ψ = 0.5.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <h3>Measured over seeds 1–5</h3>
+        <div class="scroll-x">
+          <table class="sg5-tab">
+            <thead><tr><th>Ring of 8, 2,000 samples</th><th>Modes</th><th class="num">Good</th><th class="num">TV</th><th class="num">Spread</th></tr></thead>
+            <tbody>
+              <tr><td>No truncation (ψ = 1)</td><td>8, 8, 8, 8, 8</td><td class="num">61.7–80.1%</td><td class="num">0.199–0.384</td><td class="num">0.073–0.093</td></tr>
+              <tr><td>Global mean, ψ = 0.7</td><td>3, 1, 3, 4, 6</td><td class="num">2.1–35.2%</td><td class="num">0.648–0.979</td><td class="num">0.046–0.083</td></tr>
+              <tr><td>Global mean, ψ = 0.5</td><td>0, 0, 2, 3, 0</td><td class="num">0.0–7.5%</td><td class="num">0.925–1.000</td><td class="num">–</td></tr>
+              <tr><td>Per-mode mean, ψ = 0.7</td><td>8, 8, 8, 8, 8</td><td class="num">74.7–96.3%</td><td class="num">0.055–0.267</td><td class="num">0.063–0.077</td></tr>
+              <tr><td>Per-mode mean, ψ = 0.5</td><td>8, 8, 8, 8, 8</td><td class="num">81.5–99.8%</td><td class="num">0.033–0.202</td><td class="num">0.047–0.066</td></tr>
+              <tr><td>Per-mode mean, ψ = 0</td><td>8, 7, 8, 7, 8</td><td class="num">89.6–100%</td><td class="num">0.032–0.186</td><td class="num">0.000</td></tr>
+              <tr><td>In Z toward 0, ψ = 0.5</td><td>8, 8, 8, 8, 8</td><td class="num">52.8–70.5%</td><td class="num">0.302–0.472</td><td class="num">0.077–0.094</td></tr>
+              <tr><td>Target samples</td><td>8 in every seed</td><td class="num">98.7–99.2%</td><td class="num">0.019–0.035</td><td class="num">0.096–0.099</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="figcap">Modes covered (≥ 1% of samples within 0.3 of a centre), good samples (within 0.3 of any centre) and TV distance between the per-mode histogram and the target, as defined for the whole module in lesson 13.3. Spread is this lesson's addition: the pooled per-axis standard deviation of the samples assigned to each mode around that mode's own sample mean, a measure of the variety inside a mode (2D Gaussians cut at 3 standard deviations give about 0.097). In all five seeds the global mean renders outside every mode. "–": no samples left in any mode.</p>
+        <details class="why"><summary data-k="Why">Why does the toy fail so much harder than faces, and what does the spread column add?</summary><div class="why-body">
+          <p><b>The ring has a hole where the mean is.</b> The eight modes surround the origin, and the mapping network's output averages to a point whose rendering lies in the hole in all five seeds. Every truncated sample slides along the segment toward that point and leaves its mode. Faces have no such hole: in W the mean face is a face, and the segments toward it stay among faces.</p>
+          <p><b>Why per-mode means work.</b> The average of the w's that land on mode k renders inside mode k in 38 of the 40 seed-mode pairs (the two exceptions are the "7" entries at ψ = 0). Pulling toward it moves bridge samples, the points the generator places between modes because a continuous map must connect them, back onto their mode.</p>
+          <p><b>What coverage and TV cannot see.</b> At ψ = 0 the per-mode version scores 100% good samples and covers all 8 modes in seed 1, yet each mode is one repeated point. Coverage, good share and the histogram count where samples are, not how varied they are inside a mode. The spread column shows the loss: from 0.073 to 0. Image-scale metrics have the same split, precision against recall (lesson <a href="#m13-l11">13.11</a>).</p>
+          <p class="tip"><b>In an interview:</b> "Truncation is safe when the path from a sample to its centre stays in high density. A single global mean can sit off the data; use a class or cluster centre, and always report a diversity measure next to the quality gain."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== STYLEGAN2 ===================== -->
+    <section class="sec" id="stylegan2" data-title="StyleGAN2: droplets and demodulation">
+      <div class="slide">
+        <h2>StyleGAN2: droplets and demodulation</h2>
+        <div class="prose">
+          <p><b>The artifact.</b> Many StyleGAN images contain a blob that looks like a water droplet. The StyleGAN2 authors found it in the intermediate feature maps even where the final image hides it: it appears around 64 × 64, in all feature maps, and grows stronger at higher resolutions. Their explanation: AdaIN normalizes each feature map by its own mean and variance, which destroys any information carried by the relative magnitudes of the features. The generator found a way around that. A strong, localized spike dominates the statistics, so the normalization divides by a number the spike controls, and the generator can then scale the signal everywhere else as it likes. In the authors' words, it sneaks signal strength information past instance normalization. Removing the normalization removed the droplets.</p>
+          <p><b>The fix: normalize by expected statistics, not actual ones.</b> StyleGAN2 moves the style into the convolution weights. For input channel i with style s<sub>i</sub>, output channel j and kernel tap k:</p>
+          \[ w'_{ijk} = s_i \cdot w_{ijk} \qquad \text{(modulation)}, \]
+          \[ w''_{ijk} = \frac{w'_{ijk}}{\sqrt{\sum_{i,k} {w'_{ijk}}^{2} + \varepsilon}} \qquad \text{(demodulation)}. \]
+          <p>If the inputs were independent with unit standard deviation, output j of the modulated convolution would have standard deviation \(\sqrt{\sum_{i,k} {w'_{ijk}}^2}\) (M2), so dividing by it returns unit variance. This is the same goal as AdaIN's normalization, but computed from the weights and the style alone, never from the feature map. A spike in the data no longer changes the scale of anything else, and the droplets disappear. Lesson <a href="#m04-l03">4.3</a>'s Weight Standardization makes a related move: normalize filters instead of activations.</p>
+        </div>
+        <details class="why"><summary data-k="Why">How exactly does a spike "sneak" scale past instance normalization?</summary><div class="why-body">
+          <ol>
+            <li><b>What normalization removes.</b> After AdaIN, every channel has the mean and spread its style dictates. The generator cannot make channel 7 "twice as strong in this image" by its own activations: whatever it does is divided out.</li>
+            <li><b>The loophole.</b> The divisor is computed from all positions of the map. Add one very large value at a single position. The standard deviation is now dominated by that value, and every other position is divided by a large number. By choosing the spike's height, the generator chooses how much the rest of the map is shrunk.</li>
+            <li><b>Why it wants to.</b> Relative magnitudes between channels and between images carry useful information (how strong an edge is, how dark a region). Normalization forbids passing it; the spike restores the channel.</li>
+            <li><b>Why the result is a droplet.</b> The spike has to sit somewhere, and it must survive upsampling and the following layers, so it grows into a smooth bright blob that the to-RGB layers partly hide.</li>
+          </ol>
+          <div class="eg"><p><b>Example, computed in the widget below.</b> A 64-position feature map with content of standard deviation exactly 1. After instance normalization the content keeps a standard deviation of 1.00. Add a spike of height 20 at one position: the map's standard deviation becomes 2.57, and after normalization the other 63 positions have a root-mean-square of only 0.41. Height 40: 0.24. The spike's height sets the scale of everything else.</p></div>
+          <p class="tip"><b>In an interview:</b> "AdaIN divides each feature map by its own standard deviation. A localized spike controls that divisor, so the generator uses it to pass magnitude information around the normalization; the spike becomes the droplet. Demodulation divides by the expected standard deviation computed from the weights, so no data value can control it."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">What does demodulation give up, compared with true normalization?</summary><div class="why-body">
+          <p><b>It assumes the statistics.</b> The factor \(1/\sqrt{\sum w'^2}\) restores unit variance only if the inputs are independent with unit variance. Real feature maps are correlated across channels and positions, so the output variance after demodulation is not exactly 1. The paper calls this a weaker, statistical form of normalization. In practice the scale stays controlled well enough, and nothing inside an image can manipulate it.</p>
+          <p><b>The mean is not needed.</b> The authors found that it suffices for normalization and modulation to act on the standard deviation alone, so StyleGAN2 drops the bias of the style (y<sub>b</sub>) and AdaIN's mean subtraction, and moves the noise and bias outside the style block, where they act on normalized data.</p>
+          <p><b>It is cheap.</b> The style and demodulation scale a weight tensor once per image, not every activation, and the implementation runs all images of a batch at once as a grouped convolution.</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="sg5Dm">
+          <header><h3>Demodulation calculator</h3><span class="eyebrow">Exact and Monte Carlo</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Input channels</span><div class="seg" id="sg5DmC"><button type="button" data-v="4">4</button><button type="button" data-v="16">16</button><button type="button" data-v="64">64</button></div></div>
+              <div class="ctl"><span>Styles s<sub>i</sub></span><div class="seg sg5-wrap" id="sg5DmS"><button type="button" data-v="0">all 1</button><button type="button" data-v="1">one channel × 8</button><button type="button" data-v="2">log-normal</button><button type="button" data-v="3">all 0.25</button></div></div>
+              <label class="check"><input type="checkbox" id="sg5DmOn" checked> Demodulate</label>
+            </div>
+            <div class="scroll-x"><svg class="diag sg5-svg" id="sg5DmSvg" viewBox="0 0 360 200" role="img" aria-label="Output standard deviation of eight output channels of a modulated 3 by 3 convolution, exact and simulated"></svg></div>
+            <div class="results" id="sg5DmRes"></div>
+            <div class="controls">
+              <label class="ctl"><span>Spike height A = <output id="sg5DmAo">20</output></span><input type="range" id="sg5DmA" min="0" max="40" step="1" value="20"></label>
+            </div>
+            <div class="scroll-x"><svg class="diag sg5-svg" id="sg5DmSp" viewBox="0 0 360 180" role="img" aria-label="A 64-position feature map with a spike, after instance normalization and after demodulation"></svg></div>
+            <div class="readout" id="sg5DmSpOut"></div>
+            <p class="figcap">Top: 8 output channels of a 3 × 3 modulated convolution with weights drawn from N(0, 1/(9·C<sub>in</sub>)) (seeded; the 1/√fan-in scale matches StyleGAN's equalized learning rate). Bars: the exact standard deviation \(\sqrt{\sum_{i,k} (s_i w_{ijk})^2}\) for unit-variance independent inputs; dots: measured on 4,000 random inputs. Bottom: the droplet mechanism on one 64-position map whose content has standard deviation exactly 1 (seeded), with a spike at position 44.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> With 16 input channels and all styles 1 the outputs already sit near 1 (0.90–1.11) because of the 1/√fan-in scale. Multiply one style by 8: with 16 channels the output standard deviations jump to 1.85–2.79, with 4 channels to 2.25–5.35, because one channel now carries most of the weight energy. Turn demodulation on and every bar returns to 1, and the simulated dots land within 3% of it (0.97–1.03 over all settings). Styles "all 0.25" shrink every output to a quarter until demodulation restores it: the absolute size of a style no longer matters, only the ratios between channels. In the spike panel, instance normalization shrinks the rest of the map to a root-mean-square of 0.41 at A = 20 and 0.24 at A = 40; demodulation leaves it at 1 for any A.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <h3>Path length regularization and lazy regularization</h3>
+        <div class="prose">
+          <p><b>A smoother generator.</b> StyleGAN2's authors noticed that images with low perceptual path length tend to look better and asked the generator for it directly. Let \(J_w = \partial g(w)/\partial w\) be the Jacobian of the synthesis network at w. For a random image-space direction y with Gaussian pixels, \(J_w^{\top} y\) is how much w must move to change the image along y. The regularizer asks for that length to be the same constant everywhere:</p>
+          \[ \mathcal L_{\text{pl}} = \mathbb E_{w,\,y \sim \mathcal N(0, I)} \left( \lVert J_w^{\top} y \rVert_2 - a \right)^2, \]
+          <p>where a is a running average of the lengths. M4 shows why its minimum is a Jacobian that is orthogonal up to one global scale at every w: a fixed step in W changes the image by a fixed amount, whatever the direction. It costs only a vector–Jacobian product, which backpropagation gives directly. In their table 1 it cut FFHQ PPL from 158.0 to 122.5 with FID 4.38 → 4.34, and the authors found the smoother generator much easier to invert (part 2).</p>
+          <p><b>Lazy regularization.</b> R1 (lesson <a href="#m13-l03">13.3</a>) and the path length term are expensive second-order terms. StyleGAN2 computes them only once every k minibatches, k = 16 for the discriminator's R1 and k = 8 for the generator's path length term, and multiplies them by k so their total gradient is unchanged. FFHQ FID was 4.39 with the regularizers every step and 4.38 when lazy, with much less compute and memory.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does a regularizer computed one step in 16 work as well as one computed every step?</summary><div class="why-body">
+          <p><b>The penalty changes slowly.</b> R1 penalizes the discriminator's input gradient on real data. That quantity depends on the discriminator's weights, which move only a little per step. Applying the penalty with weight 16γ once every 16 steps gives, on average, the same push as γ every step, the same way gradient accumulation does.</p>
+          <p><b>The main loss still updates every step.</b> Only the regularizer is skipped; the adversarial game keeps its normal rhythm. The measured result: FFHQ FID 4.39 → 4.38, LSUN Car 3.04 → 2.83 (their table 1, configs B and C).</p>
+          <p class="tip"><b>In an interview:</b> "Regularizers that act on slowly changing properties of a network can be applied lazily: every k steps with weight multiplied by k. StyleGAN2 does it for R1 and the path length term."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <h3>Dropping progressive growing</h3>
+        <div class="prose">
+          <p><b>Phase artifacts.</b> In progressively grown generators, details such as teeth and eyes have a strong preference for certain pixel positions: as a face turns in an interpolation, the teeth stay fixed and then jump. StyleGAN2's explanation is that each resolution in turn served as the output resolution during training, so each was pushed to produce maximal high-frequency detail, which hurt shift invariance.</p>
+          <p><b>The replacement.</b> A generator with output skips (each resolution produces an RGB image, upsampled and summed) and a residual discriminator, trained at full resolution from the start. Analysing how much each resolution contributes to the output, they saw that training still focuses on low resolution first and moves to finer detail on its own, so the curriculum of 2017 happens without the growing. Config E ("no growing, new G and D") brought FFHQ FID from 4.34 to 3.31; config F (larger networks: feature maps doubled at 64 × 64 to 1024 × 1024, generator 30 million parameters) to 2.84.</p>
+        </div>
+        <div class="scroll-x">
+          <table class="sg5-tab">
+            <thead><tr><th>StyleGAN2 (table 1), FFHQ 1024 × 1024</th><th class="num">FID</th><th class="num">Path length</th><th class="num">Precision</th><th class="num">Recall</th></tr></thead>
+            <tbody>
+              <tr><td>A · Baseline StyleGAN</td><td class="num">4.40</td><td class="num">212.1</td><td class="num">0.721</td><td class="num">0.399</td></tr>
+              <tr><td>B · + weight demodulation</td><td class="num">4.39</td><td class="num">175.4</td><td class="num">0.702</td><td class="num">0.425</td></tr>
+              <tr><td>C · + lazy regularization</td><td class="num">4.38</td><td class="num">158.0</td><td class="num">0.719</td><td class="num">0.427</td></tr>
+              <tr><td>D · + path length regularization</td><td class="num">4.34</td><td class="num">122.5</td><td class="num">0.715</td><td class="num">0.418</td></tr>
+              <tr><td>E · + no growing, new G and D</td><td class="num">3.31</td><td class="num">124.5</td><td class="num">0.705</td><td class="num">0.449</td></tr>
+              <tr><td>F · + large networks (StyleGAN2)</td><td class="num">2.84</td><td class="num">145.0</td><td class="num">0.689</td><td class="num">0.492</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="figcap">Path length is computed on path endpoints in W over the whole image. Demodulation barely moved FID (4.40 → 4.39): its purpose was removing droplets, which FID hardly measures. FID fell 35% from A to F, and recall rose from 0.399 to 0.492.</p>
+        <details class="why"><summary data-k="Why">Why did demodulation hardly change FID if it fixed a visible artifact?</summary><div class="why-body">
+          <p><b>FID averages over features.</b> It compares the mean and covariance of Inception features over 50,000 images (lesson <a href="#m13-l11">13.11</a>). A droplet occupies a small area and Inception features, trained for classification, are fairly insensitive to it. The images were already statistically close to the data in that feature space.</p>
+          <p><b>The paper used other evidence.</b> The droplets were visible in feature maps and images; their removal was shown visually, and the path length fell from 212.1 to 175.4. A senior reading: a fix aimed at one failure should be judged by a measurement of that failure, not by the headline metric.</p>
+          <p class="tip"><b>In an interview:</b> "Headline FID moved by 0.01. The artifact was real and visible, but small in Inception feature space, so the evidence for the fix is the feature-map analysis and the images, plus the PPL drop."</p>
+        </div></details>
+      </div>
+    </section>
