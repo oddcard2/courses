@@ -115,7 +115,7 @@ const txt = (svg, attrs, s, style) => { const t = svgEl("text", attrs, svg); if 
 const clear = (el) => { while (el.firstChild) el.removeChild(el.firstChild); };
 const pos = (id, def) => { const v = parseFloat($(id).value); return isFinite(v) && v > 0 ? v : def; };
 const nonneg = (id) => { const v = parseFloat($(id).value); return isFinite(v) && v >= 0 ? v : 0; };
-const ms1 = (x) => (x < 10 ? f1(x) : comma(x)) + " ms";
+const ms1 = (x) => (Math.abs(x) < 1 ? f2(x) : f1(x)) + " ms";
 
 /* ================= perception range calculator ================= */
 const RNG_PRESETS = [
@@ -215,7 +215,7 @@ const Tile = {
     $("#cs7TlRes").innerHTML = resHTML([
       ["Pixels per date", sig(r.px, 3), comma(r.side) + " px on a side (square region)"],
       ["Tiles per date", comma(r.tiles), comma(r.perSide) + " × " + comma(r.perSide) + ", stride " + r.stride + " px; overlap adds " + Math.round(r.overhead * 100) + "%"],
-      ["Data per date", r.gbDate >= 1000 ? f1(r.gbDate / 1000) + " TB" : sig(r.gbDate, 3) + " GB", p.bands + " bands × " + sig(p.bytes, 2) + " bytes per value"],
+      ["Data per date", r.gbDate >= 1000 ? f1(r.gbDate / 1000) + " TB" : sig(r.gbDate, 3) + " GB", p.bands + " band" + (p.bands > 1 ? "s" : "") + " × " + sig(p.bytes, 2) + (p.bytes === 1 ? " byte" : " bytes") + " per value"],
       ["Model, one pair of dates", sig(r.gpuH, 3) + " GPU-h", money(r.cost) + " at " + money(p.price) + " per GPU-hour"],
       ["Imagery, one date", p.imgPrice > 0 ? money(r.img) : "free or not entered", p.imgPrice > 0 ? money(p.imgPrice) + " per km² × " + comma(p.area) + " km²" : "enter your quote per km²"],
       ["Mean wait for a clear pass", f1(r.waitDays) + " days", "revisit " + sig(p.revisit, 3) + " d ÷ clear share " + Math.round(p.clear * 100) + "%"],
@@ -411,7 +411,7 @@ const CASES = [
     ["Before-and-after pairs labelled with change polygons (LEVIR-CD: 637 pairs, 31,333 building changes; xBD: 850,736 buildings, four damage levels); many no-change pairs with hard negatives (season, shadows, construction).", "Split by region, not by crop: LEVIR-CD's 20 regions are all in Texas.", "Random 256 × 256 crops of the same scene in train and test."],
     ["A Siamese encoder on co-registered pairs with feature differences (FC-Siam-diff, BIT, ChangeFormer), on overlapping tiles (lesson 6.6), with cloud and shadow masks.", "LEVIR-CD F1: FC-Siam-diff 86.31, BIT 89.31, ChangeFormer 90.40.", "Subtract the two images and threshold."],
     ["Object-level precision and recall of changed buildings, per region and season; precision at our real change rate, not the benchmark's.", "At 0.5% of tiles changing, a 1% false alarm rate gives two false alarms per true change.", "Pixel F1 on a benchmark split."],
-    ["Batch pipeline: orthorectify, co-register, mask clouds, tile with overlap, run, stitch, vectorize, send to review.", "199,810 tiles of 512 px per date for 10,000 km² at 0.5 m: about 1.1 GPU-hours per pair of dates (assumed 20 ms per tile pair).", "Resize the scene to the model's input."],
+    ["Batch pipeline: orthorectify, co-register, mask clouds, tile with overlap, run, stitch, vectorize, send to review.", "199,809 tiles of 512 px per date for 10,000 km² at 0.5 m: about 1.1 GPU-hours per pair of dates (assumed 20 ms per tile pair).", "Resize the scene to the model's input."],
     ["Review outcomes per region; false-change rate by season and sensor; share of the area with a clear view each month.", "Clear-view share per month is a data-availability metric, not a model metric.", "Track only model F1."],
     ["Clouds and their shadows, seasons and snow, different sun or viewing angles, a new sensor, misregistration at building edges, changes nobody defined (a roof repainted?).", "A one-pixel registration error at 0.5 m puts a false 0.5 m band along every edge.", "Assume the two dates look alike except for real change."],
     ["Sees that compute is cheap and that imagery, clouds and review time decide; defines what counts as change with the customer; adds radar for cloudy deadlines.", "With a clear share of 0.33 and one pass a day, 30% of 3-day windows get no clear optical view.", "Optimizes the network first."],
@@ -486,12 +486,12 @@ const QS = [
   { id: "stop", type: "numeric", diff: 1,
     stem: "<p>A truck drives at 90 km/h. Its system needs 0.5 s from seeing an obstacle to braking, and it brakes at 5 m/s². What is the stopping distance in metres?</p>",
     answer: 75, tol: 0.5, unit: "m",
-    mistakes: { "62.5": "That is the braking distance alone; add the 12.5 m travelled during the 0.5 s.", "822.5": "That uses 90 as metres per second; convert: 90 km/h = 25 m/s.", "137.5": "That divides v² by a instead of 2a." },
+    mistakes: { "62.5": "That is the braking distance alone; add the 12.5 m travelled during the 0.5 s.", "855": "That uses 90 as metres per second; convert: 90 km/h = 25 m/s.", "137.5": "That divides v² by a instead of 2a." },
     explain: "<p>\\(v = 25\\) m/s; \\(25 \\times 0.5 = 12.5\\) m before braking, \\(25^2 / (2 \\times 5) = 62.5\\) m braking: 75 m.</p>" },
   { id: "pxh", type: "numeric", diff: 1,
     stem: "<p>A camera has a focal length of 1,500 pixels. How many pixels tall is a 1.8 m person at 90 m (pinhole model)?</p>",
     answer: 30, tol: 0.3, unit: "px",
-    mistakes: { "83.3": "That divides f by the distance and forgets the height: 1,500 × 1.8 / 90.", "0.0012": "That divides the height by f·Z; the pixel height is f·H/Z." },
+    mistakes: { "16.7": "That divides f by the distance and forgets the height: 1,500 × 1.8 / 90.", "0.0012": "That divides the height by f·Z; the pixel height is f·H/Z." },
     explain: "<p>\\(h = f H / Z = 1500 \\times 1.8 / 90 = 30\\) px. Halve the distance and the person doubles in pixels.</p>" },
   { id: "sotif", type: "single", diff: 2,
     stem: "<p>A camera-based pedestrian detector works as designed but misses pedestrians in low sun glare. No component has failed. Which standard's scope is this hazard?</p>",
@@ -510,7 +510,7 @@ const QS = [
   { id: "tiles", type: "numeric", diff: 2,
     stem: "<p>A square 20 km × 20 km area is imaged at 0.5 m. You run a model on 512 × 512 tiles with 64 px of overlap. How many tiles per date?</p>",
     answer: 8100, tol: 0, unit: "tiles",
-    mistakes: { "6400": "That ignores the overlap: 40,000 / 512 rounded up is 79 per side, but the stride is 448.", "6084": "That uses 40,000 / 512 rounded down to 78 per side.", "7921": "That rounds 89.1 tiles per side down; the last partial tile is still needed." },
+    mistakes: { "6241": "That ignores the overlap: 40,000 / 512 rounded up is 79 per side, but the stride is 448.", "6084": "That uses 40,000 / 512 rounded down to 78 per side.", "7921": "That rounds 89.1 tiles per side down; the last partial tile is still needed." },
     explain: "<p>40,000 px per side; stride \\(512 - 64 = 448\\); \\(\\lceil (40{,}000 - 64)/448 \\rceil = \\lceil 89.1 \\rceil = 90\\) per side: 8,100 tiles, about 31% more pixels than the area itself.</p>" },
   { id: "clouds", type: "numeric", diff: 2,
     stem: "<p>A satellite passes every 5 days. The chance that a pass gives a clear view of your area is 25%, independently between passes. What is the chance, in percent, that no clear view arrives within 30 days?</p>",
