@@ -7,7 +7,9 @@ const pct = (x, d = 1) => (100 * x).toFixed(d) + "%";
 const resHTML = (rows) => rows.map(r => `<div class="res"><span class="k">${r[0]}</span><span class="v">${r[1]}</span><span class="s">${r[2]}</span></div>`).join("");
 const txt = (svg, attrs, s, color) => { const t = svgEl("text", attrs, svg); t.textContent = s; if (color) t.style.fill = color; return t; };
 const num = (id, d) => { const v = parseFloat($(id).value); return isFinite(v) ? v : d; };
-const fmtP = (p) => p < 0.0001 ? "&lt; 0.0001" : p.toFixed(4);
+const pTxt = (p) => p < 0.0001 ? "p < 0.0001" : "p = " + p.toFixed(4);
+const pHTML = (p) => p < 0.0001 ? "p &lt; 0.0001" : "p = " + p.toFixed(4);
+const sgn = (x, d) => (x < 0 ? "−" : "") + Math.abs(x).toFixed(d);
 
 /* ---- pure: statistics used by every widget (checked in Node) ---- */
 function erf(x) {
@@ -173,18 +175,18 @@ const Sl = (function () {
     rows.forEach((r, i) => {
       const d = r.rn / r.nN - r.ro / r.nO;
       let s;
-      if (sc === 0) { const p = mcnemarExact(r.b, r.c); s = `paired: ${r.b} images only the old model got right, ${r.c} only the new; McNemar p = ${fmtP(p)}`; }
+      if (sc === 0) { const p = mcnemarExact(r.b, r.c); s = `paired: ${r.b} images only the old model got right, ${r.c} only the new; McNemar ${pHTML(p)}`; }
       else s = "different images: no paired test possible";
       out.push([SITES[i], (d >= 0 ? "+" : "−") + Math.abs(100 * d).toFixed(1) + " points", s]);
     });
     const dOv = ov.n - ov.o;
     out.push([wt === 0 ? "Overall, as sampled" : "Overall, production mix 30/30/40", (dOv >= 0 ? "+" : "−") + Math.abs(100 * dOv).toFixed(2) + " points",
-      pd ? `paired 95% interval ${(100 * (pd.d - pd.h)).toFixed(1)} to ${(100 * (pd.d + pd.h)).toFixed(1)} points` : (wt === 0 ? `old ${pct(ov.o)} on ${comma(ov.NO)} images, new ${pct(ov.n)} on ${comma(ov.NN)}` : "both audits weighted to the same site mix")]);
+      pd ? `paired 95% interval ${sgn(100 * (pd.d - pd.h), 1)} to ${sgn(100 * (pd.d + pd.h), 1)} points` : (wt === 0 ? `old ${pct(ov.o)} on ${comma(ov.NO)} images, new ${pct(ov.n)} on ${comma(ov.NN)}` : "both audits weighted to the same site mix")]);
     $("#ev4SlRes").innerHTML = resHTML(out);
     let v;
     const pC = sc === 0 ? mcnemarExact(rows[2].b, rows[2].c) : 1;
     if (sc === 0 && wt === 0) v = pC < 0.05
-      ? `Site C's 5-point loss is now resolved (McNemar p = ${fmtP(pC)}): the new model is worse at night. Note that the as-sampled overall moved too, only because you sampled more night images.`
+      ? `Site C's 5-point loss is now resolved (McNemar ${pTxt(pC)}): the new model is worse at night. Note that the as-sampled overall moved too, only because you sampled more night images.`
       : "The new model wins overall and on sites A and B, and loses 5 points on site C. At this site C sample size the loss is not resolved (p > 0.05): grow the sample before deciding.";
     else if (sc === 0) v = "Weighted to the production mix, where the night site is 40% of traffic, the overall win disappears: the site C loss outweighs the gains on A and B.";
     else if (wt === 0) v = "Simpson's paradox: the new model is better on every site, yet its overall accuracy is lower, because this quarter's audit holds five times as many night images.";
@@ -361,11 +363,11 @@ const Mc = (function () {
       svgEl("line", { x1: X(r.d - Z95 * se), y1: y, x2: X(r.d + Z95 * se), y2: y, stroke: col, "stroke-width": 4, "stroke-linecap": "round" }, svg);
       svgEl("circle", { cx: X(r.d), cy: y, r: 5, fill: col, stroke: css("--surface"), "stroke-width": 1.5 }, svg);
     });
-    const ci = (se) => `${(100 * (r.d - Z95 * se)).toFixed(2)} to ${(100 * (r.d + Z95 * se)).toFixed(2)} points`;
+    const ci = (se) => `${sgn(100 * (r.d - Z95 * se), 2)} to ${sgn(100 * (r.d + Z95 * se), 2)} points`;
     $("#ev4McRes").innerHTML = resHTML([
       ["Difference B − A", (r.d >= 0 ? "+" : "−") + Math.abs(100 * r.d).toFixed(2) + " points", `${comma(r.c)} images only B gets right, ${comma(r.b)} only A`],
-      ["Two separate accuracies", "p = " + fmtP(r.pU), "95% interval " + ci(r.seU)],
-      ["McNemar (paired, exact)", "p = " + fmtP(r.pP), "95% interval " + ci(r.seP)],
+      ["Two separate accuracies", pHTML(r.pU), "95% interval " + ci(r.seU)],
+      ["McNemar (paired, exact)", pHTML(r.pP), "95% interval " + ci(r.seP)],
       ["Images for 80% power", r.nP ? comma(Math.ceil(r.nP)) + " paired" : "–", r.nU ? comma(Math.ceil(r.nU)) + " per model on separate sets, for the same difference" : "no difference to detect"]
     ]);
   }
@@ -444,7 +446,7 @@ const QS = [
     explain: "<p>For small rates use Wilson, or Clopper–Pearson's one-sided bound when you claim a guarantee (M2).</p>" },
   { id: "nbelow", type: "numeric", diff: 2,
     stem: "<p>How many consecutive correct images do you need to claim, at one-sided 95% confidence, that an error rate is below 1%? (Exact, not the rule of three.)</p>",
-    answer: 299, tol: 1, unit: "images",
+    answer: 299, tol: 0.5, unit: "images",
     mistakes: { "300": "That is the rule of three's approximation \\(3/0.01\\); the exact answer is one fewer.", "100": "That is \\(1/0.01\\). You need \\(0.99^n \\le 0.05\\).", "1941": "That is the size when the true rate is 0.5% and some errors will occur." },
     explain: "<p>\\(n \\ge \\ln 0.05 / \\ln 0.99 = 298.1\\), so 299.</p>" },
   { id: "mcn", type: "single", diff: 3,
