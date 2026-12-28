@@ -417,7 +417,7 @@ const Tgt = (function () {
     svgEl("rect", { x: X(al * x0[0]) - 3, y: Y(al * x0[1]) - 3, width: 6, height: 6, fill: "none", stroke: ink }, svg);
     svgEl("circle", { cx: X(XT[0]), cy: Y(XT[1]), r: 4, fill: hot }, svg);
     svgEl("circle", { cx: X(bx[0]), cy: Y(bx[1]), r: 4.5, fill: "none", stroke: acc, "stroke-width": 2 }, svg);
-    txt(svg, { x: 14, y: 26, class: "rs-n" }, "● x₀   □ √ᾱ·x₀   ● x_t (orange)   ○ best guess of x₀");
+    txt(svg, { x: 14, y: 26, class: "rs-n" }, "● x₀   □ √ᾱ·x₀   ● x_t   ○ E[x₀ | x_t]");
     const err = 0.1, rows = [
       ["ε", "(" + e[0].toFixed(2) + ", " + e[1].toFixed(2) + ")", "(" + be[0].toFixed(2) + ", " + be[1].toFixed(2) + ")", sciS(err * sg / al, 3), sciS(snr, 3) + " (SNR)"],
       ["x₀", "(" + x0[0].toFixed(2) + ", " + x0[1].toFixed(2) + ")", "(" + bx[0].toFixed(2) + ", " + bx[1].toFixed(2) + ")", "0.100", "1"],
