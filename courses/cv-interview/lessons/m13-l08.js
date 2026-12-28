@@ -328,11 +328,11 @@ const Budget = (function () {
   function render() {
     const b = ld8Budget(st), fx = (v) => big(v);
     $("#ld8BRes").innerHTML = resHTML([
-      ["Latent", b.lh + " × " + b.lw + " × " + st.c, grp(b.vals) + " values against " + grp(b.pix) + " pixel values: " + (b.ratio >= 10 ? b.ratio.toFixed(0) : b.ratio.toFixed(1)) + "× fewer"],
+      ["Latent", b.lh + " × " + b.lw + " × " + st.c, grp(b.vals) + " values against " + grp(b.pix) + " pixel values: " + (b.ratio >= 1 ? (b.ratio >= 10 ? b.ratio.toFixed(0) : b.ratio.toFixed(1)) + "× fewer" : (1 / b.ratio).toFixed(1) + "× more")],
       ["Tokens at the first attention level", grp(b.N) + (st.joint ? " + " + st.L + " text" : ""), (st.p > 1 ? "patches of " + st.p + " × " + st.p + " latent cells; " : "") + (st.a > 1 ? "first attention after a further " + st.a + "× downsampling; " : "") + "each token covers " + (st.f * st.a * st.p) + " × " + (st.f * st.a * st.p) + " pixels"],
       ["Attention matrix per head", fx(b.entries) + " entries", "pixel space at the same level: " + fx(b.entriesP)],
       ["One self-attention layer, width " + grp(st.d), fx(b.total) + " FLOPs", "projections " + fx(b.proj) + ", scores and weighted sum " + fx(b.attn) + (st.joint ? " (text tokens inside the joint attention)" : ", cross-attention to " + st.L + " text tokens " + fx(b.cross))],
-      ["The same layer in pixel space", fx(b.totalP) + " FLOPs", Math.round(b.totalP / b.total).toLocaleString("en-US") + "× more; the N² term alone " + Math.round(b.attnRatio).toLocaleString("en-US") + "×"]
+      ["The same layer in pixel space", fx(b.totalP) + " FLOPs", (b.totalP > 1.01 * b.total ? Math.round(b.totalP / b.total).toLocaleString("en-US") + "× more; the N² term alone " + Math.round(b.attnRatio).toLocaleString("en-US") + "×" : "the same: this setting already works on pixels")]
     ]);
   }
   function init() {
@@ -430,7 +430,6 @@ const Guide = (function () {
       ["Mean distance from the origin", f3(rad), "modes sit at 2.000"],
       ["Network passes per sample", String(passes(guide, w)), "100 levels; " + (w === 1 ? "one pass each without guidance" : (guide === 1 ? "two passes only on the 20 levels inside the interval" : "two passes per level"))]
     ]);
-    $("#ld8GAuto").disabled = false;
     drawSweep();
     if (!raf) raf = requestAnimationFrame(sweepStep);
   }
@@ -478,4 +477,195 @@ const Edit = (function () {
     render();
   }
   return { init, render };
+})();
+
+/* ================= Flashcards ================= */
+const CARDS = [
+  ["Latent diffusion in one line", "Train an autoencoder once (E: H × W × 3 → H/f × W/f × c, D back), freeze it, and run 13.6's diffusion model on the rescaled latents; decode once at the end. SD 1.5: f = 8, c = 4, a 512² image → 64 × 64 × 4, 48× fewer values."],
+  ["Perceptual vs semantic compression", "The autoencoder removes imperceptible detail (pixel + LPIPS + patch-GAN losses, trained once). The diffusion model learns content and composition. Each stage gets the loss that suits it; every sampling step becomes cheap."],
+  ["The autoencoder's regularizer", "KL toward N(0, I) weighted ~10⁻⁶ (a regularizer, not a VAE prior) or a VQ layer. Rombach et al.: f = 4 and 8 balance speed and quality best among f = 1…32."],
+  ["Latent scaling factor", "z ← z/σ̂, σ̂ estimated from the first batch, so latents have unit standard deviation and the schedule's SNR means what it says. With std 5 left in, every step has 25× the intended SNR. Undo before decoding."],
+  ["Channels, not smaller f", "Halving f multiplies the attention term by 16; more channels add information per position. SD3: 4 → 16 channels at f = 8, reconstruction FID 2.41 → 1.06, but the denoiser needs more capacity. SD3 and FLUX.1 use 16."],
+  ["Cross-attention conditioning", "Q from latent positions, K and V from text tokens: softmax(QKᵀ/√d)V. Each position reads the words that concern it; per-word maps give layout. Cost 4NLd, linear in N (L = 77 for CLIP). Pooled embeddings ride on the timestep embedding."],
+  ["CLIP vs T5 text encoders", "SD 1.x: frozen CLIP ViT-L/14. Imagen: frozen T5-XXL (4.6B); growing the text encoder helped more than growing the U-Net. SD3 uses two CLIPs + T5; dropping T5 at inference: aesthetics 50%, typography 38% win rate."],
+  ["SDXL's changes", "2.6B U-Net (vs 860M), transformer blocks [0, 2, 10] with none at the highest level; CLIP ViT-L + OpenCLIP bigG (context 2,048) + pooled bigG; size and crop conditioning (39% of data kept); optional refiner over the lowest 200 noise levels."],
+  ["Classifier guidance", "∇log p(x | y) = ∇log p(x) + ∇log p(y | x). ε̂ = ε − √(1 − ᾱ)·s·∇log p_φ(y | x_t), with a classifier trained on noisy x_t. Samples ≈ p(x)p(y | x)^s."],
+  ["Classifier-free guidance", "Drop c with p = 0.1–0.2 in training. ε̃ = ε_∅ + w(ε_c − ε_∅); w = 1 none, w = 0 unconditional (GLIDE, Diffusers, 2024 papers). Ho & Salimans: (1 + w′)ε_c − w′ε_∅, w = 1 + w′. Two passes per step. Targets ≈ p(x | c)p(c | x)^(w−1)."],
+  ["Taming guidance", "Imagen's dynamic thresholding: s = high percentile of |x̂₀|, clip to [−s, s], divide by s. Interval: guide only mid σ (EDM2-XXL FID 1.81 → 1.40). Autoguidance: weak copy instead of ∅ (EDM2-XXL 1.91 → 1.25). Negative prompt replaces ∅."],
+  ["Editing toolbox", "SDEdit: noise the guide to t₀, denoise (t₀ 0.3–0.6). Inpainting model: +5 input channels in SD (masked latent + mask), zero-initialized. Prompt-to-Prompt: inject attention maps for τ steps. Null-text inversion: optimize ∅ per step. InstructPix2Pix: 454k generated pairs, two scales."]
+];
+
+/* ================= Quiz ================= */
+const QS = [
+  { id: "ld8q_why", type: "single", diff: 1,
+    stem: "<p>What is the main reason latent diffusion runs the diffusion model in an autoencoder's latent space?</p>",
+    options: [
+      ["The latent space is discrete, so the model can use a softmax.", "Stable Diffusion's latent is continuous (KL-regularized); discrete tokens suit autoregressive models (13.2)."],
+      ["Every sampling step then touches far fewer values and attention sees far fewer tokens, while imperceptible detail is left to a decoder trained once.", "Correct. Perceptual compression once, semantic modelling in the cheap latent."],
+      ["It removes the need for a noise schedule.", "The diffusion model on latents uses the same forward process and schedule as in pixel space."],
+      ["It makes the model exactly likelihood-optimal for pixels.", "No: the decoder adds an error floor (M1), and likelihoods in latent space are not pixel likelihoods."]
+    ], correct: [1],
+    explain: "<p>Rombach et al. separate perceptual from semantic compression: an autoencoder with perceptual and adversarial losses handles detail; the diffusion model learns content on a grid 48 times smaller than the image for f = 8 and 4 channels.</p>" },
+  { id: "ld8q_vals", type: "numeric", diff: 1,
+    stem: "<p>SDXL encodes a 1024 × 1024 RGB image into a 128 × 128 × 4 latent. How many times fewer values does the latent have than the image?</p>",
+    answer: 48, tol: 0.01, unit: "×",
+    mistakes: { "64": "That is f² = 8², counting positions only; the image has 3 values per pixel and the latent 4 per position: 64 × 3/4 = 48.", "192": "That is f² × 3, forgetting that the latent has 4 channels.", "16": "That is 64/4, dividing by the channels instead of multiplying by 3/4." },
+    explain: "<p>3 × 1024² = 3,145,728 against 4 × 128² = 65,536: a ratio of 48.</p>" },
+  { id: "ld8q_conv", type: "single", diff: 1,
+    stem: "<p>A pipeline uses guidance_scale = 7.5 in the convention ε̃ = ε_∅ + w(ε_c − ε_∅). What is the same setting in Ho and Salimans' convention ε̃ = (1 + w′)ε_c − w′ε_∅?</p>",
+    options: [
+      ["w′ = 7.5", "That assumes the conventions agree; they are offset by one."],
+      ["w′ = 6.5", "Correct: w = 1 + w′. Expand ε_∅ + 7.5(ε_c − ε_∅) = 7.5ε_c − 6.5ε_∅."],
+      ["w′ = 8.5", "That adds one instead of subtracting it."],
+      ["w′ = 1/7.5", "The conventions differ by a shift, not a reciprocal."]
+    ], correct: [1],
+    explain: "<p>In the first convention w = 1 is no guidance; in Ho and Salimans' w′ = 0 is. So w = 1 + w′, and their best ImageNet 64 FID at w′ = 0.1 is w = 1.1.</p>" },
+  { id: "ld8q_order", type: "order", diff: 1,
+    stem: "<p>Put the steps of generating one image with a guided latent diffusion model in order.</p>",
+    items: [
+      "Encode the prompt and the empty prompt with the text encoder",
+      "Draw Gaussian noise of the latent's shape",
+      "At each step, run the denoiser with and without the prompt and combine the predictions with w",
+      "Undo the latent scaling and run the decoder once"
+    ],
+    start: [2, 3, 0, 1],
+    explain: "<p>The text encoder runs once per prompt, the denoiser twice per step, the decoder once per image. On a phone the decoder is not negligible: SnapFusion measured SD 1.5's at 369 ms.</p>" },
+  { id: "ld8q_xattn", type: "single", diff: 1,
+    stem: "<p>In Stable Diffusion's cross-attention layers, where do the queries, keys and values come from?</p>",
+    options: [
+      ["Queries, keys and values all from the latent positions.", "That is self-attention; the text would not enter."],
+      ["Queries from the latent positions; keys and values from the text tokens.", "Correct. Each position computes weights over the prompt's tokens and reads their values."],
+      ["Queries from the text tokens; keys and values from the latent positions.", "That would update the text tokens from the image, not the image from the text."],
+      ["Queries from the timestep embedding; keys and values from the pooled text embedding.", "The timestep enters through the residual blocks' embedding; cross-attention uses the token sequence, not a pooled vector."]
+    ], correct: [1],
+    explain: "<p>softmax(QKᵀ/√d)V with Q = W_Q φ(z_t), K = W_K τ(y), V = W_V τ(y). The per-word attention maps are what Prompt-to-Prompt manipulates.</p>" },
+  { id: "ld8q_scale", type: "single", diff: 2,
+    stem: "<p>A team swaps in a new autoencoder whose latents have standard deviation 5 and forgets to update the scaling factor (training uses the raw latents). What happens to the noise schedule?</p>",
+    options: [
+      ["Nothing: the network learns the scale.", "The network cannot change the forward process: its SNR is fixed by the data scale and ᾱ_t."],
+      ["Every step has 25 times the intended SNR, so even the last step is not close to pure noise and sampling from N(0, I) starts out of distribution.", "Correct. SNR = s²ᾱ/(1 − ᾱ) with s = 5."],
+      ["Every step has 5 times less SNR, so images are noisy.", "Larger data scale raises the SNR, and by the square of the scale."],
+      ["Only the decoder's output brightness changes.", "The decoder would get latents of the wrong scale too, but the main damage is to the diffusion schedule."]
+    ], correct: [1],
+    explain: "<p>The schedule assumes unit-variance data. z ← z/σ̂ restores it; the factor travels with the checkpoint and is undone before decoding.</p>" },
+  { id: "ld8q_cfgtrain", type: "multi", diff: 2,
+    stem: "<p>Which statements about classifier-free guidance are true? Select all.</p>",
+    options: [
+      ["The same network is trained with the condition dropped some of the time, typically 10–20%.", "True: Ho and Salimans found 0.1 and 0.2 equally good."],
+      ["Each guided sampling step needs two network evaluations.", "True: one with and one without the condition (usually batched)."],
+      ["It needs a classifier trained on noisy images.", "False: that is classifier guidance (ADM). CFG's classifier is implicit."],
+      ["In the convention ε_∅ + w(ε_c − ε_∅), w = 1 reproduces the plain conditional model.", "True: ε_∅ + (ε_c − ε_∅) = ε_c."],
+      ["Dropping the condition 50% of the time gave the best results.", "False: 0.5 was consistently worse in their study."]
+    ], correct: [0, 1, 3],
+    explain: "<p>One network, two passes, an implicit classifier ∇log p(c | x_t) ≈ −(ε_c − ε_∅)/σ_t.</p>" },
+  { id: "ld8q_exact", type: "single", diff: 2,
+    stem: "<p>In the guidance widget with the <i>exact</i> model, the TV distance to the class-A target is 0.024 at w = 1 and 0.356 at w = 3, with modes 2 and 3 holding 83.2% of the samples. Why does guidance make an exact model worse?</p>",
+    options: [
+      ["The DDIM sampler is unstable for w > 1.", "The sampler is the same at every w; at w = 1 it reproduces the target closely."],
+      ["Guided sampling targets roughly p(x | c)·p(c | x)^(w−1), which up-weights the modes the implicit classifier is surest about: those farthest from class B.", "Correct. For an exact model w = 1 is already the target; any tilt moves away from it."],
+      ["The exact model leaks mass to class B, which guidance removes.", "The exact conditional model has no leak (0.0% on class B at w = 1)."],
+      ["The histogram measure is biased toward the middle modes.", "The measure treats all modes the same; the samples really concentrate."]
+    ], correct: [1],
+    explain: "<p>Modes 1 and 4 border class B, so p(A | x_t) is less certain there at high noise; guidance shifts mass to modes 2 and 3. Guidance helps only when the model is imperfect (imperfect model: TV 0.306 at w = 1, 0.171 at w = 2).</p>" },
+  { id: "ld8q_attn", type: "numeric", diff: 2,
+    stem: "<p>A transformer denoiser works on an f = 8 latent with 2 × 2 patches. By what factor is the N² term of one self-attention layer smaller than the same layer would be with one token per pixel?</p>",
+    answer: 65536, tol: 0.5, unit: "×",
+    mistakes: { "256": "That is (fp)², the ratio of token counts. The N² term grows with the square of that: (fp)⁴.", "4096": "That is f⁴ with p = 1; the 2 × 2 patches add another factor 2⁴ = 16.", "16": "That is p⁴ alone." },
+    explain: "<p>N_pix = (fp)²·N = 256N, so N²_pix/N² = 256² = 65,536. The projections shrink only by (fp)² = 256.</p>" },
+  { id: "ld8q_code", type: "code", diff: 2,
+    stem: "<p>This guided DDIM step works at w = 1 but, for any w &gt; 1, sends the samples far off the data. Which line is wrong?</p><pre><code>e_u, e_c = net(cat([z, z]), t, cat([emb_empty, emb_prompt])).chunk(2)  # line 1\neps = e_u + w * (e_c - e_u)                         # line 2\nx0 = (z - sqrt(1 - abar[t]) * eps) / sqrt(abar[t])  # line 3\nz = sqrt(abar[s]) * x0 + sqrt(1 - abar[s]) * e_c   # line 4  (s: the next, smaller step)</code></pre>",
+    options: [
+      ["Line 1: the two conditions must be run in separate network calls.", "Batching them is the standard implementation and gives identical results."],
+      ["Line 2: it should be e_c + w * (e_c - e_u).", "That is Ho and Salimans' convention with w′ = w; line 2 is the other, valid convention."],
+      ["Line 3: x̂₀ must be computed from e_c, not from the guided eps.", "The guided prediction should be used consistently in both places."],
+      ["Line 4: the DDIM update must re-noise with the guided eps, not e_c.", "Correct. Mixing the guided x̂₀ with the unguided noise direction breaks the update; DDIM uses the same ε̃ in both terms."]
+    ], correct: [3],
+    explain: "<p>DDIM: z_s = √ᾱ_s·x̂₀(ε̃) + √(1 − ᾱ_s)·ε̃, the same ε̃ in both terms. At w = 1, ε̃ = e_c and the bug is invisible; for w &gt; 1 the clean estimate and the re-noising direction disagree and the error compounds. With the toy's exact scores at w = 3, the correct step keeps 97.6% of samples in the modes and the buggy one 0.0%.</p>" },
+  { id: "ld8q_interval", type: "single", diff: 3,
+    stem: "<p>Kynkäänniemi et al. (2024) apply classifier-free guidance only in a middle interval of noise levels. What is their reasoning?</p>",
+    options: [
+      ["Guidance is numerically unstable at low noise, so it must be turned off there.", "At low noise guidance is largely unnecessary, not unstable: disabling it changes little and saves the extra pass."],
+      ["At high noise guidance sharply reduces variation, pushing samples toward a few template layouts; at low noise it is largely unnecessary; in the middle it helps.", "Correct. On ImageNet-512 EDM2-XXL's FID improved from 1.81 to 1.40 (interval (0.19, 1.61], w = 2.0)."],
+      ["The unconditional model is untrained at middle noise levels.", "Both predictions come from one network trained at every noise level."],
+      ["It is equivalent to lowering w everywhere.", "No: lowering w everywhere still guides the high-noise steps that decide layout; the interval removes guidance there entirely."]
+    ], correct: [1],
+    explain: "<p>On the toy, the interval (0.3, 3] at w = 3 gives the middle modes 70.8% instead of 83.2%, with 120 network passes instead of 200.</p>" },
+  { id: "ld8q_auto", type: "multi", diff: 3,
+    stem: "<p>Which statements about autoguidance (Karras et al., 2024) are true? Select all.</p>",
+    options: [
+      ["The guiding model is a smaller or less-trained version of the main model with the same conditioning.", "True: D₀ + w(D₁ − D₀) with D₀ the weak copy."],
+      ["It also improves unconditional models.", "True: unconditional EDM2-S on ImageNet-512 went from FID 11.67 to 3.86."],
+      ["On the toy it removed the imperfect model's class-B leak better than CFG at w = 3.", "False: 6.1% stayed on class B against 1.0% with CFG. Its direction has no class-separation term; it removed the outside samples best (0.6% left)."],
+      ["On the toy, the spread inside modes fell below the target's 0.097 as w grew.", "True: 0.082 at w = 3 and 0.046 at w = 5: over-sharpening."],
+      ["It needs a classifier trained on noisy data.", "False: no classifier is involved."]
+    ], correct: [0, 1, 3],
+    explain: "<p>Autoguidance targets the model's own errors rather than the difference between conditions, which is why it keeps class variety better than CFG but can over-sharpen when the weak model's errors are not proportional to the main model's.</p>" },
+  { id: "ld8q_sdedit", type: "numeric", diff: 3,
+    stem: "<p>SDEdit starts at t₀ = 0.3 on DDPM's linear schedule, where ᾱ = 0.3964. What is the equivalent variance-exploding noise level σ = √((1 − ᾱ)/ᾱ)? Two decimals.</p>",
+    answer: 1.23, tol: 0.01, unit: "",
+    mistakes: { "0.78": "That is √(1 − ᾱ), the noise coefficient of the VP form; the VE form divides by √ᾱ as well.", "0.63": "That is √ᾱ, the signal coefficient.", "1.52": "That is the variance ratio (1 − ᾱ)/ᾱ without the square root." },
+    explain: "<p>σ = √(0.6036/0.3964) = √1.523 = 1.234: noise about as large as the gap between the widget's stroke and the ring, which is why about a third of the stroke's points keep their nearest mode there.</p>" },
+  { id: "ld8q_null", type: "single", diff: 3,
+    stem: "<p>Null-text inversion edits a real photo with Prompt-to-Prompt. Why does it optimize the null-text embedding, and not the model or the prompt embedding?</p>",
+    options: [
+      ["Because the null embedding has the most parameters.", "It is one text embedding per step; the choice is about what it leaves intact."],
+      ["Because CFG amplifies DDIM inversion's errors, and the null embedding enters only through CFG's extrapolation, so tuning it per step fixes the reconstruction while the model and prompt stay untouched for editing.", "Correct. Prompt-to-Prompt needs the prompt's tokens and their attention maps unchanged."],
+      ["Because the null embedding controls the decoder.", "The decoder is not conditioned on text."],
+      ["Because optimizing the prompt embedding is impossible with frozen text encoders.", "It is possible (textual inversion does it); it would break the prompt-based editing."]
+    ], correct: [1],
+    explain: "<p>Pivot: invert with w = 1; then, at each of 50 steps, optimize ∅'s embedding (10 iterations, early stopping) so guided sampling at w = 7.5 follows the pivot. About a minute per image on an A100.</p>" }
+];
+
+/* ================= Open-ended ================= */
+const OES = [
+  { id: "ld8oe_cfg", code: "M", label: "Derivation", diff: 3,
+    prompt: "Derive classifier-free guidance from Bayes' rule. Show where the implicit classifier comes from, write the guided prediction in both common conventions for the weight, and say what distribution guided sampling targets.",
+    model: "<p><b>Classifier guidance first.</b> p_t(x | c) = p_t(x)p_t(c | x)/p(c), so ∇log p_t(x | c) = ∇log p_t(x) + ∇log p_t(c | x). With ε = −σ_t·score (σ_t = √(1 − ᾱ_t)), a noisy classifier gives ε̂ = ε(x_t) − σ_t∇log p_φ(c | x_t); scaling the classifier term by s targets p_t(x)p_t(c | x)^s.</p><p><b>Implicit classifier.</b> Solve Bayes for the posterior: ∇log p_t(c | x) = ∇log p_t(x | c) − ∇log p_t(x) = −(ε_c − ε_∅)/σ_t, where one network trained with the condition dropped 10–20% of the time gives both ε_c and ε_∅.</p><p><b>Guided prediction.</b> Put the implicit classifier into the conditional score with extra weight γ: ε̂ = ε_c − σ_tγ∇log p(c | x_t) = ε_c + γ(ε_c − ε_∅) = (1 + γ)ε_c − γε_∅. That is Ho and Salimans' eq. 6 with w′ = γ, where w′ = 0 means no guidance. Regrouped, ε̂ = ε_∅ + w(ε_c − ε_∅) with w = 1 + w′: GLIDE's s, Diffusers' guidance_scale, and the 2024 papers' w, where w = 1 means no guidance and w = 0 is unconditional. Stable Diffusion's 7.5 is w′ = 6.5.</p><p><b>Target.</b> In score terms ∇log p_t(x | c) + (w − 1)∇log p_t(c | x), i.e. p_t(x | c)p_t(c | x)^(w−1): a tilt toward inputs the implicit classifier is sure about. Because the tilt is applied per noise level, the sampler does not exactly sample the tilted clean distribution. With an exact model w = 1 is optimal; w &gt; 1 trades diversity for fidelity and helps because real models are imperfect.</p>",
+    must: ["Bayes' rule to a sum of scores", "Implicit classifier = difference of conditional and unconditional predictions over −σ", "Both conventions with w = 1 + w′", "Target p(x | c)p(c | x)^(w−1)"],
+    nice: ["Condition dropout rate and its effect", "Two passes per step"],
+    senior: ["Notes the tilted target is not exactly sampled (noised tilt ≠ tilt of noised), and that with an exact model guidance only hurts"],
+    flags: ["Says CFG needs a trained classifier", "Mixes the two conventions when quoting numbers"],
+    follow: ["What does w = 0.5 give in the first convention?", "Why does guidance cost two passes, and how is that removed?", "What changes with a negative prompt?"] },
+  { id: "ld8oe_casc", code: "X", label: "Compare & contrast", diff: 2,
+    prompt: "Compare pixel-space cascades (Imagen, DALL·E 2) with latent diffusion (Stable Diffusion, SDXL) for high-resolution text-to-image generation: cost, quality limits, failure modes and engineering effort.",
+    model: "<p><b>Cascade.</b> A base diffusion model at 64 × 64 (Imagen: 2B parameters with a frozen 4.6B T5-XXL) followed by super-resolution diffusion models to 256 and 1024 (600M and 400M). The many-step semantic work happens on 12,288 values; each upsampler is conditioned on the previous output. No autoencoder ceiling: the final model writes pixels. Costs: three models to train, tune and serve, each with its own steps and guidance; errors made at 64 × 64 propagate; the upsamplers must be trained to tolerate the base model's imperfect outputs (augmenting their low-resolution input with noise).</p><p><b>Latent diffusion.</b> One autoencoder trained once (f = 8, 4 or 16 channels) and one diffusion model on its latent: a 1024² image is 128 × 128 × 4 = 65,536 values, 48 times fewer than pixels; attention sees thousands of tokens. One model to fine-tune, inpaint, control and distil (13.7, 13.10), which is why the open ecosystem formed around it. Limits: the decoder's reconstruction error is a floor (M1), visible in small text and faces with 4 channels; fixed by 16-channel latents (SD3, FLUX.1: reconstruction FID 2.41 → 1.06) and larger denoisers.</p><p><b>Judgment.</b> Cascades trade engineering effort for no reconstruction ceiling; latents trade a ceiling you can measure for a single cheap model. Since 2024 most open models are latent, with transformers and flow matching (13.9) on top.</p>",
+    must: ["Where the many-step work happens in each", "The autoencoder's ceiling vs cascade error propagation", "Number of models to train and serve"],
+    nice: ["Concrete sizes and value counts", "16-channel latents as the fix"],
+    senior: ["Connects the choice to fine-tuning, control and distillation ecosystems and to measuring the reconstruction ceiling first"],
+    flags: ["Claims latent diffusion has no quality cost", "Says cascades are cheaper per image without counting the stages"],
+    follow: ["How would you check whether bad text rendering is the autoencoder's fault?", "Why do upsamplers need noise augmentation on their inputs?", "Where does 13.9's transformer change this comparison?"] },
+  { id: "ld8oe_debug", code: "D", label: "Debug scenario", diff: 3,
+    prompt: "Your fine-tuned latent diffusion model makes oversaturated, high-contrast images at guidance 9, and all samples for a prompt look nearly the same. At guidance 3 the images are varied but often ignore parts of the prompt. Diagnose and propose fixes, with how you would measure each.",
+    model: "<p><b>Diagnosis.</b> Large w extrapolates ε̃ far beyond both predictions: x̂₀ leaves the data's range, and the sampler then feeds the model out-of-range inputs (Imagen's train–test mismatch), giving saturation. Diversity collapses because guidance targets p(x | c)p(c | x)^(w−1) and acts hardest at high noise, where it fixes the layout to a few templates. That the model needs a large w to follow the prompt suggests weak conditioning (undertrained after fine-tuning, a weak text encoder, too little condition dropout or a mismatched null embedding).</p><p><b>Fixes.</b> (1) Limit guidance to a middle interval of noise levels (Kynkäänniemi et al.): variety returns, saturation drops, fewer passes. (2) Rescale or threshold the guided prediction (dynamic thresholding in pixel space; rescaled guidance for latents). (3) Autoguidance with a less-trained checkpoint of the same model in place of the unconditional one. (4) Fix the cause: check condition dropout in fine-tuning (10–20%), the null embedding used at inference, and the text encoder's coverage (T5 for long or text-heavy prompts).</p><p><b>Measurement.</b> Sweep w for each variant and plot prompt alignment (CLIP score or a VQA-based check) against diversity (pairwise LPIPS or DINO distance among samples per prompt, or a per-attribute histogram like the toy's) and a saturation statistic (share of pixels at the range limits); confirm with a small human rating. Report the convention for w.</p>",
+    must: ["Extrapolation pushes x̂₀ out of range → saturation", "Guidance at high noise collapses layouts", "Large w needed signals weak conditioning", "A measurement plan with alignment and diversity"],
+    nice: ["Interval guidance, thresholding, autoguidance named with their effects"],
+    senior: ["Separates symptom (w) from cause (fine-tune conditioning) and checks the null embedding and dropout"],
+    flags: ["Just lowers w without measuring", "Blames the decoder for saturation without checking x̂₀ ranges"],
+    follow: ["How would you pick the interval?", "What would you expect autoguidance to do to within-mode variety?", "How do you detect that the null embedding at inference differs from training?"] },
+  { id: "ld8oe_sys", code: "S", label: "System design", diff: 3,
+    prompt: "Design a background-replacement feature for a marketplace: sellers upload a product photo and get four studio-style variants in under 5 seconds. Cover the model pipeline, guidance and sampling budget, what must stay exact, and how you evaluate before launch.",
+    model: "<p><b>Pipeline.</b> Segment the product (7.7), build a mask of the background, and inpaint it with a latent diffusion inpainting model (extra mask and masked-latent input channels) conditioned on a prompt template per category. Decode, then paste the original product pixels back so labels and logos are exact (the decoder ceiling, M1), and harmonize the edge and add a shadow (16.7).</p><p><b>Budget.</b> Four variants as one batch. Per image: one text encoding (cacheable per template), steps × 2 passes with CFG, one decode. 25 steps with CFG is 50 passes; with guidance only in a middle interval maybe 30–35; a distilled 4-step model (13.7) is 4 passes with guidance baked in. Measure on the target GPU; decoding at 1024² is not free. Pick the cheapest setting that meets the quality bar.</p><p><b>Guidance.</b> Sweep w: too low and backgrounds ignore the template; too high and the four variants look alike and saturate. Use a negative prompt for frequent failures (text, extra objects). Variety across the four variants is a requirement, so measure it.</p><p><b>Evaluation.</b> Product pixels bit-exact outside a thin border; seam and lighting quality by human ratings on a stratified sample (categories, reflective and transparent products); acceptance rate, which sets cost per accepted image (16.7); safety filters and provenance marking. Automatic screens (FID on backgrounds, CLIP score to the template) only to catch regressions (13.11).</p>",
+    must: ["Inpainting model with mask channels, product pixels pasted back", "Step and pass budget with CFG counted", "Guidance weight as a variety-vs-fidelity choice", "Human evaluation and acceptance rate"],
+    nice: ["Interval guidance or distillation for latency", "Negative prompts for known failures"],
+    senior: ["Treats exactness of the product as a hard constraint enforced outside the generator and ties cost to accepted images"],
+    flags: ["Lets the generator redraw the product", "Ignores the second pass of CFG in the latency budget"],
+    follow: ["How would you handle glass and reflective products?", "What do you do if sellers report changed logos?", "How would you A/B test the feature?"] },
+  { id: "ld8oe_auto", code: "P", label: "Paper discussion", diff: 3,
+    prompt: "Discuss Karras et al.'s autoguidance paper (\"Guiding a diffusion model with a bad version of itself\", 2024): its claim about why CFG works, the method, the evidence, and the limitations you would probe.",
+    model: "<p><b>Claim.</b> CFG mixes two effects: pushing toward the class (the implicit classifier) and correcting the model's errors, because the unconditional model fits the data worse than the conditional one and extrapolating away from it moves away from shared errors. The class term is what reduces diversity.</p><p><b>Method.</b> Replace the unconditional model by a weaker version of the same conditional model (smaller, less trained): D₀ + w(D₁ − D₀) with the same conditioning in both. If the weak model's errors point the same way as the main model's but larger, the difference cancels them.</p><p><b>Evidence.</b> A 2D toy where CFG pulls samples into the class core and autoguidance does not; ImageNet-512 FID 1.25 with EDM2-XXL (from 1.91) and 1.34 with EDM2-S (from 2.56), ImageNet-64 1.01; unconditional EDM2-S from 11.67 to 3.86 (table 1).</p><p><b>Limits to probe.</b> The cancellation assumes proportional errors; the diversity claim rests on a toy and image grids rather than a diversity metric. On this lesson's toy, autoguidance gave the best TV and outside share but over-sharpened modes (spread 0.123 → 0.046 at w = 5, target 0.097) and left more class leakage than CFG (6.1% vs 1.0% at w = 3), as expected without a class term. In practice you need a suitable weak model (training cost, matching architecture), and for text-to-image the prompt-alignment benefit of CFG's class term may be wanted. I would measure recall or within-class variety beside FID, and try combining it with interval guidance.</p>",
+    must: ["Error-correction reading of CFG", "Weak copy with the same conditioning", "Reported FIDs with settings", "At least one limitation tested or testable"],
+    nice: ["Toy results: over-sharpening and leakage"],
+    senior: ["Proposes measurements beyond FID (recall, per-class histograms, within-mode spread) and discusses when CFG's class term is desired"],
+    flags: ["Says autoguidance needs no extra model", "Quotes FIDs without the model and resolution"],
+    follow: ["How would you choose the weak model?", "Can autoguidance and interval guidance be combined?", "What would you expect for text-to-image prompt alignment?"] }
+];
+
+Course.lesson({
+  id: "m13-l08",
+  setup() {
+    Budget.init(); XAttn.init(); Guide.init(); Edit.init();
+    Course.onTheme(() => { Budget.render(); XAttn.render(); Guide.render(); Edit.render(); });
+  },
+  cards: CARDS, questions: QS, openEnded: OES
+});
 })();
