@@ -1,0 +1,453 @@
+    <!-- ===================== GLIP ===================== -->
+    <section class="sec" id="glip" data-title="Detection as grounding: GLIP">
+      <div class="slide">
+        <h2>Detection as grounding: GLIP</h2>
+        <div class="prose">
+          <p><b>Two tasks, one form.</b> <i>Phrase grounding</i> finds the region that each phrase of a sentence refers to ("a woman holding <u>a red umbrella</u>"). Detection can be written the same way: join the class names into a text prompt, "person. bicycle. car. … toothbrush.", and ask which region each name refers to. GLIP (Li et al., CVPR 2022) trains one model for both, so that grounding data, where boxes come with free-form phrases, also trains the detector.</p>
+          <p><b>Word–region alignment.</b> The image encoder gives region (anchor) features \(O \in \mathbb{R}^{N\times d}\), a BERT text encoder gives token features \(P \in \mathbb{R}^{M\times d}\), and the classification logits are all their dot products, \(S = OP^\top \in \mathbb{R}^{N\times M}\). The target is an \(N\times M\) matrix: a region matched to "traffic light" is positive for both sub-word tokens of the phrase, and negative for every other token, including the separators. The loss is a sigmoid focal loss on every entry, and at test time a phrase's score is the average of its tokens' probabilities (M3).</p>
+          <p><b>Deep fusion.</b> Late fusion would compute O and P separately and only meet in \(OP^\top\). GLIP adds cross-modality attention in the last layers of the image encoder (a DyHead) and the text encoder: each image feature attends to the tokens and each token to the image features, through one shared attention matrix, so "red" can change which umbrella features respond. Ablations in the paper: Objects365 alone, GLIP-T without fusion, 42.9 zero-shot AP on COCO; with fusion 44.9; with 0.8 million human-annotated grounding boxes (GoldG) 46.7; GLIP-L, trained on about 27 million grounding images (3 million human-annotated, 24 million web image–text pairs boxed by a teacher GLIP), 49.8.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does grounding data help detection so much?</summary><div class="why-body">
+          <ol>
+            <li><b>Vocabulary.</b> Detection datasets name a few hundred classes. Grounding data (Flickr30K entities, Visual Genome region descriptions, GQA) and captions name thousands of objects, attributes and relations, each tied to a box.</li>
+            <li><b>Same loss, no conversion.</b> Because detection is written as grounding, a caption with boxes is just a prompt with positives; nothing needs to be mapped to a fixed class list.</li>
+            <li><b>Self-training scales it.</b> GLIP trains a teacher on human grounding data, boxes the noun phrases of 24 million web image–text pairs, and trains the student on all of it, the same idea OWLv2 later used at 2 billion images.</li>
+            <li><b>Evidence.</b> GLIP-T on LVIS minival: 17.7 AP<sub>r</sub> with Objects365 and GoldG; 20.8 after adding 4 million boxed captions (Cap4M).</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "GLIP's key move is a unified loss: detection becomes grounding with a prompt made of class names, so millions of phrase–box pairs, many pseudo-labelled from captions, train the detector's vocabulary."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>The prompt length limit.</b> GLIP's text input is capped at 256 tokens. Objects365's 365 class names do not fit, so in pretraining GLIP samples about 85 classes per prompt and shuffles their order. For LVIS's 1,203 classes at test time it splits the vocabulary into prompts of 40 classes and runs the model once per prompt: \(\lceil 1{,}203/40 \rceil = 31\) forward passes per image. Because of deep fusion, these are not 31 cheap text passes: the fused image layers depend on the prompt, so the image side runs 31 times too. YOLO-World's LVIS table lists GLIP-T at 0.12 images per second on a V100 (section "Real time").</p>
+          <p><b>Zero-shot LVIS.</b> GLIP-T: 20.8 AP<sub>r</sub>, 26.0 AP on minival; 10.1 and 17.2 on val v1.0. GLIP-L: 28.2 and 37.3 on minival; 17.1 and 26.9 on val. No LVIS boxes were used, so these are zero-shot transfer numbers, not OV-LVIS ones.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why split a phrase's score over sub-word tokens, and what can go wrong?</summary><div class="why-body">
+          <ol>
+            <li><b>BERT sees sub-words.</b> "Toothbrush" may become "tooth" + "##brush", "traffic light" two words. A region matching the phrase should score high on all its tokens, so the target marks all of them positive.</li>
+            <li><b>At test time the scores are averaged</b> over the phrase's tokens. A phrase with a generic word ("light") and a specific one ("traffic") averages a high and a medium score.</li>
+            <li><b>Separators and order matter.</b> "." between names keeps them apart, but text self-attention still lets names influence each other: the same class can score differently depending on which 39 others share its prompt. GLIP shuffles class order in training to reduce that; Grounding DINO later blocks attention between different class names (next section).</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "GLIP scores tokens, not classes: every sub-word of a positive phrase is a target, and the phrase score is the mean over its tokens. Since names share one prompt, context leaks between them, which is why prompts are shuffled in training and masked in Grounding DINO."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== GROUNDING DINO ===================== -->
+    <section class="sec" id="gdino" data-title="Grounding DINO">
+      <div class="slide">
+        <h2>Grounding DINO: text inside a DETR</h2>
+        <div class="prose">
+          <p><b>Why a DETR.</b> DINO (lesson <a href="#m06-l10">6.10</a>) predicts a set of boxes from learned queries with cross-attention, and cross-attention is exactly the operation that lets a query read text tokens as well as image features. Grounding DINO (Liu et al., 2023) adds language to DINO at three points:</p>
+          <ol>
+            <li><b>Feature enhancer (6 layers).</b> Image features (multi-scale, from a Swin backbone) use deformable self-attention, text features use ordinary self-attention, and then image-to-text and text-to-image cross-attention exchange information. After it, the image features "know" the prompt.</li>
+            <li><b>Language-guided query selection.</b> DINO picks its decoder queries from the encoder's top-scoring image positions. Grounding DINO scores each image token by its highest similarity to any text token and picks the top 900, so queries start where the prompt's objects are likely to be.</li>
+            <li><b>Cross-modality decoder (6 layers).</b> Each layer runs query self-attention, cross-attention to the image, cross-attention to the text, then a feed-forward layer. The final classification is the dot product of each query with the text tokens, as in GLIP.</li>
+          </ol>
+          <p><b>Sub-sentence text.</b> With many class names in one prompt, letting "cat" attend to "bus" adds noise. Grounding DINO masks the text self-attention so each name only attends to its own tokens, while keeping per-word features (a sentence-level embedding would lose the words).</p>
+          <p><b>Results.</b> Zero-shot COCO: 48.1 AP for Grounding DINO-T (Swin-T, Objects365 and GoldG) against 46.7 for GLIP-T with the same data, 48.4 with Cap4M added; 52.5 for Grounding DINO-L. Fine-tuned on COCO, L reaches 62.6 AP on val2017. On LVIS minival, zero-shot: T gets 27.4 AP (GLIP-T 26.0) but 18.1 AP<sub>r</sub> (GLIP-T 20.8): the paper itself notes it is better on common objects and worse on rare ones.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why would early fusion help with "the red cup on the left" but not with rare classes?</summary><div class="why-body">
+          <ol>
+            <li><b>Attributes and relations are compositional.</b> "Red cup" is not a class; it is "cup" restricted by "red". In late fusion the region embedding is fixed before the text arrives, so it must already encode colour, position and everything else any prompt might ask about. In early fusion, "red" can steer which image features are enhanced and which queries are selected.</li>
+            <li><b>Rare classes are a vocabulary problem, not a composition problem.</b> Recognizing a gramophone needs the visual concept, which comes from training data and the backbone. Fusion layers do not add concepts; they route information. A model trained on fewer rare concepts (Grounding DINO's data versus GLIP's added captions) stays weak on them.</li>
+            <li><b>Evidence.</b> Grounding DINO-L reports strong referring-expression results when RefCOCO data is in its training (the RefCOCO family, lesson <a href="#m12-l06">12.6</a>), while on LVIS minival Grounding DINO-T's AP<sub>r</sub> trails GLIP-T's by 2.7 points with the same three data sources.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Early fusion helps compositional prompts, attributes and relations, because the text can shape the image features before boxes are chosen. It does not create concepts the data never taught, which is why AP<sub>r</sub> depends more on data than on fusion."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">How does Grounding DINO become the box stage of Grounded SAM, and where does it fail?</summary><div class="why-body">
+          <ol>
+            <li><b>The pipeline</b> (lesson <a href="#m07-l07">7.7</a>): a phrase goes to Grounding DINO, its boxes go to SAM as box prompts, and SAM returns one mask per box. Each stage can be replaced independently.</li>
+            <li><b>Weak rejection.</b> Grounding DINO scores each query against the prompt with a sigmoid; nothing in the model asks "is this concept in the image at all?". For a phrase that is absent but has a look-alike ("a red umbrella" on a beach with blue ones), some query usually finds a partial match above threshold.</li>
+            <li><b>SAM 3's answer</b> is a presence token: one global score for "the concept is present" multiplied into every query's score, trained with many hard negative phrases. On SAM 3's SA-Co/Gold benchmark, OWLv2, the strongest baseline in that paper's table, reached 24.6 cgF1 against SAM 3's 54.1 (lesson <a href="#m07-l07">7.7</a>).</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Grounding DINO plus SAM is the classic text-to-mask pipeline. Its weak point is absent concepts: per-query sigmoid scores have no image-level 'present?' decision, so a look-alike often passes. SAM 3's presence head was built for exactly that."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Grounding DINO 1.5 (2024), at map level.</b> A technical report from IDEA Research; the report points to an API repository for access. <i>Pro</i>: a larger ViT-L backbone and more than 20 million images with grounding annotations (Grounding-20M); 54.3 zero-shot AP on COCO, and on LVIS 55.7 AP and 56.1 AP<sub>r</sub> on minival, 47.6 and 44.6 on val. <i>Edge</i>: an EfficientViT-L1 backbone, with language–image fusion only on the coarsest feature level (P5), because finer levels add many tokens and little semantics; deformable attention replaced by plain attention for easier deployment. It reports 36.2 AP on LVIS minival and 75.2 images per second on an A100 with TensorRT at 800 × 1333, and about 10.7 on an NVIDIA Orin NX at 640 × 640. The data scale and the Edge's fusion-only-where-cheap design are the two lessons to keep.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== REAL TIME ===================== -->
+    <section class="sec" id="realtime" data-title="Real time: YOLO-World and the cost of fusion">
+      <div class="slide">
+        <h2>Real time: YOLO-World and the cost of fusion</h2>
+        <div class="prose">
+          <p><b>"Prompt then detect".</b> YOLO-World (Cheng et al., CVPR 2024) starts from YOLOv8 (lesson <a href="#m06-l09">6.9</a>) and a frozen CLIP text encoder. During training, text embeddings enter the neck (a "vision–language PAN" whose blocks use text-guided attention on image features, and image-pooled features to update the text embeddings) and the head, where each anchor's embedding is compared with the text by a scaled, shifted cosine similarity and a region–text contrastive loss. At deployment the user's vocabulary is fixed in advance, so its text embeddings are computed once and <b>folded into the network's weights</b>: in the neck they become the weights of 1×1 convolutions or linear layers. The text encoder is then removed and the detector runs like a closed-set YOLO with a vocabulary chosen at export time.</p>
+          <p><b>Speed.</b> YOLO-World-L reaches 35.0 AP and 27.1 AP<sub>r</sub> zero-shot on LVIS minival (Objects365 and GoldG) at 52.0 images per second on a V100; without re-parameterization the same model runs at 17.6, so folding the text in is worth about 3×. In the same table: GLIP-T at 0.12 and Grounding DINO-T at 1.5 images per second. A frozen CLIP text encoder beat a frozen BERT in its ablation (22.4 against 14.6 AP on LVIS): text embeddings trained against images are better classifiers than text embeddings trained on text alone.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why can text embeddings be folded into the weights, and what do you give up?</summary><div class="why-body">
+          <ol>
+            <li><b>A fixed vocabulary is a fixed matrix.</b> With K classes and text embeddings \(T \in \mathbb{R}^{K\times d}\), the head's scores are \(\alpha \cdot \hat e\, \hat T^\top + \beta\) for each anchor embedding \(\hat e\). That is a linear layer whose weights are \(\alpha \hat T\): exactly a closed-set classifier, with no text encoder at run time.</li>
+            <li><b>In the neck, text-guided blocks</b> use the text embeddings as keys and values of an attention or as weights of a per-channel gating; once T is fixed, those are constants too, and the computation becomes ordinary convolutions.</li>
+            <li><b>What you give up:</b> changing the vocabulary needs a new export (cheap: seconds, no training), and the network's image features cannot adapt to a prompt per image: it is late fusion at inference, with the usual weakness on compositional prompts.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "YOLO-World is open-vocabulary at export time and closed-set at run time: the vocabulary's CLIP embeddings are folded into the head and neck weights, the text encoder is dropped, and you get YOLO speed. Changing the vocabulary is a re-export, not retraining."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose"><p>The widget counts multiply-accumulates (MACs) per image for two detectors that share everything except where the text enters: a Grounding-DINO-T-like early-fusion model and the same model with fusion removed and text embeddings only in the last layer.</p></div>
+        <div class="bench" id="ovdFu">
+          <header><h3>Late against early fusion cost</h3><span class="eyebrow">Counted with stated widths</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <label class="ctl"><span>Vocabulary size</span><input type="range" id="ovdFuK" min="0" max="7" step="1" value="3"><output id="ovdFuKo"></output></label>
+              <div class="ctl"><span>Image size</span><div class="seg" id="ovdFuSize"><button type="button" data-v="0">640 × 640</button><button type="button" data-v="1">800 × 1333</button></div></div>
+              <label class="ctl"><span>Classes per prompt (early fusion)</span><input type="range" id="ovdFuPer" min="5" max="40" step="5" value="40"><output id="ovdFuPero"></output></label>
+              <label class="check"><input type="checkbox" id="ovdFuP5"> Fuse only the coarsest level (as in Grounding DINO 1.5 Edge)</label>
+            </div>
+            <div class="results" id="ovdFuRes"></div>
+            <div class="ovd-fuwrap"><svg class="diag" id="ovdFuSvg" viewBox="0 0 340 220" role="img" aria-label="Cost per image against vocabulary size for late and early fusion."></svg></div>
+            <p class="figcap">Shared parts: a Swin-T backbone (4.5 GMACs at 224 px, scaled by pixel count), feature width d = 256, image tokens at strides 8, 16, 32 and 64, a 6-layer encoder (deformable attention about 3.75d² per token, FFN 2·d·2048), 900 queries and a 6-layer decoder. Early fusion adds per encoder layer a shared-matrix bi-attention (3Nd² + 3Td² + 3NTd for N image and T text tokens) and text self-attention and FFN, text cross-attention in each decoder layer, query selection over N × T, and runs all of that once per prompt of up to 256 tokens (6.4 tokens per class name, as in GLIP's 40 names per prompt). Late fusion selects queries by class-agnostic objectness and scores the 900 queries against all K text embeddings. Our counts, not measured speeds; real speed also depends on kernels and memory.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> At 800 × 1333 with COCO's 80 classes, late fusion costs 288 GMACs and early fusion 596: two prompts of 40 names, each 250 GMACs, on top of the backbone (2.07×). Move to LVIS's 1,203 classes: late fusion barely changes (the classifier's 900 × 1,203 × 256 dot products are 0.28 GMACs), while early fusion needs 31 passes, 7.84 TMACs, 27 times more. That is the shape of the speeds in YOLO-World's LVIS table: Grounding DINO-T at 1.5 and YOLO-World-L at 52.0 images per second. Tick "fuse only the coarsest level": per-prompt cost drops from 250 to 27 GMACs, and LVIS costs 1.11 TMACs, 3.87 times late fusion. With a single prompt word, early fusion costs only 1.10 times late fusion: fusion is cheap; repeating it per prompt is not.</div>
+        </div>
+        <details class="why"><summary data-k="Why">Why not just put all 1,203 names in one prompt?</summary><div class="why-body">
+          <ol>
+            <li><b>The encoder was trained with at most 256 tokens.</b> Positional embeddings and the attention patterns it learned stop at that length; 1,203 names at about 6.4 tokens each would be about 7,700 tokens.</li>
+            <li><b>Cost grows with the prompt anyway.</b> The bi-attention costs 3NTd per layer; at N = 22,223 image tokens and T = 7,700, that term alone is about 131 GMACs per fusion layer, before the text's own self-attention (2T²d, about 30 GMACs) and the decoder.</li>
+            <li><b>Long prompts dilute attention.</b> Every image feature's attention over text tokens is a softmax over all of them; with thousands of names the weight on the relevant one shrinks, unless masked as Grounding DINO does per name.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Early-fusion detectors have a prompt budget: 256 tokens in GLIP and Grounding DINO. Large vocabularies are split into chunks, and each chunk re-runs the fused image layers, so cost grows linearly with the vocabulary. Late fusion pays only a dot product per class."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== OV SEGMENTATION ===================== -->
+    <section class="sec" id="ovseg" data-title="Open-vocabulary segmentation">
+      <div class="slide">
+        <h2>Open-vocabulary segmentation on a mask generator</h2>
+        <div class="prose">
+          <p><b>Pixels first.</b> LSeg (Li et al., ICLR 2022) trains a dense image encoder whose per-pixel embeddings are pulled towards the CLIP text embedding of the pixel's class; at test time any label list gives a segmentation. Per-pixel matching is simple but noisy at boundaries, and its training labels limit how far it generalizes.</p>
+          <p><b>Masks, then words.</b> Lesson <a href="#m07-l06">7.6</a> showed that a Mask2Former-style model predicts class-agnostic masks with queries and classifies each mask. Replace the classifier with text embeddings and you have an open-vocabulary segmenter, the region-level recipe of this lesson with masks instead of boxes. OpenSeg (Ghiasi et al., ECCV 2022) did this and learned from captions: proposed masks are aligned with the words of the image's caption, a grounding loss in the spirit of OVR-CNN. Its abstract reports 19.9 mIoU more than LSeg on PASCAL.</p>
+          <p><b>The 2023 map.</b> The question was how to get good region embeddings for masks, given that CLIP was trained on whole images:</p>
+          <ul>
+            <li><b>ODISE</b> (Xu et al., CVPR 2023): uses the internal features of a frozen text-to-image diffusion model (Stable Diffusion) to generate masks, and a CLIP-type model to name them. Rich but heavy: about 1.5 billion frozen parameters.</li>
+            <li><b>SAN</b> (Xu et al., CVPR 2023): a small side network beside a frozen CLIP predicts mask proposals and attention biases that make CLIP's own layers look at each mask; its abstract claims up to 18 times fewer trainable parameters and 19 times faster inference than earlier methods.</li>
+            <li><b>FC-CLIP</b> (Yu et al., NeurIPS 2023): one frozen convolutional CLIP (ConvNeXt-L) serves as the backbone of the mask generator <i>and</i> as the classifier. Convolutional CLIP features stay clean at high input resolution, where ViT CLIP features get noisy. A geometric ensemble mixes the trained in-vocabulary classifier with the frozen CLIP classifier, trusting CLIP more for classes not seen in training.</li>
+            <li><b>CAT-Seg</b> (Cho et al., CVPR 2024): builds a cost volume of cosine similarities between every CLIP patch embedding and every class's text embedding, then aggregates it spatially and across classes, fine-tuning only CLIP's attention projections.</li>
+          </ul>
+        </div>
+        <div class="scroll-x"><table class="ovd-tab">
+          <thead><tr><th>Model (trained on COCO)</th><th>Image–text model</th><th class="num">ADE-847 mIoU</th><th class="num">PC-459 mIoU</th><th class="num">ADE-150 mIoU</th></tr></thead>
+          <tbody>
+            <tr><td>LSeg+</td><td>ALIGN, ResNet-101</td><td class="num">2.5</td><td class="num">5.2</td><td class="num">13.0</td></tr>
+            <tr><td>OpenSeg</td><td>ALIGN, ResNet-101</td><td class="num">4.4</td><td class="num">7.9</td><td class="num">17.5</td></tr>
+            <tr><td>SAN</td><td>CLIP ViT-L/14</td><td class="num">12.4</td><td class="num">15.7</td><td class="num">32.1</td></tr>
+            <tr><td>ODISE</td><td>CLIP ViT-L/14 + Stable Diffusion</td><td class="num">11.1</td><td class="num">14.5</td><td class="num">29.9</td></tr>
+            <tr><td>FC-CLIP</td><td>CLIP ConvNeXt-L</td><td class="num">14.8</td><td class="num">18.2</td><td class="num">34.1</td></tr>
+            <tr class="tot"><td>CAT-Seg</td><td>CLIP ViT-L/14</td><td class="num">16.0</td><td class="num">23.8</td><td class="num">37.9</td></tr>
+          </tbody>
+        </table></div>
+        <p class="figcap">Zero-shot mIoU on datasets never trained on; ADE-847 has 847 classes, PASCAL Context-459 has 459. Rows from CAT-Seg's table 1 (COCO-Stuff training for LSeg+, SAN, ODISE, CAT-Seg; COCO panoptic for OpenSeg), FC-CLIP's row from its own paper (COCO panoptic training). FC-CLIP also reports 26.8 PQ on ADE20K against ODISE's 22.6, at 2.71 against 0.41 images per second.</p>
+        <details class="why"><summary data-k="Why">Why are open-vocabulary segmentation numbers on ADE-847 so low?</summary><div class="why-body">
+          <ol>
+            <li><b>847 classes compete for every pixel,</b> many of them fine-grained or near-synonyms ("chair", "armchair", "swivel chair"). Lesson <a href="#m07-l01">7.1</a>'s mIoU punishes each confusion on both classes.</li>
+            <li><b>Region embeddings are the bottleneck.</b> The masks themselves come from a model trained on COCO's 133 classes; the names come from CLIP features that were trained on whole images. A small mask's pooled CLIP feature is noisy.</li>
+            <li><b>The benchmarks' label sets are not CLIP's language.</b> Class names written by dataset authors ("plaything", "conveyer belt") are not how captions describe things, so text embeddings are imperfect classifiers.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Open-vocabulary segmentation splits into class-agnostic masks plus CLIP-based naming. Masks generalize well; naming small regions with an image-level CLIP is the weak link, which is what SAN, FC-CLIP and CAT-Seg each attack differently."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== READING THE NUMBERS ===================== -->
+    <section class="sec" id="numbers" data-title="Reading the LVIS numbers">
+      <div class="slide">
+        <h2>Reading the LVIS numbers</h2>
+        <div class="prose">
+          <p>Published AP<sub>r</sub> values range from 10 to 56 for models that are all called "open-vocabulary". Most of that range is not method: it is backbone, training data, whether LVIS base boxes were used, the split, and box against mask AP. The explorer holds the numbers quoted in this lesson with those conditions. Pick a reference row: rows with the same setting, split and metric stay bright; the others say why they differ.</p>
+        </div>
+        <div class="bench" id="ovdLv">
+          <header><h3>LVIS split explorer</h3><span class="eyebrow">Published numbers only</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <label class="ctl"><span>Reference</span><select id="ovdLvRef"></select></label>
+              <div class="ctl"><span>Sort by</span><div class="seg" id="ovdLvSort"><button type="button" data-v="0">AP<sub>r</sub></button><button type="button" data-v="1">AP</button></div></div>
+            </div>
+            <div class="scroll-x"><table class="ovd-tab ovd-lvtab" id="ovdLvTab"></table></div>
+            <div class="readout wrap" id="ovdLvOut"></div>
+            <p class="figcap">Sources as listed in the widget's code: ViLD tables 2–3, RegionCLIP table 2, Detic table 1, OWL-ViT table 1, OWLv2 table 1, GLIP table 3, Grounding DINO table 3, YOLO-World table 2, Grounding DINO 1.5 report. "Minival" is the 5,000-image subset introduced by MDETR. RegionCLIP's paper does not say whether its LVIS AP is box or mask AP.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> With Detic as the reference, only the ViLD rows, CLIP on crops and Detic's own baseline are comparable (OV-LVIS, val, mask AP); among them ViLD-ensemble with EfficientNet-B7 and ALIGN has the highest AP<sub>r</sub>, 26.3 against Detic's 24.6, with a much larger backbone. Choose YOLO-World-L: its comparable rows are the GLIP, Grounding DINO and Grounding DINO 1.5 Pro minival rows; it beats Grounding DINO-L (27.1 against 22.2 AP<sub>r</sub>) with far less data, but Grounding DINO-L trained on COCO, whose images are LVIS's images. Sort by AP: Grounding DINO 1.5 Pro's minival 55.7 and OWLv2's fine-tuned 49.4 on val sit side by side in the list, yet they share neither split nor setting. GLIP-L's 37.3 on minival and 26.9 on val are the same model.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>The evaluation details matter too.</b> Lesson <a href="#m06-l01">6.1</a> showed that LVIS keeps at most 300 detections per image across all classes, and that evaluation settings alone (the 300-box cap and no score threshold) moved Mask R-CNN by six AP points. Dave et al. (2021) showed why this is worse for large vocabularies: the shared per-image budget makes AP depend on how scores compare <i>across</i> classes, which AP is not supposed to measure. A rare class's correct box, scored lower than many frequent-class boxes, is cut by the cap. They proposed <b>AP<sub>fixed</sub></b>: no per-image cap, but at most 10,000 detections per class over the whole dataset (enough for 98.5% of the uncapped AP). Under it, a ResNet-50 Mask R-CNN baseline went from 22.3 to 25.5 AP, and the advantage of the federated loss over plain softmax shrank from 2.4 to 0.8 points: part of a published "gain" was better cross-class calibration under the cap, not better detection. They also proposed <b>AP<sub>pool</sub></b>, one precision–recall curve over all classes pooled, which measures that calibration on purpose (M5). Open-vocabulary papers differ in which protocol they use, and often do not say; when two papers disagree by a point or two, ask which one each used.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== PITFALLS ===================== -->
+    <section class="sec" id="pitfalls" data-title="What goes wrong">
+      <div class="slide">
+        <h2>What goes wrong</h2>
+        <div class="prose">
+          <p><b>1. "Novel" classes were in the pretraining data.</b> The image–text model behind every detector here saw hundreds of millions of web images, and LVIS's rare classes have names people write in captions. AP<sub>r</sub> measures how well web knowledge transfers to boxes, not recognition of something never seen. For your product's own concepts (a part number, a defect type, a medical finding), there may be no such knowledge, and zero-shot accuracy can be near zero.</p>
+          <p><b>2. Scores are not comparable across prompts.</b> Each prompt's text embedding has its own typical similarity to images: "person" matches strongly and often, "gramophone" weakly even when right, and an absent concept still matches its look-alikes. One threshold for all prompts gives too many boxes for some and none for others.</p>
+          <p><b>3. Absent concepts produce confident boxes.</b> The detector is asked "where is X?", and most training prompts were present in their images. Negatives in training (phrases known to be absent) are what teach "no", which is why SAM 3 mined hard negative phrases and added a presence head (lesson <a href="#m07-l07">7.7</a>); GLIP and Grounding DINO see a prompt's other class names as negatives, but rarely absent look-alikes.</p>
+          <p><b>4. Long phrases and attributes.</b> "A red umbrella" is matched largely as "umbrella": colour, count, negation ("a person without a helmet") and relations are weakly encoded, especially in late fusion. Text encoders trained with contrastive losses behave like bags of words (lesson <a href="#m12-l01">12.1</a>), and the detector inherits it.</p>
+        </div>
+        <div class="bench" id="ovdTh">
+          <header><h3>Per-prompt threshold calibration</h3><span class="eyebrow">Simulated scores, exact counts</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Thresholds</span><div class="seg" id="ovdThMode"><button type="button" data-v="0">One global</button><button type="button" data-v="1">Per prompt</button></div></div>
+              <label class="ctl"><span>Global threshold</span><input type="range" id="ovdThG" min="0.05" max="0.95" step="0.05" value="0.5"><output id="ovdThGo"></output></label>
+              <label class="ctl"><span>Per-prompt target precision</span><input type="range" id="ovdThP" min="0.7" max="0.95" step="0.05" value="0.9"><output id="ovdThPo"></output></label>
+            </div>
+            <div class="ovd-thwrap"><svg class="diag" id="ovdThSvg" viewBox="0 0 360 204" role="img" aria-label="Test scores of five prompts, true detections as filled dots and false ones as open circles, with each prompt's threshold."></svg></div>
+            <div class="readout wrap" id="ovdThOut"></div>
+            <div class="scroll-x"><table class="ovd-tab" id="ovdThTab"></table></div>
+            <p class="figcap">Scores are simulated from normal distributions per prompt (seeded, so they never change): many confident "person" detections, low scores for the rare "gramophone" even when right, heavy overlap for the attribute phrase "red umbrella" (umbrellas of other colours score almost as high), and only false positives for "unicorn", which is absent from every image (horses look similar). Filled dots: correct detections; open circles: false ones. Per-prompt thresholds are chosen on a separate validation set three times larger, as the smallest threshold whose validation precision reaches the target, and are then applied to these test scores.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> With one global threshold of 0.50: precision 93%, recall 82%, 11 false positives, but the rare "gramophone" gets 0% recall, "red umbrella" 45%, and "unicorn" one false box. Lower it to 0.35 to rescue the gramophone: its recall reaches only 25%, while false positives jump to 118, 33 of them unicorns. Switch to per-prompt thresholds at 90% target precision: precision 93%, recall 86%, 13 false positives. Thresholds now range from 0.29 (gramophone, recall 50%) to 0.66 (unicorn: no false boxes). The attribute phrase is not fixed: at 0.55 its precision is 100% but recall 20%, because its correct and wrong scores overlap and no threshold separates them. And the gramophone's test precision is 67%, not 90%: a target met on a few validation positives does not hold exactly on new data.</div>
+        </div>
+        <details class="why"><summary data-k="Why">Why do different prompts need different thresholds, even with sigmoid scores?</summary><div class="why-body">
+          <ol>
+            <li><b>A sigmoid score is \(\sigma(\cos(r,t_k)/\tau + b)\)</b> with one shared bias and temperature. The typical cosine between images and text embedding \(t_k\) differs by word: frequent, visually distinct concepts align strongly; rare or abstract ones weakly. So the same score means different evidence for different prompts.</li>
+            <li><b>Training does not calibrate per class.</b> The focal loss is driven by frequent classes and by the prompts in the training data. A class with few training examples, or none, has no pressure on its scale.</li>
+            <li><b>A threshold is a decision, so it belongs to the product.</b> Fit it per prompt on validation images from your own distribution, for the precision your product needs (the operating point of lesson <a href="#m06-l01">6.1</a>), and re-fit when the prompt's wording changes, because a new wording is a new classifier.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> In the widget, a global 0.45 gives recall 84% with 34 false positives; per-prompt thresholds at 90% target give recall 86% with 13. Same detector, same scores; only the decision rule changed.</p></div>
+          <p class="tip"><b>In an interview:</b> "Open-vocabulary scores are not calibrated across prompts. I fit a threshold per prompt on in-domain validation data for a target precision, keep enough positives per prompt to make that estimate stable, and treat a reworded prompt as a new class that needs a new threshold."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== PRODUCTION ===================== -->
+    <section class="sec" id="production" data-title="In production">
+      <div class="slide">
+        <h2>In production</h2>
+        <div class="prose">
+          <p><b>Writing prompts.</b> Prompts are classifier weights written in English. Use the words captions use ("a pallet jack", not "PJ-200"), try synonyms and keep the best on validation data, use prompt templates or ensembles where the model supports them (lesson <a href="#m12-l01">12.1</a>), and avoid negation, which text encoders handle poorly. For a concept with no good word, use an image exemplar where the model accepts one (OWL-ViT, T-Rex2 and SAM 3 do; lesson <a href="#m12-l06">12.6</a>).</p>
+          <p><b>Thresholds per prompt,</b> fitted on in-domain validation images, as in the widget. Re-fit after any change of model, prompt wording or camera.</p>
+          <p><b>Vocabulary against speed.</b> With late fusion (OWL-ViT, YOLO-World), the vocabulary costs almost nothing per image; with early fusion (GLIP, Grounding DINO), cost grows with the number of prompt chunks. A large fixed vocabulary favours late fusion, or an early-fusion model used once to label data.</p>
+          <p><b>Fine-tuning on your own classes, and what it forgets.</b> Fine-tuning on your boxes usually gives the largest gain on those classes, but it moves the region and text embeddings towards your classes and away from the rest of the vocabulary: OWLv2 L/14 gained 9.7 AP<sub>r</sub> on LVIS from fine-tuning on LVIS base, and lost 2.9 AP on the 13 ODinW datasets. Freeze the text encoder or give it a much lower learning rate, mix in some of the original data, and keep a held-out set of other concepts to measure forgetting. Weight averaging between the original and the fine-tuned model (WiSE-FT, lessons <a href="#m04-l05">4.5</a> and <a href="#m12-l01">12.1</a>) is a cheap fix. Lesson <a href="#m12-l07">12.7</a> covers parameter-efficient tuning in full.</p>
+          <p><b>Auto-labelling, then a small closed-set detector.</b> The most common production use: run a large open-vocabulary model (Grounding DINO 1.5 Pro, OWLv2, SAM 3) offline on your unlabelled images with your class prompts, keep confident boxes, have people review a sample and the uncertain ones, and train a fast closed-set detector (a YOLO or RT-DETR, lessons <a href="#m06-l09">6.9</a> and <a href="#m06-l10">6.10</a>) on the result. You pay the large model's cost once per image instead of once per frame in production, and the small model's speed and calibration are those of an ordinary detector. Data engines in full are lesson <a href="#m16-l02">16.2</a>.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why distil into a closed-set detector instead of deploying the open-vocabulary one?</summary><div class="why-body">
+          <ol>
+            <li><b>Cost.</b> Early-fusion models re-run their fused layers per prompt chunk (the cost widget). A closed-set YOLO runs once per frame, on an edge device if needed.</li>
+            <li><b>Calibration.</b> A closed-set detector trained on your labelled data has scores fitted to your classes and your images; per-class thresholds are stable. An open-vocabulary model's scores shift with prompt wording.</li>
+            <li><b>Accuracy where it matters.</b> The pseudo-labels plus human review give boxes for your exact classes and camera; the student learns your distribution, often beating the teacher on it, as OWLv2's student beat its teacher.</li>
+            <li><b>When not to:</b> when the vocabulary changes daily (search by user text, a robot following spoken instructions), keep the open-vocabulary model, preferably late-fusion, and accept its calibration work.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "For a fixed set of classes I use the open-vocabulary model as a labeller, not as the product: auto-label, review a stratified sample, train a small closed-set detector. I keep the open-vocabulary model in production only when the vocabulary is truly open at run time."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== MATH ===================== -->
+    <section class="sec" id="math" data-title="Math deep-dive">
+      <div class="slide">
+        <h2>Math deep-dive</h2>
+        <div class="prose"><p>The region classifier with a background and a temperature, ViLD's distillation, GLIP's token-level targets, the cost of early against late fusion, and how AP is computed over a large vocabulary.</p></div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M1</span> Region classification against text, with a background and a temperature</h3>
+          <ol class="steps">
+            <li><div><p><b>Setup.</b> A region embedding \(r\) and class text embeddings \(t_1,\dots,t_K\), all ℓ2-normalized, so \(r^\top t_k = \cos(r,t_k) \in [-1,1]\). A learned background vector \(e_{bg}\) (normalized too) and a temperature \(\tau\). The logits are</p>
+              \[ z_k = \frac{r^\top t_k}{\tau}, \qquad z_{bg} = \frac{r^\top e_{bg}}{\tau}. \]</div></li>
+            <li><div><p><b>Probabilities and loss.</b> A softmax over the K classes and background:</p>
+              \[ p_k = \frac{e^{z_k}}{e^{z_{bg}} + \sum_{j=1}^{K} e^{z_j}}, \]
+              \[ p_{bg} = \frac{e^{z_{bg}}}{e^{z_{bg}} + \sum_{j} e^{z_j}}. \]
+              <p>For a region matched to class y (or to background) the loss is \(-\log p_y\). Its gradient with respect to the logits is \(p - \text{onehot}(y)\), as for any softmax (lesson <a href="#m08-l04">8.4</a> has the normalized-softmax view).</p></div></li>
+            <li><div><p><b>Why the temperature must be small.</b> Cosines live in [−1, 1], and between a region and the offered words they differ by a few tenths. With \(\tau = 1\), logits differ by at most a few tenths and the softmax is almost uniform: a 1,203-way softmax would give every class about 1/1,204. With \(\tau = 0.01\) (ViLD) a cosine gap of 0.05 becomes a logit gap of 5, a probability ratio of \(e^5 \approx 148\).</p></div></li>
+            <li><div><p><b>Worked example (the widget's dog region, vocabulary {cat}, τ = 0.05).</b> \(\cos(r, t_{cat}) = 0.833\), \(\cos(r, e_{bg}) = 0.687\):</p>
+              \[ p_{cat} = \frac{1}{1 + e^{-(0.833-0.687)/0.05}} = \frac{1}{1+e^{-2.92}} = 0.949. \]
+              <p>Without background the denominator has only the one word, and \(p_{cat} = 1\) for every region. With "dog" added (cosine 0.948): \(p_{cat}\) falls to 0.089, because the denominator now holds \(e^{0.948/0.05}\).</p></div></li>
+            <li><div><p><b>Sigmoid scoring</b> replaces the shared denominator by an independent yes/no per class with a learned bias b:</p>
+              \[ p_k = \sigma\!\left(\frac{r^\top t_k}{\tau} + b\right). \]
+              <p>Now \(p_k\) does not depend on the other words, so a vocabulary can grow without diluting scores, and an absent class can be rejected by every word at once. The price is that nothing ties the K scores together: each word's scale is its own, which is why thresholds are fitted per prompt.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M2</span> ViLD's distillation, and why distilled regions generalize</h3>
+          <ol class="steps">
+            <li><div><p><b>The two losses.</b> For N online proposals with labels \(y_i\) (a base class or background), and M precomputed proposals with CLIP crop embeddings \(v_j\) (normalized, from 1× and 1.5× crops):</p>
+              \[ \mathcal{L}_{text} = \frac1N \sum_{i=1}^{N} -\log p_{y_i}(r_i), \]
+              \[ \mathcal{L}_{image} = \frac1M \sum_{j=1}^{M} \big\| r_j - v_j \big\|_1, \]
+              \[ \mathcal{L} = \mathcal{L}_{text} + w\,\mathcal{L}_{image}, \quad w = 0.5 . \]
+              <p>The paper found L1 better than L2 for the distillation term.</p></div></li>
+            <li><div><p><b>What CLIP's crop embedding brings.</b> CLIP was trained so that an image's embedding is close to its caption's: \(v \approx\) the text embedding of what the crop shows, up to a large shared offset. If a crop shows a gramophone, \(v^\top t_{gram}\) is higher than \(v^\top t_k\) for most other words, even though no gramophone box was ever labelled.</p></div></li>
+            <li><div><p><b>Text-only training pulls the other way.</b> A gramophone proposal in a training image is matched to background (no box). \(\mathcal{L}_{text}\) pushes \(r\) towards \(e_{bg}\) and, through the softmax gradient \(p - \text{onehot}(bg)\), away from every class embedding with nonzero probability. "Gramophone" is not in the training vocabulary, so the push is indirect: towards a region of space that later scores high on background.</p></div></li>
+            <li><div><p><b>Distillation anchors the region near its true word.</b> \(\mathcal{L}_{image}\) acts on all M proposals, so for the gramophone proposal the minimum of the combined loss lies between \(e_{bg}\)'s direction and \(v_{gram}\). At test time, with "gramophone" added to the vocabulary, \(r^\top t_{gram}\) inherits part of \(v^\top t_{gram}\). That is the mechanism behind 10.1 → 16.1 AP<sub>r</sub>.</p></div></li>
+            <li><div><p><b>Why distillation beats cropping in practice.</b> Cropping computes \(v\) at test time for every proposal: hundreds of CLIP passes (630× runtime) and no localization training. Distillation pays the CLIP cost once, offline, on training images, and the test-time detector computes \(r\) for all proposals from one shared feature map. On rare classes cropping still scores higher (18.9 against 16.1 AP<sub>r</sub>), so the distilled embedding is an imperfect copy; on frequent classes the trained detector wins by far (28.3 against 16.0).</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M3</span> GLIP's word–region alignment and its target matrix</h3>
+          <ol class="steps">
+            <li><div><p><b>Logits.</b> N region features \(O\in\mathbb{R}^{N\times d}\), M token features \(P\in\mathbb{R}^{M\times d}\) from the text encoder (after deep fusion):</p>
+              \[ S = O P^\top \in \mathbb{R}^{N\times M}, \qquad \hat p_{nm} = \sigma(S_{nm}). \]
+              <p>A closed-set detector has \(S = O W^\top\) with \(W\in\mathbb{R}^{c\times d}\) learned; GLIP replaces W by the token features of the prompt.</p></div></li>
+            <li><div><p><b>Expanding the target.</b> Detection labels give \(T_0\in\{0,1\}^{N\times c}\): region n matches class j. The prompt maps class j to a set of token positions \(\mathcal{T}(j)\). The token-level target is</p>
+              \[ T_{nm} = 1 \ \text{ if } m \in \mathcal{T}(j) \text{ and } T_{0,nj}=1, \]
+              \[ T_{nm} = 0 \ \text{ otherwise,} \]
+              <p>so separators, unrelated names and tokens added by the tokenizer are negatives for every region.</p></div></li>
+            <li><div><p><b>Example.</b> Prompt "person. traffic light. dog." tokenizes to [person] [.] [traffic] [light] [.] [dog] [.], M = 7. Three regions: a person, a traffic light, background. The target rows:</p>
+              \[ \begin{aligned} \text{person}: &amp;\ [1,0,0,0,0,0,0]\\ \text{traffic light}: &amp;\ [0,0,1,1,0,0,0]\\ \text{background}: &amp;\ [0,0,0,0,0,0,0] \end{aligned} \]
+              <p>The background region has no positive at all: with sigmoid scoring there is no background class; "not any token" is the background.</p></div></li>
+            <li><div><p><b>Loss and test-time score.</b> A focal sigmoid loss summed over all \(N\times M\) entries (lesson <a href="#m06-l07">6.7</a> for the focal weighting). At test time the score of class j for region n is the mean over its tokens:</p>
+              \[ s_{nj} = \frac{1}{|\mathcal{T}(j)|}\sum_{m\in\mathcal{T}(j)} \hat p_{nm}. \]
+              <p>If the traffic-light region scores 0.9 on "traffic" and 0.6 on "light", its score is 0.75.</p></div></li>
+            <li><div><p><b>Why grounding data fits directly.</b> A caption with boxed phrases ("a woman holding a red umbrella") gives \(\mathcal{T}\) for each phrase; the same target construction applies, with no class list at all. This is what lets 24 million boxed captions train the detector.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M4</span> Early against late fusion as the vocabulary grows</h3>
+          <ol class="steps">
+            <li><div><p><b>Late fusion.</b> The image network runs once. Text embeddings (computed offline, once per vocabulary) enter only the classifier: Q region or query embeddings against K text embeddings of width d.</p>
+              \[ C_{late}(K) = C_{img} + Q K d . \]
+              <p>With Q = 900, d = 256, K = 1,203: 0.28 GMACs, against \(C_{img} \approx 288\) GMACs for the widget's detector at 800 × 1333.</p></div></li>
+            <li><div><p><b>Early fusion.</b> The prompt holds at most \(T_{max}\) tokens (256), so K names at \(\ell\) tokens each need \(\lceil K/k \rceil\) prompts with \(k = \lfloor T_{max}/\ell \rfloor\) names each (GLIP: k = 40). Everything after the first fusion layer depends on the prompt:</p>
+              \[ C_{early}(K) = C_{bb} + \left\lceil \frac{K}{k} \right\rceil C_{pass}(T). \]</div></li>
+            <li><div><p><b>One fusion layer.</b> With N image tokens and T text tokens, a bi-attention that shares one attention matrix between the two directions costs projections \(3Nd^2 + 3Td^2\), the matrix \(NTd\), and two mixing products \(2NTd\):</p>
+              \[ C_{bi} = 3Nd^2 + 3Td^2 + 3NTd . \]
+              <p>At N = 22,223, T = 256, d = 256: \(3NTd = 4.37\) GMACs, and \(3Nd^2 = 4.37\) GMACs. But the image-side layers that follow (deformable attention and FFN on all N tokens, about 29 GMACs per layer) must also be recomputed, because their input changed.</p></div></li>
+            <li><div><p><b>Totals for the widget's model.</b> \(C_{pass} \approx 250\) GMACs and \(C_{bb} \approx 96\) GMACs, so</p>
+              \[ C_{early}(80) \approx 96 + 2\times 250 \approx 596 \text{ GMACs}, \]
+              \[ C_{early}(1{,}203) \approx 96 + 31\times 250 \approx 7{,}840 \text{ GMACs}, \]
+              <p>against \(C_{late} \approx 288\) GMACs at both sizes. The ratio grows linearly in K: about \(K/k\) times \(C_{pass}/C_{late}\).</p></div></li>
+            <li><div><p><b>Two ways out.</b> (a) Fuse less: Grounding DINO 1.5 Edge fuses only the stride-32 level (1,050 tokens at 800 × 1333), cutting \(C_{pass}\) to about 27 GMACs. (b) Fuse nothing at run time: YOLO-World folds the fixed vocabulary's embeddings into its weights, so it pays \(C_{late}\). Early fusion is a good trade only when prompts are short and change per image, as in referring expressions.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M5</span> AP on rare classes, the per-image cap and pooled AP</h3>
+          <ol class="steps">
+            <li><div><p><b>Per-class AP.</b> For class c, sort all its detections over the dataset by score, mark each true or false positive, and integrate precision over recall (lesson <a href="#m06-l01">6.1</a>). AP<sub>r</sub> is the mean of this over the rare classes:</p>
+              \[ \text{AP}_r = \frac{1}{|\mathcal{R}|}\sum_{c\in\mathcal{R}} \text{AP}_c . \]
+              <p>\(\text{AP}_c\) depends only on the <i>order</i> of class c's own detections, so any strictly increasing rescaling \(g_c(s)\) of class c's scores leaves it unchanged.</p></div></li>
+            <li><div><p><b>The per-image cap breaks that.</b> LVIS keeps only the top 300 detections per image, ranked across all classes. Which of class c's boxes survive depends on how c's scores compare with other classes' scores. Apply \(g_c\) to raise a rare class's scores, and more of its boxes pass the cap: \(\text{AP}_c\) rises without any change in ranking within the class.</p></div></li>
+            <li><div><p><b>Example.</b> An image has a gramophone scored 0.08 (correct) and 320 frequent-class boxes scored above 0.08. Under the cap, the gramophone box is rank 321 and is dropped: a missed rare object. Multiply all gramophone scores by 3: it is now 0.24, ranks higher than many of those boxes, survives, and the gramophone's recall on this image goes from 0 to 1. The detector did not improve; its scores were only recalibrated across classes.</p></div></li>
+            <li><div><p><b>AP<sub>fixed</sub></b> (Dave et al.) removes the per-image cap and keeps the top 10,000 detections per class over the dataset instead. Each class has its own budget, so \(\text{AP}_c\) is again invariant to \(g_c\). Baseline Mask R-CNN: 22.3 → 25.5 AP; the federated loss's advantage: 2.4 → 0.8 points.</p></div></li>
+            <li><div><p><b>AP<sub>pool</sub></b> does the opposite on purpose: pool the detections of all classes into one ranked list and compute one precision–recall curve. A true positive of any class must outrank false positives of every class, so AP<sub>pool</sub> measures cross-class calibration, the property an open-vocabulary product needs when one threshold is applied to many prompts. Dave et al. raised AP<sub>pool</sub> by 1.7 points (27.8 → 29.5) with per-class calibration of a federated-loss model, with AP<sub>fixed</sub> unchanged by construction.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== DOMAINS ===================== -->
+    <section class="sec" id="domains" data-title="Domain lens">
+      <div class="slide">
+        <h2>Domain lens</h2>
+        <div class="domains">
+          <article class="domain">
+            <span class="code">RET · Retail shelves</span>
+            <h4>Auto-label thousands of products, ship a small detector</h4>
+            <p class="small">A catalogue has thousands of product types that change every season, far too many to box by hand. An open-vocabulary model finds "bottle", "box", "price tag" well but not "brand X 500 ml": product identity is a fine-grained retrieval problem (lesson <a href="#m08-l05">8.5</a>). The usual system: an open-vocabulary or class-agnostic detector for "product" boxes, then embedding retrieval against catalogue images; or auto-label with a large model, review, and train a closed-set YOLO for the store cameras.</p>
+          </article>
+          <article class="domain">
+            <span class="code">ROB · Robotics</span>
+            <h4>Objects named by people</h4>
+            <p class="small">"Bring me the blue mug next to the kettle" names an object the robot was never trained on and qualifies it by colour and relation. Late-fusion detectors give candidate mugs quickly; the attribute and relation need early fusion, a grounded language model (lesson <a href="#m12-l06">12.6</a>) or a check of the candidates. The robot must also say "I don't see one" rather than grab the nearest mug: rejection of absent concepts matters more here than AP.</p>
+          </article>
+          <article class="domain">
+            <span class="code">AV · Driving</span>
+            <h4>Mining the long tail</h4>
+            <p class="small">Fleets record millions of hours; the hard cases are rare: debris, animals, unusual vehicles, people in costumes. Teams query recorded data offline with open-vocabulary detectors ("mattress on the road") to find such frames for labelling, then train the onboard closed-set detector with them. Onboard, the vocabulary is fixed and latency is strict, so the open-vocabulary model stays in the data pipeline (lesson <a href="#m16-l02">16.2</a>).</p>
+          </article>
+          <article class="domain">
+            <span class="code">MED · Medical imaging</span>
+            <h4>Where web knowledge runs out</h4>
+            <p class="small">"Mitotic figure" or "ground-glass opacity" barely appear in web captions with matching images, so zero-shot detection on medical images is weak, and text embeddings of clinical terms are poor classifiers. Domain image–text models trained on reports (lesson <a href="#m12-l01">12.1</a>) help somewhat; most real systems fine-tune on labelled data or use exemplar prompts. Treat open-vocabulary claims as a starting point for annotation, not as a diagnostic tool.</p>
+          </article>
+          <article class="domain">
+            <span class="code">SEC · Content moderation</span>
+            <h4>New items every week</h4>
+            <p class="small">A trust-and-safety team adds "vape pen" or a new weapon type on short notice. An open-vocabulary detector with a per-prompt threshold fitted on a few hundred reviewed images covers the gap the same day, while labelled data accumulates for a closed-set model. Precision must be measured per prompt, since each new prompt has its own score scale, and humans review flagged items.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== SENIOR ===================== -->
+    <section class="sec" id="senior" data-title="Senior discussion">
+      <div class="slide">
+        <h2>Senior discussion points</h2>
+        <div class="senior">
+          <div><h4>Where the text enters decides the product</h4><p>Late fusion (ViLD, OWL-ViT, YOLO-World) costs a dot product per class and lets you fold a fixed vocabulary into the weights; early fusion (GLIP, Grounding DINO) reads attributes and relations better but re-runs its fused layers for every prompt chunk: 31 passes for LVIS. Pick by how large and how dynamic the vocabulary is, and how compositional the prompts are.</p></div>
+          <div><h4>Read a number with its conditions</h4><p>AP<sub>r</sub> from 10 to 56 mostly reflects backbone, data, LVIS base boxes or not, val or minival, box or mask, and the cap protocol. Compare only within one setting, split and metric, and check whether "novel" classes had image labels (Detic) or images shared with LVIS (COCO in training).</p></div>
+          <div><h4>Data beats architecture for the long tail</h4><p>The big AP<sub>r</sub> jumps came from more region–text supervision: image labels (Detic, +8.3), boxed captions (GLIP), self-training on billions of web images (OWLv2), 20 million grounding images (Grounding DINO 1.5). Fusion helps composition, not concepts.</p></div>
+          <div><h4>Calibration is your job</h4><p>Softmax scores depend on the other words in the prompt; sigmoid scores have a different scale per prompt. Fit thresholds per prompt on in-domain data, re-fit after rewording, and measure precision per prompt, including on images without the concept.</p></div>
+          <div><h4>Absent concepts are the main production failure</h4><p>Models trained mostly on present prompts fire on look-alikes. Mitigate with negatives in fine-tuning data, presence-style image-level checks (SAM 3), a second-stage verifier, and evaluation sets that include images without each concept.</p></div>
+          <div><h4>Use the big model to label, the small one to serve</h4><p>For a fixed class list, an open-vocabulary model is often best used offline as an annotator, with human review, to train a calibrated closed-set detector that runs once per frame.</p></div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="optional">
+          <span class="eyebrow">Optional practice</span>
+          <p>Take 200 images of your own (or a small public set such as a few hundred COCO validation images) and run two open-vocabulary detectors with public weights, one late-fusion (OWLv2 or YOLO-World) and one early-fusion (Grounding DINO). Use 10 prompts: 5 classes present in some images, 3 absent from all, 2 with attributes ("red car"). For each prompt: plot its score distribution on images with and without the concept, fit a threshold for 90% precision on half the images and check it on the other half, and count false positives on the images without the concept. Then time both models with 10 and with 300 class names in the vocabulary.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== CHEATS ===================== -->
+    <section class="sec" id="cheats" data-title="Cheat sheet">
+      <div class="slide">
+        <h2>Cheat sheet</h2>
+        <p class="muted">Click a card to flip it. Try to answer before flipping.</p>
+        <div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div>
+        <div class="cards" id="cards"></div>
+      </div>
+    </section>
+
+    <!-- ===================== QUIZ ===================== -->
+    <section class="sec" id="quiz" data-title="Check yourself">
+      <div class="slide">
+        <h2>Check yourself</h2>
+        <div class="quiz-summary">
+          <div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div>
+          <div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div>
+          <p class="muted small" style="flex:1 1 240px">Multiple-choice, numeric, code-reading and ordering questions. Every option has an explanation, shown after you check. Results are saved in this browser.</p>
+          <button class="btn sm" type="button" id="qsReset">Reset answers</button>
+        </div>
+      </div>
+      <div class="qlist" id="qlist"></div>
+    </section>
+
+    <!-- ===================== PRACTICE ===================== -->
+    <section class="sec" id="practice" data-title="Interview practice">
+      <div class="slide">
+        <h2>Interview practice</h2>
+        <div class="prose"><p>Answer out loud or in writing first, as you would in an interview. Then reveal the model answer, tick the checklist items your answer covered, and read the follow-up questions an interviewer would ask next.</p></div>
+      </div>
+      <div class="qlist" id="oelist"></div>
+    </section>
+
+    <!-- ===================== NEXT ===================== -->
+    <section class="sec" id="next" data-title="What comes next">
+      <div class="slide">
+        <h2>What comes next</h2>
+        <div class="prose"><p>This lesson matched phrases to regions with text embeddings, late or in a few fusion layers. The next lessons put image and text inside one network: lesson 12.4 feeds image features to a language model, which can answer free-form questions about the whole image, and lesson 12.6 returns to locations, now written as words by such models (boxes, points and masks from free-form language), with reasoning, exemplar prompts and agents that call SAM 3. Open-vocabulary tracking in video is lesson 14.4, and using these models as annotators in a data engine is lesson 16.2.</p></div>
+        <div class="bridge">
+          <a href="#m12-l04"><span class="eyebrow">12.4 · 2021–2025</span><b>Vision encoders for LLMs</b><span class="muted small">Flamingo, BLIP-2, LLaVA: image and text in one network</span></a>
+          <a href="#m12-l06"><span class="eyebrow">12.6 · 2021–2025</span><b>Concept-level foundation models</b><span class="muted small">Grounded language models, reasoning segmentation, SAM 3 as a tool</span></a>
+          <a href="#m16-l02"><span class="eyebrow">16.2</span><b>Data strategy</b><span class="muted small">Auto-labelling and data engines</span></a>
+        </div>
+      </div>
+    </section>
