@@ -1,0 +1,400 @@
+    <!-- ===================== OVERVIEW ===================== -->
+    <section class="sec" id="intro" data-title="Overview">
+      <div class="slide hero">
+        <div class="eyebrow">Module 13 · Generative Models for Vision</div>
+        <h1>Flow matching and generative transformers</h1>
+        <p class="lede">Since 2024 most open image generators train the same way: pick a path that carries a noise sample to a data sample, usually the straight line between them, and train a network to predict the velocity along it. That is flow matching. It is a plain regression, like diffusion's noise prediction; it includes diffusion as one choice of path; and with straighter paths it needs fewer steps. The network that does the predicting is now usually a transformer over patches of a latent image, conditioned on the time through adaptive LayerNorm. This lesson derives the flow-matching objective and why its simple conditional form gives the right gradient, shows why a straight path between pairs does not make a straight flow and how reflow fixes that, and trains flow matching against diffusion in your browser at the same budget. Part 2 covers diffusion transformers and their cost, borrowed representations (REPA, RAE), and the return of autoregressive and unified image generators.</p>
+        <div class="meta">
+          <span class="pill core">Core · flow matching, straight paths, reflow, DiT, autoregressive revival</span>
+          <span class="pill">≈ 115 min</span>
+          <span class="pill">Builds on <a href="#m13-l06">13.6</a>, <a href="#m04-l03">4.3</a>, <a href="#m10-l03">10.3</a></span>
+          <span class="pill">Leads to <a href="#m13-l10">13.10</a>, <a href="#m13-l12">13.12</a></span>
+        </div>
+      </div>
+      <div class="slide">
+        <h3>After this lesson you can</h3>
+        <ul class="objectives">
+          <li><span>write the flow-matching loss for any path x<sub>t</sub> = a(t)·x₁ + s(t)·x₀, and prove that the conditional loss has the same gradient as the intractable marginal one;</span></li>
+          <li><span>give the straight path's velocity target x₁ − x₀, convert a velocity prediction to ε-, x₀- and v-prediction, and place diffusion as one Gaussian path among many;</span></li>
+          <li><span>explain why straight paths between random pairs still give a curved flow, why one Euler step lands on the data mean, and what reflow changes;</span></li>
+          <li><span>describe a diffusion transformer (patchified latent, adaLN-Zero on the timestep and class, Gflops as the scaling axis), and compute its tokens and cost per pass;</span></li>
+          <li><span>explain what REPA and RAE borrow from self-supervised encoders, and why;</span></li>
+          <li><span>compare raster, masked, next-scale and continuous-token autoregressive generators with diffusion and one-step models by sequential passes per image, and say what the closed "native image generation" systems have and have not published.</span></li>
+        </ul>
+        <details class="why"><summary data-k="How to use">How the "Why?" blocks in this lesson work</summary><div class="why-body">
+          <p>The main text gives every claim with a short reason. Blocks like this one hold the full explanation: the step-by-step argument, a worked example with numbers, and what to say in an interview. They are optional. Skip them on a first read if the short reason is enough, and open them when you could not defend the claim to an interviewer who keeps asking "why?". The buttons in the overview open or close all of them at once.</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== HISTORY ===================== -->
+    <section class="sec" id="history" data-title="Where this comes from">
+      <div class="slide">
+        <h2>Where this comes from</h2>
+        <div class="prose">
+          <p><b>The problem in 2018.</b> Normalizing flows (<a href="#m13-l01">13.1</a>) map noise to data through an invertible network and train by exact likelihood, using the change-of-variables formula. To keep the Jacobian's determinant cheap, every layer had to be specially built (coupling layers, ordered dimensions), and that restricted what the network could express. Chen, Rubanova, Bettencourt and Duvenaud's Neural ODEs (arXiv June 2018, NeurIPS 2018) removed the restriction: let the network be a <b>velocity field</b> v(x, t) and move a point by solving the ODE dx/dt = v(x, t). The map from start to end is invertible for any reasonable network, and the log-density changes by the integral of the field's divergence, the trace of its Jacobian. They called this a <b>continuous normalizing flow</b> (CNF). FFJORD (Grathwohl et al., arXiv October 2018) made the trace cheap with Hutchinson's random estimator and reached 3.40 bits per dimension on CIFAR-10.</p>
+          <p><b>What stayed slow.</b> Training a CNF by likelihood means solving the ODE, through the network, for every training batch, and back-propagating through the solver. FFJORD's image models trained for about five days on six GPUs, and the paper notes that the number of function evaluations grows during training and can become prohibitive. Meanwhile DDPM (<a href="#m13-l06">13.6</a>) showed in 2020 that a network trained by plain regression onto noise, with no simulation at all, makes excellent images, though it needs hundreds of steps to sample. The open question was whether a flow could be trained like a diffusion model: by regression, without solving anything.</p>
+          <p><b>Three answers in one month, 2022.</b> Liu, Gong and Liu's rectified flow (arXiv 7 September 2022), Albergo and Vanden-Eijnden's stochastic interpolants (arXiv 30 September 2022) and Lipman, Chen, Ben-Hamu, Nickel and Le's flow matching (arXiv 6 October 2022) all gave the same answer, and all three appeared at ICLR 2023. Choose in advance how each noise sample travels to a data sample (a path), and regress the network's velocity onto the velocity of that path at a random time. No ODE is solved during training. Flow matching showed that the obvious per-sample loss has exactly the gradient of the right but intractable loss; rectified flow argued for straight paths and introduced <b>reflow</b> to make the learned flow itself straight; stochastic interpolants framed both as one family that also contains diffusion.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why was a continuous flow so expensive to train by likelihood, and diffusion not?</summary><div class="why-body">
+          <p>Both learn a field that moves noise into data. The difference is what one training example costs.</p>
+          <ol>
+            <li><b>Likelihood needs the whole trajectory.</b> To score one data point x₁ under a CNF, you run the ODE backwards from x₁ to t = 0 and add up the divergence of v along the way: log p₁(x₁) = log p₀(x₀) − ∫ div v dt. That is one ODE solve, tens to hundreds of network evaluations, per example, plus the backward pass through all of them.</li>
+            <li><b>The cost is not fixed.</b> An adaptive solver takes as many steps as the field's difficulty requires, and as training sharpens the field, it requires more. FFJORD reports exactly that growth.</li>
+            <li><b>Diffusion's loss needs one point on the path.</b> Its noising process is fixed and known in closed form (13.6's M1), so a training example is one draw of t, one noisy point and one network pass. Flow matching keeps this property for any path you can write down.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> Suppose an adaptive solver needs 100 evaluations to reach the required accuracy. A CNF batch then costs about 100 forward passes and their backward passes; a flow-matching batch costs one. At equal compute, the regression sees on the order of 100 times more training examples.</p></div>
+          <p class="tip"><b>In an interview:</b> "A CNF trained by maximum likelihood must simulate the ODE for every batch. Flow matching fixes the path in advance, so each training example is one point on that path and one regression target: simulation-free training, as in diffusion."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>At scale, 2022–2024.</b> In parallel, the denoiser changed. Bao et al.'s U-ViT (arXiv September 2022) and Peebles and Xie's DiT (arXiv December 2022, ICCV 2023) replaced the U-Net (<a href="#m07-l03">7.3</a>) with a plain transformer over patches of a latent image (<a href="#m10-l03">10.3</a>'s ViT), conditioned on the time and class through adaptive LayerNorm (<a href="#m04-l03">4.3</a>); DiT showed that FID falls steadily as the Gflops per pass grow. Ma et al.'s SiT (ECCV 2024) trained the same backbone with the interpolant view and improved FID at the same parameters and Gflops. Esser et al.'s Stable Diffusion 3 paper (arXiv March 2024, ICML 2024) put the two together: a rectified-flow objective, chosen after comparing 61 formulations, and a transformer with joint attention over text and image tokens, scaled to 8 billion parameters. FLUX.1 (Black Forest Labs, August 2024, 12 billion parameters) and Qwen-Image (August 2025, a 20-billion-parameter transformer) state in their own announcement and report that they train with flow matching.</p>
+          <p><b>The return of autoregression, 2021–2025.</b> Before diffusion took over, DALL·E (Ramesh et al., arXiv February 2021) and Parti (Yu et al., 2022) generated images as sequences of discrete tokens with a language-model-style transformer, and MaskGIT (Chang et al., 2022) decoded many tokens in parallel. Since 2024 this line has come back: VAR (Tian et al., NeurIPS 2024 best paper) predicts whole scales instead of single tokens, MAR (Li et al., 2024) predicts continuous tokens with a small diffusion head, and unified models such as Transfusion and Janus-Pro read and write images in one network. Two commercial assistants announced "native" image generation in 2025; their published material says little about how it works (part 2).</p>
+        </div>
+      </div>
+      <div class="slide">
+        <ol class="timeline" aria-label="Milestones">
+          <li><span class="yr">2018</span><span class="ev">Neural ODEs and continuous normalizing flows; FFJORD's trace estimator</span></li>
+          <li><span class="yr">2021</span><span class="ev">DALL·E: text-to-image as next-token prediction over 32 × 32 dVAE tokens</span></li>
+          <li><span class="yr">2022</span><span class="ev">MaskGIT; rectified flow, stochastic interpolants, flow matching; U-ViT and DiT</span></li>
+          <li class="now"><span class="yr">2023</span><span class="ev">The three flow papers at ICLR; PixArt-α trains a transformer text-to-image model cheaply</span></li>
+          <li><span class="yr">2024</span><span class="ev">SD3 (rectified flow, MM-DiT); SiT; FLUX.1; VAR; MAR; Transfusion; REPA</span></li>
+          <li><span class="yr">2025</span><span class="ev">Janus-Pro; native image generation in assistants; MeanFlow (13.7); RAE; Qwen-Image</span></li>
+          <li><span class="yr">2026</span><span class="ev">Flow-matching transformers are the common recipe of open image and video models with published reports (video: 13.12)</span></li>
+        </ol>
+      </div>
+      <div class="slide">
+        <h3>Papers for this lesson</h3>
+        <div class="papers">
+          <article class="paper">
+            <span class="tag">Milestone</span>
+            <h4><a href="https://arxiv.org/abs/2210.02747" target="_blank" rel="noopener">Flow Matching for Generative Modeling</a></h4>
+            <span class="cite">Lipman, Chen, Ben-Hamu, Nickel &amp; Le · ICLR · 2023</span>
+            <p class="read"><b>Read:</b> section 3 (the FM and CFM objectives, theorems 1 and 2), section 4 (Gaussian paths: diffusion and the optimal-transport path), table 1.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Milestone</span>
+            <h4><a href="https://arxiv.org/abs/2209.03003" target="_blank" rel="noopener">Flow Straight and Fast: Learning to Generate and Transfer Data with Rectified Flow</a></h4>
+            <span class="cite">Liu, Gong &amp; Liu · ICLR · 2023</span>
+            <p class="read"><b>Read:</b> section 2 (the straight interpolation, reflow), section 3 (non-crossing, the transport-cost and straightness theorems), table 1a.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Senior depth</span>
+            <h4><a href="https://arxiv.org/abs/2209.15571" target="_blank" rel="noopener">Building Normalizing Flows with Stochastic Interpolants</a></h4>
+            <span class="cite">Albergo &amp; Vanden-Eijnden · ICLR · 2023</span>
+            <p class="read"><b>Read:</b> sections 1–2 (the interpolant, its velocity as a quadratic regression); the unifying view behind SiT.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Core</span>
+            <h4><a href="https://arxiv.org/abs/2403.03206" target="_blank" rel="noopener">Scaling Rectified Flow Transformers for High-Resolution Image Synthesis (SD3)</a></h4>
+            <span class="cite">Esser et al. · ICML · 2024</span>
+            <p class="read"><b>Read:</b> section 3 (the formulations compared, logit-normal sampling), section 4 (MM-DiT), table 1 (the ranking), section 5.3.2 (resolution-dependent shift).</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Milestone</span>
+            <h4><a href="https://arxiv.org/abs/2212.09748" target="_blank" rel="noopener">Scalable Diffusion Models with Transformers (DiT)</a></h4>
+            <span class="cite">Peebles &amp; Xie · ICCV · 2023</span>
+            <p class="read"><b>Read:</b> section 3.2 (patchify, the four conditioning designs, adaLN-Zero), table 1, table 4 and figure 8 (Gflops against FID).</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Follow-up</span>
+            <h4><a href="https://arxiv.org/abs/2410.06940" target="_blank" rel="noopener">Representation Alignment for Generation (REPA)</a></h4>
+            <span class="cite">Yu et al. · ICLR · 2025</span>
+            <p class="read"><b>Read:</b> section 3 (the alignment loss), the ablations on encoder, depth and λ.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Follow-up</span>
+            <h4><a href="https://arxiv.org/abs/2510.11690" target="_blank" rel="noopener">Diffusion Transformers with Representation Autoencoders (RAE)</a></h4>
+            <span class="cite">Zheng, Ma, Tong &amp; Xie · ICLR · 2026</span>
+            <p class="read"><b>Read:</b> the RAE construction, the width argument (theorem 1), the dimension-dependent shift.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Core</span>
+            <h4><a href="https://arxiv.org/abs/2404.02905" target="_blank" rel="noopener">Visual Autoregressive Modeling: Next-Scale Prediction (VAR)</a></h4>
+            <span class="cite">Tian, Jiang, Yuan, Peng &amp; Wang · NeurIPS · 2024</span>
+            <p class="read"><b>Read:</b> section 3 (the multi-scale tokenizer and next-scale prediction), table 1 (steps and FID).</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Follow-up</span>
+            <h4><a href="https://arxiv.org/abs/2406.11838" target="_blank" rel="noopener">Autoregressive Image Generation without Vector Quantization (MAR)</a></h4>
+            <span class="cite">Li, Tian, Li, Deng &amp; He · 2024</span>
+            <p class="read"><b>Read:</b> section 3 (the per-token diffusion loss), section 4 (masked autoregression), table 3 (speed).</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== FLOW MATCHING ===================== -->
+    <section class="sec" id="fm" data-title="Flow matching">
+      <div class="slide">
+        <h2>Flow matching: regress onto a path's velocity</h2>
+        <div class="prose">
+          <p><b>The convention.</b> This lesson follows flow matching and rectified flow: time runs from t = 0 (noise, x₀ ~ N(0, I)) to t = 1 (data, x₁). SD3's paper runs the other way (t = 0 is data); its formulas are these with t replaced by 1 − t.</p>
+          <p><b>A flow.</b> A velocity field v(x, t) moves every point by dx/dt = v(x, t). Start with samples of a density p₀ and follow the field: at each time t the moved samples have some density p<sub>t</sub>. If p₁ is the data distribution, sampling is: draw noise, solve the ODE to t = 1. The field and the densities are tied by the <b>continuity equation</b>, ∂p<sub>t</sub>/∂t = −div(p<sub>t</sub> v): probability is neither created nor destroyed, only moved. We say v <b>generates</b> the path of densities p<sub>t</sub>.</p>
+          <p><b>The idea.</b> Do not learn the densities. Choose a path of densities from noise to data in advance, find a field that generates it, and train the network to match that field by squared error at random times:</p>
+          \[ \mathcal L_{\text{FM}}(\theta) = \mathbb E_{t,\;x\sim p_t}\,\big\lVert v_\theta(x,t) - u_t(x)\big\rVert^2 . \]
+          <p>The trouble is that for real data neither p<sub>t</sub> nor the field u<sub>t</sub> that generates it can be written down. They are averages over the whole dataset.</p>
+          <p><b>The conditional trick.</b> Build the path one data point at a time. For a single data point x₁, the path from noise to it is easy: for example the straight line x<sub>t</sub> = (1 − t)·x₀ + t·x₁, whose velocity is the constant x₁ − x₀. Averaging these single-point paths over the data gives a valid path for the whole distribution, and its field u<sub>t</sub>(x) is the average of the single-point velocities of all the pairs that pass through x at time t. Lipman et al. proved that regressing onto the single-point velocity,</p>
+          \[ \mathcal L_{\text{CFM}}(\theta) = \mathbb E_{t,\,x_0,\,x_1}\,\big\lVert v_\theta(x_t,t) - (x_1 - x_0)\big\rVert^2 , \]
+          <p>has <b>exactly the same gradient</b> as the intractable loss (M1). A training step is: draw a data point, a noise sample and a time; form x<sub>t</sub>; regress. It is DDPM's recipe (<a href="#m13-l06">13.6</a>) with a different target.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why may we regress onto the velocity of one pair when we want the average field?</summary><div class="why-body">
+          <p>Because the best a regression can do is predict the conditional mean of its target, and that mean is the average field.</p>
+          <ol>
+            <li>At a point x and time t, many pairs (x₀, x₁) pass through x, each with its own velocity x₁ − x₀. The network sees only x and t, so it cannot tell them apart.</li>
+            <li>The squared error is minimized by the mean of the targets given the input: v*(x, t) = E[x₁ − x₀ | x<sub>t</sub> = x]. That is precisely the field that generates the averaged path (M1, step 2).</li>
+            <li>The loss splits into the distance from v<sub>θ</sub> to that mean plus the spread of the targets around it. The spread does not depend on θ, so the gradients agree. The loss itself does not go to zero.</li>
+          </ol>
+          <div class="eg"><p><b>Example, measured.</b> In the lab below, flow matching on the ring ends its 3,000 training steps at a loss of 1.80–1.86 per coordinate pair (seeds 1–5), and its samples are good. That large residual is the spread of x₁ − x₀ among pairs that cross: near t = 0 almost every data point is a possible destination, so the target varies by about the ring's size. After one round of reflow, whose pairs no longer cross (see "Reflow"), the same loss falls to 0.008–0.012.</p></div>
+          <p class="tip"><b>In an interview:</b> "The conditional loss equals the marginal loss plus a constant that does not depend on the parameters, because the regression's minimizer is the conditional expectation of the per-pair velocity, which is the marginal field. So the gradients are identical, but the loss never reaches zero unless paths stop crossing."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <h3>Paths: straight, diffusion and the family</h3>
+        <div class="prose">
+          <p>Write every path as x<sub>t</sub> = a(t)·x₁ + s(t)·x₀ with a(0) = 0, s(0) = 1 (pure noise) and a(1) = 1, s(1) = 0 (data). The per-pair target is the time derivative, a′(t)·x₁ + s′(t)·x₀. The family members differ only in a and s:</p>
+        </div>
+        <div class="scroll-x">
+          <table class="fm9-tab fm9-wide">
+            <thead><tr><th>Path</th><th>a(t), s(t)</th><th>Per-pair target</th><th>Used by</th></tr></thead>
+            <tbody>
+              <tr><td>Straight ("rectified", optimal-transport path with σ<sub>min</sub> → 0)</td><td>t, 1 − t</td><td>x₁ − x₀ (constant along the path)</td><td>Rectified flow; flow matching's OT path; SD3, FLUX.1, Qwen-Image</td></tr>
+              <tr><td>Variance-preserving (diffusion, cosine-like)</td><td>sin(πt/2), cos(πt/2)</td><td>(π/2)(cos(πt/2)·x₁ − sin(πt/2)·x₀)</td><td>DDPM-style models written in flow time; v-prediction (M2)</td></tr>
+              <tr><td>Variance-exploding (NCSN, EDM)</td><td>1, σ(t) with σ → 0</td><td>σ′(t)·x₀</td><td>Score models (13.7), not of this form at t = 0 (noise is not unit-variance)</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="prose">
+          <p>Flow matching's own "optimal-transport path" (their eq. 20) is x<sub>t</sub> = t·x₁ + (1 − (1 − σ<sub>min</sub>)t)·x₀ with a small σ<sub>min</sub>, which keeps a little noise around each data point at t = 1; with σ<sub>min</sub> = 0 it is the straight line. In Lipman et al.'s table 1, at equal architecture, the OT path beat both the diffusion path trained by flow matching and DDPM: on ImageNet 64 × 64, FID 14.45 against 16.88 and 17.36, with 138 function evaluations of an adaptive solver against 187 and 264; on CIFAR-10, FID 6.35 against 8.06 and 7.48.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why is diffusion "just one path" when its training looked so different?</summary><div class="why-body">
+          <p>Because 13.6's forward process gives exactly such a path, and its targets are linear re-arrangements of the velocity.</p>
+          <ol>
+            <li>DDPM's closed form x = √ᾱ·x₁ + √(1 − ᾱ)·ε is a(t)·x₁ + s(t)·x₀ with a = √ᾱ, s = √(1 − ᾱ), as long as we let t run the other way and call the noise x₀. A variance-preserving schedule means a² + s² = 1, so a = sin φ, s = cos φ for some angle φ(t).</li>
+            <li>The velocity along that path is φ′·(cos φ·x₁ − sin φ·x₀). Salimans and Ho's v-target (13.6's M5) is, in DDPM's own notation, √ᾱ·ε − √(1 − ᾱ)·x: the same vector up to sign and the factor φ′. So <b>v-prediction is velocity prediction on the diffusion path</b>, measured per unit angle.</li>
+            <li>ε-prediction and x-prediction are other linear read-outs of the same pair (x<sub>t</sub>, velocity): knowing any one of v, ε or x̂₁ at a point and time gives the other two (M2).</li>
+          </ol>
+          <p>What does differ between "diffusion" and "flow matching" in practice is the path (curved or straight), the time sampling and the weighting of the loss over time, not the kind of model.</p>
+          <div class="eg"><p><b>Example.</b> At angle φ = 60° on the VP path, a = sin 60° = 0.866 and s = 0.5. A point with x₁ = 2 and x₀ = 1 sits at 0.866·2 + 0.5·1 = 2.232; its velocity per unit angle is cos 60°·2 − sin 60°·1 = 1 − 0.866 = 0.134. On the straight path at t = 0.866 (the same signal share a), the point is 0.866·2 + 0.134·1 = 1.866 and its velocity is 2 − 1 = 1.</p></div>
+          <p class="tip"><b>In an interview:</b> "Diffusion is flow matching on a variance-preserving Gaussian path; v-prediction is the velocity on that path. Rectified flow picks the straight path instead. Both are regressions onto a linear combination of the data point and the noise."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why the straight path, if all paths reach the same data distribution?</summary><div class="why-body">
+          <p>Every valid path ends at the data, and with an exact ODE solver all give the same samples. The path decides how hard the field is to learn and to integrate.</p>
+          <ol>
+            <li><b>Constant per-pair velocity.</b> On the straight path a single pair moves at constant speed in a constant direction, so a solver following one pair needs one step. On the VP path the same pair follows a quarter-circle arc in the (x₀, x₁) plane, which no single Euler step follows.</li>
+            <li><b>A bounded, well-scaled target.</b> x₁ − x₀ has the same scale at every t, so one network output head serves all times; ε-prediction's x̂₁ estimate divides by a(t), which blows up near pure noise (13.6's M5).</li>
+            <li><b>But the marginal flow still curves.</b> Different pairs cross, so the averaged field bends (next section). The straight path makes the flow less curved, not straight.</li>
+          </ol>
+          <div class="eg"><p><b>Example, exact fields.</b> On the ring with the exact velocity field (no network), 3 Euler steps put 49.4% of 2,000 samples inside a mode with the straight path and 36.0% with the VP path; 5 steps 88.5% against 84.8%; from 10 steps both are near the target (98.3% and 98.5%). The path explorer below measures these.</p></div>
+          <p class="tip"><b>In an interview:</b> "Straight conditional paths make each pair's motion trivially integrable and keep the target's scale constant. They do not make the marginal flow straight, because pairs cross; reflow addresses that."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== PATHS ===================== -->
+    <section class="sec" id="paths" data-title="Straight pairs, curved flows">
+      <div class="slide">
+        <h2>Straight pairs, curved flows</h2>
+        <div class="prose">
+          <p><b>Crossings average out.</b> In training, noise samples and data points are paired at random: the <b>independent coupling</b>. Their straight segments cross each other everywhere. Where two segments cross, the network sees the same (x, t) with two different targets and learns their average. So the learned field at a point points toward the average destination of all pairs passing there, and that average changes as the point moves. The <b>trajectories of the ODE</b>, which follow the learned field, are therefore curved, even though every training segment is straight.</p>
+          <p><b>ODE trajectories never cross.</b> An ODE with a smooth field has one velocity at each (x, t), so two trajectories cannot meet: if they did, they would continue together forever. The ODE quietly re-pairs noise with data: noise sample z goes to the end point ODE(z), not to the data point it was paired with in training. This new pairing, the ODE's <b>coupling</b>, is what reflow exploits.</p>
+          <p><b>One Euler step lands on the mean.</b> At t = 0 the network sees pure noise, which says nothing about the destination, so the best velocity is E[x₁] − x₀, and one Euler step of length 1 moves every sample to E[x₁]: the data mean. For the ring that is (0, 0), 2 units from every mode; for the grid it happens to be the centre mode.</p>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="bench" id="fm9Px">
+          <header><h3>Path explorer: independent pairs against the ODE they produce</h3><span class="eyebrow">Exact fields · no training</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Path</span><div class="seg" id="fm9PxPath"><button type="button" data-v="0">straight</button><button type="button" data-v="1">diffusion (VP)</button></div></div>
+              <div class="ctl"><span>Target</span><div class="seg" id="fm9PxToy"><button type="button" data-v="0">ring of 8</button><button type="button" data-v="1">5 × 5 grid</button></div></div>
+              <div class="ctl"><span>Right panel</span><div class="seg" id="fm9PxView"><button type="button" data-v="0">trajectories</button><button type="button" data-v="1">samples only</button></div></div>
+              <div class="ctl"><label for="fm9PxN">Euler steps <b id="fm9PxNv">5</b></label><input type="range" id="fm9PxN" min="1" max="50" step="1" value="5"></div>
+            </div>
+            <div class="fm9-two">
+              <figure class="fm9-cv"><canvas id="fm9PxA" width="360" height="360" role="img" aria-label="Training pairs: 40 noise samples each joined to a random data point by its conditional path; the paths cross many times"></canvas><figcaption class="small muted">Training: 40 independent pairs (noise → a random data point) along the chosen path.</figcaption></figure>
+              <figure class="fm9-cv"><canvas id="fm9PxB" width="360" height="360" role="img" aria-label="Sampling: trajectories of the exact ODE from the same 40 noise samples (thin lines) and the Euler steps (dots), over 2,000 Euler samples"></canvas><figcaption class="small muted">Sampling: exact ODE from the same 40 starts (thin), the chosen number of Euler steps (dots), and 2,000 Euler samples (inside a mode: accent; outside: orange).</figcaption></figure>
+            </div>
+            <div class="results" id="fm9PxRes"></div>
+            <p class="figcap">The velocity field is the exact one for the toy mixture (each mode is a Gaussian with standard deviation 0.1, so E[x₁ − x₀ | x<sub>t</sub>] has a closed form), so every difference here comes from the path and the step count, not from learning. VP path: a = sin(πt/2), s = cos(πt/2). Seed 1 for the noise and the pairs.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> On the ring, the 40 independent straight pairs cross 118 times; the segments from each start to where the exact ODE takes it cross only 2 times: the ODE has re-paired noise with data almost without crossings. Set Euler steps to 1: with the straight path, every sample lands at the origin, 0.0% good samples and TV 1.000. Switch to the grid: one step now scores 100.0% good samples, yet all 2,000 sit in the centre mode, 1 mode of 25 and TV 0.960; only the histogram measures see it. Back on the ring, 3 steps give 49.4% good with the straight path and 36.0% with VP; 5 steps 88.5% against 84.8%; at 10 steps both are close to the 200-step result (98.3% and 98.5%, against 99.0%). Watch the thin trajectories at the start: they all head toward the centre, then bend out to their modes. That bend is the curvature that costs Euler steps.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <details class="why"><summary data-k="Why">Why does one Euler step put every sample on the data mean?</summary><div class="why-body">
+          <ol>
+            <li>At t = 0 the input is x₀ itself, which is independent of x₁ under the independent coupling. The learned field is the conditional mean of the target: v(x₀, 0) = E[x₁ − x₀ | x₀] = E[x₁] − x₀.</li>
+            <li>One Euler step of size 1: x₁ = x₀ + v(x₀, 0) = E[x₁]. Every sample goes to the same point, whatever its noise.</li>
+            <li>Two steps do a little better: the first half-step goes halfway to the mean, (x₀ + E[x₁])/2, where the noise is diluted and the field can begin to separate destinations. The exact field on the ring gives 4.5% good samples with 2 straight-path steps.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> The ring's mean is (0, 0), so one step puts every sample 2 units from every mode: 0% good. The grid's mean is its centre mode (0, 0): one step scores 100% "good samples" with 1 mode out of 25, TV 0.960. The lab's trained flow-matching model does the same on the grid: 76.4–96.4% good, 1 mode, TV 0.957–0.960 over seeds 1–5.</p></div>
+          <p class="tip"><b>In an interview:</b> "A flow trained on independent pairs predicts E[x₁] − x₀ at t = 0, so one step collapses to the data mean. One-step generation needs a coupling where the noise determines the destination: reflow, distillation or a consistency-style objective (13.7)."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why can ODE trajectories not cross, when the training paths cross everywhere?</summary><div class="why-body">
+          <ol>
+            <li>The ODE dx/dt = v(x, t) has, for a smooth (Lipschitz) field, a unique solution from every starting point and time (the Picard–Lindelöf theorem).</li>
+            <li>If two trajectories met at the same (x, t), both would be solutions from that point, so they would coincide from then on, and also before (run the ODE backwards). Two distinct trajectories can therefore never touch.</li>
+            <li>Training paths are not solutions of one ODE: each is a line for its own pair. Where they cross, the field averages them, and the averaged field's solutions go around each other.</li>
+          </ol>
+          <p>Liu et al. make the same point: the rectified flow has the same marginal densities as the straight interpolation at every t, but its paths do not cross.</p>
+          <p class="tip"><b>In an interview:</b> "Uniqueness of ODE solutions forbids crossing. The learned flow keeps the marginals of the straight interpolation but re-routes the pairs so they do not cross, and the new pairing is what reflow trains on."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== REFLOW ===================== -->
+    <section class="sec" id="reflow" data-title="Reflow">
+      <div class="slide">
+        <h2>Reflow: straighten the coupling, then the flow</h2>
+        <div class="prose">
+          <p><b>The procedure.</b> Train a flow on independent pairs (the 1-rectified flow). Draw fresh noise z, run the trained ODE to get ODE(z), and keep the pairs (z, ODE(z)). Train a new flow with the same straight-path loss on these pairs: the 2-rectified flow. Repeat if needed. Liu et al. call one round <b>reflow</b>.</p>
+          <p><b>Why it straightens.</b> The ODE's pairs barely cross (the path explorer measured 2 crossings among 40 pairs against 118 for random pairs). If straight segments between pairs do not cross, each (x, t) lies on one segment only, so the conditional mean of x₁ − x₀ at that point is that segment's own velocity: the field can follow every segment exactly, and the new flow's trajectories are the straight segments themselves. Liu et al. prove two things for a round of rectification: it does not increase any convex transport cost E[c(x₁ − x₀)], and the straightness of the k-th flow,</p>
+          \[ S = \int_0^1 \mathbb E\,\big\lVert (x_1 - x_0) - v(x_t, t)\big\rVert^2\,dt , \]
+          <p>which is 0 exactly when every trajectory is a straight line traversed at constant speed, falls at least as fast as 1/k over repeated rounds.</p>
+          <p><b>The results.</b> In their CIFAR-10 table (table 1a), one Euler step of the 1-rectified flow gives FID 378 (the mean-collapse above); one step of the 2-rectified flow gives 12.21; one-step students distilled from these flows give 6.18 and 4.85 (the table's values in parentheses, labelled "+Distill"). With an adaptive solver (127, 110 and 104 evaluations) the 1-, 2- and 3-rectified flows give FID 2.58, 3.36 and 3.96: each round straightens the flow and makes few-step sampling far better, but costs some quality at many steps.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does reflow lose quality at many steps, and can it beat its teacher?</summary><div class="why-body">
+          <p>It cannot beat its teacher's distribution, and it usually falls a little short of it.</p>
+          <ol>
+            <li><b>The pairs carry the teacher's errors.</b> The new targets are the first flow's outputs, ODE(z). If those miss the data (blur between modes, wrong shares), the second flow learns the same misses. At best it reproduces the teacher's distribution with straighter paths.</li>
+            <li><b>Its own fit adds error.</b> The second flow is another trained network; its regression error adds to the teacher's.</li>
+            <li><b>The teacher's pairs were simulated with a finite solver,</b> so they include its discretization error too.</li>
+          </ol>
+          <div class="eg"><p><b>Example, measured.</b> In the lab's ring runs, the reflow pairs (the first flow, 50 Euler steps) had 83.3–90.8% good samples and TV 0.092–0.173. The reflow model reached 72.9–85.4% good at 50 steps, a few points below; but at 1 step it gave 51.4–68.1% against the first flow's 0.0%.</p></div>
+          <p class="tip"><b>In an interview:</b> "Reflow trades a little quality at many steps for a large gain at few steps. It is bounded by the teacher's samples, so it is a way to make sampling cheap, not to make the model better."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why is reflow not the end of the story for one-step generation?</summary><div class="why-body">
+          <ol>
+            <li><b>Cost.</b> Each round needs a large set of simulated pairs (each one a full ODE solve of the teacher) and a new training run.</li>
+            <li><b>Imperfect straightening.</b> One round leaves residual curvature, and the one-step results still improved with distillation in Liu et al.'s table (12.21 → 4.85).</li>
+            <li><b>Alternatives that do not need pairs.</b> Consistency models and their continuous-time forms, distribution-matching distillation and MeanFlow (which learns the average velocity over an interval, reaching FID 3.43 with one network evaluation on ImageNet 256 × 256 in its paper) are lesson <a href="#m13-l07">13.7</a>'s topic ("Score-based view and fast sampling").</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Reflow is the cleanest explanation of why straightness buys steps, and the idea survives in later one-step methods; in practice few-step image models are made by distillation or consistency-style training, as 13.7 covers."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== AT SCALE ===================== -->
+    <section class="sec" id="scale" data-title="Rectified flow at scale">
+      <div class="slide">
+        <h2>Rectified flow at scale: SD3 and after</h2>
+        <div class="prose">
+          <p><b>Which formulation?</b> Esser et al. trained 61 formulations (paths, prediction targets, time samplers) on ImageNet and CC12M and ranked them by CLIP score and FID over 24 combinations of sampler settings, EMA and dataset. The best average rank went to <b>rectified flow with logit-normal time sampling</b>, written rf/lognorm(0.00, 1.00) (average rank 1.54), ahead of rf/lognorm(1.00, 0.60) (2.08); the classical ε-prediction formulations ranked below it. The ranking is over their own sampler settings and their own models; it is a careful comparison, not a law.</p>
+          <p><b>Logit-normal time sampling.</b> Instead of t uniform on [0, 1], draw u ~ N(m, s) and set t = 1/(1 + e<sup>−u</sup>). With m = 0, s = 1, times near 0.5 are drawn most often and times near 0 or 1 rarely. The reason: near pure noise the best velocity is close to "move toward the mean" and near clean data it is close to "stay put"; both are easy. The middle times decide the content, so that is where the training examples go.</p>
+          <p><b>Resolution shift.</b> At higher resolution the same per-pixel noise hides less of the image, because neighbouring pixels average it out (13.6's argument about schedules and resolution). SD3 shifts the time toward more noise by t<sub>m</sub> = α·t<sub>n</sub>/(1 + (α − 1)·t<sub>n</sub>) with α = √(m/n), m and n the pixel counts of the target and base resolutions, and uses α = 3.0 for training and sampling at 1024 × 1024. (In SD3's convention t = 1 is noise, so the shift moves times toward noise.)</p>
+          <p><b>What else SD3 fixed.</b> A 16-channel autoencoder instead of 4 channels, three text encoders (two CLIP models and T5-XXL; 13.8), and the MM-DiT transformer of part 2. The largest model had depth 38 and about 8 billion parameters.</p>
+          <p><b>Since then.</b> FLUX.1's announcement (Black Forest Labs, 1 August 2024) describes 12-billion-parameter models built on flow matching with a hybrid of multimodal and parallel transformer blocks; Qwen-Image's report (August 2025) says it adopts a flow-matching objective for a 20-billion-parameter MM-DiT with a 16-channel latent. Video models with published reports (13.12) use the same recipe.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why did open image models move to flow matching after 2024?</summary><div class="why-body">
+          <ol>
+            <li><b>Same cost, fewer choices.</b> The training step is DDPM's: one time, one noisy input, one regression. There is no schedule of β values to tune, no choice between ε, x₀ and v (the target is the velocity), and the endpoints are exact: at t = 0 the input is pure noise, so there is no leftover signal of the kind 13.6's zero-terminal-SNR section fixes.</li>
+            <li><b>A measured win at scale.</b> SD3's comparison found rectified flow with logit-normal sampling best on average among the 61 formulations it tried.</li>
+            <li><b>Fewer steps, with room for more.</b> Straighter paths need fewer steps for a given error, and reflow or distillation can shorten them further.</li>
+          </ol>
+          <p>Guidance (13.8), latent autoencoders (13.8) and samplers (13.7) carry over unchanged: they act on the field, not on how it was trained.</p>
+          <p class="tip"><b>In an interview:</b> "Flow matching kept diffusion's simulation-free regression and removed several knobs: a fixed straight path, a velocity target with constant scale, exact endpoints. SD3's ablation showed it ranked best on average with logit-normal time sampling; FLUX.1 and Qwen-Image train the same way."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why sample the middle times more often, and does it help on the toy?</summary><div class="why-body">
+          <p>It helps when the middle times are where the model is weakest. On images, that is where layout and objects are decided; at the ends, the targets are nearly trivial.</p>
+          <ol>
+            <li>Uniform sampling spends equal training on all times. If the loss at t near 0 or 1 is already near its floor, those examples teach little.</li>
+            <li>Logit-normal(0, 1) puts about 68% of the draws in logit(t) ∈ [−1, 1], i.e. t between 0.27 and 0.73.</li>
+            <li>The total budget is the same, so the ends get fewer examples: the trade-off is only good if the ends were easy.</li>
+          </ol>
+          <div class="eg"><p><b>Example, measured.</b> On the ring with the lab's network and budget, logit-normal(0, 1) time sampling gave 81.2–90.1% good samples at 50 Euler steps over seeds 1–5, against 84.2–91.1% with uniform sampling: no gain. A 2D toy has no "layout" in the middle times; its hard part is the final sharpening into modes near t = 1, which logit-normal sampling under-trains.</p></div>
+          <p class="tip"><b>In an interview:</b> "Time sampling is a loss weighting: it decides which noise levels get the capacity. Logit-normal won in SD3's image study because mid-noise is where images are hard; the right choice depends on where your data's difficulty lives, so ablate it."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== LAB ===================== -->
+    <section class="sec" id="lab" data-title="Lab: flow matching against diffusion">
+      <div class="slide">
+        <h2>Lab: flow matching against diffusion, then one reflow</h2>
+        <div class="prose">
+          <p><b>The setup.</b> The toy and its measures are the module's (defined in <a href="#m13-l03">13.3</a>'s lab, computed by the same code): a ring of 8 Gaussians at radius 2 and a 5 × 5 grid at −2…2, all with standard deviation 0.1; on 2,000 samples, <b>modes covered</b> (at least 1% of samples within 0.3 of a centre), the <b>share of good samples</b> (within 0.3 of any centre), the <b>per-mode frequency histogram</b> against the target's bars (12.5% per ring mode, 4% per grid mode, 0% outside) and its <b>total variation distance</b> to the target, the outside bin included. Recall why the histogram is there: 25 samples at each ring centre and 144 at one centre plus 8 at each other both score 8 of 8 modes and 100% good from 200 samples, but the second has TV 0.595. From 13.6 the lab adds the <b>spread inside modes</b> (the target's own is about 0.097).</p>
+          <p><b>Same network, same budget.</b> Both models are 13.6's MLP (2,242 parameters: the point and a 16-dimensional time embedding in, two hidden layers of 32 units), trained for 3,000 Adam steps of 128 examples with the same learning-rate schedule. The diffusion model is 13.6's cosine-schedule ε-prediction model, bit for bit (same seed, same weights); here it is sampled with deterministic DDIM, the ODE sampler that 13.7 shows is an Euler method in the right variables. The flow-matching model learns the straight-path velocity with uniform t and is sampled with Euler steps. Then the lab runs one round of reflow: 8,000 noise samples through the flow-matching ODE (50 Euler steps), and 1,000 more training steps on those pairs, starting from the flow-matching weights. All three are sampled from the same 2,000 noise draws at 1, 2, 3, 5, 10, 20 and 50 steps.</p>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="bench" id="fm9Lab">
+          <header><h3>Live lab: diffusion, flow matching and reflow on the toy</h3><span class="eyebrow">Live training · seeded</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Target</span><div class="seg" id="fm9LabToy"><button type="button" data-v="0">ring of 8</button><button type="button" data-v="1">5 × 5 grid</button></div></div>
+              <div class="ctl"><span>Seed</span><div class="seg fm9-wrap" id="fm9LabSeed"><button type="button" data-v="1">1</button><button type="button" data-v="2">2</button><button type="button" data-v="3">3</button><button type="button" data-v="4">4</button><button type="button" data-v="5">5</button></div></div>
+              <div class="ctl"><span>Show</span><div class="seg fm9-wrap" id="fm9LabModel"><button type="button" data-v="0">diffusion</button><button type="button" data-v="1">flow matching</button><button type="button" data-v="2">reflow</button></div></div>
+              <div class="ctl"><span>Steps</span><div class="seg fm9-wrap" id="fm9LabSteps"><button type="button" data-v="0">1</button><button type="button" data-v="1">2</button><button type="button" data-v="2">3</button><button type="button" data-v="3">5</button><button type="button" data-v="4">10</button><button type="button" data-v="5">20</button><button type="button" data-v="6">50</button></div></div>
+              <div class="ctl"><span>Curve</span><div class="seg" id="fm9LabMet"><button type="button" data-v="0">good samples</button><button type="button" data-v="1">TV distance</button></div></div>
+              <label class="check"><input type="checkbox" id="fm9LabTr"> Draw 48 trajectories</label>
+              <label class="check"><input type="checkbox" id="fm9LabTg"> Show 2,000 samples of the target instead</label>
+              <div class="ctl"><button class="btn sm primary" type="button" id="fm9LabRun">Train and sample</button> <button class="btn sm" type="button" id="fm9LabReset">Reset</button></div>
+            </div>
+            <div class="fm9-two">
+              <figure class="fm9-cv"><canvas id="fm9LabCv" width="360" height="360" role="img" aria-label="Samples of the chosen model at the chosen number of steps, on the plane, with the target modes as dashed circles"></canvas><figcaption class="small muted">2,000 samples: inside a mode (accent), outside all modes (orange). Square: −3.2 to 3.2.</figcaption></figure>
+              <div>
+                <svg class="diag fm9-svg" id="fm9LabHist" viewBox="0 0 360 210" role="img" aria-label="Per-mode frequency histogram of the shown samples against the target's reference bars, with the outside-all-modes bin"></svg>
+                <svg class="diag fm9-svg" id="fm9LabCurve" viewBox="0 0 360 205" role="img" aria-label="Share of good samples or TV distance against the number of sampling steps for diffusion with DDIM, flow matching and reflow, with 13.6's 1,000-step result as a dashed line"></svg>
+                <div class="fm9-leg small"><span class="fm9-k1">diffusion + DDIM</span><span class="fm9-k2">flow matching + Euler</span><span class="fm9-k3">reflow + Euler</span></div>
+              </div>
+            </div>
+            <div class="results" id="fm9LabRes"></div>
+            <div class="scroll-x"><table class="fm9-tab fm9-mid" id="fm9LabSum"></table></div>
+            <p class="figcap">Everything runs in this page with a seeded random generator; seed 1 reproduces the numbers below exactly. Measured in Node on the machine that wrote this lesson (ring, seed 1): 1.2 s to train diffusion, 1.6 s for flow matching, 0.2 s for the reflow pairs, 0.5 s for reflow, 0.4 s for all 21 samplings. A phone is roughly 3–5 times slower: about 11–18 s of training and 1–2 s of sampling.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> Ring, seed 1. At 50 steps, flow matching gives 88.6% good samples, TV 0.119 and a spread of 0.102; diffusion with 50 DDIM steps 88.8%, TV 0.158; 13.6's ancestral sampler on the same diffusion network needed 1,000 steps for 90.5% and TV 0.102 (the dashed line). At 1 step both base models fail completely: 0.0% good, everything at the centre. At 2 steps diffusion already scores 66.5% good, but click its histogram: only 5 of 8 modes are covered, the largest holds 21.0% of the samples, and TV is 0.503; flow matching scores 8.8%, TV 0.913. At 5 steps they have similar good shares (75.8% and 74.4%), but diffusion's TV is 0.381 against 0.256: its modes are unequally filled (largest 22.4%) and too tight (spread 0.083). Now reflow: 63.2% good at 1 step with all 8 modes and TV 0.368, 72.6% at 2 steps, but only 82.0% at 50 steps. Its straightness S is 0.015 against flow matching's 1.439. Tick "Draw 48 trajectories" for flow matching at 10 steps and then reflow: the first set bends toward the centre and out again, the second is a set of straight spokes. On the grid (seed 1), nothing reaches the target: 40.8% good at 50 flow-matching steps (TV 0.593), 37.8% for diffusion; at 1 flow-matching step, 76.4% "good" samples, all in the centre mode.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <h3>Measured over seeds 1–5 (ring)</h3>
+        <div class="scroll-x">
+          <table class="fm9-tab fm9-wide">
+            <thead><tr><th>Model, sampler</th><th class="num">Steps</th><th class="num">Good samples</th><th class="num">TV distance</th><th class="num">Modes</th><th class="num">Largest mode</th></tr></thead>
+            <tbody>
+              <tr><td>Diffusion (13.6's cosine ε model), DDIM</td><td class="num">1</td><td class="num">0.0%</td><td class="num">1.000</td><td class="num">0</td><td class="num">–</td></tr>
+              <tr><td></td><td class="num">2</td><td class="num">43.9–66.5%</td><td class="num">0.503–0.619</td><td class="num">4–5</td><td class="num">17.1–21.3%</td></tr>
+              <tr><td></td><td class="num">5</td><td class="num">71.8–79.0%</td><td class="num">0.282–0.381</td><td class="num">8</td><td class="num">12.2–22.4%</td></tr>
+              <tr><td></td><td class="num">10</td><td class="num">66.5–85.0%</td><td class="num">0.212–0.336</td><td class="num">8</td><td class="num">11.9–17.3%</td></tr>
+              <tr><td></td><td class="num">50</td><td class="num">70.3–88.8%</td><td class="num">0.158–0.306</td><td class="num">8</td><td class="num">13.1–18.6%</td></tr>
+              <tr><td>Flow matching, Euler</td><td class="num">1</td><td class="num">0.0%</td><td class="num">1.000</td><td class="num">0</td><td class="num">–</td></tr>
+              <tr><td></td><td class="num">2</td><td class="num">6.3–9.5%</td><td class="num">0.905–0.937</td><td class="num">2–6</td><td class="num">1.8–3.4%</td></tr>
+              <tr><td></td><td class="num">5</td><td class="num">66.3–76.3%</td><td class="num">0.237–0.337</td><td class="num">8</td><td class="num">10.1–12.3%</td></tr>
+              <tr><td></td><td class="num">10</td><td class="num">77.1–87.2%</td><td class="num">0.129–0.229</td><td class="num">8</td><td class="num">11.2–13.2%</td></tr>
+              <tr><td></td><td class="num">50</td><td class="num">84.2–91.1%</td><td class="num">0.093–0.158</td><td class="num">8</td><td class="num">12.3–13.4%</td></tr>
+              <tr><td>Reflow (one round), Euler</td><td class="num">1</td><td class="num">51.4–68.1%</td><td class="num">0.319–0.485</td><td class="num">8</td><td class="num">9.1–11.9%</td></tr>
+              <tr><td></td><td class="num">2</td><td class="num">65.3–76.5%</td><td class="num">0.235–0.347</td><td class="num">8</td><td class="num">9.6–12.3%</td></tr>
+              <tr><td></td><td class="num">5</td><td class="num">70.3–82.3%</td><td class="num">0.177–0.296</td><td class="num">8</td><td class="num">10.3–13.0%</td></tr>
+              <tr><td></td><td class="num">10</td><td class="num">71.8–84.2%</td><td class="num">0.158–0.282</td><td class="num">8</td><td class="num">10.4–13.1%</td></tr>
+              <tr><td></td><td class="num">50</td><td class="num">72.9–85.4%</td><td class="num">0.146–0.271</td><td class="num">8</td><td class="num">10.9–12.9%</td></tr>
+              <tr class="fm9-ref"><td>13.6's ancestral sampler, same diffusion network</td><td class="num">1,000</td><td class="num">81.2–90.5%</td><td class="num">0.102–0.193</td><td class="num">8</td><td class="num">–</td></tr>
+              <tr class="fm9-ref"><td>Target samples</td><td class="num">–</td><td class="num">98.7–99.2%</td><td class="num">0.019–0.035</td><td class="num">8</td><td class="num">≈ 12.5%</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="figcap">2,000 samples per run; ranges over seeds 1–5 (each end of a range may come from a different seed). Straightness S: flow matching 1.44–1.49, reflow 0.014–0.017. Spread inside modes at 50 steps: flow matching 0.099–0.104, reflow 0.107–0.114, diffusion with DDIM 0.096–0.107. Grid, 50 steps: flow matching 40.8–47.6% good (TV 0.524–0.593), diffusion with DDIM 36.4–40.0% (TV 0.599–0.637), reflow 39.5–43.8% (TV 0.562–0.605), and reflow at 1 step 34.8–43.5%.</p>
+        <div class="prose">
+          <p><b>What the toy says.</b> Four results held across seeds. <b>Many steps:</b> at 50 Euler steps flow matching came within 3.5 points of 13.6's 1,000-step ancestral sampler on every seed and beat it on three (84.2–91.1% good against 81.2–90.5%), with 20 times fewer network passes. Diffusion with 50 DDIM steps fell 1.8–10.9 points short of that sampler on the same network, and below flow matching on four of five seeds (on seed 1 it was 0.15 points ahead). <b>Few steps:</b> flow matching was not better than DDIM at 2–5 steps on good samples; it was better balanced, with TV 0.237–0.337 at 5 steps against 0.282–0.381 and a largest mode of at most 12.3% against up to 22.4%. The expected story, "straight paths need far fewer steps", did not appear for the base model. <b>Reflow:</b> one round cut the straightness about 100 times (1.44–1.49 → 0.014–0.017) and turned 1 step from useless (0.0%) into 51.4–68.1% good with all 8 modes; its quality at 50 steps fell a few points below the flow it learned from. <b>Capacity:</b> on the grid all three stayed far from the target (at most 47.6% good), as 13.6's diffusion model did: the tiny network cannot draw 25 sharp modes, whatever the objective.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why was flow matching not clearly better than diffusion at few steps on the toy?</summary><div class="why-body">
+          <p>Because the comparison was against DDIM, which already integrates the diffusion ODE along nearly straight lines, and because the flow-matching field is curved too.</p>
+          <ol>
+            <li><b>DDIM is an Euler step in the right coordinates.</b> 13.7 shows that DDIM's update is exactly an Euler step of the probability-flow ODE in the variables x/√ᾱ and noise level √((1 − ᾱ)/ᾱ), and that in those variables a single data point's trajectory is a straight line. That is the same property that makes the straight path attractive. So "diffusion with a good ODE sampler" and "flow matching with Euler" are closer than "diffusion with 1,000 ancestral steps" suggests.</li>
+            <li><b>The marginal flow is curved either way.</b> The path explorer's exact fields show straight against VP at 3 steps: 49.4% against 36.0% good. The difference is real but modest, and from 10 steps on it vanishes.</li>
+            <li><b>Learning error dominates at this size.</b> With exact fields, 5 straight-path Euler steps give 88.5% good on the ring; the trained network gives 66.3–76.3%. Most of the gap to the target is the 2,242-parameter network, not the path.</li>
+            <li><b>Time grids differ.</b> DDIM's steps are evenly spaced in DDPM's step index, which for the cosine schedule spends its steps differently from uniform flow time. Step placement matters at 2–5 steps; it is a sampler choice, not part of the objective.</li>
+          </ol>
+          <p>What the toy did show clearly is reflow's effect and the balance difference. Large-scale comparisons (Lipman et al.'s table 1, SD3's ranking) were run with real images and many configurations; the toy cannot replace them.</p>
+          <p class="tip"><b>In an interview:</b> "When someone says flow matching needs fewer steps than diffusion, ask: compared with which sampler? Against ancestral DDPM it is dramatic; against DDIM or DPM-Solver much less. The big few-step gains come from straightening the coupling (reflow) or from distillation."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why do the good share and the TV distance disagree at 2–5 diffusion steps?</summary><div class="why-body">
+          <ol>
+            <li>With very few DDIM steps on the cosine schedule, the first step starts at almost pure noise and jumps to the network's estimate of the clean point, then re-noises a little. Early estimates are pulled to a few nearby modes, so samples land inside modes but in the wrong proportions.</li>
+            <li>"Good samples" only asks whether a sample is near some mode. It cannot see that one mode got 21% and three modes got almost nothing.</li>
+            <li>TV adds the imbalance: at 2 steps (seed 1), diffusion's 66.5% good comes with an outside share of 33.6% and an imbalance of 0.168 on top, TV 0.503.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Precision-like measures reward samples that look real; they do not see wrong proportions. Report a coverage or balance measure next to them: per-class counts, recall, or a distance between histograms."</p>
+        </div></details>
+      </div>
+    </section>
