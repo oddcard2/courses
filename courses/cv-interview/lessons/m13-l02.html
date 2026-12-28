@@ -1,0 +1,338 @@
+    <!-- ===================== OVERVIEW ===================== -->
+    <section class="sec" id="intro" data-title="Overview">
+      <div class="slide hero">
+        <div class="eyebrow">Module 13 · Generative Models for Vision</div>
+        <h1>Variational autoencoders and discrete latents</h1>
+        <p class="lede">A variational autoencoder (VAE) explains each image by a small hidden code: sample a code from a simple prior, run it through a decoder network, and you get an image. Training such a model by maximum likelihood needs the posterior, the distribution of codes given an image, which no one can compute for a neural decoder. Kingma and Welling's answer in 2013 was to learn an encoder that approximates it and to maximize a lower bound on the likelihood, the ELBO, with gradients made cheap by the reparameterization trick. VAEs gave fast samples and a likelihood bound, but blurry pictures. Their lasting impact on vision came through their discrete cousins: VQ-VAE and its descendants turn an image into a short grid of tokens, and those tokenizers sit under DALL·E, BEiT, MaskGIT, latent diffusion and today's multimodal models. This lesson derives the ELBO and the reparameterization gradient, explains blur, β-VAE and posterior collapse, then builds the vector-quantized bottleneck term by term and ends with the codebook-free quantizers and one-dimensional tokenizers of 2023–2024.</p>
+        <div class="meta">
+          <span class="pill core">Important · VAE, VQ-VAE, dVAE, VQGAN, FSQ</span>
+          <span class="pill">≈ 115 min</span>
+          <span class="pill">Builds on <a href="#m00-l04">0.4</a>, <a href="#m11-l04">11.4</a>, <a href="#m13-l01">13.1</a></span>
+          <span class="pill">Leads to <a href="#m13-l03">13.3</a>, <a href="#m13-l08">13.8</a>, <a href="#m13-l09">13.9</a></span>
+        </div>
+      </div>
+      <div class="slide">
+        <h3>After this lesson you can</h3>
+        <ul class="objectives">
+          <li><span>derive the ELBO two ways (Jensen's inequality and the KL gap to the true posterior) and say exactly what the gap is;</span></li>
+          <li><span>write the KL between two Gaussians in closed form and explain each term of the VAE loss as a reconstruction cost and a rate;</span></li>
+          <li><span>explain the reparameterization trick, why its gradient usually has far lower variance than the score-function estimator, and when it fails;</span></li>
+          <li><span>explain why VAE samples are blurry, what β-VAE changes, what Locatello et al. showed about disentanglement, and why posterior collapse happens and how it is fixed;</span></li>
+          <li><span>write the VQ-VAE loss with its stop-gradients, explain the straight-through estimator, the commitment term, EMA codebooks and dead codes, and the fixes for codebook collapse;</span></li>
+          <li><span>compare DALL·E's dVAE, VQGAN, FSQ, lookup-free quantization and 1D tokenizers, and compute the tokens and bits a tokenizer spends on an image.</span></li>
+        </ul>
+        <details class="why"><summary data-k="How to use">How the "Why?" blocks in this lesson work</summary><div class="why-body">
+          <p>The main text gives every claim with a short reason. Blocks like this one hold the full explanation: the step-by-step argument, a worked example with numbers, and what to say in an interview. They are optional. Skip them on a first read if the short reason is enough, and open them when you could not defend the claim to an interviewer who keeps asking "why?". The buttons in the overview open or close all of them at once.</p>
+          <p>This lesson assumes plain autoencoders (lesson <a href="#m00-l04">0.4</a>), the likelihood vocabulary of lesson <a href="#m13-l01">13.1</a> (bits per dimension, forward and reverse KL), and the masked image modelling of lesson <a href="#m11-l04">11.4</a>, where BEiT uses a discrete tokenizer explained here. Perceptual loss with VGG features is lesson <a href="#m03-l01">3.1</a>; adversarial losses are lesson <a href="#m13-l03">13.3</a>.</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Where this lesson sits in the module.</b> Two threads run through module 13.</p>
+          <ul>
+            <li><b>What each family optimizes.</b> Autoregressive models and flows (13.1) maximize an exact likelihood. A VAE maximizes a <i>lower bound</i> on it, the ELBO; diffusion models (13.6) turn out to maximize a bound of the same kind. A VQ-VAE drops the likelihood story almost entirely: with a uniform prior its KL term is a constant, so it trains as an autoencoder with a discrete bottleneck, and a second model learns the prior over its tokens afterwards.</li>
+            <li><b>What one sample costs.</b> A VAE's sample costs one decoder pass, as cheap as a GAN's. A VQ-VAE moves the cost into its prior: generating 1,024 tokens one at a time with a Transformer costs 1,024 passes, which is why the size of the token grid matters so much in part 2, and why later generators (MaskGIT, VAR, latent diffusion) are built around it.</li>
+          </ul>
+          <p>On the quality–diversity–speed triangle of lesson <a href="#m13-l01">13.1</a>, the VAE sits at diversity and speed: it covers the data (its loss is a forward KL, so it is punished for missing modes) and samples in one pass, but its samples are blurry. Discrete tokenizers paired with strong priors moved toward the quality corner, and since 2021 the autoencoder part of a generator is usually a VQ or KL-regularized tokenizer trained with perceptual and adversarial losses.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== HISTORY ===================== -->
+    <section class="sec" id="history" data-title="Where this comes from">
+      <div class="slide">
+        <h2>Where this comes from</h2>
+        <div class="prose">
+          <p><b>Latent-variable models.</b> The idea that data is generated from a few hidden causes is old: factor analysis, mixtures of Gaussians, probabilistic PCA (Tipping and Bishop, 1999). Each defines a prior \(p(z)\) over a latent code and a likelihood \(p_\theta(x \mid z)\); the model of the data is the marginal \(p_\theta(x) = \int p_\theta(x \mid z)\,p(z)\,dz\). For these linear-Gaussian models the integral, and the posterior \(p_\theta(z \mid x)\), have closed forms, so the EM algorithm can fit them. Replace the linear map by a neural network and both become intractable: the integral over \(z\) has no closed form, and the posterior, which EM needs, is a complicated distribution that changes with every image.</p>
+          <p><b>The approaches before 2013.</b> Markov chain Monte Carlo can sample the posterior, but it needs many steps per image at every training iteration. Mean-field variational inference fits a separate simple distribution per data point, again an optimization per image. The Helmholtz machine and its wake–sleep algorithm (Hinton, Dayan, Frey and Neal, 1995) already used a recognition network to guess the code from the image, an idea now called <b>amortized inference</b>, but trained it with a separate objective whose gradients did not follow one bound.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why is the posterior intractable for a neural decoder?</summary><div class="why-body">
+          <p><b>Bayes' rule needs the evidence.</b> \(p_\theta(z \mid x) = p_\theta(x \mid z)\,p(z) / p_\theta(x)\). The numerator is easy: run the decoder on \(z\) and evaluate the likelihood of \(x\). The denominator \(p_\theta(x) = \int p_\theta(x \mid z)\,p(z)\,dz\) is an integral over every possible code.</p>
+          <p><b>Why no closed form.</b> With a linear decoder \(x = Wz + \text{noise}\) and Gaussian prior, \(x\) is Gaussian and the integral is a Gaussian identity. With \(x \sim \mathcal{N}(f_\theta(z), \sigma^2 I)\) and \(f_\theta\) a deep network, \(p_\theta(x \mid z)\) is a Gaussian in \(x\) but an arbitrary function of \(z\), and there is no formula for its integral against \(p(z)\).</p>
+          <p><b>Why naive Monte Carlo fails.</b> Estimating \(p_\theta(x) \approx \frac{1}{S}\sum_s p_\theta(x \mid z_s)\) with \(z_s\) from the prior is unbiased but useless in high dimension: almost every prior sample decodes to an image unrelated to \(x\), whose likelihood is astronomically small, so the average is dominated by rare lucky samples. You need samples from where the posterior is, which is the thing you do not have. The VAE's encoder is a learned proposal that puts the samples there.</p>
+          <p class="tip"><b>In an interview:</b> "The marginal likelihood integrates the decoder over the prior. For a neural decoder that integral has no closed form, and prior samples almost never land near the codes that explain a given image. So the VAE learns an encoder q(z|x) that proposes good codes and optimizes a bound that uses it."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>2013–2014: the VAE.</b> Kingma and Welling's "Auto-Encoding Variational Bayes" (arXiv, December 2013) and, independently, Rezende, Mohamed and Wierstra's "Stochastic Backpropagation and Approximate Inference in Deep Generative Models" (arXiv, January 2014) put three pieces together: an encoder network \(q_\phi(z \mid x)\) that outputs a Gaussian over codes for each image; a single objective, the evidence lower bound, optimized jointly over encoder and decoder; and the <b>reparameterization trick</b>, which writes a sample as \(z = \mu_\phi(x) + \sigma_\phi(x) \odot \varepsilon\) with noise \(\varepsilon \sim \mathcal{N}(0, I)\), so ordinary backpropagation gives low-variance gradients through the sampling step. The result looks like an autoencoder (lesson <a href="#m00-l04">0.4</a>) with noise in the bottleneck and a penalty that pulls codes towards the prior, but it is a generative model: sample \(z\) from the prior, decode, and you have a new image.</p>
+          <p><b>2015–2020: making it work on images.</b> The first VAEs gave blurry 28 × 28 digits and faces. Three lines of work followed. Tighter bounds: importance-weighted autoencoders (IWAE, 2015). Richer posteriors and priors: normalizing flows in the posterior, inverse autoregressive flow (IAF, 2016). Deep hierarchies of latents: NVAE (2020) and Very Deep VAEs (2020), which reached likelihoods competitive with PixelCNN-family models. Along the way, Bowman et al. (2015) found <b>posterior collapse</b>, β-VAE (2017) turned the KL weight into a knob for "disentangled" codes, and Locatello et al. (2018) showed that knob alone cannot deliver disentanglement without supervision or inductive biases.</p>
+          <p><b>2017–2024: discrete latents.</b> VQ-VAE (van den Oord, Vinyals and Kavukcuoglu, November 2017) replaced the Gaussian code by a grid of indices into a learned codebook, trained with a straight-through gradient. VQ-VAE-2 (2019) made it hierarchical; DALL·E's dVAE (2021) used a Gumbel-softmax relaxation and became BEiT's tokenizer; VQGAN (2020) added perceptual and adversarial losses and made 16 × 16 token grids good enough for high-resolution synthesis. FSQ and lookup-free quantization (2023) removed the learned codebook; TiTok (2024) described a 256 × 256 image with 32 tokens.</p>
+        </div>
+        <ol class="timeline" aria-label="Milestones">
+          <li><span class="yr">1995</span><span class="ev">Helmholtz machine, wake–sleep: a recognition network for amortized inference</span></li>
+          <li class="now"><span class="yr">Dec. 2013</span><span class="ev">Auto-Encoding Variational Bayes; Rezende et al. in Jan. 2014</span></li>
+          <li><span class="yr">2015</span><span class="ev">IWAE: the k-sample bound; Bowman et al.: posterior collapse, KL annealing</span></li>
+          <li><span class="yr">2016</span><span class="ev">IAF and free bits; Gumbel-softmax and Concrete relaxations</span></li>
+          <li><span class="yr">2017</span><span class="ev">β-VAE; VQ-VAE: codebook, straight-through gradient, commitment loss</span></li>
+          <li><span class="yr">2018–2019</span><span class="ev">Locatello et al.: no unsupervised disentanglement without biases; VQ-VAE-2; linear VAEs and collapse</span></li>
+          <li><span class="yr">2020</span><span class="ev">NVAE and Very Deep VAEs; VQGAN (Dec.)</span></li>
+          <li><span class="yr">2021</span><span class="ev">DALL·E's dVAE (8,192 codes); BEiT reuses it; ViT-VQGAN</span></li>
+          <li><span class="yr">2023</span><span class="ev">FSQ and lookup-free quantization (MAGVIT-v2): no learned codebook</span></li>
+          <li><span class="yr">2024–2025</span><span class="ev">TiTok: 32 tokens per image; tokenizers aligned with foundation features (VA-VAE)</span></li>
+        </ol>
+      </div>
+      <div class="slide">
+        <h3>Papers for this lesson</h3>
+        <div class="papers">
+          <article class="paper">
+            <span class="tag">Milestone</span>
+            <h4><a href="https://arxiv.org/abs/1312.6114" target="_blank" rel="noopener">Auto-Encoding Variational Bayes</a></h4>
+            <span class="cite">Kingma &amp; Welling · ICLR · 2014 (arXiv Dec. 2013)</span>
+            <p class="read"><b>Read:</b> section 2 (the bound, the estimator, the reparameterization trick) and appendix B (the Gaussian KL in closed form).</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Milestone</span>
+            <h4><a href="https://arxiv.org/abs/1401.4082" target="_blank" rel="noopener">Stochastic Backpropagation and Approximate Inference in Deep Generative Models</a></h4>
+            <span class="cite">Rezende, Mohamed &amp; Wierstra · ICML · 2014</span>
+            <p class="read"><b>Read:</b> section 3 (gradients of Gaussian expectations), the independent derivation of the same idea.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Milestone</span>
+            <h4><a href="https://arxiv.org/abs/1711.00937" target="_blank" rel="noopener">Neural Discrete Representation Learning</a></h4>
+            <span class="cite">van den Oord, Vinyals &amp; Kavukcuoglu (VQ-VAE) · NIPS · 2017</span>
+            <p class="read"><b>Read:</b> section 3 (equation 3, the three-term loss), section 4.2 (ImageNet compression) and appendix A (EMA updates).</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Core</span>
+            <h4><a href="https://arxiv.org/abs/2012.09841" target="_blank" rel="noopener">Taming Transformers for High-Resolution Image Synthesis</a></h4>
+            <span class="cite">Esser, Rombach &amp; Ommer (VQGAN) · CVPR · 2021</span>
+            <p class="read"><b>Read:</b> section 3.1 (perceptual and patch-adversarial losses, the adaptive weight) and appendix C (the downsampling factor).</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Core</span>
+            <h4><a href="https://arxiv.org/abs/1811.12359" target="_blank" rel="noopener">Challenging Common Assumptions in the Unsupervised Learning of Disentangled Representations</a></h4>
+            <span class="cite">Locatello et al. · ICML · 2019</span>
+            <p class="read"><b>Read:</b> the impossibility theorem (section 3) and the main findings of the 12,000-model study.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Core</span>
+            <h4><a href="https://arxiv.org/abs/2309.15505" target="_blank" rel="noopener">Finite Scalar Quantization: VQ-VAE Made Simple</a></h4>
+            <span class="cite">Mentzer, Minnen, Agustsson &amp; Tschannen · ICLR · 2024</span>
+            <p class="read"><b>Read:</b> section 3 and table 1 (levels per codebook size), and the codebook-usage comparison with VQ.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Ingredient</span>
+            <h4><a href="https://arxiv.org/abs/2102.12092" target="_blank" rel="noopener">Zero-Shot Text-to-Image Generation</a></h4>
+            <span class="cite">Ramesh et al. (DALL·E) · ICML · 2021</span>
+            <p class="read"><b>Read:</b> section 2.1 (the dVAE: Gumbel-softmax, temperature and KL-weight schedules) and appendix A.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Senior depth</span>
+            <h4><a href="https://arxiv.org/abs/1911.02469" target="_blank" rel="noopener">Don't Blame the ELBO! A Linear VAE Perspective on Posterior Collapse</a></h4>
+            <span class="cite">Lucas, Tucker, Grosse &amp; Norouzi · NeurIPS · 2019</span>
+            <p class="read"><b>Read:</b> sections 3–4: the linear VAE is probabilistic PCA, and the observation noise decides which latents collapse. The ELBO explorer below computes their closed form.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Senior depth</span>
+            <h4><a href="https://arxiv.org/abs/2310.05737" target="_blank" rel="noopener">Language Model Beats Diffusion: Tokenizer is Key to Visual Generation</a></h4>
+            <span class="cite">Yu et al. (MAGVIT-v2) · ICLR · 2024</span>
+            <p class="read"><b>Read:</b> section 3.1 (lookup-free quantization and the entropy penalty) and figure 1 (vocabulary size against reconstruction and generation).</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Context</span>
+            <h4><a href="https://arxiv.org/abs/2406.07550" target="_blank" rel="noopener">An Image is Worth 32 Tokens for Reconstruction and Generation</a></h4>
+            <span class="cite">Yu et al. (TiTok) · NeurIPS · 2024</span>
+            <p class="read"><b>Read:</b> section 3 (latent tokens in a ViT encoder) and table 1 (tokens against reconstruction and generation FID).</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== ELBO ===================== -->
+    <section class="sec" id="elbo" data-title="The evidence lower bound">
+      <div class="slide">
+        <h2>The evidence lower bound</h2>
+        <div class="prose">
+          <p><b>The model.</b> A prior \(p(z) = \mathcal{N}(0, I)\) over a \(k\)-dimensional code, a decoder that maps \(z\) to the parameters of \(p_\theta(x \mid z)\) (for example the mean of a Gaussian over pixels), and an encoder that maps an image to the parameters of \(q_\phi(z \mid x) = \mathcal{N}(\mu_\phi(x), \operatorname{diag}\sigma^2_\phi(x))\). The encoder is a guess at the posterior; it is "amortized" because one network serves every image.</p>
+          <p><b>The bound.</b> For any \(q\),</p>
+          \[ \log p_\theta(x) \;\ge\; \mathbb{E}_{q_\phi(z\mid x)}\big[\log p_\theta(x \mid z)\big] \]
+          \[ \qquad -\; D_{\mathrm{KL}}\big(q_\phi(z \mid x)\,\Vert\,p(z)\big) \;=\; \mathcal{L}(x). \]
+          <p>The first term rewards codes that let the decoder rebuild the image: a <b>reconstruction</b> term. The second charges for how far each image's code distribution moves from the prior: in information terms, the number of nats the code carries about the image, a <b>rate</b> (M5). Training maximizes the average of \(\mathcal{L}\) over the data, jointly in \(\theta\) and \(\phi\).</p>
+          <p><b>The gap is a KL to the true posterior.</b> The second derivation (M1) gives an identity, not just an inequality:</p>
+          \[ \log p_\theta(x) = \mathcal{L}(x) + D_{\mathrm{KL}}\big(q_\phi(z\mid x)\,\Vert\,p_\theta(z \mid x)\big). \]
+          <p>The left side does not depend on \(\phi\). So for a fixed decoder, raising \(\mathcal{L}\) by changing the encoder can only shrink the KL to the true posterior: one objective does inference and learning at the same time. The bound is tight exactly when the encoder equals the posterior.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does maximizing the ELBO train both networks in the right direction?</summary><div class="why-body">
+          <ol>
+            <li><b>Encoder step.</b> Hold \(\theta\). \(\log p_\theta(x)\) is a constant, so \(\max_\phi \mathcal{L} \iff \min_\phi D_{\mathrm{KL}}(q_\phi \Vert p_\theta(z\mid x))\): the encoder moves towards the posterior, as the E-step of EM does exactly.</li>
+            <li><b>Decoder step.</b> Hold \(\phi\). \(\mathcal{L}\) is a lower bound on \(\log p_\theta(x)\) that touches it where \(q\) is the posterior, so raising it pushes up the likelihood, as the M-step does. With an exact posterior the two steps are EM; the VAE takes simultaneous gradient steps on both.</li>
+            <li><b>The catch.</b> The decoder is also rewarded for making the true posterior easy to approximate: a decoder whose posterior is close to a diagonal Gaussian gets a tighter bound. The model is therefore biased towards solutions that suit the encoder family, one reason richer posteriors (flows, IAF) and tighter bounds (IWAE) help.</li>
+          </ol>
+          <div class="eg"><p><b>Example (the widget below, β = 1).</b> In the linear-Gaussian VAE the true posterior is Gaussian with a covariance that is diagonal in the data's principal axes, which a diagonal \(q\) can match exactly. At β = 1 the widget shows a gap of 0.000 nats: the ELBO equals the exact log-likelihood of the model. Move β away from 1 and the gap opens (0.151 nats at β = 2, 0.181 at β = 0.5, on the default data), because the encoder is then optimized for a different objective.</p></div>
+          <p class="tip"><b>In an interview:</b> "log p(x) equals the ELBO plus the KL from q to the true posterior. The left side doesn't depend on the encoder, so maximizing the ELBO in the encoder is variational inference, and in the decoder it's approximate maximum likelihood. It's EM with gradient steps and an amortized E-step."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why is the reconstruction term a squared error, and what does the decoder variance do?</summary><div class="why-body">
+          <p>For a Gaussian decoder \(p_\theta(x\mid z) = \mathcal{N}(f_\theta(z), \sigma^2 I)\) over \(D\) pixels,</p>
+          \[ \log p_\theta(x \mid z) = -\frac{\lVert x - f_\theta(z)\rVert^2}{2\sigma^2} - \frac{D}{2}\log(2\pi\sigma^2). \]
+          <p>So the reconstruction term is a squared error divided by \(2\sigma^2\). Most implementations fix \(\sigma\) and write the loss as "MSE + KL" with some weight; that weight <i>is</i> a choice of \(\sigma^2\). A small \(\sigma^2\) makes reconstruction expensive relative to the KL, so the code carries more information; a large \(\sigma^2\) makes the KL dominate and pushes latents to the prior. This is why β and \(\sigma^2\) are interchangeable in the linear analysis below (only their product \(\beta\sigma^2\) matters), a point Lucas et al. make for deep VAEs too.</p>
+          <div class="eg"><p><b>Example.</b> An image of 64 × 64 × 3 pixels in [0, 1] with "MSE (summed) + KL": that is \(\sigma^2 = 0.5\), a standard deviation of 0.71 for pixel values that only span 1. Such a model believes almost all pixel detail is noise, and it will happily send most latents to the prior. With mean-reduced MSE (divided by 12,288 pixels) the implied \(\sigma^2\) is 6,144: worse still. This is a common source of "my VAE ignores its latents".</p></div>
+          <p class="tip"><b>In an interview:</b> "MSE-plus-KL hides a decoder variance. The weight between them sets σ², and σ² sets how many nats per image the code is allowed to carry. Learn σ² or tune the weight; don't take PyTorch's default reduction as a modelling choice."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="s132Elbo">
+          <header><h3>ELBO explorer: a linear-Gaussian VAE</h3><span class="eyebrow">Closed form, no training</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Data</span><div class="seg" id="s132Data"><button type="button" data-v="0">Elongated</button><button type="button" data-v="1">Round</button><button type="button" data-v="2">Thin</button></div></div>
+              <label class="ctl"><span>β (KL weight)</span><input type="range" id="s132B" min="-1.3" max="1.3" step="0.01" value="0"><output id="s132Bo">1.00</output></label>
+              <label class="ctl"><span>Decoder variance σ²</span><input type="range" id="s132S" min="-2" max="0" step="0.01" value="-1"><output id="s132So">0.100</output></label>
+              <label class="check"><input type="checkbox" id="s132Samp"> Show samples from the model</label>
+            </div>
+            <div class="v132-pair">
+              <svg class="diag" id="s132ElboSvg" viewBox="0 0 320 300" role="img" aria-label="Scatter of the 2D data with the data ellipse, the model's ellipse and arrows from data points to their mean reconstructions"></svg>
+              <svg class="diag" id="s132RD" viewBox="0 0 320 300" role="img" aria-label="Rate–distortion curve of the linear VAE as β σ² varies, with the current point marked"></svg>
+            </div>
+            <div class="results" id="s132ElboRes"></div>
+            <p class="figcap">Data: a zero-mean 2D Gaussian whose principal variances are λ₁ and λ₂ (Elongated 1 and 0.2, Round 0.5 and 0.4, Thin 1 and 0.02), rotated by 30°; 300 points drawn with seed 1 for display. Model: \(z \in \mathbb{R}^2\), prior \(\mathcal{N}(0, I)\), decoder \(\mathcal{N}(Wz, \sigma^2 I)\), encoder \(\mathcal{N}(Vx, D)\) with diagonal \(D\). For each β and σ², \(W\), \(V\) and \(D\) are set to the exact optimum of the β-weighted ELBO averaged over the data distribution (derived in M5): along principal direction \(i\), \(w_i^2 = \max(0, \lambda_i - \beta\sigma^2)\). All numbers are expectations over the data distribution, in nats per data point. Left: data (dots), the 2-standard-deviation ellipse of the data (dashed) and of the model's marginal \(WW^\top + \sigma^2 I\) (solid), and arrows from 12 points to their mean reconstructions \(WVx\). Right: distortion (expected squared reconstruction error with sampled \(z\)) against rate (KL in nats) as \(\beta\sigma^2\) sweeps; the dot is the current setting.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> At the defaults (Elongated, β = 1, σ² = 0.1) both latents are active: the rate is 1.151 + 0.347 = 1.498 nats, the expected squared error 0.100 per direction, and the gap between the ELBO (−2.033) and the exact log-likelihood is 0.000. Raise β to 2.00: the second direction, whose variance 0.2 now equals βσ², collapses (rate 0, posterior = prior) and its reconstructions flatten onto a line; the ELBO falls to −2.340 and the gap opens to 0.151. At β = 10 the first direction collapses too: the model is pure noise \(\mathcal{N}(0, \sigma^2 I)\), rate 0 and ELBO −5.535. Now go back to β = 1 and raise σ² instead: the same collapses happen at σ² = 0.2 and 1.0, because only βσ² matters. Tick "Show samples": at β = 1 the model's ellipse matches the data's; at β = 5 the samples are too concentrated (the model's variance along the long axis is 0.6 instead of 1). Choose "Thin": the second direction (variance 0.02) is below σ² = 0.1 even at β = 1, so it is collapsed at the maximum-likelihood solution itself. Collapse is not a bug of the ELBO here; it is the right answer for noise that small.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== REPARAMETERIZATION ===================== -->
+    <section class="sec" id="reparam" data-title="The reparameterization trick">
+      <div class="slide">
+        <h2>The reparameterization trick</h2>
+        <div class="prose">
+          <p><b>The problem.</b> The reconstruction term is an expectation over codes drawn from the encoder, \(\mathbb{E}_{q_\phi(z\mid x)}[\log p_\theta(x\mid z)]\), and the encoder's parameters \(\phi\) sit in the distribution we average over. Backpropagation cannot go "through" a random draw: a sample \(z\) is just a number, and its derivative with respect to \(\phi\) is undefined until we say how the sample was produced.</p>
+          <p><b>Two ways to get a gradient.</b> Write \(f(z) = \log p_\theta(x\mid z)\).</p>
+          <ul>
+            <li><b>Score-function estimator</b> (also called REINFORCE, Williams 1992, or the likelihood-ratio estimator): \(\nabla_\phi \mathbb{E}_{q_\phi}[f(z)] = \mathbb{E}_{q_\phi}\big[f(z)\,\nabla_\phi \log q_\phi(z)\big]\). It needs only values of \(f\), so it works for any \(f\), even a discrete or non-differentiable one; but it multiplies a possibly large number \(f(z)\) by a zero-mean random direction, so its variance is high.</li>
+            <li><b>Reparameterization</b> (pathwise) estimator: write the sample as a deterministic function of parameter-free noise, \(z = g_\phi(\varepsilon) = \mu_\phi + \sigma_\phi \odot \varepsilon\) with \(\varepsilon \sim \mathcal{N}(0, I)\). Then \(\nabla_\phi \mathbb{E}_{\varepsilon}[f(g_\phi(\varepsilon))] = \mathbb{E}_{\varepsilon}\big[\nabla_z f(z)\,\nabla_\phi g_\phi(\varepsilon)\big]\). The noise is an input like any other, and the gradient flows through \(\mu\) and \(\sigma\) by the chain rule. It uses the derivative of \(f\), the information the score-function estimator throws away.</li>
+          </ul>
+          <p>With one sample per image the reparameterized gradient is usually good enough to train with, which is what made VAEs practical. The widget measures both on one-dimensional examples where the exact gradient is known.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does the reparameterized gradient have lower variance, and when not?</summary><div class="why-body">
+          <p><b>The intuition.</b> The score-function estimator learns about the gradient only by correlating the value \(f(z)\) with the random direction \((z - \mu)/\sigma^2\). Most of \(f(z)\) is its average level, which carries no information about the slope but enters every estimate multiplied by noise. The pathwise estimator reads the slope \(f'(z)\) directly; if \(f\) is nearly linear over the width \(\sigma\), every sample gives almost the same slope.</p>
+          <div class="eg"><p><b>Example (computed exactly in M3).</b> \(f(z) = (z-2)^2\), \(z \sim \mathcal{N}(\mu, \sigma^2)\), gradient with respect to \(\mu\). The true value is \(2(\mu - 2)\). One-sample variances: pathwise \(4\sigma^2\); score function \(c^4/\sigma^2 + 14c^2 + 15\sigma^2\) with \(c = \mu - 2\). At \(\mu = 0\), \(\sigma = 1\): 4 against 87, a ratio of about 22. At \(\sigma = 0.1\): 0.04 against 1,656, a ratio of about 41,000. A narrow posterior, exactly what a well-trained encoder produces, is where the score function is worst: its \(1/\sigma^2\) term explodes.</p></div>
+          <p><b>When the pathwise estimator loses.</b> If \(f\) oscillates on the scale of \(\sigma\), the slopes of different samples disagree wildly while their values average out. For \(f(z) = \sin 3z\) at \(\mu = 0\), \(\sigma = 1\), the widget measures a pathwise standard deviation about three times the score function's. If \(f\) is a step function, the pathwise gradient is zero almost everywhere and simply wrong. Deep decoders are smooth at the scale of the posterior noise in most directions, which is why the pathwise estimator wins in practice.</p>
+          <p class="tip"><b>In an interview:</b> "The score-function estimator only uses f's values and has variance that scales like f² over σ²; the pathwise estimator uses f's gradient and has variance set by how much the gradient changes across the posterior. For smooth decoders and narrow posteriors that's orders of magnitude less. It needs a continuous, reparameterizable distribution and a differentiable f, which is why discrete latents need other tricks."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="s132Grad">
+          <header><h3>Two gradient estimators of the same expectation</h3><span class="eyebrow">Sampled in the browser</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Function f(z)</span><div class="seg" id="s132F"><button type="button" data-v="0">(z − 2)²</button><button type="button" data-v="1">sin 3z</button><button type="button" data-v="2">step: 1 if z &gt; 0</button></div></div>
+              <label class="ctl"><span>Mean μ</span><input type="range" id="s132Mu" min="-2" max="2" step="0.1" value="0"><output id="s132Muo">0.0</output></label>
+              <div class="ctl"><span>Std σ</span><div class="seg" id="s132Sg"><button type="button" data-v="0.1">0.1</button><button type="button" data-v="0.5">0.5</button><button type="button" data-v="1">1</button><button type="button" data-v="2">2</button></div></div>
+              <div class="ctl"><span>Samples per estimate</span><div class="seg" id="s132N"><button type="button" data-v="1">1</button><button type="button" data-v="10">10</button><button type="button" data-v="100">100</button><button type="button" data-v="1000">1,000</button></div></div>
+              <label class="check"><input type="checkbox" id="s132Base"> Leave-one-out baseline for the score function</label>
+              <button class="btn sm" type="button" id="s132GNew">New samples</button>
+            </div>
+            <div class="scroll-x"><svg class="diag" id="s132GradSvg" viewBox="0 0 360 230" role="img" aria-label="Two strips of 400 gradient estimates each, pathwise above and score function below, with the exact gradient marked"></svg></div>
+            <div class="results" id="s132GradRes"></div>
+            <p class="figcap">Goal: \(\frac{d}{d\mu}\mathbb{E}_{z \sim \mathcal{N}(\mu, \sigma^2)}[f(z)]\). Each dot is one estimate averaged over the chosen number of samples; 400 estimates per estimator, seeded (the button moves to the next seed). Pathwise: average of \(f'(\mu + \sigma\varepsilon)\). Score function: average of \(f(z)\,(z-\mu)/\sigma^2\); with the baseline, \(f(z)\) is replaced by \(f(z)\) minus the mean of \(f\) over the other samples of the same estimate, which keeps it unbiased. The exact gradients are \(2(\mu - 2)\), \(3\cos(3\mu)\,e^{-9\sigma^2/2}\) and \(\varphi(\mu/\sigma)/\sigma\). The axis spans the 2nd to 98th percentiles of both clouds and the exact value; dots outside it are drawn at the edge, and the dots are spread vertically only for visibility.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> At the defaults (\((z-2)^2\), μ = 0, σ = 1, 10 samples) both clouds are centred on the exact −4, but the pathwise standard deviation is 0.63 and the score function's 2.89, a variance ratio of 21. More samples shrink both by \(\sqrt{S}\) and leave the ratio near 21 (0.064 against 0.29 at 1,000 samples). Choose σ = 0.1: the pathwise cloud tightens to 0.063 while the score function widens to 12.8, a variance ratio over 40,000; the baseline cuts it to 1.87, still 30 times the pathwise spread. Switch to sin 3z at σ = 1: the order reverses (0.64 pathwise, 0.23 score function), because the slope swings faster than the value. Switch to the step: every pathwise estimate is exactly 0 against a true gradient of 0.399. The pathwise estimator is not just noisier or quieter there, it is wrong, which is the problem discrete latents face in part 2.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>The KL term needs no sampling.</b> Between the encoder's diagonal Gaussian and the standard-normal prior, the KL has a closed form (M2):</p>
+          \[ D_{\mathrm{KL}}\big(\mathcal{N}(\mu, \operatorname{diag}\sigma^2)\,\Vert\,\mathcal{N}(0, I)\big) \]
+          \[ \quad = \tfrac{1}{2}\textstyle\sum_{j=1}^{k}\big(\mu_j^2 + \sigma_j^2 - 1 - \log \sigma_j^2\big). \]
+          <p>Each latent dimension pays separately. The \(\mu_j^2\) term charges for moving the code away from the origin; \(\sigma_j^2 - 1 - \log\sigma_j^2\) charges for making it more certain (it is 0 at \(\sigma_j = 1\) and grows like \(-\log\sigma_j^2\) as \(\sigma_j \to 0\)). A dimension with \(\mu_j = 0\), \(\sigma_j = 1\) for every image costs nothing and carries nothing: it is collapsed. One dimension with \(\mu_j = 1\), \(\sigma_j = 0.5\) costs 0.82 nats; one with \(\sigma_j = 0.1\) costs 1.81 nats even at \(\mu_j = 0\).</p>
+          <p><b>The whole training step</b> for one image: encode to \(\mu, \log\sigma^2\); draw \(\varepsilon\); set \(z = \mu + \sigma\odot\varepsilon\); decode; loss \(= -\log p_\theta(x\mid z) + \text{KL}(\mu, \sigma)\); backpropagate into both networks. Predicting \(\log \sigma^2\) rather than \(\sigma\) keeps the variance positive without a constraint.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why can't a discrete code be reparameterized the same way?</summary><div class="why-body">
+          <p>A reparameterization needs \(z = g_\phi(\varepsilon)\) with \(g\) differentiable in \(\phi\). For a categorical code you can write a sample as \(z = \arg\max_i(\log \pi_i + G_i)\) with Gumbel noise \(G_i\) (the Gumbel-max trick), which does move the randomness into \(\varepsilon\), but the argmax is piecewise constant: its derivative with respect to \(\log\pi\) is zero almost everywhere, the same failure as the step function in the widget.</p>
+          <p>Three ways out, all used in part 2: (1) the <b>score-function</b> estimator with variance reduction (VIMCO, used as a baseline in the VQ-VAE paper); (2) a <b>continuous relaxation</b>: replace the argmax by a softmax with temperature τ, the Gumbel-softmax or Concrete distribution (Jang, Gu and Poole; Maddison, Mnih and Teh; both 2016), which is differentiable and approaches the discrete sample as τ → 0 (DALL·E's dVAE); (3) the <b>straight-through estimator</b>: use the discrete value in the forward pass and pretend it was the identity in the backward pass (VQ-VAE). The first is unbiased but noisy; the second is biased for τ &gt; 0; the third is biased always but cheap and works well when the encoder output sits close to its code.</p>
+          <p class="tip"><b>In an interview:</b> "Reparameterization needs a differentiable path from parameters to sample. Argmax has zero gradient almost everywhere, so for discrete latents you either use REINFORCE with baselines, relax to a Gumbel-softmax and anneal the temperature, or use straight-through, which is biased but works when the quantization error is small."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== BLUR ===================== -->
+    <section class="sec" id="blur" data-title="Why VAE samples are blurry">
+      <div class="slide">
+        <h2>Why VAE samples are blurry</h2>
+        <div class="prose">
+          <p><b>A Gaussian decoder predicts a mean.</b> With \(p_\theta(x\mid z) = \mathcal{N}(f_\theta(z), \sigma^2 I)\), the decoder's output is the mean of a distribution over images, and the reconstruction term is a squared error. The squared error is minimized by the conditional mean: for a given code, the decoder learns the average of all images that the encoder maps near that code. When the code does not pin down every detail (where exactly a hair falls, the phase of a texture, the precise position of an edge) the average of several sharp, plausible images is one soft image. Blur is not noise; it is the model's honest answer to "which image, on average?".</p>
+          <p><b>The code cannot pin down every detail</b> because the KL term charges for every nat it carries. The VAE balances rate against distortion (M5), and at the optimum, details whose pixel variance is small relative to \(\sigma^2\) are not worth encoding. The decoder then averages over them.</p>
+          <p><b>The Gaussian noise is usually thrown away.</b> If you sampled \(x\) from \(\mathcal{N}(f_\theta(z), \sigma^2 I)\) you would add independent per-pixel noise, which looks nothing like real detail. Everyone shows \(f_\theta(z)\), the mean, so the uncertainty the model does express appears as blur rather than texture.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does a squared error average plausible images, and what does L1 do instead?</summary><div class="why-body">
+          <p><b>The averaging is exact.</b> For a fixed code, let the images consistent with it be random with mean \(\bar x\). For any prediction \(\hat x\), \(\mathbb{E}\lVert x - \hat x\rVert^2 = \mathbb{E}\lVert x - \bar x\rVert^2 + \lVert \bar x - \hat x\rVert^2\), minimized by \(\hat x = \bar x\). Any sharp guess pays the second term.</p>
+          <div class="eg"><p><b>Example (computed in code).</b> A 24-pixel row with a black-to-white edge at pixel 10 or at pixel 14, each with probability 0.5. Predicting one sharp edge has expected squared error 2.0 (it is wrong on 4 pixels half the time). Predicting the average, a ramp at 0.5 between the two positions, has expected squared error 1.0. The blurry ramp is twice as good under L2, so a model trained with L2 must produce it. Under L1 both cost 2.0: any value between the two is a median. Make the first position more likely (0.6 against 0.4): under L2 the mixture still wins (0.96 against 1.60 for the likely edge), under L1 the sharp likely edge wins (1.60 against 1.92). L1 picks the median, which sits on a mode; L2 picks the mean, which sits between modes.</p></div>
+          <p>That is why pix2pix (lesson <a href="#m13-l04">13.4</a>) prefers L1 to L2 for its reconstruction term, and why neither is enough on its own: L1 still blurs when the modes are balanced. Sharpness needs a loss that judges whether an image looks real, not how far it is from one target: a perceptual loss on deep features (lesson <a href="#m03-l01">3.1</a>), an adversarial loss (lesson <a href="#m13-l03">13.3</a>), or a decoder that samples instead of averaging (an autoregressive prior, VQ-VAE; or a diffusion decoder, 13.6).</p>
+          <p class="tip"><b>In an interview:</b> "Blur is the conditional mean. Squared error is minimized by the average of all images consistent with the code, and the KL makes sure the code leaves some details undetermined. Fixes either stop averaging (L1 on the median, adversarial or perceptual losses) or move the uncertainty into a model that samples it (autoregressive priors over discrete codes, diffusion decoders)."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why are VAE samples often worse than its reconstructions?</summary><div class="why-body">
+          <p><b>Two different distributions of codes.</b> A reconstruction decodes \(z \sim q_\phi(z\mid x)\) for a real image. A sample decodes \(z \sim p(z)\). The decoder was trained only on the first: codes that some real image maps to. Their mixture over the data, the <b>aggregate posterior</b> \(q(z) = \mathbb{E}_{x}[q_\phi(z \mid x)]\), is what the decoder knows. The KL term pulls each \(q_\phi(z\mid x)\) towards the prior but cannot make \(q(z)\) equal to it while the code also carries information.</p>
+          <p><b>The holes.</b> Wherever the prior has mass but \(q(z)\) has little, the decoder has never been trained, and samples from there decode to implausible mixtures. These "holes" are a reason for learned priors: a second model fit to \(q(z)\) (a flow or autoregressive model over continuous codes; a PixelCNN over VQ-VAE indices; a diffusion model over a latent grid, lesson <a href="#m13-l08">13.8</a>) samples where the decoder knows what to do. That two-stage recipe, autoencoder first and prior second, is how almost every latent generator since VQ-VAE works.</p>
+          <p class="tip"><b>In an interview:</b> "The decoder is trained on the aggregate posterior, not the prior. Where they differ, prior samples land in holes. Learning the prior over the latents afterwards, as VQ-VAE and latent diffusion do, fixes that and is why the autoencoder and the generator are trained separately."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== BETA AND COLLAPSE ===================== -->
+    <section class="sec" id="collapse" data-title="β, disentanglement and posterior collapse">
+      <div class="slide">
+        <h2>β, disentanglement and posterior collapse</h2>
+        <div class="prose">
+          <p><b>β-VAE.</b> Higgins et al. (ICLR 2017) multiplied the KL term by a weight \(\beta\):</p>
+          \[ \mathcal{L}_\beta = \mathbb{E}_{q_\phi}\big[\log p_\theta(x\mid z)\big] - \beta\,D_{\mathrm{KL}}\big(q_\phi(z\mid x)\,\Vert\,p(z)\big), \]
+          <p>derived as the Lagrangian of maximizing reconstruction under a cap on the KL. β = 1 is the ordinary VAE; β &gt; 1 squeezes the bottleneck harder. On a dataset of 2D shapes with known factors (shape, scale, rotation, position) they reported that β = 4 gave latents that each tracked one factor: their disentanglement score, the accuracy of a linear classifier that identifies which factor was held fixed between pairs of images, was 99.2% for β-VAE against 61.6% for the plain VAE and 73.5% for InfoGAN. They also noted the price: higher β often gives blurrier reconstructions.</p>
+          <p><b>The negative result.</b> Locatello et al. (2018, ICML 2019) proved that, without inductive biases on both the models and the data, unsupervised disentanglement is impossible: for any disentangled code there are infinitely many entangled codes that give exactly the same marginal distribution of data, so no unsupervised objective can tell them apart. They then trained more than 12,000 models (β-VAE, AnnealedVAE, FactorVAE, β-TCVAE, DIP-VAE-I and II) on seven datasets and found that random seeds and hyperparameters mattered more than the choice of method, that good disentanglement could not be identified without the true factors, and that more disentangled codes did not reduce the sample complexity of downstream tasks.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why would a larger β disentangle at all, and why can't it be guaranteed?</summary><div class="why-body">
+          <ol>
+            <li><b>The pressure.</b> The KL to an isotropic prior is a sum over latent dimensions. With a tight budget, the cheapest way to carry information is to put each independent source of variation in its own dimension, aligned with the axes, because correlated codes waste nats. The prior is factorized, so a factorized posterior fits it best.</li>
+            <li><b>The rotation problem.</b> The prior \(\mathcal{N}(0, I)\) is rotation-invariant. Rotate every code by an orthogonal matrix \(R\), and rotate the decoder's input by \(R^\top\): the prior, the KL and the reconstructions are all unchanged. The objective cannot prefer the axis-aligned solution over a rotated one; only side effects of the encoder's diagonal posterior and of optimization break the tie. The linear case shows it in the simplest form: probabilistic PCA's optimal \(W\) is defined only up to a rotation \(R\); Lucas et al. show that the linear VAE picks the principal axes only because its encoder's posterior is diagonal, a bias of the encoder family, not of the prior.</li>
+            <li><b>Locatello's theorem</b> generalizes this: for factorized priors there are infinitely many bijections that keep the marginals and entangle the factors. Which one you get depends on architecture, seed and data, not on the objective. Their recommendation: state the inductive biases and any supervision explicitly, and evaluate on several datasets.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "β-VAE adds pressure towards axis-aligned codes, but the objective is invariant to rotations of the latent space, so it can't guarantee them. Locatello et al. proved unsupervised disentanglement is impossible without inductive biases and found seeds mattered more than methods across 12,000 models. If you need interpretable factors, use some supervision."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Posterior collapse.</b> Bowman et al. (2015, CoNLL 2016) trained a VAE on sentences with an LSTM decoder and found that the KL term went to zero: the encoder output the prior for every sentence, and the decoder, a strong language model, generated text without using \(z\). On the Penn Treebank their model's KL was 2 nats out of a negative log-likelihood of 101. A collapsed latent costs nothing in the KL and carries no information. The same happens in image VAEs with autoregressive decoders (PixelCNN-style) and, as the explorer showed, with any Gaussian decoder whose noise level \(\sigma^2\) exceeds the variance a latent would explain.</p>
+          <p><b>The fixes</b>, each with its cost.</p>
+          <ul>
+            <li><b>KL annealing</b> (Bowman et al.): start with the KL weight at 0 and raise it to 1, so the model learns to use \(z\) before the KL makes it expensive. Lucas et al. found that annealing alone reduced collapse only for a while, and worked better when the decoder variance was learned at the same time.</li>
+            <li><b>Free bits</b> (Kingma et al., 2016, the IAF paper): replace the KL by \(\sum_j \max(\lambda, \mathbb{E}_x[\mathrm{KL}_j])\) over groups \(j\) of latents, so each group gets \(\lambda\) nats free and there is no reward for pushing it below. They tried \(\lambda\) from 0.125 to 8; values from 0.125 to 2 improved its CIFAR-10 result by more than 0.1 (bits per pixel).</li>
+            <li><b>Weaken the decoder.</b> Bowman et al.'s word dropout hid some of the previous words from the decoder; with no input words at all the KL rose to 15 nats (of 125). For images, a decoder with a limited receptive field or no autoregression cannot model everything locally and must use the code.</li>
+            <li><b>Learn the decoder variance</b>, so the model can lower \(\sigma^2\) until a latent is worth using (Lucas et al.).</li>
+          </ul>
+        </div>
+        <details class="why"><summary data-k="Why">Why does a strong decoder make the latent useless, exactly?</summary><div class="why-body">
+          <p><b>The bound cannot gain from the latent if the decoder already models \(p(x)\).</b> Split the average ELBO into the decoder's average log-likelihood and the rate. If an autoregressive decoder can reach a negative log-likelihood of \(H\) nats per sentence without \(z\), then using \(z\) can lower the reconstruction cost by at most the mutual information between \(x\) and \(z\), and that information costs at least as many nats of KL. In the exact case the trade is zero-sum; with an imperfect encoder the KL costs more than the reconstruction gains, so the optimum is to carry nothing.</p>
+          <p><b>The optimization trap.</b> Early in training the encoder is random, so \(z\) carries noise; the decoder learns to ignore it, its gradient with respect to \(z\) shrinks, the encoder gets no useful signal, and the KL term pulls it to the prior. Kingma et al. describe this as a stable equilibrium where \(q \approx p\) and the encoder's gradients have a low signal-to-noise ratio; free bits and annealing are ways to get out of it.</p>
+          <div class="eg"><p><b>Example (the explorer, "Thin" data).</b> The second principal direction has variance 0.02 and the decoder noise is 0.1. The formula for its rate, \(\tfrac12\log(0.02/0.1)\), is negative, so the optimum is a rate of zero: even at β = 1 it is collapsed, and that is also what exact maximum likelihood does (probabilistic PCA discards directions with variance below \(\sigma^2\)). Lower σ² to 0.01 and it comes back with a rate of \(\tfrac12\log 2 = 0.35\) nats.</p></div>
+          <p class="tip"><b>In an interview:</b> "Collapse is the optimum when the decoder can model the data without z, or when the noise model says the variance z would explain is noise. Check the per-dimension KL; if it's near zero, the latent is dead. Fixes: KL annealing, free bits per group, a weaker or non-autoregressive decoder, and a learned decoder variance."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== TIGHTER BOUNDS AND DEEPER VAEs ===================== -->
+    <section class="sec" id="tighter" data-title="Tighter bounds and deep hierarchies">
+      <div class="slide">
+        <h2>Tighter bounds and deep hierarchies</h2>
+        <div class="prose">
+          <p><b>IWAE.</b> Burda, Grosse and Salakhutdinov (2015, ICLR 2016) drew \(K\) codes from the encoder and averaged their importance weights inside the log:</p>
+          \[ \mathcal{L}_K(x) = \mathbb{E}_{z_1..z_K \sim q_\phi}\Big[\log \frac{1}{K}\sum_{i=1}^{K} \frac{p_\theta(x, z_i)}{q_\phi(z_i\mid x)}\Big]. \]
+          <p>\(K = 1\) is the ELBO. They proved \(\log p(x) \ge \mathcal{L}_{K+1} \ge \mathcal{L}_K\), with \(\mathcal{L}_K \to \log p(x)\) as \(K \to \infty\) when the weights are bounded. On MNIST with two stochastic layers and \(K = 50\), the test negative log-likelihood fell from 84.78 nats (VAE) to 82.90 (IWAE), and the number of active latent units rose from 17 + 5 to 26 + 7: a looser bound had been leaving latents unused. The same estimator, with large \(K\), is the standard way to report a VAE's log-likelihood.</p>
+          <p><b>Hierarchical VAEs.</b> One Gaussian code per image is a weak model. Hierarchical VAEs stack groups of latents, \(z_1, \dots, z_L\), where each group's prior is conditioned on the groups above it and the encoder shares the decoder's top-down path (the ladder VAE design). Two 2020 papers made them work on natural images. NVAE (Vahdat and Kautz, NeurIPS 2020) used depthwise-separable convolutions, batch normalization, a residual parameterization of each Normal relative to its prior, and spectral regularization for stability; it generated 256 × 256 faces and lowered the CIFAR-10 record for non-autoregressive models from 2.98 to 2.91 bits per dimension. Very Deep VAEs (Child, ICLR 2021) went to 78 stochastic layers on ImageNet 32 × 32 and 72 on 1024 × 1024 faces, with 3.80 bits per dimension on ImageNet 32 against 3.83 for the Gated PixelCNN, and kept training stable by skipping the rare updates whose gradient norm was huge.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why is the K-sample bound tighter?</summary><div class="why-body">
+          <ol>
+            <li>Each weight \(w_i = p(x, z_i)/q(z_i \mid x)\) has expectation \(p(x)\) under \(q\), so their average \(\bar w_K\) is an unbiased estimate of \(p(x)\) for every \(K\).</li>
+            <li>By Jensen's inequality \(\mathbb{E}[\log \bar w_K] \le \log \mathbb{E}[\bar w_K] = \log p(x)\). The bound is the gap between the log of a mean and the mean of a log, which is roughly half the variance of \(\bar w_K\) divided by \(p(x)^2\).</li>
+            <li>Averaging \(K\) independent weights divides that variance by \(K\), so the gap shrinks roughly like \(1/K\). In the limit the estimate concentrates at \(p(x)\).</li>
+            <li><b>What it changes in training.</b> The ELBO punishes the encoder heavily for any code that explains the image badly (the reconstruction term is averaged in log space). The IWAE bound only needs some of the \(K\) codes to explain it, so the encoder may spread out to cover the posterior instead of hugging one mode. The cost: \(K\) decoder passes per image, and the encoder's gradient signal gets weaker as \(K\) grows (Rainforth et al., ICML 2018, showed that the signal-to-noise ratio of the encoder's gradient falls like \(1/\sqrt{K}\) while the decoder's rises like \(\sqrt{K}\)).</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Each importance weight is an unbiased estimate of p(x); the ELBO is the log of one of them, IWAE the log of the average of K. Jensen's gap shrinks with the variance, so roughly like 1/K. It's mainly how you evaluate log-likelihood; for training it buys a tighter bound at K times the cost and a weaker encoder gradient."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why did hierarchical VAEs need so many layers and so many stabilizers?</summary><div class="why-body">
+          <p><b>Expressiveness.</b> Child's argument: a VAE with enough stochastic layers can emulate an autoregressive model, by letting each layer's latents encode a few pixels conditioned on everything above. So depth, not a fancier distribution per layer, is what closes the likelihood gap to PixelCNN, while sampling stays one pass through the layers instead of one pass per pixel; the paper reports about 30% fewer parameters and samples generated thousands of times faster than the PixelCNN it compares with (one network pass instead of 3,072 at 32 × 32).</p>
+          <p><b>Instability.</b> The KL of each layer is a log-ratio of two predicted Gaussians; when a predicted variance gets small, the KL and its gradient explode. VDVAE reports raw gradient norms of around \(10^{15}\) on rare steps; skipping updates above a threshold (fewer than 0.01% of steps) nearly removed divergence. NVAE bounds the same quantity differently: it predicts each posterior relative to its prior (so the KL depends on the relative shift and scale) and regularizes the encoder's spectral norm.</p>
+          <p><b>Where they stand.</b> Deep VAEs matched autoregressive likelihoods, but their samples still trailed GANs and, from 2020, diffusion models. Diffusion (lesson <a href="#m13-l06">13.6</a>) can be read as a hierarchical VAE with a fixed encoder (adding noise) and very many layers, which is one way to see why it won.</p>
+          <p class="tip"><b>In an interview:</b> "Deep hierarchies close the likelihood gap because enough stochastic layers can emulate autoregression, while still sampling in one pass. They need stabilizers because per-layer KLs between learned Gaussians blow up when variances shrink. Diffusion is the extreme case: a fixed encoder and a thousand layers."</p>
+        </div></details>
+      </div>
+    </section>
