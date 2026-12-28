@@ -209,10 +209,10 @@ const Rt = (function () {
 
 /* ================= late against early fusion cost ================= */
 const Fu = (function () {
-  const KS = [1, 10, 40, 80, 365, 1203, 4000, 20000], KL = ["1", "10", "40", "80 (COCO)", "365 (Objects365)", "1,203 (LVIS)", "4,000", "20,000"];
+  const KS = [1, 10, 40, 80, 365, 1203, 4000, 20000], KL = ["1", "10", "40", "80 (COCO)", "365 (Objects365)", "1,203 (LVIS)", "4,000", "20,000"], KX = ["1", "10", "40", "80", "365", "1.2k", "4k", "20k"];
   const SIZES = [[640, 640], [800, 1333]];
   let size = 1;
-  const G = (x) => x >= 1e12 ? (x / 1e12).toFixed(2) + " TMACs" : (x / 1e9).toFixed(x < 1e10 ? 1 : 0) + " GMACs";
+  const G = (x) => x >= 1e12 ? (x / 1e12).toFixed(2) + " TMACs" : (x / 1e9).toFixed(x < 1e9 ? 2 : x < 1e10 ? 1 : 0) + " GMACs";
   function render() {
     const ki = +$("#ovdFuK").value, K = KS[ki], per = +$("#ovdFuPer").value, p5 = $("#ovdFuP5").checked;
     const [h, w] = SIZES[size];
@@ -238,7 +238,7 @@ const Fu = (function () {
       txt(svg, { x: L - 6, y: y + 4, "text-anchor": "end" }, e >= 3 ? `${Math.pow(10, e - 3)} T` : `${Math.pow(10, e)} G`, `fill:${muted};font:12px var(--font-mono)`);
     }
     KS.forEach((k, i) => {
-      if (i % 2 === 1 || i === KS.length - 1) txt(svg, { x: xs(i), y: H - B + 16, "text-anchor": "middle" }, k >= 1000 ? (k / 1000) + "k" : String(k), `fill:${muted};font:12px var(--font-mono)`);
+      if (i % 2 === 1 || i === KS.length - 1) txt(svg, { x: xs(i), y: H - B + 16, "text-anchor": "middle" }, KX[i], `fill:${muted};font:12px var(--font-mono)`);
     });
     txt(svg, { x: (L + W - R) / 2, y: H - 6, "text-anchor": "middle" }, "vocabulary size (log)", `fill:${muted};font:12px var(--font-body)`);
     const path = (key, col) => {
@@ -306,7 +306,7 @@ const Lv = (function () {
     $("#ovdLvTab").innerHTML = `<thead><tr><th>Model</th><th class="num">AP<sub>r</sub></th><th class="num">AP</th><th>Training data</th><th>Setting; split; metric</th><th>Against the reference</th></tr></thead><tbody>${body}</tbody>`;
     const fair = ROWS.filter((r, i) => i !== ref && !why(r, R0).length);
     const best = fair.concat([R0]).sort((a, b) => b.apr - a.apr)[0];
-    $("#ovdLvOut").textContent = `Reference: ${R0.m} (${R0.bb}), AP_r ${R0.apr.toFixed(1)}. ${fair.length} other row${fair.length === 1 ? "" : "s"} share its setting, split and metric; among them the highest AP_r is ${best.m} (${best.bb}) with ${best.apr.toFixed(1)}. Same protocol still leaves backbone and data different.`;
+    $("#ovdLvOut").textContent = `Reference: ${R0.m} (${R0.bb}), AP_r ${R0.apr.toFixed(1)}. ${fair.length} other row${fair.length === 1 ? " shares" : "s share"} its setting, split and metric; among them the highest AP_r is ${best.m} (${best.bb}) with ${best.apr.toFixed(1)}. Same protocol still leaves backbone and data different.`;
   }
   function init() {
     const sel = $("#ovdLvRef");
@@ -444,7 +444,7 @@ const QS = [
   { id: "fusion", type: "multi", diff: 3,
     stem: "<p>Which statements about early fusion (GLIP, Grounding DINO) compared with late fusion (ViLD, OWL-ViT, YOLO-World) are correct? Select all that apply.</p>",
     options: [
-      ["Early fusion lets the prompt change the image features before boxes are chosen, which helps attributes and relations such as \"the red cup on the left\".", "Correct."],
+      ["Early fusion lets the prompt change the image features before boxes are chosen, which helps attributes and relations such as \"the red cup on the left\".", "Correct: \"red\" can steer which image features are enhanced and which queries are selected, which a fixed region embedding cannot do."],
       ["With early fusion, the text encoder's outputs for a fixed vocabulary cannot be cached.", "They can: the text encoder's output does not depend on the image. What cannot be reused is the fused image side, which depends on the prompt."],
       ["With early fusion, cost per image grows roughly linearly with the number of prompt chunks needed for the vocabulary.", "Correct: each chunk re-runs the fused encoder and decoder."],
       ["Early fusion by itself raises AP on rare classes, because the text tokens carry the concept.", "Rare-class accuracy depends mostly on training data: Grounding DINO-T's AP<sub>r</sub> trails GLIP-T's at the same data."],
