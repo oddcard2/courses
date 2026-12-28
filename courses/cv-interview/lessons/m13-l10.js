@@ -328,7 +328,7 @@ const ZeroConv = (function () {
     ], { log: true, ymin: 1e-4, ymax: 3, yticks: [1e-4, 1e-3, 1e-2, 1e-1, 1], yfmt: (v) => String(v), xticks: [0, 50, 100, 150], xname: "training step (loss on a log scale)", cur: step });
     const h = H[step], g = (v) => v === 0 ? "0" : (v < 0.01 ? v.toExponential(1) : v.toFixed(3));
     $("#cp10ZRes").innerHTML = resHTML([
-      ["Loss at step " + step, h.loss < 0.01 ? h.loss.toFixed(4) : h.loss.toFixed(3), "the frozen base alone: " + Hz[0].loss.toFixed(4)],
+      ["Loss at step " + step, h.loss < 0.1 ? h.loss.toFixed(4) : h.loss.toFixed(3), "the frozen base alone: " + Hz[0].loss.toFixed(4)],
       ["Output minus base", h.dev.toFixed(4), "mean |y − F(x)| over 3 examples; 0 means the base is untouched"],
       ["Gradient norms", "Z₂ " + g(h.gZ2), "copy " + g(h.gCopy) + " · Z₁ " + g(h.gZ1)],
       ["‖W₂‖ (output zero conv)", h.nW2.toFixed(3), init === 0 ? "starts at exactly 0" : "starts random"]
