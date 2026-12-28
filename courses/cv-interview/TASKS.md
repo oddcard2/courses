@@ -14,10 +14,10 @@ Status: todo · Owner: agent · From: —
 What: many older widgets draw a wide SVG (viewBox about 680 px) inside `.scroll-x` with no minimum width, so at 390 px the whole diagram shrinks to about half size and its text becomes hard to read (for example 3.2's Inception builder). Lesson 3.1 fixes its own widgets (stacked figures, or a `min-width` so the diagram scrolls sideways). Decide on one approach for the course or for `shared/` and apply it.
 Done when: every widget's text is readable at 390 px, and `tools/screens.py` shows no unintended change at 1280 px.
 
-## T-025 · Write module 13 (Generative models for vision), 11 lessons
-Status: todo · Lesson: m13-l01 to m13-l11 · Owner: agent · From: T-004
-What: step 11 of the rewrite order (phase 6), see `PLAN.md` → Decisions. Start after T-021. First propose outlines for all 11 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. New lessons: add them to `ready` in the catalog when they reach `review`. Full depth (course rules).
-Done when: all 11 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
+## T-025 · Write module 13 (Generative models for vision), 12 lessons
+Status: doing · Lesson: m13-l01 to m13-l12 · Owner: agent · From: T-004
+What: step 11 of the rewrite order (phase 6), see `PLAN.md` → Decisions. Start after T-021. Outlines approved 2026-12-28, recorded in `outlines/module-13.md`, with a new lesson 13.12 "Video generation and world models" and 13.9 retitled "Flow matching and generative transformers" (add 13.12's title and `ready` line and 13.9's new title to the catalog in the wrap-up). Write each lesson in the 3.2 style, one branch and pull request per lesson. New lessons: add them to `ready` in the catalog when they reach `review`. Full depth (course rules).
+Done when: all 12 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
 
 ## T-026 · Write module 15 (3D vision, depth and scene reconstruction), 10 lessons
 Status: todo · Lesson: m15-l01 to m15-l10 · Owner: agent · From: T-004
