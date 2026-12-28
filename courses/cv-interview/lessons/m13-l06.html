@@ -1,0 +1,340 @@
+    <!-- ===================== OVERVIEW ===================== -->
+    <section class="sec" id="intro" data-title="Overview">
+      <div class="slide hero">
+        <div class="eyebrow">Module 13 · Generative Models for Vision</div>
+        <h1>Denoising diffusion</h1>
+        <p class="lede">A diffusion model learns to make images by learning to remove noise. Training takes a real image, buries it under a known amount of Gaussian noise, and asks a network to say what the noise was; that is a plain regression, with no adversary and no game. Sampling runs the process backwards: start from pure noise and remove a little of it at a time, hundreds of times, until an image is left. This lesson derives the forward process and its closed form, the Gaussian posterior that makes each backward step tractable, and why "predict the noise" is a reweighted likelihood bound; it shows the U-Net denoiser that does the work, the schedules and parameterizations that decide which noise levels the network learns well, and then trains a tiny diffusion model in your browser on the module's 2D toy, sampled with 1,000, 100 and 10 steps.</p>
+        <div class="meta">
+          <span class="pill core">Core · forward process, posterior, ε-loss, schedules, parameterizations</span>
+          <span class="pill">≈ 115 min</span>
+          <span class="pill">Builds on <a href="#m13-l01">13.1</a>, <a href="#m13-l02">13.2</a>, <a href="#m07-l03">7.3</a></span>
+          <span class="pill">Leads to <a href="#m13-l07">13.7</a>, <a href="#m13-l08">13.8</a></span>
+        </div>
+      </div>
+      <div class="slide">
+        <h3>After this lesson you can</h3>
+        <ul class="objectives">
+          <li><span>derive the closed form q(x_t | x_0) = N(√ᾱ_t x_0, (1 − ᾱ_t) I) and use it to read a noise schedule as a curve of ᾱ_t or of the signal-to-noise ratio;</span></li>
+          <li><span>derive the Gaussian posterior q(x_{t−1} | x_t, x_0), and explain why the reverse process is learnable as a sequence of small Gaussian steps;</span></li>
+          <li><span>go from the ELBO to a sum of KL terms to the ε-prediction loss, and say exactly which weights the simple loss drops and what that does;</span></li>
+          <li><span>describe the DDPM denoiser (a U-Net with a timestep embedding, GroupNorm and attention at low resolution) and ADM's changes to it;</span></li>
+          <li><span>convert between ε-, x₀- and v-prediction, name the loss weighting each one implies, and explain Min-SNR and the zero-terminal-SNR fix;</span></li>
+          <li><span>argue why diffusion trains stably and covers modes where GANs do not, what it pays in network passes, and measure all three on the module's toy.</span></li>
+        </ul>
+        <details class="why"><summary data-k="How to use">How the "Why?" blocks in this lesson work</summary><div class="why-body">
+          <p>The main text gives every claim with a short reason. Blocks like this one hold the full explanation: the step-by-step argument, a worked example with numbers, and what to say in an interview. They are optional. Skip them on a first read if the short reason is enough, and open them when you could not defend the claim to an interviewer who keeps asking "why?". The buttons in the overview open or close all of them at once.</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== HISTORY ===================== -->
+    <section class="sec" id="history" data-title="Where this comes from">
+      <div class="slide">
+        <h2>Where this comes from</h2>
+        <div class="prose">
+          <p><b>The problem in 2019.</b> The families of the earlier lessons each held two corners of 13.1's triangle of quality, diversity and speed. GANs (<a href="#m13-l03">13.3</a>) made sharp images in one network pass but dropped modes and trained as a fragile game. VAEs (<a href="#m13-l02">13.2</a>) trained on a likelihood bound and covered the data, but their samples were blurry. Autoregressive models (<a href="#m13-l01">13.1</a>) had exact likelihoods and good coverage but needed one network pass per pixel. Nobody had a model trained by plain likelihood-style regression that also made GAN-quality images.</p>
+          <p><b>The idea, 2015.</b> Sohl-Dickstein, Weiss, Maheswaranathan and Ganguli (arXiv March 2015, ICML 2015) borrowed from nonequilibrium physics. Destroy the structure of the data slowly with a fixed diffusion process that adds a little noise at each of many steps, until only noise is left; then learn the reverse process, one small step at a time. If each forward step adds only a little Gaussian noise, each reverse step is also close to Gaussian, so a network only has to predict a mean and a variance per step. Training maximizes a variational bound on the likelihood, as a VAE does. The paper showed the method on small datasets; its samples were far from the state of the art, and the idea waited five years.</p>
+          <p><b>Noise as a training signal, 2019.</b> Song and Ermon (arXiv July 2019, NeurIPS 2019) came from another direction. They trained one network to estimate the score, the gradient of the log-density, of the data perturbed by Gaussian noise at many levels, and sampled with Langevin dynamics, annealing from large noise to small. Their CIFAR-10 Inception score of 8.87 was a new record for an unconditional model. Lesson <a href="#m13-l07">13.7</a> takes this view up and shows that it is the same model as this lesson's.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why add noise in many small steps instead of one big one?</summary><div class="why-body">
+          <p>A generative model has to turn a simple distribution (Gaussian noise) into the data distribution. Doing it in one step is the hard problem itself. Doing it in many small steps makes each step easy.</p>
+          <ol>
+            <li><b>Small steps have simple reverses.</b> If a forward step adds Gaussian noise of variance β, and β is small, the distribution of the previous state given the current one is close to Gaussian too (Feller showed this for continuous diffusions in 1949; Sohl-Dickstein et al. used it). A Gaussian is described by a mean and a variance, which a network can predict.</li>
+            <li><b>Large steps have multimodal reverses.</b> From pure noise, the clean image could be anything: the distribution of x₀ given x_T is the whole data distribution. A Gaussian cannot represent that; a network forced to predict one would output the average image, which is a grey blur.</li>
+            <li><b>Every step is trained by regression.</b> Because the forward process is fixed and known, every training example comes with its exact target. There is no second network judging the first.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> On the module's ring of 8 modes, the best possible one-step guess of x₀ from pure noise is the ring's mean, (0, 0), which is 2 units from every mode. At DDPM's step 100 (noise standard deviation 0.32, ring radius 1.89 after the shrink), the exact posterior mean of the ring lands within 0.3 of the right centre for 92.9% of noisy points (measured over 4,000); at step 400 for 0.2%. Part 2's third widget shows single cases with the same exact posterior.</p></div>
+          <p class="tip"><b>In an interview:</b> "Diffusion splits generation into many small denoising steps. Each small reverse step is nearly Gaussian, so it can be learned by regression; a single big step would need to represent the whole multimodal data distribution."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>DDPM, 2020.</b> Ho, Jain and Abbeel (arXiv June 2020, NeurIPS 2020) made the 2015 model work on images. They fixed the forward variances to a schedule (1,000 steps, β rising linearly from 10⁻⁴ to 0.02), used a U-Net with timestep embeddings as the reverse model, and found that predicting the <i>noise</i> ε that was added, with an unweighted squared error, gave far better samples than predicting the mean of the reverse step with the exact bound. On unconditional CIFAR-10 they reported FID 3.17 and Inception score 9.46, better than any GAN then published for that setting, and LSUN 256 × 256 samples comparable to ProgressiveGAN. The price was speed: 1,000 network passes per sample, 17 seconds for a batch of 256 CIFAR-10 images and 300 seconds for 128 images at 256 × 256 on a TPU v3-8.</p>
+          <p><b>Making it better, 2021.</b> Nichol and Dhariwal's Improved DDPM (arXiv February 2021, ICML 2021) introduced the cosine schedule, learned the reverse variances with a hybrid loss, and showed that about 100 steps keep near-full quality when the variances are learned. Dhariwal and Nichol's "Diffusion Models Beat GANs on Image Synthesis" (ADM, arXiv May 2021, NeurIPS 2021) improved the U-Net and added classifier guidance, and reached ImageNet 256 × 256 FID 4.59 against BigGAN-deep's 6.95. Kingma, Salimans, Poole and Ho's Variational Diffusion Models (NeurIPS 2021) wrote the process in terms of the signal-to-noise ratio and showed that, in continuous time, the bound depends on the schedule only through its endpoints. Song, Meng and Ermon's DDIM (ICLR 2021) sampled the same trained models 10 to 50 times faster in wall-clock time.</p>
+          <p><b>What came after.</b> Salimans and Ho introduced v-prediction (ICLR 2022); Rombach et al. moved diffusion into a learned latent space, the basis of Stable Diffusion (<a href="#m13-l08">13.8</a>); Karras et al.'s EDM (2022) separated the design choices (<a href="#m13-l07">13.7</a>); Hang et al.'s Min-SNR weighting (ICCV 2023) and Lin et al.'s zero terminal SNR (WACV 2024) fixed the loss weighting and the schedule's end. Since 2023 most large image models use transformer denoisers and flow-matching objectives (<a href="#m13-l09">13.9</a>), but the ideas of this lesson, a fixed noising process and a learned denoiser trained by regression, are the same.</p>
+        </div>
+      </div>
+      <div class="slide">
+        <ol class="timeline" aria-label="Milestones">
+          <li><span class="yr">2015</span><span class="ev">Diffusion probabilistic models (Sohl-Dickstein et al.)</span></li>
+          <li><span class="yr">2019</span><span class="ev">Score networks with annealed noise levels (Song &amp; Ermon), lesson 13.7</span></li>
+          <li class="now"><span class="yr">2020</span><span class="ev">DDPM: ε-prediction, the simple loss, a U-Net denoiser; CIFAR-10 FID 3.17</span></li>
+          <li><span class="yr">2021</span><span class="ev">Improved DDPM (cosine schedule, learned variances); ADM beats BigGAN on ImageNet; VDM; DDIM</span></li>
+          <li><span class="yr">2022</span><span class="ev">v-prediction; latent diffusion (13.8); EDM (13.7); DiffPure</span></li>
+          <li><span class="yr">2023</span><span class="ev">Min-SNR weighting; zero terminal SNR; simple diffusion's shifted schedules</span></li>
+          <li><span class="yr">2024–2026</span><span class="ev">Transformer denoisers and flow matching (13.9) take over; diffusion as data source, prior and policy</span></li>
+        </ol>
+      </div>
+      <div class="slide">
+        <h3>Papers for this lesson</h3>
+        <div class="papers">
+          <article class="paper">
+            <span class="tag">Milestone</span>
+            <h4><a href="https://arxiv.org/abs/1503.03585" target="_blank" rel="noopener">Deep Unsupervised Learning using Nonequilibrium Thermodynamics</a></h4>
+            <span class="cite">Sohl-Dickstein, Weiss, Maheswaranathan &amp; Ganguli · ICML · 2015</span>
+            <p class="read"><b>Read:</b> section 2 (the forward and reverse trajectories, the bound); the idea, not the experiments.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Milestone</span>
+            <h4><a href="https://arxiv.org/abs/2006.11239" target="_blank" rel="noopener">Denoising Diffusion Probabilistic Models (DDPM)</a></h4>
+            <span class="cite">Ho, Jain &amp; Abbeel · NeurIPS · 2020</span>
+            <p class="read"><b>Read:</b> section 2 (eqs. 1–8), section 3 (eqs. 9–14 and the simple loss), algorithms 1 and 2, table 2 (the ablation), appendix B (architecture).</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Core</span>
+            <h4><a href="https://arxiv.org/abs/2102.09672" target="_blank" rel="noopener">Improved Denoising Diffusion Probabilistic Models</a></h4>
+            <span class="cite">Nichol &amp; Dhariwal · ICML · 2021</span>
+            <p class="read"><b>Read:</b> section 3.1 (learned variances), 3.2 (the cosine schedule, figures 3–5), section 4 (fewer sampling steps, respacing).</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Milestone</span>
+            <h4><a href="https://arxiv.org/abs/2105.05233" target="_blank" rel="noopener">Diffusion Models Beat GANs on Image Synthesis (ADM)</a></h4>
+            <span class="cite">Dhariwal &amp; Nichol · NeurIPS · 2021</span>
+            <p class="read"><b>Read:</b> section 3 (architecture ablations, AdaGN), section 4 (classifier guidance, algorithm 1), tables 4 and 5.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Senior depth</span>
+            <h4><a href="https://arxiv.org/abs/2107.00630" target="_blank" rel="noopener">Variational Diffusion Models</a></h4>
+            <span class="cite">Kingma, Salimans, Poole &amp; Ho · NeurIPS · 2021</span>
+            <p class="read"><b>Read:</b> sections 2–3 (the process in terms of SNR), section 5.2 (invariance of the continuous-time bound to the schedule).</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Core</span>
+            <h4><a href="https://arxiv.org/abs/2202.00512" target="_blank" rel="noopener">Progressive Distillation for Fast Sampling of Diffusion Models</a></h4>
+            <span class="cite">Salimans &amp; Ho · ICLR · 2022</span>
+            <p class="read"><b>Read:</b> section 4 (why ε-prediction breaks at low SNR; x-, v- and combined parameterizations; truncated-SNR and SNR + 1 weightings). Distillation itself is 13.7.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Follow-up</span>
+            <h4><a href="https://arxiv.org/abs/2303.09556" target="_blank" rel="noopener">Efficient Diffusion Training via Min-SNR Weighting Strategy</a></h4>
+            <span class="cite">Hang, Gu, Li, Bao, Chen, Hu, Geng &amp; Guo · ICCV · 2023</span>
+            <p class="read"><b>Read:</b> section 3 (timesteps as conflicting tasks, the Min-SNR-γ weights for each parameterization).</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Follow-up</span>
+            <h4><a href="https://arxiv.org/abs/2305.08891" target="_blank" rel="noopener">Common Diffusion Noise Schedules and Sample Steps are Flawed</a></h4>
+            <span class="cite">Lin, Liu, Li &amp; Yang · WACV · 2024</span>
+            <p class="read"><b>Read:</b> section 3 (the signal leak at the last step, table 1, the four fixes).</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Follow-up</span>
+            <h4><a href="https://arxiv.org/abs/2205.07460" target="_blank" rel="noopener">Diffusion Models for Adversarial Purification (DiffPure)</a></h4>
+            <span class="cite">Nie, Guo, Huang, Xiao, Vahdat &amp; Anandkumar · ICML · 2022</span>
+            <p class="read"><b>Read:</b> section 3 (diffuse a little, then reverse) and the evaluation against adaptive attacks; lesson 9.2 discusses how such defenses are judged.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== FORWARD ===================== -->
+    <section class="sec" id="forward" data-title="The forward process">
+      <div class="slide">
+        <h2>The forward process</h2>
+        <div class="prose">
+          <p><b>One step.</b> Start from a data point x₀ (an image, or a point of the 2D toy). For t = 1, …, T, make the next state by shrinking the current one a little and adding fresh Gaussian noise:</p>
+          \[ q(x_t \mid x_{t-1}) = \mathcal N\big(x_t;\ \sqrt{1-\beta_t}\,x_{t-1},\ \beta_t I\big). \]
+          <p>The numbers β₁, …, β_T are the <b>noise schedule</b>; they are fixed, not learned. DDPM used T = 1,000 and β rising linearly from 10⁻⁴ to 0.02. The factor √(1 − β_t) is there so the variance does not grow: if x_{t−1} has unit variance, x_t has (1 − β_t) + β_t = 1. Diffusion with this scaling is called <b>variance-preserving</b>.</p>
+          <p><b>Jumping to any step.</b> Write α_t = 1 − β_t and ᾱ_t = α₁α₂⋯α_t. Because a sum of independent Gaussians is Gaussian, the T steps collapse into one (derivation M1):</p>
+          \[ q(x_t \mid x_0) = \mathcal N\big(x_t;\ \sqrt{\bar\alpha_t}\,x_0,\ (1-\bar\alpha_t) I\big), \]
+          \[ x_t = \sqrt{\bar\alpha_t}\,x_0 + \sqrt{1-\bar\alpha_t}\,\varepsilon,\qquad \varepsilon \sim \mathcal N(0, I). \]
+          <p>This is what makes training cheap: to train at step 700 you do not run 700 noising steps, you draw one ε and mix. ᾱ_t is the share of the signal's variance still left at step t, and 1 − ᾱ_t the share of noise. Their ratio is the <b>signal-to-noise ratio</b>, SNR(t) = ᾱ_t / (1 − ᾱ_t) (for data scaled to unit variance), which falls monotonically from very large to nearly 0. A schedule is just a choice of how fast it falls.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why must the end of the forward process be (almost) pure noise?</summary><div class="why-body">
+          <p>Sampling starts from x_T ~ N(0, I), because that is the only distribution we can sample without the model. That is correct only if the forward process really ends there.</p>
+          <ol>
+            <li>At step T, x_T = √ᾱ_T·x₀ + √(1 − ᾱ_T)·ε. If √ᾱ_T is not tiny, x_T still carries part of the image, and real noise does not.</li>
+            <li>DDPM's linear schedule gives ᾱ_T = 4.04 × 10⁻⁵, so √ᾱ_T = 0.0064: a pixel at +1 contributes 0.0064 against noise of standard deviation 1. Close enough to N(0, I).</li>
+            <li>The cosine schedule of Improved DDPM ends at ᾱ_T = 2.4 × 10⁻⁹ (computed with its β clipped at 0.999): effectively zero.</li>
+            <li>Not every schedule in use was this careful: Stable Diffusion's ends at √ᾱ_T = 0.068, and part 2 shows the brightness bug that left (Lin et al.).</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "The sampler starts from N(0, I), so the forward process must end there: the terminal signal coefficient √ᾱ_T should be close to zero. If it is not, training and sampling see different inputs at the first step."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why Gaussian noise, and why shrink by √(1 − β)?</summary><div class="why-body">
+          <p>Gaussian noise is chosen for three algebraic conveniences, all of which the lesson uses.</p>
+          <ol>
+            <li><b>Closed form at any step.</b> Gaussians are closed under sums and linear maps, so q(x_t | x₀) is Gaussian with a mean and variance we can write down (M1). Training samples t uniformly and needs only one line of arithmetic.</li>
+            <li><b>Gaussian posteriors.</b> The product of two Gaussian densities is Gaussian, so q(x_{t−1} | x_t, x₀) is Gaussian too (M2), and the KL terms of the bound between Gaussians have closed forms (13.2's M2).</li>
+            <li><b>A known end point.</b> Repeated shrink-and-add converges to N(0, I) whatever x₀ was.</li>
+          </ol>
+          <p>The shrink keeps the variance fixed. Without it ("variance exploding", the convention of Song and Ermon), x_t = x₀ + σ_t ε with σ_t growing to a value large compared with the data. Both conventions describe the same family of models after rescaling, which 13.7 makes precise.</p>
+          <div class="eg"><p><b>Example.</b> On the toy, a ring point has per-coordinate variance 2.01 (radius 2, so x² averages 2²/2 = 2, plus the modes' own 0.1² = 0.01). After one DDPM step its variance is 0.9999·2.01 + 0.0001 = 2.0099; after all 1,000 steps it is 4.04 × 10⁻⁵·2.01 + (1 − 4.04 × 10⁻⁵) ≈ 1.00004. The toy is not scaled to unit variance, so its own SNR is about twice the schedule's ᾱ/(1 − ᾱ).</p></div>
+          <p class="tip"><b>In an interview:</b> "Gaussian noise gives a closed-form q(x_t | x₀), Gaussian posteriors and closed-form KLs, and a known prior at the end. The √(1 − β) shrink makes the process variance-preserving; the variance-exploding version just adds noise, and the two are equivalent up to a rescaling of x and time."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="dd6Fw">
+          <header><h3>Forward-process explorer</h3><span class="eyebrow">Exact formulas · seeded noise</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <label class="ctl"><span>Step t</span><input type="range" id="dd6FwT" min="0" max="1000" step="1" value="100"><output id="dd6FwTo">100</output></label>
+              <div class="ctl"><span>Schedule</span><div class="seg" id="dd6FwS"><button type="button" data-v="0">linear (DDPM)</button><button type="button" data-v="1">cosine (Improved DDPM)</button></div></div>
+            </div>
+            <div class="dd6-two">
+              <figure class="dd6-cv"><canvas id="dd6FwImg" width="256" height="256" role="img" aria-label="A drawn 64 by 64 image with a disc, a square and fine stripes, noised to the chosen step"></canvas><figcaption class="small muted">A drawn 64 × 64 image (values −1 to 1): disc, square, stripes two pixels wide.</figcaption></figure>
+              <figure class="dd6-cv"><canvas id="dd6FwToy" width="256" height="256" role="img" aria-label="1,000 samples of the ring toy noised to the chosen step, with the ring's modes as dashed circles"></canvas><figcaption class="small muted">1,000 ring points noised to step t. Dashed circles: the modes (radius 0.3).</figcaption></figure>
+            </div>
+            <svg class="diag dd6-svg" id="dd6FwCurve" viewBox="0 0 360 300" role="img" aria-label="ᾱ_t and log SNR against t for the linear and cosine schedules, with a marker at the chosen step and dots where half the signal is gone"></svg>
+            <div class="results" id="dd6FwRes"></div>
+            <p class="figcap">x_t = √ᾱ_t·x₀ + √(1 − ᾱ_t)·ε with one fixed draw of ε, so moving t only changes the mix. Dots on the ᾱ curves: the step where ᾱ_t first drops below 0.5.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> With the linear schedule, half the signal's variance is gone by t = 260; with the cosine schedule only by t = 497. Slide t to 250 on the linear schedule (noise std 0.69): the stripes are already noisy while the disc and square stay clear, and the ring has smeared into a blurred circle; at t = 400 (ᾱ = 0.195) only the disc is still easy to see, and by t = 550 (ᾱ = 0.046) the image is mostly noise. From there to t = 1,000 the linear schedule spends its steps on inputs that are nearly pure noise: 327 of its 1,000 steps have ᾱ_t below 0.01, a signal coefficient under 0.1, against 65 for the cosine schedule. The log SNR panel shows the same thing as a straight descent for cosine (about −2 log tan(πt/2T), the shape behind Nichol and Dhariwal's design) and a curve that flattens near −10 for linear.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Linear against cosine.</b> Nichol and Dhariwal argued that the linear schedule is wasteful at 32 × 32 and 64 × 64: the end of the forward process is so noisy that it contributes little to sample quality. Their evidence: a model trained with the linear schedule loses little FID when the first 20% of the reverse process (the noisiest steps) is skipped entirely. The cosine schedule, ᾱ_t = f(t)/f(0) with f(t) = cos²(((t/T + s)/(1 + s))·π/2) and s = 0.008, keeps ᾱ_t near 1 at the start, falls almost linearly through the middle, and flattens near 0 only at the very end. The small offset s keeps the first noise level above zero: without it the first β would be so small that predicting ε from x₁ would be hopeless.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does the best schedule depend on the image resolution?</summary><div class="why-body">
+          <p>The noise is added independently to every pixel, but the signal in neighbouring pixels is strongly correlated. So the same per-pixel SNR destroys less of a large image than of a small one.</p>
+          <ol>
+            <li>Average a 2 × 2 block of a noisy image. The signal (four nearly equal values) stays the same; four independent noises average to a standard deviation of σ/2. The SNR of the downsampled image is 4 times higher.</li>
+            <li>So a 256 × 256 image at a given step looks, at the scale of objects, like a 64 × 64 image at an SNR 16 times higher. Its global layout survives until later in the forward process and is decided in a narrow window of steps during sampling.</li>
+            <li>Hoogeboom, Heek and Salimans ("simple diffusion", ICML 2023) made this explicit: shift the cosine schedule's log SNR by 2 log(64/d) for a d × d image, i.e. divide SNR by (d/64)². Low-resolution data, the opposite case, needs less noise at the end, which is why the linear schedule's long, nearly pure-noise tail is wasted at 32 × 32.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> For 256 × 256 images the shift is 2 log 4 = 2.77 nats of log SNR: a step that had SNR 1 under the 64 × 64 schedule now has SNR 1/16. The toy is 2D, the extreme low-resolution case: every coordinate carries independent signal, and nothing averages the noise away.</p></div>
+          <p class="tip"><b>In an interview:</b> "The schedule should be set on the SNR at the scale where structure lives. Pixels are correlated, so higher resolutions need more noise for the same effect: simple diffusion shifts log SNR by 2 log(64/d). That is also why one schedule does not transfer across resolutions or into a latent space unchanged."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== REVERSE ===================== -->
+    <section class="sec" id="reverse" data-title="Reversing the noise">
+      <div class="slide">
+        <h2>Reversing the noise</h2>
+        <div class="prose">
+          <p><b>The step we need.</b> To sample, we want q(x_{t−1} | x_t): given a noisy point, where was it one step earlier? This depends on the whole data distribution, so it is not available in closed form. But if we also knew x₀, the answer would be exact and Gaussian (derivation M2):</p>
+          \[ q(x_{t-1} \mid x_t, x_0) = \mathcal N\big(x_{t-1};\ \tilde\mu_t(x_t, x_0),\ \tilde\beta_t I\big), \]
+          \[ \tilde\mu_t = \frac{\sqrt{\bar\alpha_{t-1}}\,\beta_t}{1-\bar\alpha_t}\,x_0 + \frac{\sqrt{\alpha_t}\,(1-\bar\alpha_{t-1})}{1-\bar\alpha_t}\,x_t,\qquad \tilde\beta_t = \frac{1-\bar\alpha_{t-1}}{1-\bar\alpha_t}\,\beta_t . \]
+          <p><b>The model.</b> The reverse model is a chain of Gaussians, p_θ(x_{t−1} | x_t) = N(μ_θ(x_t, t), σ_t² I), with p(x_T) = N(0, I). Training makes each p_θ step match the posterior above. The variance σ_t² was fixed in DDPM (β_t or β̃_t gave similar results; Ho et al. note that β_t is the right choice if the data were N(0, I) and β̃_t if the data were a single point). The mean is what the network learns, and the posterior tells us how to parameterize it: μ̃ is a fixed mix of x_t, which the network sees, and x₀, which it must guess.</p>
+          <p><b>Predict the noise.</b> Substituting x₀ = (x_t − √(1 − ᾱ_t)·ε)/√ᾱ_t into μ̃ gives</p>
+          \[ \tilde\mu_t = \frac{1}{\sqrt{\alpha_t}}\Big(x_t - \frac{\beta_t}{\sqrt{1-\bar\alpha_t}}\,\varepsilon\Big). \]
+          <p>So guessing x₀ and guessing the noise ε are the same task. Ho et al. let the network ε_θ(x_t, t) predict ε and set μ_θ = (x_t − β_t/√(1 − ᾱ_t)·ε_θ)/√α_t.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why is q(x_{t−1} | x_t) intractable but q(x_{t−1} | x_t, x₀) easy?</summary><div class="why-body">
+          <p>By Bayes, q(x_{t−1} | x_t) ∝ q(x_t | x_{t−1})·q(x_{t−1}). The first factor is a known Gaussian; the second is the marginal of the data after t − 1 noising steps, an integral of q(x_{t−1} | x₀) over the whole data distribution. That integral is what we are trying to learn in the first place.</p>
+          <ol>
+            <li>Condition on x₀ and the marginal is replaced by q(x_{t−1} | x₀), a Gaussian from M1. The product of two Gaussians in x_{t−1} is a Gaussian: M2 completes the square.</li>
+            <li>The model's step p_θ(x_{t−1} | x_t) does not get x₀. It has to average the exact posterior over all the clean points that could have produced x_t, weighted by how likely each is. That average is the posterior mean E[x₀ | x_t] plugged into μ̃, and it is exactly what a squared-error regression learns.</li>
+            <li>When β_t is small, the true q(x_{t−1} | x_t) is close to Gaussian, so a Gaussian model step loses little. With few, large steps it is not, which is why fast sampling (13.7) needs better solvers rather than just fewer steps.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "The reverse step needs the noised data marginal, which is unknown; conditioning on x₀ replaces it with a Gaussian, so the posterior is Gaussian in closed form. The network's job is to estimate x₀, or equivalently ε, from x_t, and regression gives the posterior mean."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="dd6Po">
+          <header><h3>Posterior calculator</h3><span class="eyebrow">Exact formulas · 1D</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <label class="ctl"><span>Step t</span><input type="range" id="dd6PoT" min="2" max="1000" step="1" value="100"><output id="dd6PoTo">100</output></label>
+              <label class="ctl"><span>Noise drawn, ε</span><input type="range" id="dd6PoE" min="-2" max="2" step="0.1" value="1"><output id="dd6PoEo">1.0</output></label>
+              <div class="ctl"><span>Schedule</span><div class="seg" id="dd6PoS"><button type="button" data-v="0">linear</button><button type="button" data-v="1">cosine</button></div></div>
+            </div>
+            <svg class="diag dd6-svg" id="dd6PoSvg" viewBox="0 0 360 190" role="img" aria-label="Two densities of x at step t minus 1: given only x0 (dashed) and given both x0 and xt (solid), with x0 and xt marked"></svg>
+            <svg class="diag dd6-svg" id="dd6PoW" viewBox="0 0 360 150" role="img" aria-label="Weight that the true ELBO puts on each step's noise-prediction error, on a log scale, against the constant weight of the simple loss"></svg>
+            <div class="results" id="dd6PoRes"></div>
+            <p class="figcap">One coordinate, x₀ = 2 (a point on the ring), x_t = √ᾱ_t·2 + √(1 − ᾱ_t)·ε. Lower panel: the weight λ_t = β_t / (2α_t(1 − ᾱ_{t−1})) that the bound puts on ‖ε − ε_θ‖² at step t (with σ_t² = β̃_t), divided by its mean over t, so the simple loss's weight is the dashed line at 1.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> At t = 100 on the linear schedule with ε = 1, x_t = 2.215, and before seeing x_t the previous state is spread with standard deviation 0.318; after seeing it, the posterior's standard deviation is 0.0451 (β̃/β = 0.982; slide to t = 2 and it is 0.455, so the two fixed variances differ only at the first few steps). The posterior mean, 2.211, is 0.0191·x₀ + 0.981·x_t: at most steps the previous state is "x_t, nudged a little toward x₀", and the nudge is all the network has to get right. The ε form of the mean gives the same number. In the lower panel, the true bound weights step 2 59 times more than the average step and the first 10 steps hold 19% of the total weight; the simple loss weights them all equally, which is the reweighting M3 derives. Switch to cosine: the weights fall to 0.006 in the middle, and the clipped last step (β = 0.999) gets a weight of 973.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>The loss.</b> The diffusion model is a latent-variable model whose latents are x₁, …, x_T, so it is trained like 13.2's VAE: maximize a lower bound on log p_θ(x₀). The bound splits into one KL term per step between the exact posterior and the model's step (derivation M3). Both are Gaussians with the same fixed variance, so each KL is a squared difference of means, and with the ε parameterization</p>
+          \[ L_{t-1} = \mathbb{E}_{x_0, \varepsilon}\Big[\frac{\beta_t^2}{2\sigma_t^2\,\alpha_t\,(1-\bar\alpha_t)}\,\big\lVert \varepsilon - \varepsilon_\theta(\sqrt{\bar\alpha_t}x_0 + \sqrt{1-\bar\alpha_t}\,\varepsilon,\ t)\big\rVert^2\Big] + C. \]
+          <p>Ho et al. dropped the weight in front and trained on</p>
+          \[ L_{\text{simple}} = \mathbb{E}_{t \sim U\{1..T\},\,x_0,\,\varepsilon}\,\big\lVert \varepsilon - \varepsilon_\theta(x_t, t)\big\rVert^2 . \]
+          <p>Their ablation (table 2, unconditional CIFAR-10) is the reason the field adopted it: predicting the posterior mean with the true bound and fixed variances gave FID 13.22; predicting ε with the true bound, 13.51; predicting ε with the simple loss, 3.17. The true bound is the better likelihood objective (it gave better bits per dimension); the simple loss is the better image objective.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does dropping the weights improve the images but hurt the likelihood?</summary><div class="why-body">
+          <p>The two objectives disagree about which noise levels matter.</p>
+          <ol>
+            <li>The bound's weight is largest at the smallest t (the widget's lower panel: 59 times the average at t = 2 for the linear schedule). Those steps remove noise far below what a viewer can see, but they count heavily in the likelihood, because a density model must get the last fraction of a pixel right to score well in bits per dimension.</li>
+            <li>The simple loss weights every step equally, so compared with the bound it down-weights the tiny-noise steps and up-weights the large-noise steps, where the model decides layout and content. Ho et al. say this explicitly: the network can focus on the harder denoising tasks at larger t.</li>
+            <li>Perceptual quality depends mostly on those larger-t steps. So the reweighting trades likelihood for FID: DDPM's 3.75 bits per dimension on CIFAR-10 is, in the paper's own words, not competitive with other likelihood-based models (it cites the Sparse Transformer's 2.80). Ho et al. also read their bound as a rate–distortion curve and found that more than half of the lossless code length is spent on distortions too small to see.</li>
+          </ol>
+          <p>Improved DDPM recovered most of the likelihood with a hybrid loss (L_simple + 0.001·L_vlb) and learned variances; VDM later learned the schedule to reduce the bound's variance and reached state-of-the-art likelihoods. Which weighting to use is a design choice, and part 2 shows two more (Min-SNR, SNR + 1).</p>
+          <p class="tip"><b>In an interview:</b> "L_simple is the ELBO with the per-step weights set to 1. The ELBO puts most weight on nearly noise-free steps, which matter for bits per dimension but not for how images look; flattening the weights moves effort to the high-noise steps that decide content, which is why FID improved from about 13 to 3.17 in DDPM's ablation."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why is predicting ε easier for the network than predicting the mean directly?</summary><div class="why-body">
+          <p>Both are the same function up to a known affine map, so in principle a network can learn either. In practice the scale of the target matters.</p>
+          <ol>
+            <li>The mean μ̃ is almost equal to x_t at most steps (the widget: 0.981·x_t + 0.0191·x₀ at t = 100). A network predicting μ̃ must reproduce its input almost exactly and add a tiny correction; the correction, the only part that matters, is a small difference of two large numbers.</li>
+            <li>ε has unit variance at every step. The network's output always has the same scale, whatever t is, which suits a single network shared across 1,000 noise levels.</li>
+            <li>The ε target ties diffusion to denoising score matching: ε_θ(x_t, t)/√(1 − ᾱ_t) estimates minus the score of the noised data (13.7). Ho et al. presented this link as part of the motivation.</li>
+          </ol>
+          <p>It is not the only good choice: at very high noise ε is the wrong target (part 2), and the x₀ and v parameterizations are better there.</p>
+          <p class="tip"><b>In an interview:</b> "Predicting the mean means outputting x_t plus a tiny correction; predicting ε gives a unit-scale target at every noise level and an estimate of the score. It fails only where x_t is almost pure noise, which is why v-prediction exists."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== DENOISER ===================== -->
+    <section class="sec" id="denoiser" data-title="The denoiser: a U-Net with a clock">
+      <div class="slide">
+        <h2>The denoiser: a U-Net with a clock</h2>
+        <div class="prose">
+          <p><b>Why a U-Net.</b> The network takes a noisy image and returns an image-shaped output (ε or x₀) of the same size. That is a dense prediction problem, the job lesson <a href="#m07-l03">7.3</a>'s U-Net was built for: an encoder that gathers context at low resolution and a decoder that rebuilds full resolution, with skip connections that carry fine detail across. For a denoiser the skips matter even more than for segmentation. At low noise, most of the answer is in the input itself (the posterior mean is mostly x_t), and the skips pass it straight to the output; at high noise, the deep, low-resolution layers decide the layout.</p>
+          <p><b>DDPM's U-Net</b> (Ho et al., appendix B) was based on PixelCNN++'s backbone, a Wide-ResNet-style U-Net, with four changes that every diffusion U-Net since has kept in some form:</p>
+          <ul>
+            <li><b>A timestep embedding.</b> t is turned into a vector with the Transformer's sinusoidal position embedding, passed through a small MLP, and added inside every residual block. One network serves all 1,000 noise levels, so every block must know which one it is at.</li>
+            <li><b>GroupNorm</b> instead of weight normalization (<a href="#m04-l03">4.3</a>): batch statistics would mix images at very different noise levels.</li>
+            <li><b>Self-attention at 16 × 16</b> only, between the convolutional blocks (attention in CNNs: <a href="#m10-l02">10.2</a>).</li>
+            <li><b>Dropout</b> (0.1 on CIFAR-10; without it, samples showed overfitting artifacts).</li>
+          </ul>
+          <p>Two residual blocks per resolution, four resolutions from 32 × 32 to 4 × 4 for CIFAR-10 (six for 256 × 256); 35.7 million parameters for CIFAR-10 and 114 million for the 256 × 256 models.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why add the timestep embedding in every block rather than once at the input?</summary><div class="why-body">
+          <p>The right operation depends strongly on t. At t = 10 the network should change almost nothing; at t = 900 it should invent an image. If t entered only at the input, it would have to be carried through many layers of convolution and normalization that blur it with the image content.</p>
+          <ol>
+            <li>Adding a learned projection of the embedding inside each residual block gives every block a per-channel bias that depends on t: a cheap form of conditioning.</li>
+            <li>ADM went further with <b>adaptive GroupNorm</b>: AdaGN(h, y) = y_s·GroupNorm(h) + y_b, where the scale and shift come from a projection of the timestep (and class) embedding. Their table 3 shows it beats addition followed by GroupNorm (FID 13.06 against 15.08 in their ablation setting). This is AdaIN's idea from <a href="#m04-l03">4.3</a> applied to a noise level; diffusion transformers' adaptive LayerNorm (13.9) is the same move.</li>
+            <li>The sinusoidal features give the MLP access to both coarse and fine changes of t: low frequencies separate early from late steps, high frequencies separate neighbouring steps.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> The lesson's toy denoiser follows the same pattern at a tiny scale: 16 sinusoidal features of t/T (frequencies π, 2π, …, 128π) feed the first hidden layer with the point's coordinates and are added again, through their own weights, into the second hidden layer. With 32 units per layer it has 2,242 parameters.</p></div>
+          <p class="tip"><b>In an interview:</b> "One network handles all noise levels, so every block gets the timestep: an added bias in DDPM, a scale and shift of the normalization in ADM (AdaGN), adaptive LayerNorm in DiT. It is conditioning, the same mechanism later used for the class and the text."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why GroupNorm, and why attention only at low resolution?</summary><div class="why-body">
+          <p><b>GroupNorm.</b> In a training batch every image has its own random t. BatchNorm would normalize a nearly clean image with statistics shared with images that are almost pure noise, so the normalization would depend on what else is in the batch. Batches are also small for large images. GroupNorm normalizes each image on its own, over groups of channels (<a href="#m04-l03">4.3</a>), so the output does not depend on the rest of the batch, at training or at sampling time.</p>
+          <p><b>Attention at low resolution.</b> Self-attention over N positions costs O(N²). At 16 × 16 there are 256 positions, so the attention matrix has 65,536 entries per head; at 32 × 32, 1,024 positions and about 1.05 million entries; at 256 × 256 it would be 65,536 positions and 4.3 billion entries. Convolutions already handle local structure; attention adds global coupling (one side of a face matching the other) where it is cheap. ADM moved attention to 32, 16 and 8 and used more heads (64 channels per head), and both improved FID.</p>
+          <p class="tip"><b>In an interview:</b> "GroupNorm because each image in a batch has a different noise level and batches are small; attention only at 32 × 32 and below because its cost is quadratic in the number of positions, and global structure is decided at low resolution anyway."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== SAMPLING ===================== -->
+    <section class="sec" id="sampling" data-title="The sampling loop">
+      <div class="slide">
+        <h2>The sampling loop</h2>
+        <div class="prose">
+          <p><b>Algorithm 2 of DDPM</b>, step by step:</p>
+          <ol>
+            <li>Draw x_T ~ N(0, I).</li>
+            <li>For t = T, T − 1, …, 1: run the network once to get ε_θ(x_t, t).</li>
+            <li>Compute the mean μ_θ = (x_t − β_t/√(1 − ᾱ_t)·ε_θ)/√α_t. Equivalently: estimate x̂₀ = (x_t − √(1 − ᾱ_t)·ε_θ)/√ᾱ_t, then put x̂₀ into the posterior mean μ̃_t(x_t, x̂₀). Image samplers usually clip x̂₀ to the data range [−1, 1] at this point.</li>
+            <li>If t > 1, draw z ~ N(0, I) and set x_{t−1} = μ_θ + σ_t·z; at t = 1 return the mean without noise.</li>
+          </ol>
+          <p>Each iteration costs one network pass, so a sample costs T passes: 1,000 for DDPM. This is the other thread of the module. A GAN pays one pass per sample, an autoregressive model one per token, and a DDPM a thousand.</p>
+          <p><b>Fewer steps.</b> A model trained with T = 1,000 can be sampled on any subsequence of its steps: take K evenly spaced steps τ₁ &lt; … &lt; τ_K, read ᾱ at those steps, define the step's β from consecutive ᾱ values (β' = 1 − ᾱ_{τ_i}/ᾱ_{τ_{i−1}}), and run the same loop. Improved DDPM calls this <b>respacing</b>. It works because the network only needs ᾱ to know the noise level, not the step index. The lab samples its toy model at 1,000, 100 and 10 respaced steps.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does DDPM need hundreds of steps, and what fixes it?</summary><div class="why-body">
+          <p>The reverse model is a chain of Gaussians. That is a good approximation only when each step is small.</p>
+          <ol>
+            <li>With 1,000 steps, each reverse step undoes noise of variance β_t ≤ 0.02, and the true reverse step is nearly Gaussian: the model's approximation error per step is tiny.</li>
+            <li>With 10 respaced steps, each step jumps across a tenth of the schedule. The true distribution of x_{τ_{i−1}} given x_{τ_i} can be multimodal (several clean points are plausible), and a single Gaussian with a fixed variance either blurs between them or picks the mean. Errors also compound: every step's mistake becomes the next step's input.</li>
+            <li>The variance matters more at few steps. Fixed β̃ is too small when the true reverse step is wide, fixed β too large when it is narrow; learning it (Improved DDPM) is what lets about 100 steps keep near-full FID.</li>
+          </ol>
+          <p>Three later lines of work cut the step count further, all covered in 13.7: deterministic samplers that solve the probability-flow ODE (DDIM, 10 to 50 times faster in wall-clock time), higher-order solvers (DPM-Solver, Heun) that take larger steps for the same error, and distillation into one to four steps.</p>
+          <div class="eg"><p><b>Example.</b> DDPM's own numbers: 17 s for a batch of 256 CIFAR-10 images, 300 s for 128 images at 256 × 256, both with 1,000 passes on a TPU v3-8. ADM used 250 steps for its ImageNet results and also reported 25-step DDIM numbers (ImageNet 256 × 256 FID 5.44 with guidance, against 4.59 at 250 steps).</p></div>
+          <p class="tip"><b>In an interview:</b> "Each reverse step is a Gaussian, which is accurate only for small steps, so ancestral sampling needs hundreds of them. Learned variances get you to about 100; ODE solvers like DDIM and DPM-Solver to tens; distillation to one to four."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why is clipping x̂₀ part of the sampler, and is it a hack?</summary><div class="why-body">
+          <p>At high noise, x̂₀ = (x_t − √(1 − ᾱ_t)·ε_θ)/√ᾱ_t divides by a tiny √ᾱ_t, so a small error in ε_θ becomes a huge error in x̂₀. Clipping x̂₀ to the range the data can take ([−1, 1] for images) throws away the impossible part of that error. Ho et al.'s and Nichol and Dhariwal's samplers clip by default.</p>
+          <ol>
+            <li>It is a projection onto a known constraint, not a change to the model: real images never leave [−1, 1].</li>
+            <li>It matters most where √ᾱ_t is smallest. The cosine schedule ends at √ᾱ_T = 4.9 × 10⁻⁵, so an ε error of 0.01 becomes an x̂₀ error of about 200.</li>
+            <li>The lab clips x̂₀ to [−3, 3], the toy's version of the data range. Measured without clipping, the cosine schedule with ε-prediction falls apart at 10 steps: over seeds 1–5, 2.5–41.6% of the samples land more than 4 units from the origin, only 5–8 of the 8 modes are covered, and the good share drops to 21.0–65.3% (with clipping, 71.5–82.3%). In every other configuration and step count, clipping moves the good share by at most 1.3 points.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "x̂₀ from an ε prediction amplifies errors by 1/√ᾱ_t, which is huge at the first sampling steps; clipping it to the data range is a projection that removes impossible values. The cleaner fix is a parameterization that does not divide by √ᾱ_t, such as x₀ or v."</p>
+        </div></details>
+      </div>
+    </section>
