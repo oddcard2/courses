@@ -1,0 +1,453 @@
+    <!-- ===================== REASONING SEGMENTATION ===================== -->
+    <section class="sec" id="reasoning" data-title="Reasoning segmentation: LISA">
+      <div class="slide">
+        <h2>Reasoning segmentation: LISA</h2>
+        <div class="prose">
+          <p><b>The task.</b> LISA (Lai et al., 2023) defined <i>reasoning segmentation</i>: output the mask of the object that an implicit query refers to, where finding the object needs reasoning or world knowledge. "Segment the food with the most vitamin C" names no object; the model must know that the orange, not the bread, is the answer. Its benchmark, ReasonSeg, has 1,218 image–instruction–mask triples (239 for training, 200 validation, 779 test) on images from OpenImages and ScanNet, with short-phrase and long-sentence queries.</p>
+          <p><b>The mechanism: embedding as mask.</b> Writing a mask as tokens is either coarse (PaliGemma's 16 codes decode to a 64 × 64 mask) or long (Florence-2's polygons). LISA keeps the mask out of the text:</p>
+          <ol>
+            <li>A multimodal language model (LLaVA, lesson <a href="#m12-l04">12.4</a>) reads the image and the query and writes an answer that contains one new token, &lt;SEG&gt;, for example "It is the knife &lt;SEG&gt;."</li>
+            <li>The hidden state of the last layer at the &lt;SEG&gt; position (4,096 numbers for a 7 B LLaMA-family model) is a summary of "what should be segmented", computed with the whole image and question in view.</li>
+            <li>A small MLP γ projects it to the prompt space of a SAM-style mask decoder (256-dimensional prompt tokens in SAM, lesson <a href="#m07-l07">7.7</a>).</li>
+            <li>The decoder takes this prompt embedding and dense features from a separate vision encoder (SAM's ViT-H, frozen) and outputs a full-resolution mask, as it would for a click or a box.</li>
+          </ol>
+          <p><b>Training.</b> The vision encoder is frozen; the language model is tuned with LoRA (lesson <a href="#m04-l05">4.5</a>; in full in <a href="#m12-l07">12.7</a>); the mask decoder, γ, the new token's embedding and the output head are trained fully. The loss is text cross-entropy plus a mask loss, \(\mathcal{L} = \mathcal{L}_{txt} + (2.0\,\text{BCE} + 0.5\,\text{Dice})\) (derivation M3). The data are ordinary segmentation, referring segmentation and visual question answering sets turned into instructions, plus, optionally, ReasonSeg's 239 training samples. LISA-7B trained in under three days on eight 24 GB RTX 3090 GPUs.</p>
+          <p><b>Results.</b> On ReasonSeg validation, measured by gIoU (mean IoU per sample, section "Evaluation" below), LISA-7B trained without ReasonSeg samples reached 44.4, and 52.9 after adding the 239 training samples; LISA-13B with them reached 56.2. Segmentation models driven by the query text did far worse: 22.6 for X-Decoder, 25.5 for SEEM, 26.0 for Grounded SAM (Grounding DINO's boxes into SAM, lesson <a href="#m07-l07">7.7</a>). On plain referring segmentation (RefCOCO val, cIoU) LISA-7B reached 74.1, level with the best specialist in its table (ReLA, 73.8).</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why a &lt;SEG&gt; token, instead of writing the mask as tokens or a polygon?</summary><div class="why-body">
+          <ol>
+            <li><b>Masks are big.</b> A 256 × 256 binary mask is 65,536 bits. Written as a polygon, a curved outline needs dozens of vertices, two numbers each, all decoded one token at a time (the output-cost widget). Written as VQ codes, it must be coarse: PaliGemma's 16 tokens give a 64 × 64 mask inside a box.</li>
+            <li><b>A mask decoder already exists.</b> SAM's decoder turns a 256-dimensional prompt plus dense image features into a sharp mask in one pass. LISA only has to produce the right prompt. Fine detail comes from SAM's high-resolution features, not from the language model.</li>
+            <li><b>The hidden state can carry what words cannot.</b> The &lt;SEG&gt; state is a vector computed with attention over all image tokens and the question. It can encode "the knife, the one near the bread, its blade and handle", which no short phrase sent to a separate segmenter would carry.</li>
+            <li><b>The gradient flows end to end.</b> The mask loss reaches the language model through γ and the &lt;SEG&gt; state, so the language model learns to put mask-relevant information into that state (M3). A pipeline that sends text to a segmenter has no such path.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> Costs for one object: LISA writes a short answer plus one &lt;SEG&gt; token and runs SAM's decoder once (milliseconds). A polygon with 40 vertices in 1,000-bin location tokens is 80 tokens; on a 7 B model at 3.35 TB/s that is at least 0.33 s of decoding, for a less precise outline.</p></div>
+          <p class="tip"><b>In an interview:</b> "LISA uses the language model's hidden state at a special token as a prompt embedding for a SAM-style decoder. The language model decides what to segment; the decoder, with high-resolution features, decides the pixels. One token instead of a long polygon, and the mask loss trains the language model end to end."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why freeze the vision encoder and tune the language model with LoRA?</summary><div class="why-body">
+          <ol>
+            <li><b>Keep what works.</b> SAM's encoder was trained on 1.1 billion masks (lesson <a href="#m07-l07">7.7</a>); a few hundred thousand instruction samples would mostly damage it. Frozen, its features stay general.</li>
+            <li><b>Keep the language model's knowledge.</b> Full fine-tuning of a 7 B model on segmentation-heavy data risks forgetting how to answer questions (catastrophic forgetting, lesson <a href="#m04-l05">4.5</a>). LoRA trains a small low-rank update and leaves the original weights intact.</li>
+            <li><b>Fit the hardware.</b> Frozen weights need no optimizer state. That is why the 7 B model trained on 24 GB consumer GPUs.</li>
+            <li><b>Train fully only what is new.</b> The mask decoder, γ and the &lt;SEG&gt; embedding start from scratch or must adapt to a new kind of prompt, so they are trained in full.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Freeze what is pretrained at scale and fragile (the SAM encoder), adapt the language model cheaply with LoRA to keep its knowledge, and train fully only the new connector and decoder."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="cfmRs">
+          <header><h3>Reasoning segmentation, step by step</h3><span class="eyebrow">Computed · toy features</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Query</span><div class="seg cfm-wrap" id="cfmRsQ"><button type="button" data-v="0">Slice the bread</button><button type="button" data-v="1">Pour boiling water</button><button type="button" data-v="2">Food without cutting</button><button type="button" data-v="3">The umbrella (absent)</button></div></div>
+              <div class="ctl"><span>Step</span><button class="btn sm" type="button" id="cfmRsBack">Back</button><button class="btn sm primary" type="button" id="cfmRsNext">Next step</button><output id="cfmRsStep">1 / 5</output></div>
+              <label class="ctl"><span>How much of the &lt;SEG&gt; state points at the target (α)</span><input type="range" id="cfmRsA" min="0.5" max="1" step="0.1" value="0.8"><output id="cfmRsAo">0.8</output></label>
+              <label class="check"><input type="checkbox" id="cfmRsNo"> Trained with no-target examples</label>
+            </div>
+            <div class="cfm-rs-grid">
+              <div class="scroll-x"><svg class="diag cfm-rs-svg" id="cfmRsSvg" viewBox="0 0 400 250" role="img" aria-label="Pipeline: image encoders, the language model writing an answer with a SEG token, the projection of its hidden state, and the mask decoder. The current step is highlighted."></svg></div>
+              <canvas id="cfmRsCv" width="384" height="240" role="img" aria-label="A drawn kitchen counter with bread on a board, a knife, a mug, a kettle and an apple; the predicted mask is overlaid in the last steps."></canvas>
+            </div>
+            <div class="readout" id="cfmRsTxt"></div>
+            <div class="results" id="cfmRsRes"></div>
+            <p class="figcap">A toy, computed model. Every pixel of the 48 × 30 scene has an 8-dimensional feature: its object's direction plus noise (seeded). Related objects share a direction (knife and board, mug and kettle, bread and apple: cosine 0.6). The &lt;SEG&gt; embedding e is the normalized mix α · target + (1 − α) · related object; the decoder's mask probability is σ(12 · e·f − 9) per pixel, shown above 0.5. The loss is LISA's mask term, 2.0 · BCE (mean over pixels) + 0.5 · Dice, with smoothing 1. For the absent query, the untrained model's &lt;SEG&gt; state is a mix of mug and apple.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> Step through "Slice the bread" to step 5 at α = 0.8: the mask covers the knife but spills onto the board, 69 pixels against 44 true ones, IoU 0.64, loss 0.22. Raise α to 1.0: IoU 0.90 and loss 0.11; lower it to 0.5: the mask covers knife and board, IoU 0.38. The quality of the mask depends on what the language model put into one hidden state, which is what the mask loss trains. "Food without cutting" is harder at the same α = 0.8 (IoU 0.43): the apple is small (24 pixels), so a few wrong pixels on the bread cost more, which is also why Dice is in the loss. Now pick "The umbrella (absent)": the model still writes &lt;SEG&gt;, and the mask lands on the mug (66 pixels, IoU 0 with the empty truth). Tick "Trained with no-target examples": the answer becomes a refusal, no mask is decoded, and the sample scores IoU 1 under gIoU's rule.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>GLaMM, at map level.</b> GLaMM (Rasheed et al., 2023) extends the same design to <i>grounded conversation generation</i>: an answer of several sentences in which every phrase that names an object is linked to its own mask, one &lt;SEG&gt; per phrase. It also takes regions as input (a region encoder pools CLIP features with RoIAlign, lesson <a href="#m06-l03">6.3</a>). Its training set, GranD, was generated by an automatic pipeline: about 11 million SA-1B images, 810 million masked regions and 7.5 million unique concepts, with 84 million referring expressions and 33 million grounded captions. The lesson to keep: dense grounding data at this scale is machine-made, so its errors are a model's errors.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== EXEMPLARS ===================== -->
+    <section class="sec" id="exemplars" data-title="Visual prompts and exemplars">
+      <div class="slide">
+        <h2>Visual prompts and exemplars: T-Rex2, DINO-X, CountGD</h2>
+        <div class="prose">
+          <p><b>When words fail.</b> "M6 hex bolt with a flange", "this kind of weed", "a cell like this one": some objects have no good name, or a name the text encoder never learned. An <i>exemplar</i> (a box drawn around one example) is a better prompt. SAM 3 accepts positive and negative exemplar boxes next to its noun phrase (lesson <a href="#m07-l07">7.7</a>). Three other models show the design space.</p>
+          <ul>
+            <li><b>T-Rex2</b> (Jiang et al., IDEA, 2024) is a DETR-style detector (built on DINO, lesson <a href="#m06-l10">6.10</a>) whose classifier weights are prompt embeddings. A text prompt is embedded by a CLIP text encoder. A visual prompt (boxes or points on an image) is embedded by a small encoder: learned queries use deformable cross-attention around the prompt's coordinates on the image features, and their output is the prompt embedding. A contrastive loss pulls the visual embedding of a region and the text embedding of its name together, so the two kinds of prompt live in one space and can be averaged. A "generic" visual prompt is the average of the embeddings from several example images (16 by default in its evaluation).</li>
+            <li><b>DINO-X</b> (IDEA, 2024) adds to this a prompt-free mode (a learned "universal object" prompt that detects everything), customized prompts tuned for a user's classes, and heads for masks, keypoints and region captions. It was trained on Grounding-100M, more than 100 million web images. Zero-shot, DINO-X Pro reported 56.0 AP on COCO and 59.8 AP on LVIS minival, with 63.3 AP on its rare classes, 5.8 points above the previous best on that split; a DINO-X Edge model ran at 20.1 images per second on an NVIDIA Orin NX.</li>
+            <li><b>CountGD</b> (Amini-Naieni, Han &amp; Zisserman, 2024) builds a counter on Grounding DINO (lesson <a href="#m12-l03">12.3</a>): exemplar boxes are pooled from the image features with RoIAlign and fused with the text tokens; the count is the number of queries whose score passes 0.23. On the FSC-147 counting benchmark (test set), text plus exemplars gave a mean absolute error of 6.75 objects, exemplars alone 8.31, and the best earlier exemplar method 8.66. When a first pass finds the maximum of 900 objects, the image is cut into overlapping crops sized from the exemplars and the counts are merged.</li>
+          </ul>
+        </div>
+        <div class="scroll-x">
+          <table class="wrap cfm-tab">
+            <thead><tr><th>T-Rex2, zero-shot</th><th class="num">Text prompt (Swin-T)</th><th class="num">Visual prompt (Swin-T)</th><th class="num">Text prompt (Swin-L)</th><th class="num">Visual prompt (Swin-L)</th></tr></thead>
+            <tbody>
+              <tr><td>COCO val AP</td><td class="num">45.8</td><td class="num">38.8</td><td class="num">52.2</td><td class="num">46.5</td></tr>
+              <tr><td>LVIS minival AP</td><td class="num">42.8</td><td class="num">37.4</td><td class="num">54.9</td><td class="num">47.6</td></tr>
+              <tr><td>LVIS val AP<sub>r</sub> (rare classes)</td><td class="num">29.0</td><td class="num">32.4</td><td class="num">42.7</td><td class="num">43.8</td></tr>
+              <tr><td>ODinW, average AP</td><td class="num">18.0</td><td class="num">23.6</td><td class="num">22.0</td><td class="num">27.8</td></tr>
+              <tr><td>Roboflow100, mean AP</td><td class="num">8.2</td><td class="num">17.4</td><td class="num">10.5</td><td class="num">18.5</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="figcap">T-Rex2's table 1. "Visual prompt" is the generic protocol: embeddings from example images averaged into one prompt per class.</p>
+        <details class="why"><summary data-k="Why">Why do text prompts win on common classes and visual prompts on rare ones?</summary><div class="why-body">
+          <ol>
+            <li><b>Text is a summary learned from millions of captions.</b> For "car" or "dog", the text embedding sits at the centre of a huge, varied set of images: it covers every pose and breed. A few visual examples cover only what they show. On COCO, text leads by 7.0 AP (Swin-T).</li>
+            <li><b>For rare concepts the text embedding is poor.</b> Words like "sea slug" or a product code appear in few captions with matching images, so their embeddings are vague or misplaced. A box around the real thing carries its actual look. On LVIS rare classes, visual prompts lead by 3.4 AP (Swin-T), on ODinW by 5.6 and on Roboflow100 (aerial images, microscopy, documents, games) by 9.2.</li>
+            <li><b>The domain gap is where exemplars shine.</b> Roboflow100's classes are often specific ("pothole", "solar panel defect") and its images unlike web photos; a prompt taken from the same domain matches its statistics.</li>
+            <li><b>Combine them</b> when both exist: T-Rex2 averages text and visual embeddings, CountGD fuses both, and SAM 3 takes a phrase and exemplars together. In CountGD, the combination beat exemplars alone (MAE 6.75 against 8.31).</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Text prompts carry the web's knowledge of common concepts; exemplars carry the exact look of rare or domain-specific ones. On T-Rex2's benchmarks, text wins on COCO, exemplars on LVIS rare classes and Roboflow100. In a product, start with text, add exemplars where text fails, and combine them."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">How does counting by detection fail on dense images, and how is it fixed?</summary><div class="why-body">
+          <ol>
+            <li><b>A query budget caps the count.</b> A DETR-style model has a fixed number of queries (900 in CountGD, 200 in SAM 3). A shelf with 1,200 bottles cannot be counted in one pass.</li>
+            <li><b>Small objects vanish at the model's resolution.</b> Resizing a 4,000-pixel image to about 1,000 pixels makes a 20-pixel object 5 pixels wide, below what the features resolve.</li>
+            <li><b>Errors are counts, not boxes.</b> Missing 10% of 1,000 objects is an error of 100, which dominates the mean absolute error and, even more, the root mean squared error. That is why FSC-147 results report both, and why CountGD's crop-and-merge step mostly reduced RMSE.</li>
+            <li><b>Fixes:</b> tile the image with overlap, sized from the exemplars so that objects keep a usable size; merge duplicates on the tile borders; or switch to density-map counting (a heat map whose integral is the count) when instances need not be located.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> Exemplars about 40 pixels wide: CountGD's crops are four times the exemplar size, 160 × 160 pixels, and neighbouring crops overlap (as its paper describes), so that an object cut at one crop's border appears whole in the next. A 4,000 × 3,000 image then needs hundreds of tiles: counting is accurate but slow, which is acceptable offline (inventory audits) and not at video rate.</p></div>
+          <p class="tip"><b>In an interview:</b> "Detection-based counting is capped by the query budget and the input resolution. For dense scenes, tile with overlap sized from the exemplars, merge on the borders, and report MAE and RMSE; consider density maps when locations are not needed."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== AGENTS ===================== -->
+    <section class="sec" id="agents" data-title="Agents that call perception tools">
+      <div class="slide">
+        <h2>Agents that call perception tools: SAM 3 Agent</h2>
+        <div class="prose">
+          <p><b>The simplest form: a fixed pipeline.</b> Grounded SAM (lesson <a href="#m07-l07">7.7</a>) chains an open-vocabulary detector and SAM: text to boxes, boxes to masks. It cannot reason: on ReasonSeg validation it scored 26.0 gIoU in LISA's table, because the query "what would I use to cut this?" is not a phrase a detector can match.</p>
+          <p><b>The agent form.</b> SAM 3 Agent (in the SAM 3 paper, Meta, 2025) puts a multimodal language model in charge and gives it SAM 3 as a tool. In outline:</p>
+          <ol>
+            <li>The language model reads the image and the request ("the person who is most likely the goalkeeper") and proposes a noun phrase SAM 3 understands ("person in gloves").</li>
+            <li>SAM 3 returns all matching masks.</li>
+            <li>The language model looks at the masks (drawn on the image) and decides: keep some, reject some, or try another phrase.</li>
+            <li>It repeats until it is satisfied, then returns the selected masks, or reports that nothing matches.</li>
+          </ol>
+          <p>The released code documents four tools for this loop: segment a phrase, examine each mask, select masks and return, report no mask. The same system prompt is used with every language model.</p>
+          <p><b>Results without training.</b> The agent is not trained on any referring or reasoning segmentation data. With Gemini 2.5 Pro as the language model it reached 77.0 gIoU on ReasonSeg validation and 74.0 on test, against 65.0 and 61.3 for the best earlier result in the paper's table (a LISA-13B variant). With the open Qwen2.5-VL 72B it reached 74.6 and 70.8, with Qwen2.5-VL 7B 62.2 and 63.0. On OmniLabel, a benchmark of free-form object descriptions, it reached 45.3 AP with Gemini 2.5 Pro against 36.5 for the previous best.</p>
+        </div>
+        <details class="why"><summary data-k="Why">How can an untrained agent beat models trained for the task?</summary><div class="why-body">
+          <ol>
+            <li><b>Each part is strong at its own job.</b> A frontier multimodal language model reasons about scenes far better than the 7–13 B language models inside LISA-style models. SAM 3 segments concepts far better than a decoder trained on a few hundred thousand masks. The agent composes the best of each instead of compressing both into one smaller network.</li>
+            <li><b>Verification is easier than generation.</b> Deciding whether a drawn mask is "the goalkeeper" is easier than producing the right mask in one shot (the same argument as SAM 3's AI verifiers, lesson <a href="#m07-l07">7.7</a>). The loop lets the language model check and retry.</li>
+            <li><b>Language is the interface both sides understand.</b> The language model rewrites a hard request into easy noun phrases, which is exactly SAM 3's input. No training aligns them; the protocol does.</li>
+            <li><b>The result scales with the language model.</b> In table 8, moving from Qwen2.5-VL 7B to 72B to Gemini 2.5 Pro raised ReasonSeg test gIoU from 63.0 to 70.8 to 74.0, with SAM 3 unchanged: the bottleneck had moved to reasoning.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "An agent composes a strong reasoner and a strong concept segmenter through language, and adds a verify-and-retry loop. It gains zero-shot reasoning and pays in latency, cost and predictability."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">What does an agent cost, and how does it fail?</summary><div class="why-body">
+          <ol>
+            <li><b>Latency and money.</b> Every round is a language-model call with the image, the history and new mask renderings as input, plus a SAM 3 call. Several rounds at several seconds each are fine offline (labelling, search over a photo archive) and too slow for a live camera.</li>
+            <li><b>Variance.</b> The same request can take two rounds or ten; a sampled language model can choose different phrases on different runs. Fix the temperature, cap the rounds, and log every step.</li>
+            <li><b>Errors compound or hide.</b> If SAM 3 misses an instance for every phrase the agent tries, the agent cannot see it, and it may report "no mask" with confidence. If the language model accepts a wrong mask, there is no score to flag it.</li>
+            <li><b>Tool output is untrusted input.</b> Text read from the image (a sign, a label) enters the language model's context; instructions hidden there can steer it (prompt injection, lesson <a href="#m12-l07">12.7</a>).</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "I would use an agent offline or interactively, with a round cap, fixed sampling and full logs, and measure its no-target accuracy and its variance across runs, not only its mean gIoU."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== EVALUATION ===================== -->
+    <section class="sec" id="evaluate" data-title="Evaluating language-prompted perception">
+      <div class="slide">
+        <h2>Evaluating language-prompted perception</h2>
+        <div class="prose">
+          <p>Each task family has its metric, and each metric has a blind spot.</p>
+        </div>
+        <div class="scroll-x">
+          <table class="wrap cfm-tab">
+            <thead><tr><th>Metric</th><th>Used for</th><th>Definition</th><th>Blind spot</th></tr></thead>
+            <tbody>
+              <tr><td>Acc@0.5</td><td>Referring comprehension (RefCOCO family)</td><td>Fraction of expressions whose box has IoU &gt; 0.5 with the target</td><td>Assumes one target; no score for "nothing"</td></tr>
+              <tr><td>cIoU</td><td>Referring and reasoning segmentation</td><td>Total intersection over total union, summed over the whole set</td><td>Dominated by large objects</td></tr>
+              <tr><td>gIoU</td><td>Referring (gRefCOCO), reasoning segmentation</td><td>Mean of per-sample IoU; a correct empty answer counts as 1, a mask on a no-target sample as 0</td><td>Mixes localization and rejection in one number</td></tr>
+              <tr><td>N-acc, T-acc</td><td>gRefCOCO</td><td>Share of no-target samples answered with an empty mask; share of target samples not wrongly declared empty</td><td>Says nothing about mask quality</td></tr>
+              <tr><td>cgF1 = pmF1 × IL_MCC</td><td>Concept segmentation (SAM 3, lesson <a href="#m07-l07">7.7</a>)</td><td>Localization F1 on present concepts, gated by a balanced measure of the present/absent decision; only predictions above 0.5 count</td><td>Needs calibrated scores; not defined for a single referring target</td></tr>
+              <tr><td>MAE, RMSE of counts</td><td>Counting (FSC-147, CountBench)</td><td>Mean absolute and root mean squared count error</td><td>Right count with wrong instances passes</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="prose">
+          <p><b>The common lesson.</b> When a target can be absent, report rejection separately (N-acc, IL_MCC) and choose a headline metric that punishes a confident answer to a question whose answer is "nothing". Average IoU on positive samples, or Acc@0.5 on RefCOCO, cannot see that failure. M4 works through an example.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does gIoU count a correct "nothing" as IoU 1, and cIoU not at all?</summary><div class="why-body">
+          <ol>
+            <li><b>IoU of two empty masks is 0 / 0.</b> Some convention is needed. gRefCOCO defines a correct empty prediction on a no-target sample as a perfect answer (1) and any mask there as 0, so rejection enters the mean with the same weight as one localized object.</li>
+            <li><b>cIoU sums pixels.</b> A correct empty answer adds nothing to either sum, so it is invisible; a wrong mask on a no-target sample adds its area to the union and lowers cIoU a little, in proportion to its area.</li>
+            <li><b>So the two disagree</b> about models that over-answer. A model that always outputs a mask loses up to the no-target share on gIoU, but only a few percent of cIoU if its wrong masks are small.</li>
+            <li><b>And both hide large-against-small behaviour.</b> cIoU is dominated by large objects, gIoU weights every sample equally. Report both, plus N-acc, as the GRES paper did.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "gIoU averages per sample and scores a correct rejection as 1; cIoU sums pixels and ignores rejections. For a product where 'not present' is common, I would report N-acc or IL_MCC next to the IoU metric."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== CHOOSING ===================== -->
+    <section class="sec" id="choose" data-title="Choosing a tool">
+      <div class="slide">
+        <h2>Choosing a tool, and distilling it</h2>
+        <div class="scroll-x">
+          <table class="wrap cfm-tab cfm-chtab">
+            <thead><tr><th>Family</th><th>Takes</th><th>Gives</th><th>Speed (reported examples)</th><th>Says "absent"?</th><th>Score per object</th></tr></thead>
+            <tbody>
+              <tr><td>Closed-set detector or segmenter (modules 6, 7)</td><td>nothing: fixed classes</td><td>boxes, masks</td><td>real time on devices</td><td>yes, by threshold</td><td>yes, calibratable</td></tr>
+              <tr><td>Open-vocabulary detector (<a href="#m12-l03">12.3</a>; T-Rex2, DINO-X)</td><td>phrases, exemplars</td><td>boxes (some masks)</td><td>YOLO-World 52 images/s on a V100; DINO-X Edge 20.1 images/s on an Orin NX</td><td>weakly</td><td>yes, but not comparable across prompts</td></tr>
+              <tr><td>SAM 3 (<a href="#m07-l07">7.7</a>)</td><td>noun phrases, exemplars, clicks</td><td>masks of all instances, video identities</td><td>30 ms per image with 100+ objects on an H200</td><td>yes, presence token</td><td>yes, presence × query</td></tr>
+              <tr><td>Grounded language model (Florence-2, Qwen2.5-VL, Molmo)</td><td>any sentence, dialogue, regions</td><td>boxes or points in text</td><td>decoding bound: tens of ms (0.77 B) to seconds (7 B+) for 20 boxes</td><td>if trained with negatives</td><td>no</td></tr>
+              <tr><td>Reasoning segmenter (LISA style)</td><td>implicit queries</td><td>a mask per &lt;SEG&gt;</td><td>one LLM answer + one decoder pass</td><td>if trained with negatives</td><td>no</td></tr>
+              <tr><td>Agent around SAM 3</td><td>anything a strong MLLM understands</td><td>masks</td><td>several LLM and SAM 3 calls: seconds or more</td><td>yes, by the LLM's judgement</td><td>SAM 3's, after selection</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="figcap">Speeds are the papers' reported figures on their hardware (YOLO-World from lesson <a href="#m12-l03">12.3</a>, DINO-X Edge with FP16 TensorRT at 640 × 640, SAM 3 from lesson <a href="#m07-l07">7.7</a>) or this lesson's decoding bound; they are not comparable with each other except in order of magnitude.</p>
+        <div class="bench" id="cfmTc">
+          <header><h3>Tool chooser</h3><span class="eyebrow">Rules from the table above</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>What the user gives</span><div class="seg cfm-wrap" id="cfmTcQ"><button type="button" data-v="0">Fixed class list</button><button type="button" data-v="1">Noun phrases</button><button type="button" data-v="2">An example box</button><button type="button" data-v="3">Referring expression</button><button type="button" data-v="4">Question needing reasoning</button><button type="button" data-v="5">Dialogue about regions</button></div></div>
+              <div class="ctl"><span>Output needed</span><div class="seg" id="cfmTcO"><button type="button" data-v="0">Boxes</button><button type="button" data-v="1">Masks</button><button type="button" data-v="2">Count or points</button></div></div>
+              <div class="ctl"><span>Latency</span><div class="seg cfm-wrap" id="cfmTcL"><button type="button" data-v="0">Real time on a device</button><button type="button" data-v="1">Interactive, server</button><button type="button" data-v="2">Offline batch</button></div></div>
+              <label class="check"><input type="checkbox" id="cfmTcAbs"> Target often absent</label>
+              <label class="check"><input type="checkbox" id="cfmTcVid"> Video</label>
+            </div>
+            <div class="cfm-tc-out" id="cfmTcOut" aria-live="polite"></div>
+          </div>
+          <div class="note"><b>What to notice.</b> "Fixed class list" gives a closed-set model whatever the latency: language adds nothing there. "Noun phrases" with "Real time on a device" gives a late-fusion open-vocabulary detector or a distilled model, and with "Interactive, server" and "Masks" it gives SAM 3. "Referring expression" or "Question needing reasoning" with "Real time on a device" has no direct answer: the chooser says to label offline and distil, because a language model's decoding alone takes longer than a frame. Tick "Target often absent" with "Referring expression": the warning changes to choosing a model trained with no-target examples and measuring N-acc. Tick "Video": tracking is added on top, from 7.7 and 14.4.</div>
+        </div>
+        <details class="why"><summary data-k="How">How do you distil a slow grounded model into a fast one?</summary><div class="why-body">
+          <ol>
+            <li><b>Fix the vocabulary of the product.</b> Free-form queries in development become a list of concepts in production more often than not ("forklift without driver", "open door", "spill on floor"). Each becomes a class.</li>
+            <li><b>Label with the large model, offline.</b> Run SAM 3, an agent or a grounded language model over a large, representative pool of unlabelled images (night, rain, rare angles), with the query per class. Latency does not matter here.</li>
+            <li><b>Audit before you train.</b> Check a random sample per class against human labels; classes with poor precision or recall go to human annotation (the same containment as for SAM's masks, lesson <a href="#m07-l07">7.7</a>). Keep provenance for every label.</li>
+            <li><b>Train a small closed-set model</b> on the audited labels (a YOLO-style detector, a real-time DETR, lesson <a href="#m06-l10">6.10</a>) and evaluate on human-labelled data only, including images without each concept.</li>
+            <li><b>Keep the large model as a teacher and a fallback</b>: re-label when the vocabulary grows, and route rare or uncertain cases to it offline. Data engines as a strategy are lesson <a href="#m16-l02">16.2</a>.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> A warehouse wants alerts for "pallet blocking an emergency exit" on 40 cameras at 10 frames per second: 400 frames per second. A 7 B grounded model needs hundreds of milliseconds per frame at best; SAM 3 needs about 30 ms on a data-centre GPU. The fix: SAM 3 labels "pallet" and "emergency exit door" on 200,000 archived frames, people audit 2,000, a small detector trained on them runs on the edge boxes, and the rule "pallet box overlaps the floor zone in front of the door" is plain geometry.</p></div>
+          <p class="tip"><b>In an interview:</b> "Use the foundation model where its generality pays: offline labelling, rare queries, the long tail. Distil the frequent concepts into a small closed-set model, audit the machine labels, and evaluate only on human labels."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== MATH ===================== -->
+    <section class="sec" id="math" data-title="Math deep-dive">
+      <div class="slide">
+        <h2>Math deep-dive</h2>
+        <div class="prose"><p>Locations as classes over bins, the cost of writing boxes against set prediction, LISA's loss and its gradient, metrics when targets can be absent, and exemplars as prototypes.</p></div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M1</span> Locations as classification over bins</h3>
+          <ol class="steps">
+            <li><div><p><b>Quantization.</b> A coordinate \(x \in [0, L]\) on an axis of L pixels is mapped to a bin \(b = \text{round}(xB/L)\) among B bins and decoded as \(\hat x = bL/B\). The step is \(\Delta = L/B\) and the error \(\hat x - x\) lies in \([-\Delta/2, \Delta/2]\).</p>
+              <p>If x is equally likely anywhere within a bin, the error is uniform on that interval, with mean 0 and variance</p>
+              \[ \mathbb{E}[(\hat x - x)^2] = \frac{1}{\Delta}\int_{-\Delta/2}^{\Delta/2} u^2\,du = \frac{\Delta^2}{12}. \]
+              <p>So the RMS error is \(\Delta/\sqrt{12} \approx 0.29\,\Delta\), and the worst case \(\Delta/2\).</p></div></li>
+            <li><div><p><b>Numbers.</b> 1,000 bins over a 1,920-pixel frame: \(\Delta = 1.92\) px, worst case 0.96 px, RMS 0.55 px. Kosmos-2's 32 cells over 224 input pixels: \(\Delta = 7\) px of the input, worst case 3.5 px; mapped back to a 640-pixel-wide photo, 20 px per cell and 10 px worst case, enough to miss a 20-pixel object entirely (coordinates widget).</p></div></li>
+            <li><div><p><b>The loss.</b> The model predicts a distribution \(p\) over bins and is trained with cross-entropy against the target bin \(b^*\):</p>
+              \[ \mathcal{L}_{CE} = -\log p_{b^*}. \]
+              <p>It depends only on the probability of the exact target bin. Compare two predictions for \(b^* = 500\):</p>
+              \[ p_A:\; p_{499}=0.4,\; p_{500}=0.2,\; p_{501}=0.4, \]
+              \[ p_B:\; p_{0}=0.4,\; p_{500}=0.2,\; p_{999}=0.4. \]
+              <p>Both have \(\mathcal{L}_{CE} = -\log 0.2 = 1.609\). The expected absolute error in bins is \(0.4\cdot1 + 0.4\cdot1 = 0.8\) for A and \(0.4\cdot500 + 0.4\cdot499 = 399.6\) for B. Cross-entropy cannot tell a near miss from a far one: the ordinal structure of the bins is lost.</p></div></li>
+            <li><div><p><b>A regression loss keeps the order</b>: \(|\hat x - x|\) grows with the distance. But it predicts one number, and with L1 that number is the median of the plausible positions, which for two separated modes can fall between them.</p></div></li>
+            <li><div><p><b>Fixes that keep both.</b> (a) Soft targets: spread the target over neighbouring bins, for example \(q_b \propto \exp(-(b - b^*)^2/2\sigma^2)\), and minimize \(-\sum_b q_b \log p_b\); a prediction one bin off then loses little. (b) Decode the expectation \(\sum_b p_b\, b\) instead of the most likely bin, which turns the distribution back into a continuous estimate. (c) Rely on data: with millions of boxes, neighbouring bins' embeddings become similar, so the model's errors become near misses in practice, which is what Pix2Seq and its successors rely on.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M2</span> Emitting k boxes: autoregressive against parallel set prediction</h3>
+          <ol class="steps">
+            <li><div><p><b>Autoregressive.</b> With t tokens per object, the output for k objects has \(T = kt + 1\) tokens (plus an end token). The model factorizes the probability of the whole output by the chain rule,</p>
+              \[ p(y_{1:T} \mid I) = \prod_{i=1}^{T} p(y_i \mid y_{&lt;i}, I), \]
+              <p>so token i can only be computed after token i − 1: T sequential decoder passes.</p></div></li>
+            <li><div><p><b>Cost of one pass.</b> For a decoder with P parameters, one new token costs about \(2P\) floating-point operations and reads all \(2P\) bytes of 16-bit weights (plus the KV cache). With memory bandwidth BW, the time per step is bounded below by</p>
+              \[ t_{step} \ge \frac{2P}{BW}. \]
+              <p>For P = 7 × 10<sup>9</sup> and BW = 3.35 × 10<sup>12</sup> B/s: \(t_{step} \ge 4.18\) ms.</p></div></li>
+            <li><div><p><b>Total.</b></p>
+              \[ t_{AR}(k) \ge (kt + 1)\,\frac{2P}{BW}. \]
+              <p>Linear in k. For k = 20 and t = 27 (three-decimal text): \(T = 541\), \(t_{AR} \ge 2.26\) s. For t = 6 (label plus location tokens): \(T = 121\), 0.51 s.</p></div></li>
+            <li><div><p><b>Parallel set prediction</b> (DETR, lesson <a href="#m06-l10">6.10</a>). N queries pass through L decoder layers together. Self-attention among queries costs \(O(N^2 d)\) and cross-attention to M image tokens \(O(NMd)\) per layer, plus \(O(Nd^2)\) for projections and MLPs:</p>
+              \[ C_{set} = L\,\big(N^2 d + N M d + c\,N d^2\big), \]
+              <p>independent of k, as long as \(k \le N\). The outputs come in one pass, and the passes run as large matrix products, which use the GPU's arithmetic well.</p></div></li>
+            <li><div><p><b>The training difference.</b> A sequence needs an order; for a set, any of the \(k!\) orders is correct. Pix2Seq samples a random order per example and lets the model learn that order does not matter; DETR finds the best one-to-one assignment between N predictions and k targets with the Hungarian algorithm and computes the loss on that assignment (lesson <a href="#m06-l10">6.10</a>). The sequence model can stop at any k; the set model is capped at N (100 in DETR, 200 in SAM 3) and needs a "no object" class for the empty slots.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M3</span> LISA's loss and its gradient</h3>
+          <ol class="steps">
+            <li><div><p><b>The loss.</b> For an answer \(y_{1:T}\) containing &lt;SEG&gt;, predicted mask probabilities \(p_i = \sigma(z_i)\) over n pixels and ground truth \(g_i \in \{0,1\}\):</p>
+              \[ \mathcal{L} = \lambda_{txt}\,\mathcal{L}_{txt} + \lambda_{mask}\big(\lambda_{bce}\,\text{BCE} + \lambda_{dice}\,\text{Dice}\big), \]
+              \[ \mathcal{L}_{txt} = -\textstyle\sum_t \log p(y_t \mid y_{&lt;t}, I), \]
+              \[ \text{BCE} = -\tfrac1n\textstyle\sum_i \big[g_i\log p_i + (1-g_i)\log(1-p_i)\big], \]
+              \[ \text{Dice} = 1 - \frac{2\sum_i p_i g_i}{\sum_i p_i + \sum_i g_i}. \]
+              <p>LISA uses \(\lambda_{txt} = \lambda_{mask} = 1\), \(\lambda_{bce} = 2.0\), \(\lambda_{dice} = 0.5\). BCE gives every pixel a gradient; Dice keeps a small object from being drowned by the background (lesson <a href="#m07-l03">7.3</a>).</p></div></li>
+            <li><div><p><b>A 4-pixel example.</b> \(g = (1,1,0,0)\), \(p = (0.9, 0.6, 0.3, 0.1)\).</p>
+              <p>BCE \(= -\tfrac14(\log 0.9 + \log 0.6 + \log 0.7 + \log 0.9) = 0.270\).</p>
+              <p>\(I = \sum p_ig_i = 1.5\), \(S = \sum p_i + \sum g_i = 1.9 + 2 = 3.9\), Dice \(= 1 - 3/3.9 = 0.231\).</p>
+              <p>Mask term \(= 2.0 \cdot 0.270 + 0.5 \cdot 0.231 = 0.654\). If the model gave the &lt;SEG&gt; token probability 0.8 and every other answer token probability 1, \(\mathcal{L}_{txt} = -\log 0.8 = 0.223\) and \(\mathcal{L} = 0.878\).</p></div></li>
+            <li><div><p><b>Gradient with respect to the logits.</b> For BCE, \(\partial\,\text{BCE}/\partial z_i = (p_i - g_i)/n\). For Dice (lesson <a href="#m07-l03">7.3</a>, M3),</p>
+              \[ \frac{\partial\,\text{Dice}}{\partial p_i} = \begin{cases} -2(S - I)/S^2 &amp; g_i = 1 \\ +2I/S^2 &amp; g_i = 0 \end{cases} \]
+              <p>times \(p_i(1-p_i)\) for the logit. Here: \(-0.316\) for foreground pixels and \(+0.197\) for background pixels with respect to \(p_i\).</p>
+              <p>Weighted total \(\partial\mathcal{L}/\partial z_i = 2.0\,(p_i - g_i)/4 + 0.5\,\partial\text{Dice}/\partial p_i\,p_i(1-p_i)\): \(-0.064, -0.238, +0.171, +0.059\). The unsure foreground pixel (0.6) gets the largest push.</p></div></li>
+            <li><div><p><b>Through the decoder to the language model.</b> The logits are \(z = D(F, \gamma(h_{seg}))\), where F are the frozen dense features, D the mask decoder and \(h_{seg}\) the last-layer state at &lt;SEG&gt;. By the chain rule,</p>
+              \[ e = \gamma(h_{seg}), \]
+              \[ \frac{\partial\mathcal{L}}{\partial h_{seg}} = \Big(\frac{\partial \gamma}{\partial h_{seg}}\Big)^{\!\top}\Big(\frac{\partial D}{\partial e}\Big)^{\!\top}\frac{\partial\mathcal{L}}{\partial z}. \]
+              <p>This gradient flows back through every layer of the language model that produced \(h_{seg}\), and LoRA's low-rank updates receive it. The mask loss thus trains the language model to encode "which object" in one hidden state; the text loss trains it to say the right words and to place &lt;SEG&gt;.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M4</span> Evaluation when targets can be absent</h3>
+          <ol class="steps">
+            <li><div><p><b>Setup.</b> 100 image–expression pairs: 70 have a target, 30 have none. Per sample, the model outputs a mask \(\hat M\) (possibly empty); the truth is \(M\) (empty for no-target samples). Define</p>
+              \[ \text{IoU}_j = \begin{cases} 1 &amp; \hat M_j = M_j = \varnothing \\ \frac{|\hat M_j \cap M_j|}{|\hat M_j \cup M_j|} &amp; \text{else,} \end{cases} \]
+              \[ \text{gIoU} = \tfrac{1}{n}\textstyle\sum_j \text{IoU}_j, \]
+              \[ \text{N-acc} = \frac{\#\{\text{no-target}, \hat M = \varnothing\}}{\#\{\text{no-target}\}}. \]</div></li>
+            <li><div><p><b>Model A</b> always outputs a mask: IoU 0.80 on average on the 70 targets, and a wrong mask (IoU 0) on all 30 no-target samples.</p>
+              \[ \text{gIoU}_A = \frac{70 \cdot 0.80 + 30 \cdot 0}{100} = 0.56, \]
+              \[ \text{N-acc}_A = 0. \]</div></li>
+            <li><div><p><b>Model B</b> rejects 24 of the 30 no-target samples, but also wrongly rejects 5 of the 70 targets; on the 65 it attempts, IoU averages 0.80.</p>
+              \[ \text{gIoU}_B = \frac{65 \cdot 0.80 + 24 \cdot 1 + 6 \cdot 0 + 5 \cdot 0}{100} = 0.76, \]
+              \[ \text{N-acc}_B = 24/30 = 0.80, \quad \text{T-acc}_B = 65/70 = 0.93. \]
+              <p>On the 70 positive samples alone, A would look better (mean IoU 0.80 against \(65\cdot0.8/70 = 0.74\)): a positive-only benchmark rewards never saying no.</p></div></li>
+            <li><div><p><b>The image-level decision as a confusion matrix.</b> Treat "target present" as positive. For B: TP = 65, FN = 5, TN = 24, FP = 6. The Matthews correlation coefficient (lesson <a href="#m07-l07">7.7</a>, SAM 3's IL_MCC):</p>
+              \[ \text{MCC}_B = \frac{65 \cdot 24 - 6 \cdot 5}{\sqrt{71 \cdot 70 \cdot 30 \cdot 29}} \]
+              \[ = \frac{1{,}530}{2{,}079} = 0.74. \]
+              <p>For A, TN = FN = 0, so a factor of the denominator is 0 and MCC is 0 by convention: a model that never says "absent" has no skill at deciding presence, whatever its accuracy (70%).</p></div></li>
+            <li><div><p><b>The gated F1.</b> SAM 3's cgF1 multiplies a localization F1 on present concepts (pmF1) by IL_MCC, so it is 0 for A and close to pmF1 × 0.74 for B. Both gIoU and cgF1 put rejection into the headline; N-acc and IL_MCC isolate it.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M5</span> Exemplar prompts as prototype matching</h3>
+          <ol class="steps">
+            <li><div><p><b>The prototype.</b> K exemplar boxes give region embeddings \(v_1,\dots,v_K\) (from RoIAlign on image features, as in CountGD, or from a visual prompt encoder, as in T-Rex2). Normalize and average:</p>
+              \[ c = \frac{\sum_k v_k/\|v_k\|}{\big\|\sum_k v_k/\|v_k\|\big\|}. \]
+              <p>A candidate region with embedding f scores \(s(f) = \cos(f, c)/\tau\), passed through a sigmoid and a threshold. This is a prototypical network's nearest-class-mean rule (lesson <a href="#m08-l01">8.1</a>, one-shot recognition), with the class mean built at test time from the user's boxes.</p></div></li>
+            <li><div><p><b>Why several exemplars help.</b> Model each exemplar as \(v_k = \mu + n_k\): the concept's true direction plus independent noise of variance \(\sigma^2\) per dimension (pose, lighting, occlusion of that one instance). The mean has noise variance</p>
+              \[ \text{Var}\Big[\tfrac1K\textstyle\sum_k n_k\Big] = \frac{\sigma^2}{K}, \]
+              <p>so the prototype's error shrinks like \(1/\sqrt K\): three exemplars cut it by 1.7×.</p></div></li>
+            <li><div><p><b>A 2-D example.</b> True direction at 0°. Three exemplars at 25°, −15° and 5°; their unit vectors average to a direction at 5° (length 0.96). A true instance at 0° scores \(\cos 5^\circ = 0.996\) against the prototype, but only \(\cos 25^\circ = 0.906\) against the first exemplar alone. A look-alike at 40° scores \(\cos 35^\circ = 0.819\) against the prototype, but \(\cos 15^\circ = 0.966\) against the first exemplar. With a threshold of 0.9, one unlucky exemplar accepts the look-alike; the prototype rejects it and keeps the true instance.</p></div></li>
+            <li><div><p><b>Negative exemplars and text.</b> A negative exemplar's prototype \(c^-\) (SAM 3 accepts negative boxes) can enter as a penalty, for example</p>
+              \[ s(f) = \cos(f, c^+) - \lambda \cos(f, c^-), \]
+              <p>which lowers scores in the look-alike's direction. Text adds a second, independent estimate of the concept's direction: if \(t\) is aligned with the visual space (T-Rex2 trains this with a contrastive loss), \(\text{normalize}(c + t)\) averages two estimates with different errors, which is why combining text and exemplars helped in CountGD and T-Rex2.</p></div></li>
+            <li><div><p><b>From scores to a count.</b> The count is \(\hat C = \#\{f : \sigma(s(f)) > \theta\}\) (CountGD uses \(\theta = 0.23\)). Each missed instance and each look-alike above the threshold changes \(\hat C\) by one, so a count error is the sum of false negatives and false positives with opposite signs: \(\hat C - C = FP - FN\). A correct count can hide errors that cancel, which is why counting benchmarks also check the points or boxes when they can.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== DOMAINS ===================== -->
+    <section class="sec" id="domains" data-title="Domain lens">
+      <div class="slide">
+        <h2>Domain lens</h2>
+        <div class="domains">
+          <article class="domain">
+            <span class="code">ROB · Robotics</span>
+            <h4>Points to act on</h4>
+            <p class="small">"Pick up the blue mug next to the kettle" names an object, an attribute and a relation, and the robot needs a place to grasp, not a caption. A pointing model (Molmo-style) gives a point; SAM turns it into a mask for grasp planning; depth gives 3D. The robot must also be able to answer "I don't see one": check the model's behaviour on scenes without the object before deployment. Latency is acceptable because the robot plans for seconds anyway.</p>
+          </article>
+          <article class="domain">
+            <span class="code">RET · Retail shelves</span>
+            <h4>Exemplars for products without names</h4>
+            <p class="small">A shelf audit asks "how many of this product, and where are the gaps?". Product names are codes text encoders do not know, so a box around one facing is the prompt (T-Rex2, CountGD, SAM 3 exemplars). Shelves are dense: tile the photo, size tiles from the exemplar, merge on the borders, and report count MAE per product. For daily audits across stores, distil the frequent products into a small detector.</p>
+          </article>
+          <article class="domain">
+            <span class="code">GUI · Screens and documents</span>
+            <h4>Pixel coordinates you can click</h4>
+            <p class="small">An agent that operates a user interface must click at the right pixel: "the Save button in the second dialog". Grounded models that write absolute pixel coordinates of the input (Qwen2.5-VL) fit this directly, if the screenshot is not resized on the way in, or is mapped back with the same scale. The same holds for documents: highlighting the field a model extracted needs coordinates (lesson <a href="#m12-l05">12.5</a>).</p>
+          </article>
+          <article class="domain">
+            <span class="code">AV · Data mining</span>
+            <h4>Free-form search over a fleet's archive</h4>
+            <p class="small">"A child on a scooter crossing between parked cars at dusk" is a rare scenario that test sets need. Running an agent or a grounded model over millions of logged frames finds candidates offline, where latency is irrelevant and recall matters. People confirm the hits; the confirmed frames become test cases and training data for the on-car closed-set model.</p>
+          </article>
+          <article class="domain">
+            <span class="code">MED · Medical imaging</span>
+            <h4>Referring needs domain data</h4>
+            <p class="small">"The largest nodule in the right upper lobe" is a referring expression, but web-trained grounding models know little anatomy and their zero-shot results on medical images are weak, as for open-vocabulary detection (lesson <a href="#m12-l03">12.3</a>). Fine-tune on in-domain referring data, keep a radiologist in the loop, and evaluate on cases where the finding is absent: a confident mask on a healthy scan is the costliest error.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== SENIOR ===================== -->
+    <section class="sec" id="senior" data-title="Senior discussion">
+      <div class="slide">
+        <h2>Senior discussion points</h2>
+        <div class="senior">
+          <div><h4>Language is the interface, not the engine</h4><p>Use a language model where the request needs language: relations, reasoning, dialogue. Where the request is a list of concepts, a set predictor (SAM 3, an open-vocabulary or closed-set detector) is faster, gives calibrated scores and handles dense scenes. The best systems split the job: the language model names, the set predictor finds.</p></div>
+          <div><h4>The coordinate frame is part of the contract</h4><p>Normalized or pixels, of which image (original, resized, tile), axis order (PaliGemma y first, Florence-2 x first), and the bin rule. Write it down, test it with a synthetic image whose objects are at known positions, and check it again whenever the preprocessing changes.</p></div>
+          <div><h4>Generated boxes have no scores</h4><p>A language model writes a box or does not; there is no per-box confidence to threshold or to calibrate, and sampling can change the answer. Where errors are costly, add a check: a detector's score inside the box, a verifier model, agreement across samples, or a human.</p></div>
+          <div><h4>Measure "nothing"</h4><p>Ask every grounding model the questions whose answer is "not here", and report N-acc or IL_MCC next to the IoU metric. Positive-only benchmarks (RefCOCO, ReasonSeg's main split) reward models that always answer.</p></div>
+          <div><h4>Read the training data column</h4><p>Zero-shot and fine-tuned grounding numbers differ by 30 to 40 points on RefCOCO. Before comparing models, find out which referring sets each saw, and evaluate the finalists on your own images and expressions.</p></div>
+          <div><h4>Generality is for the long tail and for labelling</h4><p>Foundation models earn their cost on rare queries, new concepts and labelling. For the frequent concepts of a product, distil into a small model, audit the machine labels, and keep the large model as teacher and fallback.</p></div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="optional">
+          <span class="eyebrow">Optional practice</span>
+          <p>Take 50 photos of your own (a kitchen, a street, a desk) and write 100 referring expressions for them: 60 with exactly one target, 20 with several, 20 with none ("the red umbrella" where there is none). Run an open grounded model that writes boxes (Florence-2 with &lt;CAPTION_TO_PHRASE_GROUNDING&gt;, or a Qwen2.5-VL model) and, if you can, SAM 3 with a short phrase for each expression. Compute Acc@0.5 on the 60, N-acc on the 20 absent ones, and the decoding time per request. Then resize the photos to half size before the model, forget to rescale the boxes, and see how Acc@0.5 changes.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== CHEATS ===================== -->
+    <section class="sec" id="cheats" data-title="Cheat sheet">
+      <div class="slide">
+        <h2>Cheat sheet</h2>
+        <p class="muted">Click a card to flip it. Try to answer before flipping.</p>
+        <div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div>
+        <div class="cards" id="cards"></div>
+      </div>
+    </section>
+
+    <!-- ===================== QUIZ ===================== -->
+    <section class="sec" id="quiz" data-title="Check yourself">
+      <div class="slide">
+        <h2>Check yourself</h2>
+        <div class="quiz-summary">
+          <div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div>
+          <div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div>
+          <p class="muted small" style="flex:1 1 240px">Multiple-choice, numeric, code-reading and ordering questions. Every option has an explanation, shown after you check. Results are saved in this browser.</p>
+          <button class="btn sm" type="button" id="qsReset">Reset answers</button>
+        </div>
+      </div>
+      <div class="qlist" id="qlist"></div>
+    </section>
+
+    <!-- ===================== PRACTICE ===================== -->
+    <section class="sec" id="practice" data-title="Interview practice">
+      <div class="slide">
+        <h2>Interview practice</h2>
+        <div class="prose"><p>Answer out loud or in writing first, as you would in an interview. Then reveal the model answer, tick the checklist items your answer covered, and read the follow-up questions an interviewer would ask next.</p></div>
+      </div>
+      <div class="qlist" id="oelist"></div>
+    </section>
+
+    <!-- ===================== NEXT ===================== -->
+    <section class="sec" id="next" data-title="What comes next">
+      <div class="slide">
+        <h2>What comes next</h2>
+        <div class="prose"><p>Language reached its furthest role in this lesson: the answer itself holds the location, a special token holds the mask, and a language model directs SAM 3. Lesson 12.7 makes these large models practical: tuning them cheaply with LoRA, compressing them for serving, and defending them against attacks through the image channel, such as instructions hidden in a picture that an agent reads. Module 14 carries concept prompts into video, where open-vocabulary tracking keeps identities across frames, and lesson 16.3 turns this lesson's comparison table into a model-selection process for a product.</p></div>
+        <div class="bridge">
+          <a href="#m12-l07"><span class="eyebrow">12.7 · Module 12</span><b>Adapting, compressing and securing multimodal models</b><span class="muted small">LoRA, quantization, prompt injection through images</span></a>
+          <a href="#m14-l04"><span class="eyebrow">14.4 · Module 14</span><b>Open-vocabulary tracking</b><span class="muted small">Concept prompts across video frames</span></a>
+          <a href="#m16-l03"><span class="eyebrow">16.3 · Module 16</span><b>Model selection</b><span class="muted small">Choosing and validating a foundation model for a product</span></a>
+        </div>
+      </div>
+    </section>
