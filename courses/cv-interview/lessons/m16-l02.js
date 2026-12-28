@@ -119,16 +119,17 @@ const ALCore = (function () {
     return { step, curve, pool, labelled, lab, given, Wt, rff, picks, opt };
   }
   function run(opt) { const r = makeRun(opt); while (r.step()) { /* next batch */ } return r; }
-  /* full-label reference: the same model trained on all 2,000 true labels */
-  function fullRef(seed, imb) {
+  /* full-label reference: the same model trained on all 2,000 true labels, in 4 chunks of 120 steps */
+  function makeFull(seed, imb) {
     const du = rngU(seed * 7919 + 11), dg = gauss(rngU(seed * 104729 + 3));
     const pool = sample(2000, du, dg, imb), test = sample(1500, du, dg, imb);
     const ru = rngU(seed * 31 + 5), rg = gauss(rngU(seed * 37 + 9)), rff = makeRFF(ru, rg);
     const Fp = feats(rff, pool.X, pool.n), Ft = feats(rff, test.X, test.n), Wt = new Float64Array(C * P);
-    const idx = [...Array(pool.n).keys()]; for (let k = 0; k < 4; k++) train(Wt, Fp, idx, Array.from(pool.y));
-    return balAcc(Wt, Ft, test.y, test.n);
+    const idx = [...Array(pool.n).keys()], lab = Array.from(pool.y); let k = 0, res = null;
+    return { step() { if (k < 4) { train(Wt, Fp, idx, lab); k++; } if (k === 4 && !res) res = balAcc(Wt, Ft, test.y, test.n); return !res; }, result: () => res };
   }
-  return { rngU, gauss, BLOBS, C, D, P, STRATS, sample, makeRFF, feats, probs, train, balAcc, makeRun, run, fullRef };
+  function fullRef(seed, imb) { const f = makeFull(seed, imb); while (f.step()) { /* next chunk */ } return f.result(); }
+  return { rngU, gauss, BLOBS, C, D, P, STRATS, sample, makeRFF, feats, probs, train, balAcc, makeRun, run, makeFull, fullRef };
 })();
 /* AL-CORE-END */
 
@@ -324,18 +325,17 @@ const Lab = (function () {
   const COLS = ["--muted", "--bad", "--hot", "--good", "--accent"];
   const CLS = ["--accent", "--hot", "--good", "--bad"];
   const MARKS = [10, 20, 50, 100, 200];
-  let seed = 1, view = 2, runs = null, cur = 0, raf = 0, running = false, full = null, cfg = null;
+  let seed = 1, view = 2, runs = null, cur = 0, raf = 0, running = false, full = null, fullRun = null, cfg = null, pool0 = null;
   function opts() { return { seed, imb: $("#dsLabImb").checked, noise: $("#dsLabNoise").checked ? 0.2 : 0, budget: 200, batch: 10, init: 10 }; }
-  function reset() { stop(); runs = null; full = null; cur = 0; cfg = opts(); render(); }
+  function reset() { stop(); runs = null; full = null; fullRun = null; cur = 0; cfg = opts(); pool0 = ALCore.makeRun({ ...cfg, strat: "random" }).pool; render(); }
   function frame() {
     const t0 = performance.now();
-    while (cur < 5 && performance.now() - t0 < 14) {
-      if (!runs[cur]) runs[cur] = ALCore.makeRun({ ...cfg, strat: ALCore.STRATS[cur] });
-      if (!runs[cur].step()) cur++;
+    while (cur < 6 && performance.now() - t0 < 14) {
+      if (cur < 5) { if (!runs[cur]) runs[cur] = ALCore.makeRun({ ...cfg, strat: ALCore.STRATS[cur] }); if (!runs[cur].step()) cur++; }
+      else { if (!fullRun) fullRun = ALCore.makeFull(cfg.seed, cfg.imb); if (!fullRun.step()) { full = fullRun.result(); cur++; } }
     }
-    if (cur >= 5 && !full) full = ALCore.fullRef(cfg.seed, cfg.imb);
     render();
-    if (cur < 5 || !full) raf = requestAnimationFrame(frame); else { running = false; raf = 0; $("#dsLabRun").textContent = "Run again"; }
+    if (cur < 6) raf = requestAnimationFrame(frame); else { running = false; raf = 0; $("#dsLabRun").textContent = "Run again"; }
   }
   function run() { if (running) return; reset(); runs = [null, null, null, null, null]; running = true; $("#dsLabRun").textContent = "Training…"; raf = requestAnimationFrame(frame); }
   function stop() { if (raf) cancelAnimationFrame(raf); raf = 0; running = false; const b = $("#dsLabRun"); if (b) b.textContent = "Run all five"; }
@@ -363,8 +363,7 @@ const Lab = (function () {
     const col = (c, a) => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
     g.fillStyle = col(bg, 1); g.fillRect(0, 0, W, H);
     const r = runs && runs[view];
-    const ref = r || ALCore.makeRun({ ...(cfg || opts()), strat: ALCore.STRATS[view] });
-    const P = ref.pool;
+    const P = r ? r.pool : pool0;
     if (r && r.curve.length) {
       const G = 52, cell = W / G, X = new Float64Array(2 * G * G);
       for (let j = 0; j < G; j++) for (let i = 0; i < G; i++) { X[2 * (j * G + i)] = (i + 0.5) / G; X[2 * (j * G + i) + 1] = 1 - (j + 0.5) / G; }
@@ -477,7 +476,7 @@ const QS = [
   { id: "rare3p", type: "numeric", diff: 2,
     stem: "<p>A condition appears in 0.2% of images, independently. How many random images do you need for a 95% chance of seeing it at least once? (Round up.)</p>",
     answer: 1497, tol: 5, unit: "images",
-    mistakes: { "500": "1/p is the expected wait for one occurrence, not a 95% guarantee.", "1500": "That is the 3/p approximation; the exact value is ln 0.05 / ln 0.998 = 1,496.4, so 1,497.", "30000": "That is 60/p; the question asks for at least one occurrence." },
+    mistakes: { "500": "1/p is the expected wait for one occurrence, not a 95% guarantee.", "30000": "That is 60/p; the question asks for at least one occurrence." },
     explain: "<p>(1 − 0.002)^n ≤ 0.05 ⇒ n ≥ ln 0.05 / ln 0.998 = 1,496.4, so 1,497. The 3/p rule gives 1,500.</p>" },
   { id: "assistpay", type: "multi", diff: 2,
     stem: "<p>A model proposes labels and people check them (9 s per check), redoing rejected ones from scratch. In which cases does pre-labelling save annotation time? Select all that apply.</p>",
