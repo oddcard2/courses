@@ -149,30 +149,37 @@ function gn11FidExact(d, delta, s, c) {
   return { mean: delta * delta, cov, fid: delta * delta + cov, nc };
 }
 const GN11_SIZES = [1000, 2000, 5000, 10000, 20000, 50000];
-/* draw 50,000 samples of each and take the estimate at every N in GN11_SIZES (the first N samples) */
-function gn11FidSeries(d, delta, s, c, seed) {
+/* draw 50,000 samples of each and take the estimate at every N in GN11_SIZES (the first N samples).
+   gn11FidRunner does it in steps (advance(k) adds k samples to each set), so the page can stay responsive. */
+function gn11FidRunner(d, delta, s, c, seed) {
   const nc = Math.round(c * d), mu = delta / Math.sqrt(d), g1 = gauss(rngU(seed * 7919 + 1)), g2 = gauss(rngU(seed * 104729 + 7));
   const S = [new Float64Array(d), new Float64Array(d)], Q = [new Float64Array(d * d), new Float64Array(d * d)], x = new Float64Array(d), out = [];
-  let si = 0; const nMax = GN11_SIZES[GN11_SIZES.length - 1];
-  for (let n = 1; n <= nMax; n++) {
-    for (let w = 0; w < 2; w++) {
-      if (w === 0) for (let i = 0; i < d; i++) x[i] = g1();
-      else for (let i = 0; i < d; i++) x[i] = mu + (i < d - nc ? s : 0) * g2();
-      const Sw = S[w], Qw = Q[w];
-      for (let i = 0; i < d; i++) { const xi = x[i]; Sw[i] += xi; const row = i * d; for (let j = i; j < d; j++) Qw[row + j] += xi * x[j]; }
+  let si = 0, n = 0; const nMax = GN11_SIZES[GN11_SIZES.length - 1];
+  function advance(k) {
+    const stop = Math.min(nMax, n + k);
+    while (n < stop) {
+      n++;
+      for (let w = 0; w < 2; w++) {
+        if (w === 0) for (let i = 0; i < d; i++) x[i] = g1();
+        else for (let i = 0; i < d; i++) x[i] = mu + (i < d - nc ? s : 0) * g2();
+        const Sw = S[w], Qw = Q[w];
+        for (let i = 0; i < d; i++) { const xi = x[i]; Sw[i] += xi; const row = i * d; for (let j = i; j < d; j++) Qw[row + j] += xi * x[j]; }
+      }
+      if (n === GN11_SIZES[si]) {
+        const st = [0, 1].map(w => {
+          const m = Array.from(S[w], v => v / n), C = new Float64Array(d * d);
+          for (let i = 0; i < d; i++) for (let j = i; j < d; j++) { const v = (Q[w][i * d + j] - n * m[i] * m[j]) / (n - 1); C[i * d + j] = v; C[j * d + i] = v; }
+          return { m, C };
+        });
+        out.push(Object.assign({ n }, gn11FidStats(st[1].m, st[1].C, st[0].m, st[0].C, d)));
+        si++;
+      }
     }
-    if (n === GN11_SIZES[si]) {
-      const st = [0, 1].map(w => {
-        const m = Array.from(S[w], v => v / n), C = new Float64Array(d * d);
-        for (let i = 0; i < d; i++) for (let j = i; j < d; j++) { const v = (Q[w][i * d + j] - n * m[i] * m[j]) / (n - 1); C[i * d + j] = v; C[j * d + i] = v; }
-        return { m, C };
-      });
-      out.push(Object.assign({ n }, gn11FidStats(st[1].m, st[1].C, st[0].m, st[0].C, d)));
-      si++;
-    }
+    return n >= nMax;
   }
-  return out;
+  return { advance, out, progress: () => n / nMax };
 }
+function gn11FidSeries(d, delta, s, c, seed) { const r = gn11FidRunner(d, delta, s, c, seed); r.advance(Infinity); return r.out; }
 /* Chong and Forsyth's extrapolation: least-squares line FID_N = a + b / N over N >= 5,000; FID_inf = a */
 function gn11FitInf(series) {
   const p = series.filter(e => e.n >= 5000), xs = p.map(e => 1 / e.n), ys = p.map(e => e.fid), n = xs.length;
@@ -199,13 +206,18 @@ const Fid = (function () {
   const DIMS = [16, 64], COLL = [0, 0.1, 0.25, 0.5];
   let di = 1, delta = 1, s = 0.9, ci = 0, seed = 1, series = null, timer = 0, busy = false;
   function exact() { return gn11FidExact(DIMS[di], delta, s, COLL[ci]); }
+  /* sample in chunks of about 40 ms so the page stays responsive; a new request cancels the running one */
   function compute() {
     clearTimeout(timer); busy = true; series = null; render();
-    timer = setTimeout(() => {
-      const t = performance.now();
-      series = gn11FidSeries(DIMS[di], delta, s, COLL[ci], seed);
-      series.ms = performance.now() - t; busy = false; render();
-    }, 30);
+    const run = gn11FidRunner(DIMS[di], delta, s, COLL[ci], seed); let ms = 0;
+    const step = () => {
+      const t = performance.now(); let done = false;
+      while (!done && performance.now() - t < 40) done = run.advance(500);
+      ms += performance.now() - t;
+      if (done) { series = run.out; series.ms = ms; busy = false; render(); }
+      else { const p = $("#gn11FidProg"); if (p) p.textContent = "sampling… " + Math.round(100 * run.progress()) + "%"; timer = setTimeout(step, 0); }
+    };
+    timer = setTimeout(step, 30);
   }
   function plot() {
     const svg = $("#gn11FidSvg"); svg.innerHTML = "";
@@ -238,7 +250,7 @@ const Fid = (function () {
       rows.push(["FID, N = 1,000", e1.fid.toFixed(3), "bias " + (e1.fid - ex.fid >= 0 ? "+" : "") + (e1.fid - ex.fid).toFixed(3) + " (mean " + e1.mean.toFixed(3) + ", cov " + e1.cov.toFixed(3) + ")"]);
       rows.push(["FID, N = 50,000", e5.fid.toFixed(3), "bias " + (e5.fid - ex.fid >= 0 ? "+" : "") + (e5.fid - ex.fid).toFixed(3)]);
       rows.push(["FID∞ (line over N ≥ 5,000)", f.a.toFixed(3), "slope " + Math.round(f.b) + " per 1/N; " + (series.ms / 1000).toFixed(1) + " s here"]);
-    } else rows.push(["Estimates", busy ? "computing…" : "–", "d = " + d]);
+    } else rows.push(["Estimates", busy ? "computing…" : "–", busy ? '<span id="gn11FidProg">sampling…</span>' : "d = " + d]);
     $("#gn11FidRes").innerHTML = resHTML(rows);
     const tb = $("#gn11FidTab");
     tb.innerHTML = series ? series.map(e => `<tr><td class="num">${fmtN(e.n)}</td><td class="num">${e.mean.toFixed(3)}</td><td class="num">${e.cov.toFixed(3)}</td><td class="num">${e.fid.toFixed(3)}</td></tr>`).join("") : `<tr><td colspan="4" class="muted">${busy ? "computing…" : ""}</td></tr>`;
@@ -462,7 +474,7 @@ const Memo = (function () {
   const NOTES = [
     () => "Per prompt: 94 / 350,000 = " + (94 / 350000 * 100).toFixed(3) + "%. Per generated image: " + (94 / 175e6).toExponential(1) + ". Rare on average, certain for the right prompts.",
     () => "At similar FID (2.9 against 2.9–3.2) the diffusion models regenerated " + (232 / 150).toFixed(2) + "–" + (301 / 150).toFixed(2) + " times as many training images as StyleGAN-ADA.",
-    () => "Removing " + (5275 / 50000 * 100).toFixed(1) + "% of the images as near-duplicates cut the regenerated images by " + ((1 - 986 / 1280) * 100).toFixed(0) + "%, not to zero: 986 is " + (986 / 50000 * 100).toFixed(1) + "% of the training set."
+    () => "Removing " + (Math.round(5275 / 50000 * 1000) / 10).toFixed(1) + "% of the images as near-duplicates cut the regenerated images by " + ((1 - 986 / 1280) * 100).toFixed(0) + "%, not to zero: 986 is " + (986 / 50000 * 100).toFixed(1) + "% of the training set."
   ];
   function render() {
     const svg = $("#gn11MemSvg"); svg.innerHTML = "";
