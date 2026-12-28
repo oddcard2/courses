@@ -4,7 +4,7 @@
  * Lesson ids are m<module, 2 digits>-l<lesson, 2 digits>, e.g. m03-l05 is lesson 3.5.
  */
 window.COURSE = {
-  version: "32",
+  version: "33",
   title: "CV Interview Prep",
   storeKey: "cvprep",
   home: {
@@ -71,9 +71,9 @@ window.COURSE = {
       "Multi-view geometry essentials", "Structure-from-Motion and SLAM", "Learned stereo and multi-view stereo",
       "Monocular depth", "Learning on point clouds", "LiDAR 3D object detection", "Multi-camera BEV perception",
       "Neural radiance fields", "3D Gaussian Splatting", "Feed-forward 3D foundation models and 3D generation"] },
-    { n: 16, title: "CV System Design and Production", era: "Applied", pri: "core", hours: 9, lessons: [
+    { n: 16, title: "CV System Design and Production", era: "Applied", pri: "core", hours: 16, lessons: [
       "The system design interview", "Data strategy", "Model selection", "Evaluation beyond mAP",
-      "Deployment and monitoring", "Domain case studies", "Senior judgment"] },
+      "Deployment and monitoring", "Domain case studies", "More domain case studies", "Senior judgment"] },
     { n: 17, title: "Final Review and Mock Interviews", era: "Review", pri: "core", hours: 7, lessons: [
       "The big picture", "Rapid-fire fundamentals", "Mock interview A — Senior applied CV engineer",
       "Mock interview B — Research-leaning senior", "Mock interview C — Specialist round", "Presenting your own work"] }
@@ -156,6 +156,14 @@ window.COURSE = {
     "m12-l04": { q: 14, min: 120, html: 2 },
     "m12-l05": { q: 14, min: 115, html: 2 },
     "m12-l06": { q: 14, min: 115, html: 2 },
-    "m12-l07": { q: 14, min: 120, html: 2 }
+    "m12-l07": { q: 14, min: 120, html: 2 },
+    "m16-l01": { q: 14, min: 115, html: 2 },
+    "m16-l02": { q: 14, min: 115, html: 2 },
+    "m16-l03": { q: 14, min: 120, html: 2 },
+    "m16-l04": { q: 14, min: 120, html: 2 },
+    "m16-l05": { q: 14, min: 118, html: 2 },
+    "m16-l06": { q: 14, min: 120, html: 2 },
+    "m16-l07": { q: 14, min: 120, html: 2 },
+    "m16-l08": { q: 14, min: 115, html: 2 }
   }
 };

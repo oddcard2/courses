@@ -14,11 +14,6 @@ Status: todo · Owner: agent · From: —
 What: many older widgets draw a wide SVG (viewBox about 680 px) inside `.scroll-x` with no minimum width, so at 390 px the whole diagram shrinks to about half size and its text becomes hard to read (for example 3.2's Inception builder). Lesson 3.1 fixes its own widgets (stacked figures, or a `min-width` so the diagram scrolls sideways). Decide on one approach for the course or for `shared/` and apply it.
 Done when: every widget's text is readable at 390 px, and `tools/screens.py` shows no unintended change at 1280 px.
 
-## T-021 · Write module 16 (CV system design and production), 8 lessons
-Status: doing · Lesson: m16-l01 to m16-l08 · Owner: agent · From: T-004
-What: step 7 of the rewrite order (phase 4), see `PLAN.md` → Decisions. Start after T-020. First propose outlines for all lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. New lessons: add them to `ready` in the catalog when they reach `review`.
-Done when: all 8 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
-
 ## T-025 · Write module 13 (Generative models for vision), 11 lessons
 Status: todo · Lesson: m13-l01 to m13-l11 · Owner: agent · From: T-004
 What: step 11 of the rewrite order (phase 6), see `PLAN.md` → Decisions. Start after T-021. First propose outlines for all 11 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. New lessons: add them to `ready` in the catalog when they reach `review`. Full depth (course rules).
@@ -215,7 +210,33 @@ Status: todo · Lesson: m09-l02 · Owner: agent · From: T-020
 What: after PR #180 (9.2) is merged, its pointers for attacks on vision–language models beyond typographic attacks still name lesson 12.4 (in the text, the "Leads to" line and the bridge card titled "Attacks on vision–language models"). Since decision 2026-12-28 those attacks are taught in 12.7 "Adapting, compressing and securing multimodal models": change the links to `#m12-l07` and the eyebrow to 12.7. Not done in the module 12 wrap-up because #180 changes the same files.
 Done when: 9.2 has no pointer to 12.4 for attacks, and its links to 12.7 work.
 
+## T-066 · Review module 16
+Status: todo · Lesson: m16-l01 to m16-l08 · Owner: you · From: T-021
+What: read the eight new lessons of module 16 (PRs #209 16.1, #211 16.2, #210 16.3, #213 16.4, #214 16.5, #212 16.6, #216 16.7, #215 16.8, merged with the wrap-up PR #WRAP) and approve the module or write feedback in `FEEDBACK.md`. No browser could be installed on the writing agents' machine, so nobody has looked at these pages yet (T-067): please open a few on a phone and a laptop, including 16.2's live lab (about 7 to 11 s on a phone, estimated from Node) and the rendered equations. Open questions from the agents: 16.1 labels several inputs as assumptions (an L4 running at 30% of its peak, the hourly labelling rate, seconds per label, the latency of each stage): acceptable, or should they reuse sourced values from 16.2 and 16.3? Its interview-guide sources have weak dates (the interviewing.io article is undated; Hello Interview was read from a stored copy of October 2026; Xu's book is dated by a 2020 review), and Google Cloud's g2-standard-4 price ($0.7068 an hour) is assumed to be us-central1. 16.2: should the course name labelling vendors at all (it cites Label Your Data's and Roboflow's own "starting at" prices)? Its Tesla data-engine statement comes from a 2019 talk as reported by InsideEVs (labelled). 16.3: the self-hosting crossover widget sets the fixed monthly cost of running your own model (engineering, on-call) to 0 by default and asks for the reader's figure: right default? Several vendor and licence pages were read from cached copies of October–November 2026 (dated in the text); DeiT's training GPU is assumed to be a V100; Gemini 3's 1,120 tokens per image is applied to Gemini 3.1 Flash-Lite. 16.5: the feedback-loop and retraining-cadence defaults are illustrative (only the GPU price is published): would you like a domain preset instead? Its AI Act dates come from the Commission's AI Act Service Desk and the Council's timeline, after the 2026 amendment (Regulation (EU) 2026/1744). 16.6: the wording of GDPR Articles 35(3)(c) and 9 was not read on EUR-Lex (the EDPB's summary supports the example); PatchCore's 0.17 s per image is applied to a T4 as a labelled assumption. 16.7: driving, AR, satellite and generation inputs (reaction time, braking, the pixels a detector needs, tile compute, filter pass rate) are labelled assumptions; commercial satellite imagery has no public price, so that input defaults to 0; whether background replacement is "standard editing" under the AI Act's Article 50(2) is left to legal advice in the text. 16.8: keep or soften the statement that the AIAG–VDA handbook's action priority replaced RPN in June 2019 (from vendor summaries, PTC and QAD; AIAG's own page did not show it)?
+Done when: you approve the module (its lessons become `done`) or your feedback is in `FEEDBACK.md`.
+
+## T-067 · Browser checks for module 16
+Status: todo · Lesson: m16-l01 to m16-l08 · Owner: agent · From: T-021
+What: the module 16 agents could not run a browser (downloads were blocked on their machine); they exercised every control with jsdom instead. On a machine with Playwright and Chromium, load every module 16 lesson (both parts) at 1280 px light and 390 px dark: no page errors, `scrollWidth` equal to the viewport, equations rendered and no wider than their column, canvas widgets drawn, every control exercised and 16.2's live lab run to the end; fix what is wrong; run `tools/screens.py` on the course against the commit before module 16. Can be done together with T-056, T-058, T-061 and T-064.
+Done when: all eight lessons pass those checks, with fixes in one pull request.
+
+## T-068 · Correct 9.4's audit-size sentence
+Status: todo · Lesson: m09-l04 · Owner: agent · From: T-021
+What: after PR #183 (9.4) is merged: its Why block "How large should a labelled audit be?" says a few hundred images per period detect a drop from 90% to 87% accuracy. A two-sided test at the 5% level with 80% power needs about 1,774 images per period (1,397 one-sided); a few hundred per period only reach the ±1.5-point standard error the block also gives. Lesson 16.4's M3 derives the sample size and explains the gap: fix the sentence and link to 16.4. Not done in the module 16 wrap-up because #183 changes the same file.
+Done when: 9.4's audit-size numbers agree with 16.4's M3.
+
+## T-069 · Note that Mechanical Turk has closed, in 2.3
+Status: todo · Lesson: m02-l03 · Owner: agent · From: T-021
+What: after PR #196 (2.3) is merged: ImageNet was labelled on Amazon Mechanical Turk, which closed on 30 September 2026 (stated on mturk.com and reported widely, checked 2026-12-28; 16.2 says so). Where 2.3 presents Mechanical Turk as a tool a reader could use today, add a short note in the past tense and link to 16.2's labelling section. Not done in the wrap-up because #196 changes the same file.
+Done when: 2.3 no longer presents Mechanical Turk as available, and links to 16.2.
+
 ## Done
+
+## T-021 · Write module 16 (CV system design and production), 8 lessons
+Status: done (2026-12-28, PR #WRAP) · Lesson: m16-l01 to m16-l08 · Owner: agent · From: T-004
+What: step 7 of the rewrite order (phase 4), see `PLAN.md` → Decisions. Start after T-020. First propose outlines for all lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. New lessons: add them to `ready` in the catalog when they reach `review`.
+Done when: all 8 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
+Result: outlines approved 2026-12-28 (PR #208), with a new lesson 16.7 and "Senior judgment" as 16.8; lessons in PRs #209 16.1, #211 16.2, #210 16.3, #213 16.4, #214 16.5, #212 16.6, #216 16.7, #215 16.8; wrap-up PR #WRAP. Review task T-066.
 
 ## T-020 · Write module 12 (Vision–language and open-vocabulary models), 7 lessons
 Status: done (2026-12-28, PR #207) · Lesson: m12-l01 to m12-l07 · Owner: agent · From: T-004
