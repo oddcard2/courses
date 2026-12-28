@@ -175,4 +175,307 @@ function ld8EditStats(guide, out) {
   }
   return { h, dist: d / n, kept: kept / n };
 }
+
+/* ---- latent budget (widget 1): formulas only, no measured timings ----
+   pixels: 3 H W values; latent: c (H/f)(W/f) values; tokens at the first attention level: (H/(f a p))(W/(f a p)),
+   with a = the extra downsampling before the first attention level (SDXL: 2) and p = the transformer's patch size (SD3: 2).
+   One self-attention layer of width d over N tokens: projections 4 matmuls of N x d x d = 8 N d^2 FLOPs (multiply-add = 2),
+   scores Q K^T and the weighted sum A V: 2 matmuls of N x N x d = 4 N^2 d FLOPs. The same layer in pixel space at the same
+   relative level has (f p)^2 times more tokens, so its N^2 term is (f p)^4 times larger. */
+function ld8Budget(o) {
+  const H = o.side, W = o.side, f = o.f, c = o.c, a = o.a || 1, p = o.p || 1, d = o.d, L = o.L || 0;
+  const lh = H / f, lw = W / f, vals = c * lh * lw, pix = 3 * H * W;
+  const N = (H / (f * a * p)) * (W / (f * a * p)), Nj = N + (o.joint ? L : 0);
+  const proj = 8 * Nj * d * d, attn = 4 * Nj * Nj * d;
+  const Np = (H / a) * (W / a), NpJ = Np + (o.joint ? L : 0), projP = 8 * NpJ * d * d, attnP = 4 * NpJ * NpJ * d;
+  const cross = o.joint ? 0 : 4 * N * L * d, crossP = o.joint ? 0 : 4 * Np * L * d;
+  return { lh, lw, vals, pix, ratio: pix / vals, N, Nj, entries: Nj * Nj, proj, attn, total: proj + attn + cross, cross, Np, entriesP: NpJ * NpJ, totalP: projP + attnP + crossP, attnRatio: attnP / attn };
+}
+const LD8_PRESETS = {
+  sd15: { name: "SD 1.5", side: 512, f: 8, c: 4, a: 1, p: 1, d: 320, L: 77, joint: false },
+  sdxl: { name: "SDXL", side: 1024, f: 8, c: 4, a: 2, p: 1, d: 640, L: 77, joint: false },
+  sd3: { name: "SD3", side: 1024, f: 8, c: 16, a: 1, p: 2, d: 1536, L: 154, joint: true }
+};
+
+/* ---- cross-attention map toy (widget 3): a drawn 16 x 16 latent grid, not a trained model ----
+   Each latent position carries a query q = [cat, mat, background] built from soft region masks; each prompt token has a key.
+   Attention of position i to token j: softmax_j(beta * q_i . k_j). What cross-attention writes at position i is
+   sum_j A_ij v_j, drawn as a mix of the tokens' colours. Prompt-to-Prompt's word swap keeps the source prompt's maps A and
+   swaps only the value of the edited word; re-weighting multiplies one word's map by c. */
+const LD8_XG = 16;
+const LD8_XMASK = (function () {
+  const n = LD8_XG, cat = new Float64Array(n * n), mat = new Float64Array(n * n), sig = (v) => 1 / (1 + Math.exp(-v));
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    const dc = Math.hypot((x + 0.5 - 7) / 3.6, (y + 0.5 - 7) / 3.2);
+    cat[y * n + x] = sig((1 - dc) / 0.12);
+    const inMat = Math.min(y + 0.5 - 10.5, 14.5 - (y + 0.5), x + 0.5 - 1.5, 14.5 - (x + 0.5));
+    mat[y * n + x] = sig(inMat / 0.4) * (1 - cat[y * n + x]);
+  }
+  return { cat, mat };
+})();
+const LD8_XTOK = {
+  a: { k: [0, 0, 1], v: "--muted" }, cat: { k: [1, 0, 0], v: "--hot" }, on: { k: [0, 0.35, 0.65], v: "--muted" },
+  mat: { k: [0, 1, 0], v: "--accent" }, dog: { k: [0.7, 1.05, 0], v: "--good" }
+};
+function ld8XAttn(o) {
+  o = Object.assign({ beta: 6, edit: "none", c: 1 }, o);
+  const words = ["a", "cat", "on", "a", "mat"], edited = words.slice();
+  if (o.edit === "own" || o.edit === "p2p") edited[1] = "dog";
+  const mapWords = o.edit === "own" ? edited : words;      /* whose keys make the maps */
+  const n = LD8_XG * LD8_XG, J = words.length, A = new Float64Array(n * J), M = LD8_XMASK;
+  for (let i = 0; i < n; i++) {
+    const q = [M.cat[i], M.mat[i], 1 - Math.max(M.cat[i], M.mat[i])]; let mx = -Infinity; const s = [];
+    for (let j = 0; j < J; j++) { const k = LD8_XTOK[mapWords[j]].k; s.push(o.beta * (q[0] * k[0] + q[1] * k[1] + q[2] * k[2])); if (s[j] > mx) mx = s[j]; }
+    let Z = 0; for (let j = 0; j < J; j++) { s[j] = Math.exp(s[j] - mx); Z += s[j]; }
+    for (let j = 0; j < J; j++) A[i * J + j] = s[j] / Z;
+    if (o.edit === "reweight") A[i * J + 1] *= o.c;
+  }
+  /* summary: positions whose largest written weight is the animal word, inside and outside the cat region (mask > 0.5) */
+  let inside = 0, outside = 0, onMat = 0, massIn = 0, mass = 0, catCells = 0, wsum = 0;
+  for (let i = 0; i < n; i++) {
+    const isCat = M.cat[i] > 0.5, isMat = M.mat[i] > 0.5; if (isCat) catCells++;
+    let best = 0; for (let j = 1; j < J; j++) if (A[i * J + j] > A[i * J + best]) best = j;
+    if (best === 1) { if (isCat) inside++; else { outside++; if (isMat) onMat++; } }
+    mass += A[i * J + 1]; if (isCat) { massIn += A[i * J + 1]; wsum += A[i * J + 1]; }
+  }
+  return { words, edited, A, J, inside, outside, onMat, catCells, massShareIn: massIn / mass, meanInCat: wsum / catCells };
+}
 /* LD8CORE-END */
+
+/* ================= Drawing helpers ================= */
+/* ld8DrawHist: the module's per-mode frequency histogram, drawn as 13.3's gn3DrawHist (viewBox 0 0 360 210),
+   extended to a per-mode target: tgt[k] is the target share of mode k (dashed bar), the outside bin's target is 0.
+   tv is the total variation distance to that target, given in the title line. */
+function ld8DrawHist(svg, h, label, tgt, tv) {
+  svg.innerHTML = "";
+  const acc = css("--accent"), hot = css("--hot"), ink = css("--ink"), line = css("--line");
+  const K = h.share.length;
+  const x0 = 34, x1 = 286, y0 = 30, y1 = 170, ox0 = 310, ox1 = 346;
+  let top = Math.max(2 * Math.max(...tgt), ...h.share); top = Math.ceil(top * 100 / (top > 0.2 ? 10 : 2)) * (top > 0.2 ? 10 : 2) / 100;
+  const Y = (v) => y1 - Math.min(v, top) / top * (y1 - y0), Yo = (v) => y1 - v * (y1 - y0);
+  txt(svg, { x: 4, y: 14, class: "rs-t" }, (label ? label + " · " : "") + "TV distance to the target " + tv.toFixed(3));
+  [0, top / 2, top].forEach(v => { svgEl("line", { x1: x0, y1: Y(v), x2: x1, y2: Y(v), stroke: line, "stroke-width": 0.5 }, svg); txt(svg, { x: x0 - 4, y: Y(v) + 4, "text-anchor": "end", class: "rs-n" }, (100 * v).toFixed(top < 0.1 ? 1 : 0) + "%"); });
+  const w = (x1 - x0) / K;
+  h.share.forEach((s, k) => {
+    const x = x0 + k * w;
+    svgEl("rect", { x: x + w * 0.15, y: Y(s), width: w * 0.7, height: y1 - Y(s), fill: acc }, svg);
+    if (tgt[k] > 0) svgEl("rect", { x: x + w * 0.08, y: Y(tgt[k]), width: w * 0.84, height: y1 - Y(tgt[k]), fill: "none", stroke: ink, "stroke-width": 1, "stroke-dasharray": "3 2" }, svg);
+    else svgEl("line", { x1: x + w * 0.08, y1: y1, x2: x + w * 0.92, y2: y1, stroke: ink, "stroke-width": 1.5, "stroke-dasharray": "3 2" }, svg);
+    txt(svg, { x: x + w / 2, y: y1 + 13, "text-anchor": "middle", class: "rs-n" }, String(k + 1));
+  });
+  const tset = [...new Set(tgt.map(v => (100 * v).toFixed(1)))].join("% or ");
+  txt(svg, { x: (x0 + x1) / 2, y: y1 + 28, "text-anchor": "middle", class: "rs-n" }, "mode (dashed: target " + tset + "%)");
+  [0, 0.5, 1].forEach(v => { svgEl("line", { x1: ox0, y1: Yo(v), x2: ox1, y2: Yo(v), stroke: line, "stroke-width": 0.5 }, svg); txt(svg, { x: ox1 + 2, y: Yo(v) + 4, class: "rs-n" }, Math.round(100 * v) + ""); });
+  svgEl("rect", { x: ox0 + 6, y: Yo(h.outside), width: ox1 - ox0 - 12, height: y1 - Yo(h.outside), fill: hot }, svg);
+  svgEl("line", { x1: ox0 + 2, y1: y1, x2: ox1 - 2, y2: y1, stroke: ink, "stroke-width": 1.5, "stroke-dasharray": "3 2" }, svg);
+  txt(svg, { x: (ox0 + ox1) / 2, y: y1 + 13, "text-anchor": "middle", class: "rs-n" }, "out");
+  txt(svg, { x: (ox0 + ox1) / 2, y: y1 + 28, "text-anchor": "middle", class: "rs-n" }, pct(h.outside, 0));
+  txt(svg, { x: (ox0 + ox1) / 2, y: y0 - 6, "text-anchor": "middle", class: "rs-n" }, "%");
+}
+
+/* scatter of 2D points on a square canvas (-3.2..3.2) with the ring's modes as dashed circles: class A modes in the
+   accent colour, class B modes in the muted colour; samples coloured by where they land (A mode, B mode, outside) */
+function ld8Scatter(cv, pts, opts) {
+  const ctx = cv && cv.getContext && cv.getContext("2d"); if (!ctx) return;
+  const o = opts || {}, W = cv.width, S = W / 6.4, X = (v) => W / 2 + v * S, Y = (v) => W / 2 - v * S;
+  ctx.fillStyle = rgba(rgbOf("--sunk"), 1); ctx.fillRect(0, 0, W, W);
+  ctx.strokeStyle = rgba(rgbOf("--line"), 1); ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(X(-3.2), Y(0)); ctx.lineTo(X(3.2), Y(0)); ctx.moveTo(X(0), Y(-3.2)); ctx.lineTo(X(0), Y(3.2)); ctx.stroke();
+  const cA = rgbOf("--accent"), cB = rgbOf("--hot"), cI = rgbOf("--ink");
+  ctx.setLineDash([3, 3]); ctx.lineWidth = 1.5;
+  LD8_C.forEach((c, k) => { ctx.strokeStyle = rgba(o.classes && LD8_LAB[k] === 1 ? cB : (o.classes ? cA : cI), o.classes ? 0.9 : 0.5); ctx.beginPath(); ctx.arc(X(c[0]), Y(c[1]), TOY_R * S, 0, 2 * Math.PI); ctx.stroke(); });
+  ctx.setLineDash([]);
+  if (o.guide) { ctx.fillStyle = rgba(cI, 0.28); const g = o.guide; for (let i = 0; i < g.length / 2; i++) ctx.fillRect(X(g[2 * i]) - 1, Y(g[2 * i + 1]) - 1, 2, 2); }
+  if (o.links && o.guide) { ctx.strokeStyle = rgba(cI, 0.35); ctx.lineWidth = 0.8; ctx.beginPath(); for (let i = 0; i < o.links; i++) { ctx.moveTo(X(o.guide[2 * i]), Y(o.guide[2 * i + 1])); ctx.lineTo(X(pts[2 * i]), Y(pts[2 * i + 1])); } ctx.stroke(); }
+  const fA = rgba(cA, 0.6), fB = rgba(cB, 0.6), fO = rgba(cI, 0.55);
+  for (let i = 0; i < pts.length / 2; i++) {
+    const x = pts[2 * i], y = pts[2 * i + 1]; let best = -1, bd = TOY_R * TOY_R;
+    for (let k = 0; k < 8; k++) { const d = (x - LD8_C[k][0]) ** 2 + (y - LD8_C[k][1]) ** 2; if (d <= bd) { bd = d; best = k; } }
+    ctx.fillStyle = best < 0 ? fO : (o.classes ? (LD8_LAB[best] === 0 ? fA : fB) : fA);
+    const px = Math.max(-3.15, Math.min(3.15, x)), py = Math.max(-3.15, Math.min(3.15, y));
+    ctx.fillRect(X(px) - 1.5, Y(py) - 1.5, 3, 3);
+  }
+}
+
+/* a small line chart in an SVG (viewBox 0 0 360 200): xs (values on the x axis, drawn at even spacing if even = true),
+   series [{ ys, color, label }], y range [0, ymax], a marker at index cur */
+function ld8Lines(svg, xs, series, o) {
+  svg.innerHTML = "";
+  const ink = css("--ink"), line = css("--line"), x0 = 40, x1 = 350, y0 = 28, y1 = 160, n = xs.length;
+  const X = (i) => x0 + (o.even ? i / (n - 1) : (xs[i] - xs[0]) / (xs[n - 1] - xs[0])) * (x1 - x0), Y = (v) => y1 - Math.max(0, Math.min(o.ymax, v)) / o.ymax * (y1 - y0);
+  o.yticks.forEach(v => { svgEl("line", { x1: x0, y1: Y(v), x2: x1, y2: Y(v), stroke: line, "stroke-width": 0.5 }, svg); txt(svg, { x: x0 - 4, y: Y(v) + 4, "text-anchor": "end", class: "rs-n" }, o.yfmt(v)); });
+  xs.forEach((v, i) => { if (!o.xlabel || o.xlabel(i)) txt(svg, { x: X(i), y: y1 + 14, "text-anchor": "middle", class: "rs-n" }, String(v)); });
+  txt(svg, { x: (x0 + x1) / 2, y: y1 + 32, "text-anchor": "middle", class: "rs-n" }, o.xname);
+  if (o.cur != null) svgEl("line", { x1: X(o.cur), y1: y0 - 4, x2: X(o.cur), y2: y1, stroke: ink, "stroke-width": 1, "stroke-dasharray": "3 3" }, svg);
+  let lx = x0;
+  series.forEach(s => {
+    let d = ""; s.ys.forEach((v, i) => { if (v == null || !isFinite(v)) return; d += (d ? "L" : "M") + X(i).toFixed(1) + " " + Y(v).toFixed(1); });
+    if (d) svgEl("path", { d, fill: "none", stroke: s.color, "stroke-width": 2, "stroke-dasharray": s.dash || "" }, svg);
+    s.ys.forEach((v, i) => { if (v != null && isFinite(v)) svgEl("circle", { cx: X(i), cy: Y(v), r: 2.5, fill: s.color }, svg); });
+    svgEl("line", { x1: lx, y1: 12, x2: lx + 14, y2: 12, stroke: s.color, "stroke-width": 2, "stroke-dasharray": s.dash || "" }, svg);
+    const t = txt(svg, { x: lx + 18, y: 16, class: "rs-n" }, s.label); lx += 26 + 6.2 * s.label.length;
+  });
+}
+
+/* ================= Widget 1: latent budget calculator ================= */
+const Budget = (function () {
+  let st = Object.assign({}, LD8_PRESETS.sd15), preset = 0;
+  const KEYS = ["sd15", "sdxl", "sd3"];
+  function sync() {
+    $("#ld8BSide").value = String(st.side); $("#ld8BF").value = String(st.f); $("#ld8BC").value = String(st.c);
+    $("#ld8BA").value = String(st.a); $("#ld8BP").value = String(st.p); $("#ld8BD").value = String(st.d); $("#ld8BDo").textContent = grp(st.d);
+  }
+  function render() {
+    const b = ld8Budget(st), fx = (v) => big(v);
+    $("#ld8BRes").innerHTML = resHTML([
+      ["Latent", b.lh + " × " + b.lw + " × " + st.c, grp(b.vals) + " values against " + grp(b.pix) + " pixel values: " + (b.ratio >= 10 ? b.ratio.toFixed(0) : b.ratio.toFixed(1)) + "× fewer"],
+      ["Tokens at the first attention level", grp(b.N) + (st.joint ? " + " + st.L + " text" : ""), (st.p > 1 ? "patches of " + st.p + " × " + st.p + " latent cells; " : "") + (st.a > 1 ? "first attention after a further " + st.a + "× downsampling; " : "") + "each token covers " + (st.f * st.a * st.p) + " × " + (st.f * st.a * st.p) + " pixels"],
+      ["Attention matrix per head", fx(b.entries) + " entries", "pixel space at the same level: " + fx(b.entriesP)],
+      ["One self-attention layer, width " + grp(st.d), fx(b.total) + " FLOPs", "projections " + fx(b.proj) + ", scores and weighted sum " + fx(b.attn) + (st.joint ? " (text tokens inside the joint attention)" : ", cross-attention to " + st.L + " text tokens " + fx(b.cross))],
+      ["The same layer in pixel space", fx(b.totalP) + " FLOPs", Math.round(b.totalP / b.total).toLocaleString("en-US") + "× more; the N² term alone " + Math.round(b.attnRatio).toLocaleString("en-US") + "×"]
+    ]);
+  }
+  function init() {
+    segInit("ld8BPre", preset, (v) => { preset = v; if (v < 3) { st = Object.assign({}, LD8_PRESETS[KEYS[v]]); sync(); } render(); });
+    const bind = (id, key) => $(id).addEventListener("change", (ev) => { st[key] = +ev.target.value; preset = 3; $$pre(); render(); });
+    const $$pre = () => document.querySelectorAll("#ld8BPre button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.v === "3")));
+    bind("#ld8BSide", "side"); bind("#ld8BF", "f"); bind("#ld8BC", "c"); bind("#ld8BA", "a"); bind("#ld8BP", "p");
+    $("#ld8BP").addEventListener("change", () => { st.joint = st.p > 1; st.L = st.joint ? 154 : 77; render(); });
+    $("#ld8BD").addEventListener("input", (ev) => { st.d = +ev.target.value; $("#ld8BDo").textContent = grp(st.d); preset = 3; $$pre(); render(); });
+    sync(); render();
+  }
+  return { init, render };
+})();
+
+/* ================= Widget 2: cross-attention maps (drawn toy) ================= */
+const XAttn = (function () {
+  let word = 1, edit = 0, beta = 6, c = 2;
+  const EDITS = ["none", "own", "p2p", "reweight"];
+  function paint(cv, fill) {
+    const ctx = cv && cv.getContext && cv.getContext("2d"); if (!ctx) return;
+    const n = LD8_XG, s = cv.width / n;
+    ctx.fillStyle = rgba(rgbOf("--sunk"), 1); ctx.fillRect(0, 0, cv.width, cv.height);
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) { ctx.fillStyle = fill(y * n + x); ctx.fillRect(x * s, y * s, s - 1, s - 1); }
+  }
+  function render() {
+    const r = ld8XAttn({ beta, edit: EDITS[edit], c }), J = r.J, n = LD8_XG * LD8_XG;
+    const shown = r.edited, wj = Math.min(word, J - 1);
+    $("#ld8XWords").innerHTML = shown.map((w, j) => `<button type="button" data-v="${j}" aria-pressed="${j === wj}">${w}</button>`).join("");
+    document.querySelectorAll("#ld8XWords button").forEach(b => b.addEventListener("click", () => { word = +b.dataset.v; render(); }));
+    const acc = rgbOf("--accent"), sunk = rgbOf("--sunk");
+    let mx = 0; for (let i = 0; i < n; i++) mx = Math.max(mx, r.A[i * J + wj]);
+    paint($("#ld8XMap"), (i) => rgba(acc, Math.min(1, r.A[i * J + wj] / Math.max(1e-9, Math.max(1, mx)))));
+    const cols = shown.map(w => rgbOf(LD8_XTOK[w].v));
+    paint($("#ld8XOut"), (i) => {
+      let R = 0, G = 0, B = 0, Z = 0;
+      for (let j = 0; j < J; j++) { const a = Math.min(r.A[i * J + j], 3); R += a * cols[j][0]; G += a * cols[j][1]; B += a * cols[j][2]; Z += a; }
+      const k = Math.min(1, Z); R /= Math.max(Z, 1e-9); G /= Math.max(Z, 1e-9); B /= Math.max(Z, 1e-9);
+      return `rgb(${Math.round(k * R + (1 - k) * sunk[0])},${Math.round(k * G + (1 - k) * sunk[1])},${Math.round(k * B + (1 - k) * sunk[2])})`;
+    });
+    const an = shown[1];
+    $("#ld8XRes").innerHTML = resHTML([
+      ["Prompt", shown.join(" "), EDITS[edit] === "p2p" ? "maps injected from \"a cat on a mat\", value of \"dog\"" : (EDITS[edit] === "own" ? "\"dog\" makes its own map from its own key" : (EDITS[edit] === "reweight" ? "map of \"cat\" multiplied by " + c.toFixed(1) : "source prompt"))],
+      ["Cells written mostly by \"" + an + "\"", r.inside + " inside the cat region, " + r.outside + " outside", "the cat region has " + r.catCells + " of 256 cells; " + r.onMat + " of the outside cells are on the mat"],
+      ["Weight of \"" + an + "\" inside the cat region", r.meanInCat.toFixed(3), "mean over the region's cells; share of the word's attention mass there " + pct(r.massShareIn)]
+    ]);
+    $("#ld8XBo").textContent = beta.toFixed(0); $("#ld8XCo").textContent = c.toFixed(1);
+    $("#ld8XCWrap").hidden = EDITS[edit] !== "reweight";
+  }
+  function init() {
+    segInit("ld8XEdit", edit, (v) => { edit = v; render(); });
+    $("#ld8XB").addEventListener("input", (ev) => { beta = +ev.target.value; render(); });
+    $("#ld8XC").addEventListener("input", (ev) => { c = +ev.target.value; render(); });
+    render();
+  }
+  return { init, render };
+})();
+
+/* ================= Widget 3: guidance on the toy with exact scores ================= */
+const LD8_WS = [0, 0.5, 1, 1.5, 2, 3, 4, 5, 7.5, 10];
+const Guide = (function () {
+  let wi = 2, model = 0, guide = 0, raf = 0, pending = 0;
+  const MODELS = ["exact", "imperfect"], GUIDES = ["cfg", "interval", "auto"], cache = new Map();
+  const key = (m, g, i) => m + "|" + g + "|" + i;
+  function get(m, g, i) {
+    const k = key(m, g, i); if (cache.has(k)) return cache.get(k);
+    const pts = ld8Guided({ w: LD8_WS[i], model: MODELS[m], guide: GUIDES[g] }), s = ld8GuideStats(pts);
+    const r = { pts, s }; cache.set(k, r); return r;
+  }
+  function passes(g, w) { if (w === 1) return 100; return g === 1 ? 120 : 200; }
+  function drawSweep() {
+    const ys = (f) => LD8_WS.map((w, i) => { const r = cache.get(key(model, guide, i)); return r ? f(r.s) : null; });
+    ld8Lines($("#ld8GSweep"), LD8_WS, [
+      { ys: ys(s => s.tvA), color: css("--accent"), label: "TV to class A" },
+      { ys: ys(s => 1 - s.h.good), color: css("--hot"), label: "outside", dash: "4 3" },
+      { ys: ys(s => s.spread), color: css("--good"), label: "spread" }
+    ], { even: true, ymax: 0.6, yticks: [0, 0.2, 0.4, 0.6], yfmt: (v) => v.toFixed(1), xname: "guidance weight w (w = 1: no guidance)", cur: wi });
+  }
+  function sweepStep() {
+    raf = 0;
+    for (let i = 0; i < LD8_WS.length; i++) if (!cache.has(key(model, guide, i))) { get(model, guide, i); drawSweep(); raf = requestAnimationFrame(sweepStep); return; }
+  }
+  function render() {
+    const w = LD8_WS[wi], r = get(model, guide, wi), s = r.s;
+    $("#ld8GWo").textContent = String(w);
+    ld8Scatter($("#ld8GCv"), r.pts, { classes: true });
+    ld8DrawHist($("#ld8GHist"), s.h, "w = " + w, LD8_TARGET, s.tvA);
+    let rad = 0; for (let i = 0; i < r.pts.length / 2; i++) rad += Math.hypot(r.pts[2 * i], r.pts[2 * i + 1]); rad /= r.pts.length / 2;
+    const gname = guide === 2 ? "autoguidance (weak model: modes 0.2 wide, 30% leak)" : (guide === 1 ? "guidance only for σ in (0.3, 3]" : "classifier-free guidance at every level");
+    $("#ld8GRes").innerHTML = resHTML([
+      ["Guidance weight", "w = " + w, "Ho and Salimans' w = " + (w - 1) + "; " + gname],
+      ["On class A", pct(s.onA), "class-A modes with ≥ 1%: " + s.aModes + " of 4; class-B modes: " + s.bModes + " of 4"],
+      ["Good samples", pct(s.h.good), "within 0.3 of any centre"],
+      ["TV to the class-A target", f3(s.tvA), "target: 25% on each of modes 1–4, 0% elsewhere"],
+      ["Spread inside modes", f3(s.spread), "target samples: 0.097 (13.6's measure)"],
+      ["Mean distance from the origin", f3(rad), "modes sit at 2.000"],
+      ["Network passes per sample", String(passes(guide, w)), "100 levels; " + (w === 1 ? "one pass each without guidance" : (guide === 1 ? "two passes only on the 20 levels inside the interval" : "two passes per level"))]
+    ]);
+    $("#ld8GAuto").disabled = false;
+    drawSweep();
+    if (!raf) raf = requestAnimationFrame(sweepStep);
+  }
+  function schedule() { if (pending) return; pending = setTimeout(() => { pending = 0; render(); }, 0); }
+  function init() {
+    $("#ld8GW").addEventListener("input", (ev) => { wi = +ev.target.value; schedule(); });
+    segInit("ld8GModel", model, (v) => { model = v; schedule(); });
+    segInit("ld8GMode", guide, (v) => { guide = v; schedule(); });
+    Course.onCleanup(() => { if (raf) cancelAnimationFrame(raf); raf = 0; if (pending) clearTimeout(pending); pending = 0; });
+    render();
+  }
+  return { init, render };
+})();
+
+/* ================= Widget 4: SDEdit's starting noise ================= */
+const LD8_T0S = Array.from({ length: 21 }, (_, i) => i / 20);
+const Edit = (function () {
+  let kind = 1, ti = 6;
+  const KINDS = ["small", "stroke", "blur"], NAMES = ["a ring drawn too small", "one straight stroke", "a blurry ring"], cache = new Map(), guides = {};
+  function guideOf(k) { return guides[k] || (guides[k] = ld8Guide(KINDS[k], 1000, 1)); }
+  function get(k, i) {
+    const key = k + "|" + i; if (cache.has(key)) return cache.get(key);
+    const g = guideOf(k), out = ld8SDEdit(g, LD8_T0S[i], 1), s = ld8EditStats(g, out), r = { out, s }; cache.set(key, r); return r;
+  }
+  function render() {
+    const g = guideOf(kind), r = get(kind, ti), t0 = LD8_T0S[ti], st = Math.round(t0 * 1000), ab = LD8_ABAR[st];
+    $("#ld8ETo").textContent = t0.toFixed(2);
+    ld8Scatter($("#ld8ECv"), r.out, { guide: g, links: 80 });
+    const all = LD8_T0S.map((_, i) => get(kind, i).s);
+    ld8Lines($("#ld8ESweep"), LD8_T0S.map(v => v.toFixed(2)), [
+      { ys: all.map(s => s.h.good), color: css("--accent"), label: "good (realism)" },
+      { ys: all.map(s => s.kept), color: css("--hot"), label: "kept its mode", dash: "4 3" },
+      { ys: all.map(s => s.dist / 3), color: css("--good"), label: "distance ÷ 3" }
+    ], { even: true, ymax: 1, yticks: [0, 0.5, 1], yfmt: (v) => Math.round(100 * v) + "%", xname: "starting noise t₀ (fraction of DDPM's 1,000 steps)", cur: ti, xlabel: (i) => i % 4 === 0 });
+    $("#ld8ERes").innerHTML = resHTML([
+      ["Guide", NAMES[kind], "1,000 points; grey: the guide, coloured: the output, lines: the first 80 pairs"],
+      ["Starting noise", "t₀ = " + t0.toFixed(2) + " (step " + st + ")", "ᾱ = " + ab.toFixed(4) + ", σ = " + (st ? Math.sqrt((1 - ab) / ab).toFixed(2) : "0")],
+      ["Realism", pct(r.s.h.good) + " good", "TV to the ring's target " + f3(r.s.h.tv) + ", modes covered " + r.s.h.modes + " of 8"],
+      ["Faithfulness", pct(r.s.kept) + " kept their mode", "mean distance from guide point to output " + r.s.dist.toFixed(2)]
+    ]);
+  }
+  function init() {
+    $("#ld8ET").addEventListener("input", (ev) => { ti = +ev.target.value; render(); });
+    segInit("ld8EKind", kind, (v) => { kind = v; render(); });
+    render();
+  }
+  return { init, render };
+})();
