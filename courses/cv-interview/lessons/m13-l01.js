@@ -253,7 +253,7 @@ const Ras = (function () {
       ctx.strokeStyle = rgbStr(isBad ? bad : line); ctx.lineWidth = isBad ? 2.5 : 1; ctx.strokeRect(ox - 1, oy - 1, tile + 2, tile + 2);
     });
     void rows;
-    $("#gl1RasGalInfo").textContent = `${galFromData ? "From the data" : "From the model (" + ANAME[arch] + (arch === 2 ? "" : ", " + Ls + " layers") + ")"}: ${48 - badN} of 48 are clean lines; ${badN} outlined in red are not.`;
+    $("#gl1RasGalInfo").textContent = `${galFromData ? "From the data" : "From the model (" + ANAME[arch] + (arch === 2 ? "" : ", " + Ls + " layers") + ")"}: ${48 - badN} of 48 are clean lines` + (badN ? `; ${badN} outlined in red ${badN === 1 ? "is" : "are"} not.` : ".");
   }
   return { init, render };
 })();
@@ -302,7 +302,9 @@ const Bpd = (function () {
 /* ================= Widget 4: forward against reverse KL on the shared toy ================= */
 const KLW = (function () {
   /* p on a grid of 0.03 over [−6.5, 6.5]², q = N(μ, s² I). Forward KL uses the exact moments of p;
-     reverse KL integrates on the grid. Fits run Adam on (μx, μy, log s). */
+     reverse KL integrates on the grid. Fits run Adam on (μx, μy, log s). The forward-KL gradient is clipped
+     to [−1, 1] per component: from a narrow start its first gradients are in the hundreds, and Adam's second
+     moment would otherwise remember them and stall the fit far from the optimum. */
   const H = 0.03, LO = -6.5, NG = 434;
   function logTab(C) {
     const sd2 = TOY.SD * TOY.SD, lp = new Float64Array(NG * NG), lc = -Math.log(2 * Math.PI * sd2 * C.length);
@@ -324,7 +326,7 @@ const KLW = (function () {
   function fitter(T, M, start, which, lr = 0.04) {
     const p = [start[0], start[1], Math.log(start[2])], m = [0, 0, 0], v = [0, 0, 0]; let t = 0;
     return function stepN(n) {
-      for (let k2 = 0; k2 < n; k2++) { t++; const r = evalq(T, M, p[0], p[1], Math.exp(p[2]), which === "f"), g = which === "f" ? r.gf : r.gr;
+      for (let k2 = 0; k2 < n; k2++) { t++; const r = evalq(T, M, p[0], p[1], Math.exp(p[2]), which === "f"), g = which === "f" ? r.gf.map(v => Math.max(-1, Math.min(1, v))) : r.gr;
         for (let k = 0; k < 3; k++) { m[k] = 0.9 * m[k] + 0.1 * g[k]; v[k] = 0.999 * v[k] + 0.001 * g[k] * g[k]; p[k] -= lr * (m[k] / (1 - 0.9 ** t)) / (Math.sqrt(v[k] / (1 - 0.999 ** t)) + 1e-8); }
         p[0] = Math.max(-2.8, Math.min(2.8, p[0])); p[1] = Math.max(-2.8, Math.min(2.8, p[1])); p[2] = Math.max(Math.log(0.08), Math.min(Math.log(1.6), p[2])); }
       return [p[0], p[1], Math.exp(p[2]), t];
@@ -339,7 +341,7 @@ const KLW = (function () {
   function init() {
     segInit("gl1KlT", toy, (v) => { toy = v; stop(); path = []; render(); });
     segInit("gl1KlSt", startSel, (v) => { startSel = v; stop(); q = STARTS[v].slice(); path = []; syncSliders(); render(); });
-    ["gl1KlX", "gl1KlY", "gl1KlS"].forEach(id => $("#" + id).addEventListener("input", () => { stop(); q = [+$("#gl1KlX").value, +$("#gl1KlY").value, +$("#gl1KlS").value]; path = []; render(); }));
+    ["gl1KlX", "gl1KlY", "gl1KlS"].forEach(id => $("#" + id).addEventListener("input", () => { stop(); q = [+$("#gl1KlX").value, +$("#gl1KlY").value, +$("#gl1KlS").value]; path = []; syncSliders(); render(); }));
     $("#gl1KlFwd").addEventListener("click", () => run("f"));
     $("#gl1KlRev").addEventListener("click", () => run("r"));
     Course.onCleanup(stop);
@@ -349,7 +351,7 @@ const KLW = (function () {
   function stop() { if (raf) cancelAnimationFrame(raf); raf = 0; running = null; }
   function run(which) {
     stop(); const { T, M } = tab(); const f = fitter(T, M, q, which); path = [q.slice()]; running = which;
-    let total = 0;
+    let total = 0; render();
     const tick = () => { const r = f(10); total += 10; q = [r[0], r[1], r[2]]; path.push(q.slice()); syncSliders(); render(); if (total < 300) raf = requestAnimationFrame(tick); else { raf = 0; running = null; render(); } };
     raf = requestAnimationFrame(tick);
   }
@@ -482,7 +484,7 @@ const QS = [
   { id: "logdet", type: "numeric", diff: 2,
     stem: "<p>A Glow step applies an invertible 1 × 1 convolution with a 12 × 12 weight matrix W, |det W| = 2, to a 16 × 16 × 12 feature map. What does this layer add to log p(x), in nats? One decimal.</p>",
     answer: 177.4, tol: 0.3, unit: "nats",
-    mistakes: { 0.7: "That is log|det W| for one position; the same W is applied at all 16 × 16 = 256 positions.", 2129.4: "That multiplies by all 3,072 dimensions; the determinant is per position, not per channel.", 256: "That is h · w without the log of the determinant." },
+    mistakes: { 0.7: "That is log|det W| for one position; the same W is applied at all 16 × 16 = 256 positions.", 2129.3: "That multiplies by all 3,072 dimensions; the determinant is per position, not per channel.", 256: "That is h · w without the log of the determinant." },
     explain: "<p>The Jacobian is block diagonal with one copy of W per spatial position, so log |det| = h · w · log |det W| = 256 × ln 2 = 177.4 nats.</p>" },
   { id: "theis", type: "numeric", diff: 3,
     stem: "<p>Mix a good model of 64 × 64 × 3 images with weight 0.01 and white noise with weight 0.99. At most how much worse, in bits per dimension, is the mixture's log-likelihood than the good model's? Give it to 5 decimals.</p>",
@@ -543,7 +545,7 @@ const OES = [
     prompt: "Explain the blind spot of the original PixelCNN: where it is, why stacking more layers does not remove it, what it costs, and how the gated PixelCNN fixes it.",
     model: `<p><b>Where.</b> A masked 3 × 3 convolution lets position (r, c) read up-left, up, up-right and left. Composing layers, information in row r − d can arrive only from columns up to c + d, because each step up moves at most one column right and the horizontal links point left. The pixels in row r − 1 at columns c + 2, c + 3, …, and the triangle above them, are never seen.</p>
 <p><b>Why depth does not help.</b> Depth widens the cone to the left and upward, but the right boundary of the cone grows only one column per row, at any depth. The gated PixelCNN paper says the blind spot can cover up to a quarter of the potential receptive field.</p>
-<p><b>Cost.</b> The model must predict without context that the chain rule allows, so its conditional is worse and its likelihood is lower. In the lesson's 8 × 8 line images an 8-layer plain stack sees 84% of earlier pixels, scores 0.293 bits/dim against 0.267, and 73% of its samples are clean lines against 96%: lines that fall to the left break most.</p>
+<p><b>Cost.</b> The model must predict without context that the chain rule allows, so its conditional is worse and its likelihood is lower. In the lesson's 8 × 8 line images an 8-layer plain stack sees 84% of earlier pixels, scores 0.293 bits/dim against 0.267, and 73% of its samples are clean lines against 96%. Lines running down to the left break most: each costs 2.56 nats more than with full context, against about 0.5 for other directions.</p>
 <p><b>Fix.</b> Two stacks: a vertical stack with an unmasked kernel that sees whole rows above (its receptive field grows as a rectangle), shifted so it never sees the current row, and a horizontal stack that sees the current row to the left; the vertical output feeds the horizontal one at each layer. Add the gated activation tanh(W_f ∗ x) ⊙ σ(W_g ∗ x).</p>`,
     must: ["Locates the blind spot up and to the right", "Explains with the connectivity why depth does not fix it", "Describes the two-stack fix"],
     nice: ["Mentions the gated activation and that Gated PixelCNN matched PixelRNN (3.03 vs 3.00 bits/dim) in less than half the training time"],
