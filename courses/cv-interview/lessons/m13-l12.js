@@ -517,7 +517,7 @@ const QS = [
       ["Motion makes the Inception network fail.", "FVD uses I3D, not Inception; the issue is what the features are sensitive to."]
     ], correct: [1],
     explain: "<p>A metric is only as temporal as its features. Pair FVD with motion-sensitive features (self-supervised VideoMAE-v2), VBench's temporal dimensions and human ratings.</p>" },
-  { id: "vg12q_eval", type: "multi", diff: 2,
+  { id: "vg12q_eval", type: "multi", diff: 1,
     stem: "<p>On the lesson's clip toy, which statements hold for the image model sampled with one shared noise per clip? Select all.</p>",
     options: [
       ["Its frames never switch modes.", "True: all 16 frames are identical."],
