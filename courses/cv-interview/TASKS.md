@@ -14,11 +14,6 @@ Status: todo · Owner: agent · From: —
 What: many older widgets draw a wide SVG (viewBox about 680 px) inside `.scroll-x` with no minimum width, so at 390 px the whole diagram shrinks to about half size and its text becomes hard to read (for example 3.2's Inception builder). Lesson 3.1 fixes its own widgets (stacked figures, or a `min-width` so the diagram scrolls sideways). Decide on one approach for the course or for `shared/` and apply it.
 Done when: every widget's text is readable at 390 px, and `tools/screens.py` shows no unintended change at 1280 px.
 
-## T-025 · Write module 13 (Generative models for vision), 12 lessons
-Status: doing · Lesson: m13-l01 to m13-l12 · Owner: agent · From: T-004
-What: step 11 of the rewrite order (phase 6), see `PLAN.md` → Decisions. Start after T-021. Outlines approved 2026-12-28, recorded in `outlines/module-13.md`, with a new lesson 13.12 "Video generation and world models" and 13.9 retitled "Flow matching and generative transformers" (add 13.12's title and `ready` line and 13.9's new title to the catalog in the wrap-up). Write each lesson in the 3.2 style, one branch and pull request per lesson. New lessons: add them to `ready` in the catalog when they reach `review`. Full depth (course rules).
-Done when: all 12 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
-
 ## T-026 · Write module 15 (3D vision, depth and scene reconstruction), 10 lessons
 Status: todo · Lesson: m15-l01 to m15-l10 · Owner: agent · From: T-004
 What: step 12 of the rewrite order (phase 6), see `PLAN.md` → Decisions. Start after T-025. First propose outlines for all 10 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. New lessons: add them to `ready` in the catalog when they reach `review`. Full depth (course rules).
@@ -230,7 +225,33 @@ Status: todo · Lesson: m02-l03 · Owner: agent · From: T-021
 What: after PR #196 (2.3) is merged: ImageNet was labelled on Amazon Mechanical Turk, which closed on 30 September 2026 (stated on mturk.com and reported widely, checked 2026-12-28; 16.2 says so). Where 2.3 presents Mechanical Turk as a tool a reader could use today, add a short note in the past tense and link to 16.2's labelling section. Not done in the wrap-up because #196 changes the same file.
 Done when: 2.3 no longer presents Mechanical Turk as available, and links to 16.2.
 
+## T-070 · Review module 13
+Status: todo · Lesson: m13-l01 to m13-l12 · Owner: you · From: T-025
+What: read the twelve new lessons of module 13 (PRs #219 13.1, #220 13.2, #221 13.3, #222 13.4, #223 13.5, #224 13.6, #226 13.7, #225 13.8, #227 13.9, #229 13.10, #230 13.11, #228 13.12, merged with the wrap-up PR #231) and approve the module or write feedback in `FEEDBACK.md`. No browser could be installed on the writing agents' machine, so nobody has looked at these pages yet (T-071): please open a few on a phone and a laptop, including the three live labs (13.3, 13.6, 13.9) and the rendered equations. Open questions from the agents: 13.1 is about as long as 11.1 (115 minutes) but kept at 100 minutes as the outline planned: raise it? 13.3: WGAN-GP's run takes about 4 s in Node, perhaps 12–20 s on a slow phone, over the 15 s target: acceptable, or fewer steps? And should the 5 × 5 grid get a longer run (at 2,000 steps no loss covers more than 15 of 25 modes)? 13.6: the toy ranks x₀-prediction above ε on good samples, the opposite of DDPM's image result; the lesson teaches it as measured and explains why: acceptable? 13.9: training both models and the reflow takes about 3.5 s in Node, perhaps 11–18 s on a phone; the agent can cut the reflow pairs from 8,000 to 2,000, which gave similar results in a sweep: do it? 13.11: the copyright-case status (Getty v. Stability from the European Audiovisual Observatory's summary of the judgment of 4 November 2025; Andersen v. Stability from the court docket as read, entries up to January 2026): refresh before merge? 13.12: is the drift simulation's assumed growth per chunk (1.1 to 1.5) an acceptable illustration? HunyuanVideo's report gives no frame rate, so its preset shows no clip duration. Claims the agents could not fully check (left out, hedged or labelled): 13.5 leaves out StyleGAN2's path-length weight formula (the paper's text came back garbled); 13.8 gives venues for LDM, Imagen, SDXL and SD3 from memory (checked again in this wrap-up: CVPR 2022, NeurIPS 2022, ICLR 2024, ICML 2024) and does not confirm which convention the Diffusers library's guidance scale uses; 13.6 cites GenCast's skill figure from DeepMind's blog (97.2%), while arXiv v2 says 97.4%; 13.9 gives both of PixArt-α's training costs (675 and 753 GPU days, abstract against table).
+Done when: you approve the module (its lessons become `done`) or your feedback is in `FEEDBACK.md`.
+
+## T-071 · Browser checks for module 13
+Status: todo · Lesson: m13-l01 to m13-l12 · Owner: agent · From: T-025
+What: the module 13 agents could not run a browser (downloads were blocked on their machine); they exercised every control with jsdom instead. On a machine with Playwright and Chromium, load every module 13 lesson (both parts) at 1280 px light and 390 px dark: no page errors, `scrollWidth` equal to the viewport, equations rendered and no wider than their column, canvas widgets drawn, every control exercised and the three live labs (13.3, 13.6, 13.9) run to the end on ring and grid, with their run times measured on a phone-class CPU (13.3's WGAN-GP and 13.9 may exceed 15 s); check that 13.3's quiz answers register when clicked (its agent's jsdom click-through did not); fix what is wrong; run `tools/screens.py` on the course against the commit before module 13. Can be done together with T-056, T-058, T-061, T-064 and T-067.
+Done when: all twelve lessons pass those checks, with fixes in one pull request.
+
+## T-072 · Point 12.7's ControlNet mention to 13.10
+Status: todo · Lesson: m12-l07 · Owner: agent · From: T-025
+What: after PR #206 (12.7) is merged: in its LoRA section, the sentence on zero initialization reads "the same trick as zero-initialized gates in Flamingo and ControlNet (12.4)". Flamingo's gates are in 12.4, but ControlNet's zero convolutions are taught in 13.10 "Control and personalization": add a pointer to 13.10 (`#m13-l10`) for ControlNet and keep 12.4 for Flamingo. Not done in the module 13 wrap-up because #206 changes the same file.
+Done when: 12.7 points to 13.10 for ControlNet.
+
+## T-073 · Check 16.7's wording of SDXL Turbo's licence
+Status: todo · Lesson: m16-l07 · Owner: agent · From: T-025
+What: after PR #216 (16.7) is merged: 16.7 calls SDXL Turbo's licence "non-commercial". The 13.7 agent read the model card (December 2026): it names the sai-nc-community licence but says commercial use is possible through Stability AI's own licence. Read the current model card and licence page and reword 16.7 to match, with the date read.
+Done when: 16.7's licence sentence matches the model card, dated.
+
 ## Done
+
+## T-025 · Write module 13 (Generative models for vision), 12 lessons
+Status: done (2026-12-28, PR #231) · Lesson: m13-l01 to m13-l12 · Owner: agent · From: T-004
+What: step 11 of the rewrite order (phase 6), see `PLAN.md` → Decisions. Start after T-021. Outlines approved 2026-12-28, recorded in `outlines/module-13.md`, with a new lesson 13.12 "Video generation and world models" and 13.9 retitled "Flow matching and generative transformers" (add 13.12's title and `ready` line and 13.9's new title to the catalog in the wrap-up). Write each lesson in the 3.2 style, one branch and pull request per lesson. New lessons: add them to `ready` in the catalog when they reach `review`. Full depth (course rules).
+Done when: all 12 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
+Result: outlines approved 2026-12-28 (PR #218), with a new lesson 13.12 and 13.9 retitled; lessons in PRs #219 13.1, #220 13.2, #221 13.3, #222 13.4, #223 13.5, #224 13.6, #226 13.7, #225 13.8, #227 13.9, #229 13.10, #230 13.11, #228 13.12; wrap-up PR #231. Review task T-070.
 
 ## T-021 · Write module 16 (CV system design and production), 8 lessons
 Status: done (2026-12-28, PR #217) · Lesson: m16-l01 to m16-l08 · Owner: agent · From: T-004

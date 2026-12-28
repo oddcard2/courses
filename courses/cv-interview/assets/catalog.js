@@ -4,7 +4,7 @@
  * Lesson ids are m<module, 2 digits>-l<lesson, 2 digits>, e.g. m03-l05 is lesson 3.5.
  */
 window.COURSE = {
-  version: "33",
+  version: "34",
   title: "CV Interview Prep",
   storeKey: "cvprep",
   home: {
@@ -59,11 +59,12 @@ window.COURSE = {
       "Contrastive image–text pretraining", "Better contrastive objectives", "Open-vocabulary detection",
       "Vision encoders for LLMs", "Document understanding", "Concept-level foundation models",
       "Adapting, compressing and securing multimodal models"] },
-    { n: 13, title: "Generative Models for Vision", era: "2013–2024", pri: "important", hours: 13, lessons: [
+    { n: 13, title: "Generative Models for Vision", era: "2013–2024", pri: "important", hours: 23, lessons: [
       "The generative modeling landscape", "Variational autoencoders and discrete latents", "GANs: theory and training",
       "Conditional and image-to-image GANs", "Style-based generation", "Denoising diffusion",
-      "Score-based view and fast sampling", "Latent diffusion and guidance", "Flow matching, transformers and video",
-      "Control and personalization", "Evaluation, memorization and safety"] },
+      "Score-based view and fast sampling", "Latent diffusion and guidance", "Flow matching and generative transformers",
+      "Control and personalization", "Evaluation, memorization and safety",
+      "Video generation and world models"] },
     { n: 14, title: "Video, Motion, Tracking and Pose", era: "1981–2022", pri: "important", hours: 7, lessons: [
       "Optical flow", "Action recognition", "Efficient and transformer video models", "Multi-object tracking",
       "Human pose estimation"] },
@@ -157,6 +158,18 @@ window.COURSE = {
     "m12-l05": { q: 14, min: 115, html: 2 },
     "m12-l06": { q: 14, min: 115, html: 2 },
     "m12-l07": { q: 14, min: 120, html: 2 },
+    "m13-l01": { q: 14, min: 100, html: 2 },
+    "m13-l02": { q: 14, min: 115, html: 2 },
+    "m13-l03": { q: 14, min: 115, html: 2 },
+    "m13-l04": { q: 14, min: 115, html: 2 },
+    "m13-l05": { q: 14, min: 115, html: 2 },
+    "m13-l06": { q: 14, min: 115, html: 2 },
+    "m13-l07": { q: 14, min: 115, html: 2 },
+    "m13-l08": { q: 14, min: 115, html: 2 },
+    "m13-l09": { q: 14, min: 115, html: 2 },
+    "m13-l10": { q: 14, min: 115, html: 2 },
+    "m13-l11": { q: 14, min: 115, html: 2 },
+    "m13-l12": { q: 14, min: 118, html: 2 },
     "m16-l01": { q: 14, min: 115, html: 2 },
     "m16-l02": { q: 14, min: 115, html: 2 },
     "m16-l03": { q: 14, min: 120, html: 2 },
