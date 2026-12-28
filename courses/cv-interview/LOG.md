@@ -2,6 +2,79 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
+## 2026-12-28 · Claude · branch cv-interview/module-13-wrapup · PR #231
+Done: T-025 done. Twelve agents wrote module 13, one PR each (#219 13.1, #220 13.2, #221 13.3, #222 13.4, #223 13.5, #224 13.6, #226 13.7, #225 13.8, #227 13.9, #229 13.10, #230 13.11, #228 13.12 new); this wrap-up adds their catalog lines, 13.9's new title and 13.12 (version 34; module hours 13 → 23 h, 1,368 minutes), `review` rows, 13.12's row and totals (120 lessons) in `PLAN.md`, a decision with the lab results and deviations, outline corrections, T-070 (your module review, with the open questions), T-071 (browser checks, not possible on this machine), T-072 (12.7's ControlNet pointer, after #206) and T-073 (16.7's SDXL Turbo licence wording, after #216). The per-mode histogram you asked for is in the three labs (13.3, 13.6, 13.9) and the other toy widgets, with one definition.
+Checks: #218, all twelve lesson branches and this wrap-up merge without conflicts; `css_ids.py` 0 shared ids; `node --check` on every module 13 script; each agent computed its widgets' numbers in Node and clicked every control in jsdom; the merged result loads all twelve lessons (both parts) in jsdom without script errors and every `#m13-…` link resolves. Claims spot-checked: DiT-XL/2 (118.6 Gflops, FID 2.27), DDPM (FID 3.17, IS 9.46), ADD's table 2 timings (same as 16.7), Getty v. Stability's judgment date, Sora 2's system card date; one fix in 13.11 (the Stanford Internet Observatory's LAION-5B report is dated 20 December 2023, pushed to #230). No browser checks (T-071).
+Merge order: modules 9, 0, 2, 12 and 16 first (#177, #179–#184, #185–#191, #192–#198, #199–#207, #208–#217), then #218, then #219–#230 (any order), this PR last.
+Next: T-070 (your review) and T-071; then T-026 (module 15 outlines).
+Open questions: see T-070.
+
+## 2026-12-28 · Claude · branch cv-interview/module-13-outlines · PR #218
+Done: you approved the module 13 outlines as proposed (T-025, now `doing`) and the three decisions: a new lesson 13.12 "Video generation and world models" at the end, with 13.9 retitled "Flow matching and generative transformers" (the course becomes 120 lessons, module 13 about 23 h); three live labs on one shared 2D toy (13.3 GAN losses, 13.6 a tiny DDPM, 13.9 flow matching against diffusion), with exact-score widgets in 13.7, 13.8 and 13.12; closed models only from their own dated reports and cards, no leaderboards. Recorded in `outlines/module-13.md` with a decision in `PLAN.md`; empty `cv.css` groups 13.1–13.12 added so parallel lesson branches do not conflict. Branched from #217's branch, because both change the tracking files.
+Next: you merge this PR after #217; twelve lesson agents, three at a time (branches `cv-interview/rewrite-13-1` … `-13-12`, one pull request each); then the module 13 wrap-up pull request (catalog lines with 13.9's new title and 13.12, PLAN rows and totals, review and browser-check tasks).
+Later the same day, after your forwarded review: the shared toy's measures gain a per-mode frequency histogram with target reference bars and an outside-modes bin (and its total variation distance as one number), because modes covered and share of good samples cannot tell balanced coverage from 72% of samples on one mode. 13.3 builds it; 13.6 and 13.9 reuse the same definition.
+Open questions: none.
+
+## 2026-12-28 · Claude · branch cv-interview/module-16-wrapup · PR #217
+Done: T-021 done. Eight agents wrote module 16, one PR each (#209 16.1, #211 16.2, #210 16.3, #213 16.4, #214 16.5, #212 16.6, #216 16.7 new, #215 16.8); this wrap-up adds their catalog lines and the eight titles (version 33; module hours 9 → 16 h, 943 minutes), `review` rows, the new 16.7 row, 16.8 and totals (119 lessons) in `PLAN.md`, a decision with the lab results and deviations, outline corrections, the open-ended code `L` in the course `AGENTS.md`, T-066 (your module review, with the open questions), T-067 (browser checks, not possible on this machine), T-068 (9.4's audit-size sentence, after #183) and T-069 (2.3's note on Mechanical Turk, after #196).
+Checks: #208, all eight lesson branches and this wrap-up merge without conflicts; `css_ids.py` 0 shared ids; `node --check` on every module 16 script; each agent computed its widgets' numbers in Node and clicked every control in jsdom; the merged result loads all eight lessons (both parts) in jsdom without script errors; the links to the Experimentation course resolve to existing files. Claims spot-checked: the AI Act amendment (Regulation (EU) 2026/1744), Mechanical Turk's closure, RAND's 275 million miles, 9.4's sample-size gap (1,774 per period recomputed). No browser checks (T-067).
+Merge order: modules 9, 0, 2 and 12 first (#177, #179–#184, #185–#191, #192–#198, #199–#207), then #208, then #209–#216 (any order), this PR last.
+Next: T-066 (your review) and T-067; then T-025 (module 13 outlines).
+Open questions: see T-066.
+
+## 2026-12-28 · Claude · branch cv-interview/module-16-outlines · PR #208
+Done: you approved the module 16 outlines as proposed (T-021, now `doing`) and the three decisions: two case-study lessons, 16.6 and a new 16.7 "More domain case studies", with "Senior judgment" moved to 16.8 (the course becomes 119 lessons, module 16 about 15.5 h); one live lab, in 16.2 (active learning against random on a toy pool, 5 seeds); prices and labelling rates from published sources read in December 2026, dated in the lessons. Recorded in `outlines/module-16.md` with a decision in `PLAN.md`; empty `cv.css` groups 16.1–16.8 added so parallel lesson branches do not conflict. Branched from #207's branch, because both change the tracking files.
+Next: you merge this PR after #207; eight lesson agents, three at a time (branches `cv-interview/rewrite-16-1` … `-16-8`, one pull request each); then the module 16 wrap-up pull request (catalog lines with 16.7's new title and 16.8, PLAN rows and totals, review and browser-check tasks).
+Open questions: none.
+
+## 2026-12-28 · Claude · branch cv-interview/module-12-wrapup · PR #207
+Done: T-020 done. Seven agents wrote module 12, one PR each (#202 12.1, #201 12.2, #200 12.3, #205 12.4, #203 12.5, #204 12.6, #206 12.7 new); this wrap-up adds their catalog lines and 12.7's title (version 32; module hours 7 → 14 h, 825 minutes), `review` rows, 12.7's row and totals (118 lessons) in `PLAN.md`, a decision with the lab results and deviations, outline corrections, T-063 (your module review, with the open questions), T-064 (browser checks, not possible on this machine) and T-065 (9.2's pointer to 12.7, after #180); 4.5 and 5.4 now point to 12.7 for parameter-efficient tuning and quantizing large models.
+Checks: #199, all seven lesson branches and this wrap-up merge without conflicts; `css_ids.py` 0 shared ids; `node --check` on every module 12 script; each agent computed its widgets' numbers in Node and clicked every control in jsdom; the merged result loads all seven lessons (both parts) in jsdom without script errors. No browser checks (T-064).
+Merge order: modules 9, 0 and 2 first (#177, #179–#184, #185–#191, #192–#198), then #199, then #200–#206 (any order), this PR last.
+Next: T-063 (your review) and T-064; then T-021 (module 16 outlines).
+Open questions: see T-063.
+
+## 2026-12-28 · Claude · branch cv-interview/module-12-outlines · PR #199
+Done: you approved the module 12 outlines as proposed (T-020, now `doing`) and the three decisions: live labs in 12.1 (tiny CLIP, zero-shot on unseen combinations) and 12.2 (softmax against sigmoid loss across batch sizes); a new lesson 12.7 "Adapting, compressing and securing multimodal models" for the topics 4.5, 5.4 and 9.2 promised module 12 (the course becomes 118 lessons); 12.6 on grounded multimodal models, with SAM 3 only recapped. Recorded in `outlines/module-12.md` with a decision in `PLAN.md`; empty `cv.css` groups 12.1–12.7 added so parallel lesson branches do not conflict. Branched from #198's branch, because both change the tracking files.
+Next: you merge this PR after #198; seven lesson agents, three at a time (branches `cv-interview/rewrite-12-1` … `-12-7`, one pull request each); then the module 12 wrap-up pull request (catalog lines and 12.7's title, PLAN rows and totals, the 5.4 and 9.2 pointers to 12.7).
+Open questions: none.
+
+## 2026-12-27 · Claude · branch cv-interview/module-02-wrapup · PR #198
+Done: T-029 done. Five agents rewrote module 2, one PR each (#193 2.1, #195 2.2, #196 2.3, #194 2.4, #197 2.5); this wrap-up adds their catalog lines (version 31; module hours 5 → 10 h, 585 minutes), `review` rows and totals in `PLAN.md` (no `rework` lessons left), a decision with the lab results, deviations and corrections, outline corrections, T-060 (your module review, with the open questions), T-061 (browser checks, not possible on this machine) and T-062 (a small CSS prefix rename in 2.4).
+Checks: #192, all five lesson branches and this wrap-up merge without conflicts; `css_ids.py` 0 shared ids; `node --check` on every module 2 script; each agent computed its widgets' numbers in Node and clicked every control in jsdom; the merged result loads all five lessons (both parts) in jsdom without script errors. No browser checks (T-061).
+Merge order: modules 9 and 0 first (#177, #179–#184, #185–#191), then #192, then #193–#197 (any order), this PR last.
+Next: T-060 (your review) and T-061; then T-020 (module 12 outlines).
+Open questions: see T-060.
+
+## 2026-12-27 · Claude · branch cv-interview/module-02-outlines · PR #192
+Done: you approved the module 2 outlines as proposed (T-029, now `doing`) and the three decisions: live labs in 2.2 and 2.4; work after 2013 covered where it answers interview questions; 2.5's occlusion widget kept for occlusion only (9.1 has the gradient comparison). All five lessons at about 110 to 120 minutes (module 2 from 5 h to about 10 h). Recorded in `outlines/module-02.md` with a decision in `PLAN.md`; empty `cv.css` groups 2.1–2.5 added so parallel lesson branches do not conflict. Branched from #191's branch, because both change the tracking files.
+Next: you merge this PR after #191; five lesson agents, three at a time (branches `cv-interview/rewrite-2-1` … `-2-5`, one pull request each); then the module 2 wrap-up pull request.
+Open questions: none.
+
+## 2026-12-27 · Claude · branch cv-interview/module-00-wrapup · PR #191
+Done: T-028 done. Five agents rewrote module 0, one PR each (#187 0.1, #188 0.2, #190 0.3, #189 0.4, #186 0.5); this wrap-up adds their catalog lines (version 30; module hours 5 → 9 h, 530 minutes), `review` rows and totals in `PLAN.md`, a decision with the deviations, outline corrections, T-057 (your module review, with the open questions), T-058 (browser checks, not possible on this machine) and T-059 (a small CSS move in 0.2).
+Checks: #185, all five lesson branches and this wrap-up merge without conflicts; `css_ids.py` 0 shared ids; `node --check` on every module 0 script; each agent ran its widgets' computations in Node and exercised every control in jsdom. No browser checks (T-058).
+Merge order: module 9 first (#177, #179–#183, #184), then #185, then #186–#190 (any order), this PR last.
+Next: T-057 (your review) and T-058; then T-029 (module 2 outlines).
+Open questions: see T-057.
+
+## 2026-12-27 · Claude · branch cv-interview/module-00-outlines · PR #185
+Done: you approved the module 0 outlines as proposed (T-028, now `doing`) and the three decisions: one live lab, in 0.2; work after the 1980s covered where it answers interview questions; 0.3 and 0.4 at about 85 minutes, the others 110 to 120. Recorded in `outlines/module-00.md` with a decision in `PLAN.md`; empty `cv.css` groups 0.1–0.5 added so parallel lesson branches do not conflict. Branched from #184's branch, because both change the tracking files.
+Next: you merge this PR after #184; five lesson agents, three at a time (branches `cv-interview/rewrite-0-1` … `-0-5`, one pull request each); then the module 0 wrap-up pull request.
+Open questions: none.
+
+## 2026-12-27 · Claude · branch cv-interview/module-09-wrapup · PR #184
+Done: T-024 done. Five agents wrote module 9, one PR each (#179 9.1, #180 9.2, #181 9.3, #183 9.4, #182 9.5 new); this wrap-up adds their catalog lines, 9.4's new title and 9.5 (version 29; module hours 5 → 10 h), `review` rows, totals (117 lessons) and decisions in `PLAN.md`, T-055 (your module review, with the open questions) and T-056 (browser checks, not possible on this machine); 8.3's sentence on label noise now points to 9.5, and the bridges in 4.5, 4.6 and 8.6 use 9.4's new title. `TASKS.md` start lines follow the new order (9, 0, 2, then 12, 16, 13, 15, 14, 1, 17).
+Checks: #177, all five lesson branches and this wrap-up merge without conflicts; `css_ids.py` 0 shared ids; `node --check` on every module 9 script; the agents ran every widget's computation and the quiz data in Node. No browser checks: browser downloads are blocked on this machine (T-056). A separate check of 68 claims in 9.1–9.3 against the papers fixed one sentence in 9.3.
+Merge order: #177 first, then #179–#183 (any order), this PR last.
+Next: T-055 (your review) and T-056; then T-028 (module 0 outlines).
+Open questions: see T-055.
+
+## 2026-12-27 · Claude · branch cv-interview/module-09-outlines · PR #177
+Done: you asked to finish the course: rewrite the old modules and write the missing ones. Left: 14 old lessons to rewrite (modules 0, 2 and 9) and 49 new ones (modules 1 and 12–17), plus the new 9.5. Order, rewrites first: 9 (T-024), 0 (T-028), 2 (T-029), then 12 (T-020), 16 (T-021), 13 (T-025), 15 (T-026), 14 (T-027), 1 (T-030), 17 (T-031). You approved the module 9 outlines as proposed and the three decisions (live labs in 9.2, 9.3 and 9.5; work after 2021 covered; 9.4 split, new lesson 9.5 on label noise); recorded in `outlines/module-09.md` with a decision in `PLAN.md`; T-024 is `doing`; empty `cv.css` groups 9.1–9.5 added so parallel lesson branches do not conflict.
+Next: you merge this PR; five lesson agents, three at a time (branches `cv-interview/rewrite-9-1` … `-9-5`, one pull request each); then the module 9 wrap-up pull request (catalog lines including the new 9.5, PLAN rows and totals, 8.3's pointer to 9.5).
+Open questions: none.
+
 ## 2026-12-26 · Claude · branch cv-interview/module-08-wrapup · PR #173
 Done: T-023 done. Six agents wrote module 8, one PR each (#168 8.1, #167 8.2, #169 8.3, #172 8.4, #170 8.5, #171 8.6 new); this wrap-up adds their catalog lines, 8.5's new title and 8.6 (version 28; module hours 5 → 12 h), `review` rows and decisions in `PLAN.md`, outline corrections, T-050 (your module review, with the open questions) and T-051 to T-054 (small follow-ups).
 Checks: #166, all lesson branches and this wrap-up merge onto `main` without conflicts; `css_ids.py` 0 shared ids; every module 8 lesson loads at 1280 light and 390 dark with equations rendered, no errors, no sideways scroll and no equation wider than its column; slide mode opens; `screens.py` against `main` differs only on the course map, module 8, 9.1's link to the previous lesson, and live-timing or animation noise (3.4, 5.4, 6.9, 10.4). The coordinator re-ran both live labs in a browser (same numbers as the text) and checked a sample of claims at their sources; that led to small fixes in 8.3, 8.5 and 8.6.
