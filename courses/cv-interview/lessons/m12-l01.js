@@ -188,7 +188,7 @@ const Sim = (function () {
   /* fixed "untrained" directions (seeded), one per image and one per caption text */
   const NOISE = (function () { const u = ZsCore.rngU(4242), g = ZsCore.gaussOf(u), mk = () => nrm(Array.from({ length: 8 }, () => g()));
     return { img: Array.from({ length: 6 }, mk), txt: Array.from({ length: 6 }, mk) }; })();
-  let ti = 3, q = 0.8, view = 0, dup = false;
+  let ti = 3, q = 0.6, view = 0, dup = false;
   const attr = (p) => { const a = new Array(8).fill(0); a[p[0]] = Math.SQRT1_2; a[4 + p[1]] = Math.SQRT1_2; return a; };
   function compute(o) {
     const tau = TAUS[o.ti], items = o.dup ? DUP : BASE, N = 6;
@@ -324,7 +324,7 @@ const Lab = (function () {
   const BS = [16, 64, 256], TEMPS = ["learned", "1", "0.01"], PAIRS = 16384, STEPS = 128, BASE = 0.01;
   /* ranges over seeds 1–5, measured in Node with this exact code: [min, max]; key "batch|budget|temperature" */
   const BANDS = /*BANDS*/{"16|0|0":{"held":[0.34,0.533],"seen":[0.71,0.777],"scale":[22.792,28.237],"loss":[0.316,0.388]},"16|0|1":{"held":[0.397,0.417],"seen":[0.463,0.55],"scale":[1,1],"loss":[1.967,1.977]},"16|0|2":{"held":[0.373,0.663],"seen":[0.66,0.793],"scale":[100.0,100.0],"loss":[0.383,0.454]},"16|1|0":{"held":[0.183,0.46],"seen":[0.427,0.6],"scale":[14.521,16.577],"loss":[0.668,0.79]},"16|1|1":{"held":[0.1,0.253],"seen":[0.383,0.563],"scale":[1,1],"loss":[2.076,2.132]},"16|1|2":{"held":[0.1,0.44],"seen":[0.053,0.413],"scale":[100.0,100.0],"loss":[0.962,1.405]},"64|0|0":{"held":[0.42,0.513],"seen":[0.71,0.787],"scale":[19.969,22.571],"loss":[1.101,1.187]},"64|0|1":{"held":[0.363,0.457],"seen":[0.447,0.557],"scale":[1,1],"loss":[3.312,3.319]},"64|0|2":{"held":[0.31,0.607],"seen":[0.387,0.727],"scale":[100.0,100.0],"loss":[1.294,1.639]},"64|1|0":{"held":[0.35,0.497],"seen":[0.52,0.697],"scale":[16.404,18.787],"loss":[1.317,1.414]},"64|1|1":{"held":[0.23,0.353],"seen":[0.467,0.643],"scale":[1,1],"loss":[3.331,3.353]},"64|1|2":{"held":[0.283,0.553],"seen":[0.017,0.603],"scale":[100.0,100.0],"loss":[1.672,2.357]},"256|0|0":{"held":[0.327,0.517],"seen":[0.353,0.557],"scale":[14.587,17.202],"loss":[2.751,3.181]},"256|0|1":{"held":[0.217,0.367],"seen":[0.413,0.673],"scale":[1,1],"loss":[4.715,4.741]},"256|0|2":{"held":[0.163,0.34],"seen":[0,0.277],"scale":[100.0,100.0],"loss":[4.052,4.407]},"256|1|0":{"held":[0.34,0.473],"seen":[0.537,0.727],"scale":[19.01,22.224],"loss":[2.362,2.525]},"256|1|1":{"held":[0.393,0.43],"seen":[0.45,0.56],"scale":[1,1],"loss":[4.683,4.697]},"256|1|2":{"held":[0.25,0.51],"seen":[0.003,0.507],"scale":[100.0,100.0],"loss":[3.194,3.85]}};
-  let B = 64, bud = 0, tmp = 0, seed = 1, J = null, raf = 0, t0 = 0, phase = "", before = null, preview = null;
+  let B = 64, bud = 0, tmp = 0, seed = 1, J = null, raf = 0, t0 = 0, phase = "", before = null, preview = null, lastFull = 0;
   const results = {};
   const cur = () => ({ B, bud, tmp, seed });
   const key = (o) => `${o.B}|${o.bud}|${o.tmp}|${o.seed}`, bkey = (o) => `${o.B}|${o.bud}|${o.tmp}`;
@@ -345,25 +345,29 @@ const Lab = (function () {
       results[key(J.o)] = { r, sec, loss: J.losses.slice(), scales: J.scales.slice(), before, dups: J.dups / J.cfg.steps, last: J };
       finish(); return;
     }
-    render(); raf = requestAnimationFrame(frame);
+    if (performance.now() - lastFull > 400) { render(); lastFull = performance.now(); } else { renderCurves(); status(); }
+    raf = requestAnimationFrame(frame);
   }
   function finish() { if (raf) cancelAnimationFrame(raf); raf = 0; J = null; phase = ""; buttons(false); render(); }
   function stop() { if (raf) cancelAnimationFrame(raf); raf = 0; J = null; phase = ""; buttons(false); }
   function buttons(busy) { const a = $("#c1LabRun"), b = $("#c1LabStop"); if (!a) return; a.disabled = busy; b.disabled = !busy; a.textContent = busy ? "Training…" : "Train"; }
   function band(name, f) { const b = BANDS[bkey(cur())]; if (!b || !b[name]) return "not measured"; return `seeds 1–5: ${f(b[name][0])}–${f(b[name][1])}`; }
   const tName = (t) => t === 0 ? "learned τ" : "τ = " + TEMPS[t];
-  function render() {
-    renderCurves(); renderGrid(); renderBatch();
-    const st = $("#c1LabStat"), o = cur(), R = results[key(o)];
+  function status() {
+    const st = $("#c1LabStat"), o = cur(), R = results[key(o)]; if (!st) return;
     if (J) st.textContent = phase === "init" ? "Measuring the untrained model…" : phase === "eval" ? "Measuring zero-shot accuracy…" : `Training batch ${J.o.B}, ${tName(J.o.tmp)}, seed ${J.o.seed}: step ${J.s} of ${J.cfg.steps} (${comma(J.s * J.o.B)} pairs), ${((performance.now() - t0) / 1000).toFixed(1)} s`;
     else if (R) st.textContent = `Trained: ${steps(o)} steps × batch ${o.B} = ${comma(steps(o) * o.B)} pairs in ${R.sec.toFixed(1)} s. Final loss ${mean10(R.loss).toFixed(2)} (chance ln ${o.B} = ${Math.log(o.B).toFixed(2)}). ${pct(R.dups, 0)} of rows shared their caption with another row of the batch.`;
     else st.textContent = `Not trained with these settings yet: ${steps(o)} steps × batch ${o.B} = ${comma(steps(o) * o.B)} pairs. Press Train.`;
+  }
+  function render() {
+    renderCurves(); renderGrid(); renderBatch(); status();
+    const o = cur(), R = results[key(o)];
     const p0 = (v) => pct(v, 0), bf = R ? R.before : null;
     $("#c1LabRes").innerHTML = resCells([
       ["Zero-shot, new combinations", R ? pct(R.r.held) : "–", (bf ? `untrained ${pct(bf.held)} · ` : "") + band("held", p0) + " · chance 4.2%"],
       ["Zero-shot, seen combinations", R ? pct(R.r.seen) : "–", (bf ? `untrained ${pct(bf.seen)} · ` : "") + band("seen", p0)],
       ["New combinations: colour right", R ? pct(R.r.heldCol) : "–", R ? `shape right ${pct(R.r.heldShp)}` : "colour and shape scored separately"],
-      ["Logit scale 1/τ", R ? R.r.scale.toFixed(1) : "–", "starts at 14.3 (τ = 0.07) · cap 100 · " + band("scale", v => v.toFixed(1))],
+      ["Logit scale 1/τ", R ? R.r.scale.toFixed(1) : "–", o.tmp === 0 ? "starts at 14.3 (τ = 0.07) · cap 100 · " + band("scale", v => v.toFixed(1)) : `fixed at ${o.tmp === 1 ? 1 : 100} for the whole run`],
       ["Final loss", R ? mean10(R.loss).toFixed(2) : "–", `chance ln B = ${Math.log(o.B).toFixed(2)} · ` + band("loss", v => v.toFixed(2))]
     ]);
   }
