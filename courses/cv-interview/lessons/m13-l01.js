@@ -557,7 +557,7 @@ const OES = [
 <p><b>Reverse KL.</b> KL(q ‖ p) = E_q[log q − log p] is large wherever q puts mass and p is near zero, so q avoids the gaps and settles on one mode: s ≈ 0.1, KL ≈ log 8 = 2.08 nats, 99% good samples, 1 of 8 modes. Forward KL there is about 400 nats, because seven modes get no mass. The reverse fit has several optima (one per mode on the ring; on the grid even a wide local optimum).</p>`,
     must: ["Derives E[−log q] = H(p) + KL(p ‖ q)", "Derives moment matching for a Gaussian", "Explains mode covering against mode seeking"],
     nice: ["Gives the numbers on a concrete toy"],
-    senior: ["Connects it to GAN mode collapse (the non-saturating loss behaves like KL(p_g ‖ p_data) − 2 JS, Arjovsky and Bottou 2017) and to diffusion's coverage through its likelihood bound"],
+    senior: ["Connects it to GAN mode collapse (the non-saturating loss's expected gradient at the optimal discriminator is that of KL(p_g ‖ p_data) − 2 JS, Arjovsky and Bottou 2017, Theorem 2.5) and to diffusion's coverage through its likelihood bound"],
     flags: ["Says the two KLs are the same up to a constant", "Says maximum likelihood is mode seeking"],
     follow: ["Which KL does a VAE's ELBO minimize in the decoder, and which in the encoder?", "Why can the reverse KL fit get stuck depending on initialization?", "What divergence does a GAN minimize at the optimal discriminator?"] },
   { id: "oodlik", code: "D", label: "Debug scenario", diff: 3,
