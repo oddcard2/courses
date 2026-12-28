@@ -414,12 +414,13 @@ const Ada = (function () {
     const r = sg5Ada(N, target, MODES[mode], 1), acc = css("--accent"), hot = css("--hot"), ink = css("--ink"), line = css("--line");
     const svg = $("#sg5AdaSvg"); svg.innerHTML = "";
     const x0 = 34, x1 = 350, y0 = 26, y1 = 170, X = (t) => x0 + t / 5e6 * (x1 - x0), Y = (v) => y1 - v * (y1 - y0);
-    txt(svg, { x: 4, y: 14, class: "rs-t" }, "p and r_t over training (seed 1)");
+    txt(svg, { x: 4, y: 14, class: "rs-t" }, "p and r_t, seed 1");
     svgEl("rect", { x: x0, y: Y(1), width: x1 - x0, height: Y(0.8) - Y(1), fill: css("--hot-soft") }, svg);
     [0, 0.5, 1].forEach(v => { svgEl("line", { x1: x0, y1: Y(v), x2: x1, y2: Y(v), stroke: line, "stroke-width": 0.5 }, svg); txt(svg, { x: x0 - 4, y: Y(v) + 4, "text-anchor": "end", class: "rs-n" }, String(v)); });
     [0, 1, 2, 3, 4, 5].forEach(v => txt(svg, { x: X(v * 1e6), y: y1 + 13, "text-anchor": "middle", class: "rs-n" }, v + "M"));
     txt(svg, { x: x1, y: y1 + 27, "text-anchor": "end", class: "rs-n" }, "training images shown to D");
     txt(svg, { x: x1 - 2, y: Y(1) + 11, "text-anchor": "end", class: "rs-n" }, "p > 0.8: leaks possible");
+    txt(svg, { x: x1, y: 14, "text-anchor": "end", class: "rs-n" }, "thick: p · thin: r_t" + (mode === 0 ? " · dashed: target" : ""));
     if (mode === 0) svgEl("line", { x1: x0, y1: Y(target), x2: x1, y2: Y(target), stroke: ink, "stroke-dasharray": "4 3" }, svg);
     const every = 32; let dr = "", dp = "";
     for (let s = 0; s < r.steps; s += every) {
@@ -432,8 +433,8 @@ const Ada = (function () {
     svgEl("path", { d: dp, fill: "none", stroke: acc, "stroke-width": 2.2 }, svg);
     let first = -1; for (let s = 0; s < r.steps; s++) if (r.P[s] >= 0.5) { first = s; break; }
     $("#sg5AdaRes").innerHTML = resHTML([
-      ["p at the end", r.pEnd.toFixed(2), "mean of the last 500k images (blue line)"],
-      ["r_t at the end", r.rEnd.toFixed(2), mode === 0 ? "target " + target : "no controller (orange line)"],
+      ["p at the end", r.pEnd.toFixed(2), "mean of the last 500k images"],
+      ["r_t at the end", r.rEnd.toFixed(2), mode === 0 ? "target " + target : "no controller"],
       ["Time with p > 0.8", pct(r.leakFrac, 0), "share of the 5M images"],
       ["p first ≥ 0.5", first < 0 ? "never" : ((first + 1) * r.step / 1e6).toFixed(2) + "M images", N / 1000 + "k training images"]
     ]);
