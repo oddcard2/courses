@@ -345,11 +345,11 @@ const Tb = (function () {
   function box(svg, id, x, y, w, h, lab, kind, hot) {
     const col = { trust: "--good", untrusted: "--bad", model: "--accent", code: "--ink" }[kind];
     svgEl("rect", { x, y, width: w, height: h, rx: 6, fill: css("--sunk"), stroke: css(hot ? "--bad" : col), "stroke-width": hot ? 3 : 1.5 }, svg);
-    txt(svg, { x: x + w / 2, y: y + h / 2 + 4, "text-anchor": "middle" }, lab);
+    txt(svg, { x: x + w / 2, y: y + h / 2 + 4, "text-anchor": "middle" }, lab, "font-size:12.5px");
   }
   function render() {
     const svg = $("#am7TbSvg"); svg.innerHTML = "";
-    const W = 140, Hh = 40, P = PATH[atk][design], on = new Set(P.path);
+    const W = 150, Hh = 40, P = PATH[atk][design], on = new Set(P.path);
     const vis = design === 0 ? ["user", "sys", "page", "vlm", "out", "act"] : Object.keys(NODES);
     const ctr = (id) => [NODES[id][0] + W / 2, NODES[id][1] + Hh / 2];
     const defs = svgEl("defs", {}, svg);
