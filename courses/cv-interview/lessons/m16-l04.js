@@ -182,8 +182,11 @@ const Sl = (function () {
       pd ? `paired 95% interval ${(100 * (pd.d - pd.h)).toFixed(1)} to ${(100 * (pd.d + pd.h)).toFixed(1)} points` : (wt === 0 ? `old ${pct(ov.o)} on ${comma(ov.NO)} images, new ${pct(ov.n)} on ${comma(ov.NN)}` : "both audits weighted to the same site mix")]);
     $("#ev4SlRes").innerHTML = resHTML(out);
     let v;
-    if (sc === 0 && wt === 0) v = "The new model wins overall and on sites A and B, and loses 5 points on site C. With the site C sample at its default size, that loss is not statistically resolved: grow the sample.";
-    else if (sc === 0) v = "Weighted to the production mix, where the night site is 40% of traffic, the overall win disappears: the site C loss now outweighs the gains.";
+    const pC = sc === 0 ? mcnemarExact(rows[2].b, rows[2].c) : 1;
+    if (sc === 0 && wt === 0) v = pC < 0.05
+      ? `Site C's 5-point loss is now resolved (McNemar p = ${fmtP(pC)}): the new model is worse at night. Note that the as-sampled overall moved too, only because you sampled more night images.`
+      : "The new model wins overall and on sites A and B, and loses 5 points on site C. At this site C sample size the loss is not resolved (p > 0.05): grow the sample before deciding.";
+    else if (sc === 0) v = "Weighted to the production mix, where the night site is 40% of traffic, the overall win disappears: the site C loss outweighs the gains on A and B.";
     else if (wt === 0) v = "Simpson's paradox: the new model is better on every site, yet its overall accuracy is lower, because this quarter's audit holds five times as many night images.";
     else v = "Weighted to the same mix, the comparison is fair again and the new model is ahead. Comparisons across audits must standardize the mix.";
     $("#ev4SlVerdict").textContent = v;
