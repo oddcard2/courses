@@ -335,7 +335,7 @@ const Rt = {
       ["Cost of one retrain K", money(p.K), "compute + labels + people + release risk"],
       ["Cost of 1 point for 1 week c", money(p.c), "positives × cost per miss / 100"],
       ["Square-root rule T*", isFinite(Ts) ? f1(Ts) + " weeks" : "—", "√(2K / (c·d_eff)), d_eff = " + f2(dEff) + " pt/week"],
-      ["Best fixed interval", best.T + " weeks", money(best.v) + " per week, " + f1(best.y) + " retrains a year"],
+      ["Best fixed interval", dEff > 0 ? best.T + " weeks" : "none", dEff > 0 ? money(best.v) + " per week, " + f1(best.y) + " retrains a year" : "no decay: retraining never pays"],
       ["Drift trigger", money(trig.perWeek) + " per week", f1(trig.perYear) + " retrains a year (L = " + p.L + ", w = " + p.w + ")"]]);
   }
 };
