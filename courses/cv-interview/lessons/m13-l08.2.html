@@ -1,0 +1,400 @@
+    <!-- ===================== GUIDANCE ===================== -->
+    <section class="sec" id="guidance" data-title="Classifier and classifier-free guidance">
+      <div class="slide">
+        <h2>Classifier and classifier-free guidance</h2>
+        <div class="prose">
+          <p><b>The problem.</b> A conditional diffusion model samples from p(x | c), the distribution of all images that fit the condition c. In practice its samples often fit the condition loosely: a text-to-image model without guidance makes images that are varied but only vaguely about the prompt (the LDM paper's own COCO FID went from 23.31 without guidance to 12.63 with it). Guidance trades some of that variety for fidelity to c, at sampling time, without retraining.</p>
+          <p><b>Classifier guidance</b> (ADM, previewed in <a href="#m13-l06">13.6</a>). Bayes' rule splits the conditional score into the unconditional score plus the gradient of a classifier on noisy inputs:</p>
+          <p>\( \nabla_x \log p_t(x \mid c) = \nabla_x \log p_t(x) + \nabla_x \log p_t(c \mid x). \)</p>
+          <p>Multiply the classifier term by a scale s and the sampler draws, approximately, from a distribution proportional to p(x) p(c | x)<sup>s</sup> (M2). The cost: a separate classifier trained on noised images at every noise level, and gradients through it at every step. And the classifier's gradients are partly adversarial (lesson <a href="#m09-l02">9.2</a>): pushing an input up a classifier's gradient can raise its score without making it look more like the class.</p>
+          <p><b>Classifier-free guidance</b> (Ho and Salimans). Train one network ε<sub>θ</sub>(x<sub>t</sub>, c) and, with probability p<sub>uncond</sub>, replace c by a null token ∅ during training, so the same network also learns ε<sub>θ</sub>(x<sub>t</sub>, ∅). They tried p<sub>uncond</sub> = 0.1, 0.2 and 0.5: 0.1 and 0.2 worked about equally well, 0.5 was worse. At sampling, run the network twice and extrapolate:</p>
+          <p>\( \tilde\varepsilon = \varepsilon_\theta(x_t, \varnothing) + w\,\big(\varepsilon_\theta(x_t, c) - \varepsilon_\theta(x_t, \varnothing)\big). \)</p>
+          <p>The difference ε<sub>θ</sub>(x<sub>t</sub>, c) − ε<sub>θ</sub>(x<sub>t</sub>, ∅) is, up to the factor −1/σ<sub>t</sub>, the gradient of an <b>implicit classifier</b> log p(c | x<sub>t</sub>) (M3), so CFG is classifier guidance with a classifier built from the generator itself: no extra network, no adversarial gradients, and the same model serves every prompt.</p>
+          <div class="note"><b>Two conventions for w; this lesson uses the first.</b> (1) <b>w = 1 means no guidance:</b> ε̃ = ε<sub>∅</sub> + w(ε<sub>c</sub> − ε<sub>∅</sub>). GLIDE (as s), the Diffusers library's guidance_scale, Kynkäänniemi et al. and Karras et al. use it; w = 0 is the unconditional model, and Stable Diffusion's usual default is 7.5. (2) <b>w = 0 means no guidance:</b> Ho and Salimans' eq. 6, ε̃ = (1 + w′)ε<sub>c</sub> − w′ε<sub>∅</sub>. The two are related by w = 1 + w′. So their best ImageNet 64 × 64 FID, 1.55 at w′ = 0.1, is w = 1.1 here, and their best Inception score, at w′ = 4, is w = 5. Always ask which one a paper or a codebase uses.</div>
+        </div>
+        <details class="why"><summary data-k="Why">Why does adding the classifier's gradient sample the conditional distribution?</summary><div class="why-body">
+          <p>Because a score is the gradient of a log-density, and logs turn Bayes' rule into a sum.</p>
+          <ol>
+            <li>Bayes: p<sub>t</sub>(x | c) = p<sub>t</sub>(x) p<sub>t</sub>(c | x)/p(c). Take logs and the gradient in x: the constant p(c) disappears, leaving ∇ log p<sub>t</sub>(x) + ∇ log p<sub>t</sub>(c | x).</li>
+            <li>The unconditional model gives the first term (ε = −σ·score, 13.7). A classifier trained on x<sub>t</sub> at every noise level gives the second.</li>
+            <li>The classifier must be trained on <b>noisy</b> inputs, because the sampler evaluates it on x<sub>t</sub>, not on clean images: p<sub>t</sub>(c | x<sub>t</sub>) is the probability of the class given a noisy point. An ImageNet classifier on clean images gives meaningless gradients on noise.</li>
+            <li>Scaling the term by s targets p(x) p(c | x)<sup>s</sup>: for s &gt; 1 points that the classifier is sure about are up-weighted, which is the fidelity–diversity trade-off. ADM's precision rose from 0.82 to 0.88 and recall fell from 0.52 to 0.32 between s = 1 and s = 10 (13.6).</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> On the module's ring with two labelled classes (modes 1–4 against 5–8), the exact noisy classifier at a point halfway between mode 4 (class A) and mode 5 (class B) is 50/50, and its gradient points toward mode 4 for class A. At a point on mode 2, surrounded by class-A modes, it is already near 1, so the gradient is near zero: guidance acts mostly where the class is in doubt.</p></div>
+          <p class="tip"><b>In an interview:</b> "∇ log p(x | c) = ∇ log p(x) + ∇ log p(c | x), so a noise-aware classifier's gradient turns an unconditional model into a conditional one; scaling it by s samples roughly from p(x)p(c | x)^s, which sharpens toward confidently classified images."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why can one network give both the conditional and the unconditional prediction?</summary><div class="why-body">
+          <p>Because the unconditional model is the conditional one with an uninformative condition, and the network can learn both if it sees both.</p>
+          <ol>
+            <li><b>Condition dropout.</b> With probability p<sub>uncond</sub> the training example's condition is replaced by a learned null embedding (for text, the embedding of the empty prompt). The loss is the usual ε loss.</li>
+            <li><b>What the network learns for ∅.</b> The best prediction under a squared loss with condition ∅ is E[ε | x<sub>t</sub>] averaged over all conditions: exactly the unconditional model's optimum.</li>
+            <li><b>The cost of sharing.</b> Capacity spent on the unconditional task is not spent on the conditional one. Ho and Salimans found p<sub>uncond</sub> = 0.1 or 0.2 equally good and 0.5 worse; GLIDE used 20%, Stable Diffusion's later v1 checkpoints 10%, and DALL·E 2's decoder dropped the CLIP embedding 10% of the time and the caption 50%.</li>
+            <li><b>The sampling cost doubles.</b> Each guided step needs two passes, with and without c. Batched together they cost about twice one pass, which is why guidance distillation (13.7) and guidance limited to a few steps (below) matter in production.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> InstructPix2Pix drops two conditions independently, the input image and the instruction, so one network gives three predictions per step: neither, image only, and both (part 2's editing section). That makes three passes per step.</p></div>
+          <p class="tip"><b>In an interview:</b> "Drop the condition 10–20% of the time in training and the same network learns the unconditional score. Sampling then costs two passes per step; that factor of two is the first thing guidance distillation removes."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>What w does.</b> Raising w above 1 does three things at once. <b>Alignment</b> improves: samples fit the condition more clearly. <b>Diversity</b> falls: samples crowd toward the images the implicit classifier is most sure about. <b>Fidelity</b> first improves (fewer off-condition and malformed samples), then degrades: at large w the extrapolation pushes the prediction outside the range of real data, and images oversaturate. FID therefore has a minimum at a small w (Ho and Salimans: w′ = 0.1, i.e. w = 1.1, on ImageNet 64 × 64), while Inception score and CLIP score keep rising to much larger w; text-to-image pipelines run far higher: the null-text inversion paper calls w = 7.5 Stable Diffusion's default, and Kynkäänniemi et al. chose w = 16 for SDXL with their interval, by eye. Which w is "best" depends on which axis you measure, so report w with any FID.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does a large w reduce diversity, even with a perfect model?</summary><div class="why-body">
+          <p>Because guidance does not sample p(x | c) more accurately; it samples a different, sharper distribution.</p>
+          <ol>
+            <li>In score terms, ε̃ corresponds to ∇ log p(x | c) + (w − 1)∇ log p(c | x) (M3). For w = 1 that is the conditional score: the exact target, if the model is exact.</li>
+            <li>For w &gt; 1 it points toward p(x | c) p(c | x)<sup>w−1</sup>: within the class, regions where the class is least ambiguous get more mass. Images typical of the class grow; unusual members shrink.</li>
+            <li>The diffusion sampler does not even reach that tilted density exactly, because the noised version of a tilted distribution is not the tilt of the noised one. In practice the effect is strongest at high noise, where the implicit classifier sees only coarse layout, so whole layouts are favoured (Kynkäänniemi et al.'s observation, below).</li>
+            <li>So with an exact model, any w ≠ 1 moves away from the true conditional distribution; guidance helps real models because they are not exact (next widget).</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> On the toy with the exact model, the two middle modes of class A (45° and 90°), the ones farthest from class B, hold 51.0% of the samples at w = 1 (target 50%), 83.2% at w = 3 and 92.9% at w = 5, while the TV distance to the class target rises from 0.024 to 0.465. Over seeds 1–5: 48.9–51.0%, 82.5–83.8% and 91.5–92.9%.</p></div>
+          <p class="tip"><b>In an interview:</b> "Guidance samples roughly p(x | c)p(c | x)^(w−1), not p(x | c). With a perfect model w = 1 is optimal; w &gt; 1 helps only by correcting a real model's errors, and pays for it in diversity."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== TUNING ===================== -->
+    <section class="sec" id="tuning" data-title="Tuning guidance">
+      <div class="slide">
+        <h2>Tuning guidance</h2>
+        <div class="prose">
+          <p>The widget below runs guidance on the module's ring of 8 Gaussians (radius 2, standard deviation 0.1), split into two labelled classes: <b>class A</b> = modes 1–4 (angles 0°, 45°, 90°, 135°) and <b>class B</b> = modes 5–8. The denoisers are not trained networks. They are the <b>exact noise predictions</b> of Gaussian mixtures noised to each level, in closed form: component k becomes N(√ᾱ μ<sub>k</sub>, (ᾱ·0.1² + 1 − ᾱ)I), and the prediction follows from the responsibilities (the code is in the lesson's script). So every change you see comes from guidance alone, not from training noise. Two model settings:</p>
+          <ul>
+            <li><b>exact</b>: the conditional model is exactly class A's four modes, and the unconditional one exactly all eight;</li>
+            <li><b>imperfect</b>: what an undertrained network might do. Its modes are too wide (standard deviation 0.15) and its conditional model leaks 20% of its mass to class B; its unconditional model has the same wide modes.</li>
+          </ul>
+          <p>Sampling is the deterministic DDIM update (lesson <a href="#m13-l07">13.7</a>) over 100 noise levels, 2,000 samples, seed 1. The measures are the module's: the per-mode histogram, here against the class-A target (25% on each of modes 1–4, 0% on 5–8 and outside), its TV distance, the share of good samples, and 13.6's spread inside modes (target samples: 0.097).</p>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="bench" id="ld8Gd">
+          <header><h3>Guidance on the toy, with exact scores</h3><span class="eyebrow">Exact closed-form denoisers · no training</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <label class="ctl"><span>Guidance weight w</span><input type="range" id="ld8GW" min="0" max="9" step="1" value="2" aria-valuetext="w"><output id="ld8GWo">1</output></label>
+              <div class="ctl"><span>Model</span><div class="seg" id="ld8GModel"><button type="button" data-v="0">exact</button><button type="button" data-v="1">imperfect</button></div></div>
+              <div class="ctl"><span>Guidance</span><div class="seg ld8-wrap" id="ld8GMode"><button type="button" data-v="0">CFG at every level</button><button type="button" data-v="1">only for σ in (0.3, 3]</button><button type="button" data-v="2">autoguidance</button></div></div>
+            </div>
+            <div class="ld8-two">
+              <figure class="ld8-cv"><canvas id="ld8GCv" width="300" height="300" role="img" aria-label="2,000 guided samples on the ring; class-A modes and samples in the accent colour, class-B in the warm colour, samples outside all modes in grey"></canvas><figcaption class="small muted">Dashed circles: the modes (radius 0.3), class A in the accent colour, class B in the warm colour. Grey points fell outside every mode.</figcaption></figure>
+              <figure class="ld8-cv"><svg class="diag ld8-svg" id="ld8GHist" viewBox="0 0 360 210" role="img" aria-label="Per-mode frequency histogram of the samples against the class-A target"></svg><figcaption class="small muted">The module's histogram; dashed bars: the class-A target.</figcaption></figure>
+            </div>
+            <svg class="diag ld8-svg" id="ld8GSweep" viewBox="0 0 360 200" role="img" aria-label="TV distance to the class-A target, share outside all modes and spread inside modes against the guidance weight"></svg>
+            <div class="results" id="ld8GRes"></div>
+            <p class="figcap">w uses the convention w = 1 for no guidance (w = 0: the unconditional model; Ho and Salimans' weight is w − 1). The sweep fills in as each w is computed (about 50–110 ms each in Node on a desktop-class machine; expect a few times longer on a phone). σ is the noise level of the equivalent variance-exploding process, √((1 − ᾱ)/ᾱ), on the toy's own scale (modes at radius 2); the interval (0.3, 3] covers 20 of the 100 levels. Autoguidance replaces the unconditional prediction by a weak model's class-A prediction: modes 0.2 wide and 30% leaked to class B.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> With the <b>exact</b> model and w = 1 the samples already match the target: 98.7% on class A, TV 0.024, spread 0.096. Guidance can only make this worse. At w = 3 the TV rises to 0.356 because modes 2 and 3 take 83.2% of the samples, and the mean distance from the origin grows from 1.998 to 2.070: samples are pushed outward, past the modes. At w = 7.5 modes 1 and 4 fall below 1% (2 of 4 class modes left), and at w = 10 17.2% of samples land outside every mode. Switch to <b>imperfect</b>: at w = 1 only 69.4% of samples are on class A and TV is 0.306. Guidance now helps: w = 2 gives 83.1% on class A and the lowest TV of the sweep, 0.171, before diversity loss takes over again (0.255 at w = 3, 0.500 at w = 10). Choose the interval: w = 3 reaches TV 0.163 with 88.8% good samples, against 86.4% for guidance at every level, using 120 network passes instead of 200. Choose autoguidance: at w = 3, 99.4% good samples and TV 0.085, the best of all, but the spread falls to 0.082, below the target's 0.097, and to 0.046 at w = 5: the weak model's direction sharpens each mode instead of choosing between modes.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Measured over seeds 1–5.</b> Exact model: TV 0.016–0.025 at w = 1, 0.342–0.356 at w = 3, and 81.0–83.5% good samples at w = 10. Imperfect model: TV 0.306–0.322 at w = 1 and 0.166–0.186 at w = 2 (CFG everywhere); 0.159–0.178 with the interval at w = 3; 0.076–0.087 with autoguidance at w = 3, where the spread is 0.082–0.083. The ranking of the three methods was the same for every seed.</p>
+          <p><b>Oversaturation and dynamic thresholding.</b> On images, large w pushes the predicted clean image x̂₀ = (x<sub>t</sub> − √(1 − ᾱ<sub>t</sub>) ε̃)/√ᾱ<sub>t</sub> outside the data range [−1, 1]. Imagen's authors explain why this compounds: the model is applied to its own out-of-range outputs at the next step, a train–test mismatch, and images come out saturated and unnatural, sometimes diverging. <b>Static thresholding</b> clips x̂₀ to [−1, 1]. Imagen's <b>dynamic thresholding</b> sets s to a high percentile of |x̂₀| at each step (their figures use the 99.5th); if s &gt; 1 it clips x̂₀ to [−s, s] and divides by s, pulling saturated pixels inward. It is a pixel-space fix; in latent space the latent has no fixed range, and the common remedies are lower w, guidance limited to an interval, or rescaling the guided prediction (13.6's Lin et al. rescale it for zero-terminal-SNR models).</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does dynamic thresholding help where static clipping does not?</summary><div class="why-body">
+          <p>Because clipping destroys detail in the saturated regions, while dividing by s keeps the relative structure of the prediction.</p>
+          <ol>
+            <li>With w = 7, ε̃ extrapolates far beyond either prediction, and x̂₀ can reach values well beyond ±1 in large regions.</li>
+            <li>Static clipping maps every value above 1 to exactly 1: a bright region becomes a flat patch at the maximum. The next step denoises toward that flat patch, and the image saturates.</li>
+            <li>Dynamic thresholding computes s from the distribution of |x̂₀| (a high percentile, so a few outliers do not set it), clips only beyond s, and divides by s. Values inside the range shrink proportionally; contrasts survive.</li>
+            <li>Because s is recomputed at every step, the correction is strong when the prediction is wild (early, at large w) and vanishes when it is already in range.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> Suppose the 99.5th percentile of |x̂₀| is 1.6. Static clipping turns 1.2, 1.5 and 1.6 all into 1.0. Dynamic thresholding turns them into 0.75, 0.94 and 1.0, keeping their order and spacing.</p></div>
+          <p class="tip"><b>In an interview:</b> "High guidance pushes x̂₀ out of the data range, and the sampler then feeds the model out-of-range inputs. Imagen's dynamic thresholding rescales x̂₀ by a per-step percentile instead of clipping it, which preserves detail and lets them use large guidance weights."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Guidance in a limited interval.</b> Kynkäänniemi et al. (NeurIPS 2024) looked at what guidance does at each noise level. At high noise it is harmful: it sharply reduces variation, pushing samples toward a few template layouts per class or prompt. At low noise it is largely unnecessary. Only in a middle interval does it help. Applying CFG only for σ in (σ<sub>lo</sub>, σ<sub>hi</sub>] and using w = 1 elsewhere improved EDM2-XXL's FID on ImageNet-512 from 1.81 to 1.40 (their table 1, interval (0.19, 1.61] with w = 2.0), and EDM2-S's from 2.23 to 1.68. For SDXL they chose the interval (0.28, 5.42] with w = 16 by eye, about half the steps, and report crisper images with less loss of variety and less oversaturation, and a speed-up above 20% from skipping the unconditional pass. On the toy the same thing happens: the middle modes take 70.8% of the samples at w = 3 with the interval, against 83.2% without.</p>
+          <p><b>Autoguidance.</b> Karras et al. (NeurIPS 2024) asked why CFG improves image quality at all, and argued that part of the effect is error correction: the unconditional model fits the data worse than the conditional one, so extrapolating away from it moves away from errors. If so, a deliberately worse version of the same conditional model should serve as the "bad" direction, without pulling samples toward the class core. Their <b>autoguidance</b> uses D<sub>0</sub> + w(D<sub>1</sub> − D<sub>0</sub>) with D<sub>1</sub> the main model and D<sub>0</sub> a smaller or less-trained copy with the same conditioning. On ImageNet-512, EDM2-S improved from FID 2.56 to 1.34 and EDM2-XXL from 1.91 to 1.25, and on ImageNet-64 EDM2-S reached 1.01 (their table 1); it also works for unconditional models (EDM2-S unconditional: 11.67 to 3.86). The toy shows its strength and two caveats: autoguidance removed the outside samples best and reached the lowest TV, but it removed less of the leaked class-B mass than CFG (it has no term that separates classes) and it over-sharpened each mode.</p>
+          <p><b>Negative prompts.</b> A widely used variant replaces the empty prompt by a <b>negative prompt</b> c<sub>neg</sub> ("blurry, extra fingers"): ε̃ = ε<sub>θ</sub>(x<sub>t</sub>, c<sub>neg</sub>) + w(ε<sub>θ</sub>(x<sub>t</sub>, c) − ε<sub>θ</sub>(x<sub>t</sub>, c<sub>neg</sub>)). The extrapolation now pushes away from the negative concept rather than from "anything". It costs nothing extra (the unconditional pass is replaced, not added) and is a feature of open pipelines rather than a published method with its own benchmark.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why is guidance harmful at high noise but useful in the middle?</summary><div class="why-body">
+          <p>Because each noise level decides different things, and the implicit classifier is most confident about the wrong ones at high noise.</p>
+          <ol>
+            <li><b>High noise decides layout.</b> When σ is large, x<sub>t</sub> holds only coarse structure. The conditional and unconditional predictions differ mostly in which global layout they favour, and the implicit classifier p(c | x<sub>t</sub>) is sharpest for the most class-typical layouts. Guidance there picks those few layouts: a loss of variety that later steps cannot undo.</li>
+            <li><b>Middle noise decides shape and detail.</b> Here guidance corrects malformed objects and sharpens the class-specific details that make images look right.</li>
+            <li><b>Low noise decides texture.</b> The conditional and unconditional predictions nearly agree; guidance changes little, so its second network pass is wasted.</li>
+            <li><b>The toy agrees.</b> At w = 3 with the exact model, guidance at every level gives modes 2 and 3 83.2% of the samples; restricting it to σ in (0.3, 3] gives 70.8% and TV 0.223 instead of 0.356, with 120 instead of 200 network passes.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> On the toy, σ above 3 means a noised ring point is buried under noise 1.5 times the ring's radius: which class-A mode a sample ends in is decided there. Guidance at those levels is what moves mass from modes 1 and 4 to modes 2 and 3.</p></div>
+          <p class="tip"><b>In an interview:</b> "Guidance at high noise collapses layouts, at low noise it does nothing; Kynkäänniemi et al. apply it only in a middle interval and improved EDM2-XXL from FID 1.81 to 1.40 on ImageNet-512, with fewer network passes."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why does guiding with a worse copy of the same model work?</summary><div class="why-body">
+          <p>Because the weak model makes the same kinds of mistakes as the main model, only larger, so their difference points away from the mistakes.</p>
+          <ol>
+            <li>Write the main model's prediction as truth plus error, D<sub>1</sub> = D* + e<sub>1</sub>, and the weak model's as D<sub>0</sub> = D* + e<sub>0</sub>. Models of one family trained on the same data err in similar places (too-wide modes, mass between modes), so e<sub>0</sub> ≈ k·e<sub>1</sub> with k &gt; 1.</li>
+            <li>Then D<sub>0</sub> + w(D<sub>1</sub> − D<sub>0</sub>) = D* + e<sub>0</sub> + w(e<sub>1</sub> − e<sub>0</sub>) ≈ D* + e<sub>1</sub>(k − w(k − 1)). At w = k/(k − 1) the error cancels.</li>
+            <li>CFG's direction D(c) − D(∅) mixes this error correction with a class-separation term: it also points away from other classes, which is what over-emphasizes the class. Autoguidance keeps the condition the same in both models, so it has no class term.</li>
+            <li>The cancellation is only as good as the assumption e<sub>0</sub> ∝ e<sub>1</sub>. On the toy the weak model's modes are 0.2 wide against the main model's 0.15, and the extrapolation keeps narrowing them past the target's 0.1: the spread inside modes falls from 0.123 at w = 1 to 0.082 at w = 3 and 0.046 at w = 5. Karras et al. support their diversity claim with a toy and image grids, not with a diversity metric, so measure it.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> On the toy at w = 1 the imperfect model puts 16.1% of its samples on class B and 14.5% outside every mode. Autoguidance at w = 3 cuts these to 6.1% and 0.6%. CFG at w = 3 removes more of the leak (1.0% left on class B) but keeps 13.6% outside and moves mass to the middle modes (60.9% on modes 2 and 3).</p></div>
+          <p class="tip"><b>In an interview:</b> "Autoguidance replaces the unconditional model with a smaller or less-trained copy of the conditional one. The difference then points away from the model's own errors instead of away from other classes, which is why it improves FID without CFG's loss of variety, though it can over-sharpen."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== EDITING ===================== -->
+    <section class="sec" id="editing" data-title="Editing with a pretrained model">
+      <div class="slide">
+        <h2>Editing with a pretrained model</h2>
+        <div class="prose">
+          <p><b>SDEdit.</b> Meng et al. noticed that a diffusion model can edit with no extra training. Take a guide image, a rough painting, a stroke sketch or a photo to change. Add noise to it up to a time t₀ with the forward process, then run the reverse process from t₀ to 0. Noise hides the guide's unrealistic details; the reverse process fills in realistic ones while the coarse structure, which survives moderate noise, stays. The single knob is t₀: small t₀ stays faithful to the guide but keeps its flaws; large t₀ is realistic but forgets the guide. The paper reports that t₀ in [0.3, 0.6] works well for reasonable guides, and in human evaluations of stroke-based synthesis it was preferred over GAN baselines by up to 98.09% on realism and 91.72% on overall satisfaction. SDXL's refiner is the same move with a small t₀.</p>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="bench" id="ld8Ed">
+          <header><h3>SDEdit's starting noise</h3><span class="eyebrow">Exact ring score · DDPM's schedule</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Guide</span><div class="seg ld8-wrap" id="ld8EKind"><button type="button" data-v="0">a ring drawn too small</button><button type="button" data-v="1">one straight stroke</button><button type="button" data-v="2">a blurry ring</button></div></div>
+              <label class="ctl"><span>Starting noise t₀</span><input type="range" id="ld8ET" min="0" max="20" step="1" value="6"><output id="ld8ETo">0.30</output></label>
+            </div>
+            <div class="ld8-two">
+              <figure class="ld8-cv"><canvas id="ld8ECv" width="300" height="300" role="img" aria-label="Guide points in grey and SDEdit outputs in colour, with lines from guide to output for the first 80 points"></canvas><figcaption class="small muted">Grey: the guide (1,000 points). Coloured: SDEdit's output, accent inside a mode, grey outside. Lines join the first 80 guide points to their outputs.</figcaption></figure>
+              <figure class="ld8-cv"><svg class="diag ld8-svg" id="ld8ESweep" viewBox="0 0 360 200" role="img" aria-label="Share of good samples, share that kept the mode nearest the guide point, and distance to the guide, against t0"></svg><figcaption class="small muted">Realism (good samples), faithfulness (outputs that stay in the mode nearest their guide point) and the mean guide-to-output distance, divided by 3 to share the axis.</figcaption></figure>
+            </div>
+            <div class="results" id="ld8ERes"></div>
+            <p class="figcap">Each guide point is noised to DDPM's step 1,000·t₀ on the linear schedule (ᾱ from 13.6), then denoised with 50 deterministic DDIM levels of the exact score of the unconditional ring, from that noise level to 0. The paper runs the stochastic reverse SDE instead; with the exact score both follow the same marginals. "Kept its mode": the output lies within 0.3 of the ring mode nearest its guide point. A random draw from the ring would keep it 12.5% of the time.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> With one straight stroke (a horizontal line at height 0.9, nowhere near the ring) and t₀ = 0.30, 97.8% of the outputs are realistic and the stroke's position survives as an uneven histogram: the stroke lies in the upper half of the plane, and the three lowest modes (6–8) get only 12.4% of the outputs against the target's 37.5%, a TV distance of 0.251 to the ring's uniform target. 33.4% of the points end in the mode nearest them. At t₀ = 0.10, 58.6% keep their mode but only 79.5% are realistic and 3 modes stay empty. At t₀ = 0.50 the TV distance is down to 0.087, and from t₀ = 0.70 on the output is a fresh sample: TV 0.053 and only 12.1% kept, about the 12.5% of chance. The blurry ring needs almost no noise: at t₀ = 0.10 it is already 94.3% realistic with 86.2% kept. The mean distance from guide to output grows with t₀ for every guide, as M5's bound says it may.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Inpainting.</b> To change only a masked region (replace a product photo's background, lesson <a href="#m16-l07">16.7</a>; remove an object), the model must keep the unmasked pixels and make the new region agree with them at the border. The simplest approach uses an ordinary model and, at every step, overwrites the known region of x<sub>t</sub> with the real image noised to the same level; the model sees the context only through that overwriting and often leaves seams. Dedicated inpainting models condition on the mask directly. GLIDE fine-tuned its model with four extra input channels, the masked image's RGB and the mask, their new weights initialized to zero. Stable Diffusion's inpainting model adds five channels to the U-Net's input, four for the latent of the masked image and one for the mask (downsampled to the latent grid), also zero-initialized, and was trained with synthetic masks, a quarter of which covered the whole image. In a product pipeline the product's own pixels are pasted back after decoding, because the latent round trip changes them (part 1's Why on the decoder ceiling).</p>
+          <p><b>Prompt-to-Prompt.</b> Hertz et al. observed that the cross-attention maps set where each word goes in the image, and that layout is largely fixed in the early steps. To edit a generated image, run the sampler again with the edited prompt and the same noise, but inject the source run's attention maps for the first τ steps. A <b>word swap</b> ("cat" → "dog") keeps the source maps and changes only the values; <b>adding a phrase</b> injects maps only for the words the prompts share; <b>re-weighting</b> scales one word's map by a factor c (the paper uses c in [−2, 2]). Injecting through all steps over-constrains the geometry: τ trades fidelity to the original against fidelity to the new prompt. Part 1's widget shows the mechanism on a drawn grid.</p>
+          <p><b>Null-text inversion.</b> Prompt-to-Prompt edits images the model generated. For a real photo you first need noise that regenerates it. DDIM inversion (13.7) runs the deterministic sampler backwards, but with guidance (w = 7.5) its small per-step errors are amplified and the reconstruction drifts. Mokady et al. invert once with w = 1 to get a pivot trajectory, then, at each of the 50 steps, optimize only the <b>null-text embedding</b> (the unconditional input to CFG) so that guided sampling follows the pivot. The model and the prompt embedding stay frozen, so Prompt-to-Prompt edits still work; inversion takes about a minute per image on one A100 by their report.</p>
+          <p><b>InstructPix2Pix.</b> Brooks et al. turned editing into a trained model that follows instructions ("make it winter"). Training data: a GPT-3 model fine-tuned on 700 human-written examples generated instructions and edited captions, and Stable Diffusion with Prompt-to-Prompt rendered each before-and-after caption pair, 454,445 examples in all. The model starts from Stable Diffusion with extra zero-initialized input channels for the input image's latent. It uses two guidance scales, s<sub>I</sub> for faithfulness to the input image and s<sub>T</sub> for the instruction, with three predictions per step; an edit takes about 9 seconds on an A100 at 512 × 512 with 100 steps, by their report. Spatial control (edges, depth, pose) and personalization are lesson <a href="#m13-l10">13.10</a>.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does SDEdit's t₀ trade realism against faithfulness?</summary><div class="why-body">
+          <p>Because the noise level decides which of the guide's features the model can still see, and the model replaces everything it cannot see with typical data.</p>
+          <ol>
+            <li><b>Noise removes detail from the top down.</b> At noise σ, features smaller than about σ are hidden, while coarse structure survives (13.6's resolution argument). A stroke painting's colours and layout survive moderate noise; its flat, unrealistic texture does not.</li>
+            <li><b>The reverse process fills in typical detail.</b> Starting from x(t₀), the sampler produces a sample of the data distribution conditioned, in effect, on the guide's coarse structure. Whatever the noise hid is replaced by what real images usually have there.</li>
+            <li><b>Too little noise leaves the flaws.</b> If t₀ is small the guide's unrealistic details are still visible to the model, and it keeps them: on the toy, t₀ = 0.10 leaves 20.5% of the stroke's points outside every mode.</li>
+            <li><b>Too much noise forgets the guide.</b> At large t₀ the noised guide is indistinguishable from pure noise and the output is a fresh sample: on the toy, from t₀ = 0.70 on, only 9.9–12.1% of points stay in their nearest mode, chance level.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> The VE form makes it a formula: x(t₀) = x<sub>g</sub> + σ(t₀)z. The noise moves each point by about σ(t₀)√d, and the bound in M5 says the output's distance to the guide grows with σ(t₀) at most at that rate plus a term from the score's size. At t₀ = 0.3 on DDPM's schedule σ = 1.23, comparable to the gap between the stroke and the ring, so only part of the stroke's position survives.</p></div>
+          <p class="tip"><b>In an interview:</b> "SDEdit noises the guide to t₀ and denoises: small t₀ is faithful but keeps the guide's artefacts, large t₀ is realistic but ignores it. The paper's working range is t₀ = 0.3–0.6; I'd tune it per use case with a realism score and a distance to the input."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why does plain DDIM inversion fail with classifier-free guidance, and why optimize the null-text embedding?</summary><div class="why-body">
+          <p>Because guidance amplifies the inversion's small errors, and the null embedding is the one input that can absorb them without breaking editing.</p>
+          <ol>
+            <li><b>DDIM inversion is approximate.</b> It runs the ODE backwards assuming the noise prediction at x<sub>t</sub> equals the one at x<sub>t+1</sub>, a small error per step.</li>
+            <li><b>Guidance multiplies the error.</b> With w = 7.5 the update uses the extrapolated prediction, so each small error in the predictions is multiplied by about w. Over 50 steps the reconstruction drifts visibly and the inverted noise is no longer Gaussian-like, which also hurts editing.</li>
+            <li><b>Pivot, then fit.</b> Inversion with w = 1 is accurate enough to serve as a pivot trajectory. Then, step by step, adjust something so that guided sampling stays on the pivot.</li>
+            <li><b>Why the null embedding.</b> Changing the model's weights would change every later prompt's behaviour, and changing the prompt embedding would break Prompt-to-Prompt, which needs the prompt's tokens and maps. The unconditional embedding only enters through CFG's extrapolation, so optimizing one copy per step corrects the trajectory and leaves the prompt intact.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> Mokady et al. use 10 optimization iterations per step with early stopping, Stable Diffusion with 50 DDIM steps, and report about a minute per image on one A100, then about ten seconds per edit.</p></div>
+          <p class="tip"><b>In an interview:</b> "Real-image editing needs inversion; DDIM inversion is fine at w = 1 but drifts under guidance. Null-text inversion keeps the w = 1 trajectory as a pivot and optimizes the per-step unconditional embedding so guided sampling reproduces the photo, leaving the model and the prompt untouched for Prompt-to-Prompt."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why train a dedicated inpainting model instead of overwriting the known region at every step?</summary><div class="why-body">
+          <p>Because overwriting tells the model what the known pixels are only indirectly, and the new region has to agree with them.</p>
+          <ol>
+            <li><b>Overwriting.</b> At each step, replace the known region of x<sub>t</sub> by the real image noised to level t, and let the model denoise. The model never sees the clean known pixels, only their noisy version, and it predicts the masked region independently of the overwrite that follows. Seams and mismatched lighting at the border are common.</li>
+            <li><b>Conditioning.</b> An inpainting model receives the masked image (or its latent) and the mask as extra input channels at every step. It learns to make the hole agree with the visible context, because that is its training task.</li>
+            <li><b>Zero-initialized new channels.</b> Starting the new input weights at zero makes the fine-tuned model identical to the base model at step 0, so training begins from a working generator rather than a damaged one: the same trick as ControlNet's zero-initialized branches (13.10).</li>
+            <li><b>Whole-image masks.</b> Training with some masks that cover the whole image keeps plain text-to-image ability in the same model; Stable Diffusion's inpainting model used 25% such masks.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> For a product photo, segment the product (lesson <a href="#m07-l07">7.7</a>), invert the mask to mark the background as the hole, inpaint with a prompt template, decode, and paste the original product pixels back so that labels and logos are exact (16.7's pipeline).</p></div>
+          <p class="tip"><b>In an interview:</b> "Production inpainting uses a model fine-tuned with the masked image and the mask as extra input channels, zero-initialized; overwriting the known region during sampling works without training but leaves seams. And paste the protected pixels back after decoding."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== MATH ===================== -->
+    <section class="sec" id="math" data-title="Math deep-dive">
+      <div class="slide">
+        <h2>Math deep-dive</h2>
+        <div class="prose"><p>The latent objective and a bound on what the autoencoder adds, classifier guidance from Bayes' rule, classifier-free guidance and the two conventions for w, the attention cost in latent against pixel space, and SDEdit's distance bound.</p></div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M1</span> The latent diffusion objective, and what the autoencoder adds to the error</h3>
+          <ol class="steps">
+            <li><div><p>Train E and D first, then freeze them. With the latent rescaled by the measured standard deviation, z₀ = E(x)/σ̂, the diffusion model is trained with 13.6's ε loss on latents:</p>
+              \[ L_{\mathrm{LDM}} = \mathbb E_{x,\ \varepsilon\sim\mathcal N(0,I),\ t} \]
+              \[ \big\| \varepsilon - \varepsilon_\theta\big(\sqrt{\bar\alpha_t}\,z_0 + \sqrt{1-\bar\alpha_t}\,\varepsilon,\ t,\ \tau(y)\big) \big\|^2 . \]
+              <p>τ(y) is the text encoder's output; it enters through cross-attention. The model samples ẑ ∼ p<sub>θ</sub>(z), and the image is D(σ̂ ẑ).</p></div></li>
+            <li><div><p>Measure the gap between the data distribution p and the model's image distribution q<sub>θ</sub> = (D∘σ̂)<sub>#</sub>p<sub>θ</sub> with the Wasserstein-1 distance W₁ (13.3). Insert the distribution of reconstructions r = (D∘E)<sub>#</sub>p and apply the triangle inequality:</p>
+              \[ W_1(p, q_\theta) \le W_1(p, r) + W_1(r, q_\theta). \]</div></li>
+            <li><div><p>First term: couple each x with its own reconstruction. W₁ is the smallest expected distance over couplings, so this coupling bounds it:</p>
+              \[ W_1(p, r) \le \mathbb E_{x\sim p}\,\| x - D(E(x)) \| = \epsilon_{\mathrm{rec}} . \]</div></li>
+            <li><div><p>Second term: both r and q<sub>θ</sub> are images of latent distributions under the same map G = D∘σ̂ (r = G<sub>#</sub>q<sub>z</sub> with q<sub>z</sub> the encoded data, rescaled). By Kantorovich–Rubinstein duality W₁(μ, ν) = sup over 1-Lipschitz f of E<sub>μ</sub>f − E<sub>ν</sub>f, and f∘G is Lip(G)-Lipschitz, so</p>
+              \[ W_1(G_\# q_z, G_\# p_\theta) \le \mathrm{Lip}(G)\, W_1(q_z, p_\theta), \quad \mathrm{Lip}(G) = \hat\sigma\,\mathrm{Lip}(D). \]</div></li>
+            <li><div><p>Together:</p>
+              \[ W_1(p, q_\theta) \le \epsilon_{\mathrm{rec}} + \hat\sigma\,\mathrm{Lip}(D)\; W_1(q_z, p_\theta). \]
+              <p>Two lessons follow. The reconstruction error is a floor that no diffusion model removes, so evaluate the autoencoder alone first. And the latent model's error is magnified by how much the decoder stretches distances: a decoder trained only for sharpness, with a large Lipschitz constant, turns small latent errors into visible artefacts, one reason for the small KL term and for keeping the latent smooth.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M2</span> Classifier guidance: adding ∇ log p(y | x<sub>t</sub>) to the score</h3>
+          <ol class="steps">
+            <li><div><p>Bayes' rule at noise level t, for a class or condition y: p<sub>t</sub>(x | y) = p<sub>t</sub>(x) p<sub>t</sub>(y | x)/p(y). Take logs and the gradient in x; p(y) does not depend on x:</p>
+              \[ \nabla_x \log p_t(x\mid y) = \nabla_x \log p_t(x) + \nabla_x \log p_t(y\mid x). \]</div></li>
+            <li><div><p>Translate to noise predictions with 13.7's relation ε(x<sub>t</sub>) = −√(1 − ᾱ<sub>t</sub>) ∇ log p<sub>t</sub>(x<sub>t</sub>):</p>
+              \[ \hat\varepsilon(x_t, y) = \varepsilon_\theta(x_t) - \sqrt{1-\bar\alpha_t}\;\nabla_{x_t}\log p_\phi(y\mid x_t). \]
+              <p>This is ADM's update for DDIM-type samplers; for the ancestral sampler they shift the Gaussian step's mean by sΣ∇ log p<sub>φ</sub>.</p></div></li>
+            <li><div><p>Scale the classifier term by s. The result is the score of a tilted density:</p>
+              \[ \nabla \log p_t(x) + s\,\nabla \log p_t(y\mid x) = \nabla \log\big[p_t(x)\,p_t(y\mid x)^s\big]. \]
+              <p>Normalized, \(p_t(x)\,p_t(y\mid x)^s / Z\): s = 1 is the conditional, s &gt; 1 sharpens toward inputs the classifier is sure about.</p></div></li>
+            <li><div><p>Caveat: the tilt is applied to each noised density p<sub>t</sub> separately. The noised version of the clean tilted density p₀(x)p₀(y | x)<sup>s</sup> is generally not p<sub>t</sub>(x)p<sub>t</sub>(y | x)<sup>s</sup>, so the sampler follows a family of scores that is not the noised family of any one distribution. The final samples are close to, but not exactly, draws from the tilted clean density.</p></div></li>
+            <li><div><p>The classifier p<sub>φ</sub>(y | x<sub>t</sub>) must be trained on x<sub>t</sub> at every t, with t as an input, by cross-entropy on noised training images. Its gradient is all the sampler uses, so a classifier with poor gradients (or one that is easy to fool, 9.2) gives poor guidance even when its accuracy is good.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M3</span> Classifier-free guidance from Bayes' rule, and the two conventions for w</h3>
+          <ol class="steps">
+            <li><div><p>The implicit classifier. Bayes again, solved for the class posterior: p<sub>t</sub>(c | x) = p<sub>t</sub>(x | c) p(c)/p<sub>t</sub>(x). Its gradient needs only the conditional and unconditional scores:</p>
+              \[ \nabla \log p_t(c\mid x) = \nabla \log p_t(x\mid c) - \nabla \log p_t(x). \]</div></li>
+            <li><div><p>With ε = −σ<sub>t</sub>·score, σ<sub>t</sub> = √(1 − ᾱ<sub>t</sub>), and one network giving both ε<sub>c</sub> = ε<sub>θ</sub>(x<sub>t</sub>, c) and ε<sub>∅</sub> = ε<sub>θ</sub>(x<sub>t</sub>, ∅):</p>
+              \[ \nabla \log p_t(c\mid x_t) \approx -\tfrac{1}{\sigma_t}\,(\varepsilon_c - \varepsilon_\varnothing). \]</div></li>
+            <li><div><p>Plug the implicit classifier into M2's guided score with weight γ:</p>
+              \[ \hat\varepsilon = \varepsilon_c - \sigma_t\,\gamma\,\nabla\log p_t(c\mid x_t) \]
+              \[ = \varepsilon_c + \gamma\,(\varepsilon_c - \varepsilon_\varnothing). \]
+              <p>This is Ho and Salimans' eq. 6 with γ = w′: (1 + w′)ε<sub>c</sub> − w′ε<sub>∅</sub>. Here w′ = 0 is the conditional model, no guidance.</p></div></li>
+            <li><div><p>Regroup around the unconditional prediction:</p>
+              \[ \hat\varepsilon = \varepsilon_\varnothing + (1+w')\,(\varepsilon_c - \varepsilon_\varnothing) = \varepsilon_\varnothing + w\,(\varepsilon_c - \varepsilon_\varnothing), \]
+              <p>with w = 1 + w′. This is the convention of GLIDE, Diffusers' guidance_scale and the 2024 papers: w = 1 is no guidance, w = 0 the unconditional model. Converting: w = 1 + w′, so Stable Diffusion's 7.5 is w′ = 6.5.</p></div></li>
+            <li><div><p>In score form the guided prediction targets ∇ log p<sub>t</sub>(x | c) + (w − 1)∇ log p<sub>t</sub>(c | x), i.e. p<sub>t</sub>(x | c) p<sub>t</sub>(c | x)<sup>w−1</sup>, M2's tilt with s = w − 1, applied on top of the conditional density. Two practical consequences: each step costs two network passes (batched as one batch of two), and because ε<sub>c</sub> − ε<sub>∅</sub> is a difference of two learned predictions, any error the unconditional prediction makes is extrapolated too, which is the opening autoguidance uses.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M4</span> The cost of attention in latent against pixel space</h3>
+          <ol class="steps">
+            <li><div><p>Positions. An image of H × W pixels, a latent with downsampling f, a further downsampling a before the first attention level, and patches of p × p latent cells give</p>
+              \[ N = \frac{H}{f\,a\,p}\cdot\frac{W}{f\,a\,p} \]
+              <p>tokens. In pixel space at the same level, f = p = 1: N<sub>pix</sub> = (fp)²·N.</p></div></li>
+            <li><div><p>One self-attention layer of width d. The four projections (Q, K, V and the output) are N × d by d × d matrix products, 2Nd² FLOPs each (a multiply and an add per term). The scores QKᵀ and the weighted sum AV are N × d by d × N and N × N by N × d, 2N²d each:</p>
+              \[ \mathrm{FLOPs} = 8Nd^2 + 4N^2 d . \]</div></li>
+            <li><div><p>The ratio pixel to latent. The projection term scales with N, the attention term with N²:</p>
+              \[ \frac{8N_{\mathrm{pix}}d^2}{8Nd^2} = (fp)^2, \qquad \frac{4N_{\mathrm{pix}}^2 d}{4N^2 d} = (fp)^4 . \]
+              <p>The attention matrix also needs N² memory per head unless it is computed in blocks (FlashAttention), and that memory decides what fits on a GPU.</p></div></li>
+            <li><div><p>SD 1.5 at 512 × 512 (f = 8, a = p = 1): N = 64 × 64 = 4,096 tokens and 4,096² = 1.68 × 10⁷ attention entries per head. In pixels N<sub>pix</sub> = 262,144 and 6.87 × 10¹⁰ entries: 8⁴ = 4,096 times more. With an example width d = 320 the latent layer costs 3.36 × 10⁹ FLOPs in projections and 2.15 × 10¹⁰ in attention; the pixel layer would cost 8.82 × 10¹³ in all.</p></div></li>
+            <li><div><p>Cross-attention to L text tokens adds 4NLd FLOPs for the scores and the weighted sum, linear in N: with L = 77 it is 4 × 4,096 × 77 × 320 = 4.04 × 10⁸ at SD 1.5's first level, about 1.6% of the self-attention layer. Joint attention (SD3, 13.9) puts the text tokens among the image tokens instead: N + L tokens in one N² term.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M5</span> SDEdit's trade-off: how t₀ bounds the distance to the guide</h3>
+          <ol class="steps">
+            <li><div><p>Work in the variance-exploding form, which SDEdit's Proposition 1 uses: x(t) = x(0) + σ(t)z. The VP process of 13.6 is the same up to the scaling x/√ᾱ, with σ = √((1 − ᾱ)/ᾱ). SDEdit sets x(t₀) = x<sub>g</sub> + σ(t₀)z, z ∼ N(0, I<sub>d</sub>), and runs the reverse SDE from t₀ to 0.</p></div></li>
+            <li><div><p>The reverse SDE in VE form moves x by a drift proportional to the learned score s<sub>θ</sub> and adds fresh noise:</p>
+              \[ dx = -\tfrac{d[\sigma^2]}{dt}\,s_\theta(x,t)\,dt + \sqrt{\tfrac{d[\sigma^2]}{dt}}\;d\bar w . \]
+              <p>Over [0, t₀] the drift's size is controlled by σ²(t₀) times a bound on the score, and the diffusion term by σ(t₀).</p></div></li>
+            <li><div><p>Assume ‖s<sub>θ</sub>(x, t)‖² ≤ C everywhere. Meng et al.'s Proposition 1: for any δ in (0, 1), with probability at least 1 − δ,</p>
+              \[ \| x_g - \mathrm{SDEdit}(x_g; t_0) \|^2 \le \sigma^2(t_0)\Big( C\sigma^2(t_0) + d \]
+              \[ \quad + 2\sqrt{-d\log\delta} - 2\log\delta \Big). \]</div></li>
+            <li><div><p>The terms after C σ² are the standard tail bound for a χ²<sub>d</sub> variable (Laurent and Massart): ‖z‖² ≤ d + 2√(d log(1/δ)) + 2 log(1/δ) with probability 1 − δ. So the bound says: the output stays within about σ(t₀)√d of the guide, plus a drift term that grows like σ²(t₀)√C. Both grow with t₀: faithfulness can only be guaranteed at small t₀.</p></div></li>
+            <li><div><p>The bound is one-sided: it limits how far the output can move, not how realistic it is. Realism needs the noise to hide the guide's flaws, i.e. σ(t₀) comparable to the gap between the guide and the data. On the toy with the straight stroke, at t₀ = 0.3 (σ = 1.23, about the stroke's distance to the ring) the mean distance moved was 1.39 and 97.8% of outputs were realistic; at t₀ = 0.1 (σ = 0.34) it moved 0.69 and only 79.5% were realistic. The trade-off is the gap between what the bound allows and what realism needs.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== DOMAINS ===================== -->
+    <section class="sec" id="domains" data-title="Domain lens">
+      <div class="slide">
+        <h2>Domain lens</h2>
+        <div class="domains">
+          <article class="domain">
+            <span class="code">RET · Retail and e-commerce</span>
+            <h4>New backgrounds for product photos</h4>
+            <p class="small">Lesson <a href="#m16-l07">16.7</a> designs this feature: segment the product, inpaint only the background with a latent diffusion inpainting model and a prompt template, add a shadow, and paste the product's own pixels back so that labels stay exact. Each part of this lesson has a job there: the inpainting model's extra mask channels make the scene agree with the product at the border; the guidance weight trades prompt-following against variety across a catalogue; the decoder ceiling is why the product pixels are not trusted to the latent round trip; and two network passes per step with CFG are half of 16.7's cost per accepted image.</p>
+          </article>
+          <article class="domain">
+            <span class="code">MED · Medical imaging</span>
+            <h4>Latent diffusion for 3D brain MRI</h4>
+            <p class="small">Pinaya et al. (arXiv September 2022) trained a latent diffusion model on 31,740 T1-weighted brain MRIs from UK Biobank, at 160 × 224 × 160 voxels, a volume where pixel-space diffusion would be costly. It was conditioned on age, sex, ventricular volume and brain volume, and they openly released 100,000 synthetic brains. Their diversity measure is a useful lesson: mean MS-SSIM between samples (lower means more varied) was 0.656 for the latent diffusion model against 0.9997 for an LSGAN baseline, which had nearly collapsed. Generated medical data still needs the checks of <a href="#m16-l02">16.2</a> and a memorization test (<a href="#m13-l11">13.11</a>) before anyone trains on it.</p>
+          </article>
+          <article class="domain">
+            <span class="code">EDGE · Mobile and edge</span>
+            <h4>Text-to-image on a phone in two seconds</h4>
+            <p class="small">SnapFusion (Li et al., NeurIPS 2023) ran Stable Diffusion 1.5-class generation at 512 × 512 on an iPhone 14 Pro in 1.96 s. It attacked every term of this lesson's cost count: a slimmer U-Net with redundant cross-attention and residual blocks removed, step distillation to 8 steps with a loss that accounts for classifier-free guidance, and a decoder pruned by about half and distilled, from 369 ms to 116 ms. The lesson for any edge deployment: once the steps are few, the text encoder and the decoder are no longer negligible, and guidance's second pass is the first thing to distil away (<a href="#m13-l07">13.7</a>, quantization in <a href="#m05-l04">5.4</a>).</p>
+          </article>
+          <article class="domain">
+            <span class="code">DOC · Design and documents</span>
+            <h4>Text inside generated images</h4>
+            <p class="small">Posters, packaging mock-ups and signage need legible text, the hardest case for latent diffusion. Two parts of the pipeline decide it. The text encoder must keep spelling: in SD3's ablation, dropping T5 and keeping only the CLIP encoders lowered human preference for typography to a 38% win rate while aesthetics stayed at 50%. The autoencoder must reconstruct small glyphs: SD3 moved to 16 latent channels partly because 4 channels lose such detail (reconstruction FID 2.41 against 1.06). For document images that must be exact (forms, invoices), generation is the wrong tool for the text itself: render it, and generate only the surroundings.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== SENIOR ===================== -->
+    <section class="sec" id="senior" data-title="Senior discussion">
+      <div class="slide">
+        <h2>Senior discussion</h2>
+        <div class="senior">
+          <div><h4>Treat the autoencoder as part of the model</h4><p>The latent space decides the ceiling (M1), the speed (M4) and what the denoiser can learn. Before tuning a sampler, encode and decode held-out images and look at text, faces and thin structures; measure reconstruction FID and LPIPS. Changing the autoencoder means retraining the diffusion model, so choose channels and f with the product's hardest content in mind, and keep the latent scaling factor with the checkpoint.</p></div>
+          <div><h4>Report guidance like a hyperparameter, with its convention</h4><p>FID, CLIP score and human preference peak at different guidance weights, and papers use two conventions for w. Any comparison of models must fix the convention, the weight, the interval and the number of steps; a model that "wins" at w = 7.5 against one at w = 3 tells you nothing. Sweep w and report the curve, as the toy widget does.</p></div>
+          <div><h4>Know what guidance costs and what it hides</h4><p>CFG doubles the network passes per step and lowers diversity, and with an exact model it only hurts. It helps real models because they are imperfect. So a large guidance weight is a symptom: it can paper over an undertrained or under-conditioned model. Interval guidance and autoguidance recover quality with fewer passes or less diversity loss; guidance distillation (13.7) removes the second pass at the price of a fixed w.</p></div>
+          <div><h4>Pick the editing tool by what must stay fixed</h4><p>SDEdit keeps coarse structure; inpainting keeps exact pixels outside a mask; Prompt-to-Prompt keeps the layout of a generated image; null-text inversion extends that to real photos at a minute per image; InstructPix2Pix trades control for a single fast pass with instructions. Ask what the user must be able to trust (the product, the face, the layout) and protect that outside the generator when it matters.</p></div>
+          <div><h4>Measure diversity, not only quality</h4><p>Every knob in this lesson trades variety for fidelity: w, the interval, autoguidance's sharpening, SDEdit's t₀. FID mixes the two, and a single score hides which one moved. Keep a per-class or per-prompt histogram, a within-mode spread or a precision–recall pair beside it (13.11), as the toy's measures do.</p></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== CHEATS ===================== -->
+    <section class="sec" id="cheats" data-title="Cheat sheet">
+      <div class="slide">
+        <h2>Cheat sheet</h2>
+        <p class="muted">Click a card to flip it. Try to answer before flipping.</p>
+        <div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div>
+        <div class="cards" id="cards"></div>
+      </div>
+    </section>
+
+    <!-- ===================== QUIZ ===================== -->
+    <section class="sec" id="quiz" data-title="Check yourself">
+      <div class="slide">
+        <h2>Check yourself</h2>
+        <div class="quiz-summary">
+          <div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div>
+          <div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div>
+          <p class="muted small" style="flex:1 1 240px">Multiple-choice, numeric, code-reading and ordering questions. Every option has an explanation, shown after you check. Results are saved in this browser.</p>
+          <button class="btn sm" type="button" id="qsReset">Reset answers</button>
+        </div>
+      </div>
+      <div class="qlist" id="qlist"></div>
+    </section>
+
+    <!-- ===================== PRACTICE ===================== -->
+    <section class="sec" id="practice" data-title="Interview practice">
+      <div class="slide">
+        <h2>Interview practice</h2>
+        <div class="prose"><p>Answer out loud or in writing first, as you would in an interview. Then reveal the model answer, tick the checklist items your answer covered, and read the follow-up questions an interviewer would ask next.</p></div>
+      </div>
+      <div class="qlist" id="oelist"></div>
+    </section>
+
+    <!-- ===================== NEXT ===================== -->
+    <section class="sec" id="next" data-title="What comes next">
+      <div class="slide">
+        <h2>What comes next</h2>
+        <div class="prose"><p>This lesson kept 13.6's denoiser and made each step cheaper and steerable: a latent space from an autoencoder, text through cross-attention, guidance as a dial, and editing as a choice of how much noise to add. Lesson 13.9 replaces the U-Net with a transformer over latent patches and the ε loss with flow matching on straight paths, the recipe of SD3 and FLUX.1, and takes up the return of autoregressive image generators. Lesson 13.10 adds spatial control and personalization on top of the same models: ControlNet's zero-initialized branches, adapters, LoRA and DreamBooth. Lesson 13.11 asks how to evaluate all of this, and what a generator may have memorized.</p></div>
+        <div class="bridge">
+          <a href="#m13-l09"><span class="eyebrow">13.9 · 2022–2026</span><b>Flow matching and generative transformers</b><span class="muted small">DiT, rectified flow, SD3 and FLUX.1, autoregressive revival</span></a>
+          <a href="#m13-l10"><span class="eyebrow">13.10 · 2022–2026</span><b>Control and personalization</b><span class="muted small">ControlNet, adapters, LoRA, DreamBooth</span></a>
+          <a href="#m13-l11"><span class="eyebrow">13.11 · 2017–2026</span><b>Evaluation, memorization and safety</b><span class="muted small">FID, CLIP score, memorization, provenance</span></a>
+        </div>
+      </div>
+    </section>
