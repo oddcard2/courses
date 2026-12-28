@@ -3,7 +3,10 @@
 "use strict";
 const { $, css, svgEl, segInit } = Course.util;
 const resHTML = (rows) => rows.map(r => `<div class="res"><span class="k">${r[0]}</span><span class="v">${r[1]}</span><span class="s">${r[2]}</span></div>`).join("");
-const txt = (svg, attrs, s, color) => { const t = svgEl("text", attrs, svg); t.textContent = s; if (color) t.style.fill = css(color); return t; };
+const txt = (svg, attrs, s, color) => { const t = svgEl("text", attrs, svg); t.textContent = s; if (color) t.style.fill = pc(color); return t; };
+/* theme colours, read once per theme (getComputedStyle per element is slow) */
+let PAL = {};
+const pc = (name) => PAL[name] || (PAL[name] = css(name));
 const clear = (svg) => { while (svg.firstChild) svg.removeChild(svg.firstChild); };
 const fmtN = (n) => Number(n).toLocaleString("en-US");
 
@@ -67,7 +70,7 @@ const Elbo = (function () {
   function ellipse(svg, sx, sy, a, b, color, dash) {
     const N = 64; let d = "";
     for (let i = 0; i <= N; i++) { const t = 2 * Math.PI * i / N; const p = toXY(2 * Math.sqrt(a) * Math.cos(t), 2 * Math.sqrt(b) * Math.sin(t)); d += (i ? "L" : "M") + sx(p[0]).toFixed(1) + " " + sy(p[1]).toFixed(1); }
-    const e = svgEl("path", { d, fill: "none", "stroke-width": 1.6 }, svg); e.style.stroke = css(color); if (dash) e.setAttribute("stroke-dasharray", "4 3");
+    const e = svgEl("path", { d, fill: "none", "stroke-width": 1.6 }, svg); e.style.stroke = pc(color); if (dash) e.setAttribute("stroke-dasharray", "4 3");
   }
   function render() {
     const beta = Math.pow(10, logB), sig2 = Math.pow(10, logS), L = ELBO_DATA[data];
@@ -76,20 +79,20 @@ const Elbo = (function () {
     /* left: scatter */
     const svg = $("#s132ElboSvg"); clear(svg);
     const sx = x => 160 + x * 52, sy = y => 150 - y * 52;
-    svgEl("line", { x1: 10, y1: 150, x2: 310, y2: 150, "stroke-width": 0.6 }, svg).style.stroke = css("--line");
-    svgEl("line", { x1: 160, y1: 10, x2: 160, y2: 290, "stroke-width": 0.6 }, svg).style.stroke = css("--line");
+    svgEl("line", { x1: 10, y1: 150, x2: 310, y2: 150, "stroke-width": 0.6 }, svg).style.stroke = pc("--line");
+    svgEl("line", { x1: 160, y1: 10, x2: 160, y2: 290, "stroke-width": 0.6 }, svg).style.stroke = pc("--line");
     const P = points(data);
-    for (const p of P) { const q = toXY(p[0], p[1]); svgEl("circle", { cx: sx(q[0]).toFixed(1), cy: sy(q[1]).toFixed(1), r: 1.6, opacity: 0.55 }, svg).style.fill = css("--muted"); }
+    for (const p of P) { const q = toXY(p[0], p[1]); svgEl("circle", { cx: sx(q[0]).toFixed(1), cy: sy(q[1]).toFixed(1), r: 1.6, opacity: 0.55 }, svg).style.fill = pc("--muted"); }
     if (samp) {
       const g = gauss(rngU(7));
-      for (let i = 0; i < 300; i++) { const q = toXY(Math.sqrt(r.dims[0].C) * g(), Math.sqrt(r.dims[1].C) * g()); svgEl("circle", { cx: sx(q[0]).toFixed(1), cy: sy(q[1]).toFixed(1), r: 1.6, opacity: 0.6 }, svg).style.fill = css("--hot"); }
+      for (let i = 0; i < 300; i++) { const q = toXY(Math.sqrt(r.dims[0].C) * g(), Math.sqrt(r.dims[1].C) * g()); svgEl("circle", { cx: sx(q[0]).toFixed(1), cy: sy(q[1]).toFixed(1), r: 1.6, opacity: 0.6 }, svg).style.fill = pc("--hot"); }
     }
     ellipse(svg, sx, sy, L[0], L[1], "--ink", true);
     ellipse(svg, sx, sy, r.dims[0].C, r.dims[1].C, "--accent", false);
     for (let i = 0; i < 12; i++) {
       const p = P[i * 7], a = toXY(p[0], p[1]), b = toXY(p[0] * r.dims[0].shrink, p[1] * r.dims[1].shrink);
-      const ln = svgEl("line", { x1: sx(a[0]).toFixed(1), y1: sy(a[1]).toFixed(1), x2: sx(b[0]).toFixed(1), y2: sy(b[1]).toFixed(1), "stroke-width": 1.2 }, svg); ln.style.stroke = css("--good");
-      svgEl("circle", { cx: sx(b[0]).toFixed(1), cy: sy(b[1]).toFixed(1), r: 2.4 }, svg).style.fill = css("--good");
+      const ln = svgEl("line", { x1: sx(a[0]).toFixed(1), y1: sy(a[1]).toFixed(1), x2: sx(b[0]).toFixed(1), y2: sy(b[1]).toFixed(1), "stroke-width": 1.2 }, svg); ln.style.stroke = pc("--good");
+      svgEl("circle", { cx: sx(b[0]).toFixed(1), cy: sy(b[1]).toFixed(1), r: 2.4 }, svg).style.fill = pc("--good");
     }
     txt(svg, { x: 12, y: 18 }, "dashed: data · solid: model", "--muted");
     txt(svg, { x: 12, y: 32 }, "green: mean reconstructions", "--good");
@@ -101,11 +104,11 @@ const Elbo = (function () {
     for (let i = 0; i <= 160; i++) { const s = Math.pow(10, -3.5 + 5 * i / 160); let R = 0, D = 0; for (const l of L) { R += l > s ? 0.5 * Math.log(l / s) : 0; D += Math.min(l, s); } curve.push([R, D]); }
     const Rmax = Math.max(4, Math.ceil(curve[0][0])), Dmax = L[0] + L[1];
     const px = R => 44 + R / Rmax * 262, py = D => 262 - D / Dmax * 236;
-    const ax = svgEl("path", { d: `M44 20 V262 H306`, fill: "none", "stroke-width": 1 }, rd); ax.style.stroke = css("--line");
+    const ax = svgEl("path", { d: `M44 20 V262 H306`, fill: "none", "stroke-width": 1 }, rd); ax.style.stroke = pc("--line");
     let d = ""; curve.forEach((c, i) => { d += (i ? "L" : "M") + px(c[0]).toFixed(1) + " " + py(c[1]).toFixed(1); });
-    svgEl("path", { d, fill: "none", "stroke-width": 1.8 }, rd).style.stroke = css("--accent");
+    svgEl("path", { d, fill: "none", "stroke-width": 1.8 }, rd).style.stroke = pc("--accent");
     const Dn = r.dims.reduce((a, q) => a + q.D, 0);
-    svgEl("circle", { cx: px(r.kl).toFixed(1), cy: py(Dn).toFixed(1), r: 5 }, rd).style.fill = css("--hot");
+    svgEl("circle", { cx: px(r.kl).toFixed(1), cy: py(Dn).toFixed(1), r: 5 }, rd).style.fill = pc("--hot");
     for (let t = 0; t <= Rmax; t += Rmax > 6 ? 2 : 1) txt(rd, { x: px(t), y: 276, "text-anchor": "middle" }, String(t));
     txt(rd, { x: 175, y: 294, "text-anchor": "middle" }, "rate R = KL (nats)");
     txt(rd, { x: 40, y: py(Dmax) + 4, "text-anchor": "end" }, Dmax.toFixed(2));
@@ -164,12 +167,12 @@ const Grad = (function () {
     const strip = (arr, y0, label, color) => {
       txt(svg, { x: 20, y: y0 - 10 }, label, color);
       const u = rngU(99);
-      for (const v of arr) svgEl("circle", { cx: px(v).toFixed(1), cy: (y0 + 6 + u() * 52).toFixed(1), r: 1.7, opacity: 0.55 }, svg).style.fill = css(color);
+      for (const v of arr) svgEl("circle", { cx: px(v).toFixed(1), cy: (y0 + 6 + u() * 52).toFixed(1), r: 1.7, opacity: 0.55 }, svg).style.fill = pc(color);
     };
     strip(e.rep, 30, `pathwise: mean ${e.r.mean.toFixed(3)}, sd ${e.r.sd.toFixed(3)}`, "--accent");
     strip(e.sf, 130, `score function: mean ${e.s.mean.toFixed(3)}, sd ${e.s.sd.toFixed(3)}`, "--hot");
     const xe = px(e.exact);
-    const l = svgEl("line", { x1: xe, y1: 24, x2: xe, y2: 196, "stroke-width": 1.5, "stroke-dasharray": "4 3" }, svg); l.style.stroke = css("--ink");
+    const l = svgEl("line", { x1: xe, y1: 24, x2: xe, y2: 196, "stroke-width": 1.5, "stroke-dasharray": "4 3" }, svg); l.style.stroke = pc("--ink");
     txt(svg, { x: xe, y: 212, "text-anchor": "middle" }, `exact ${e.exact.toFixed(3)}`, "--ink");
     txt(svg, { x: 20, y: 226 }, lo.toPrecision(3));
     txt(svg, { x: 340, y: 226, "text-anchor": "end" }, hi.toPrecision(3));
@@ -233,7 +236,7 @@ let VQPTS = null;
 const vqPts = () => VQPTS || (VQPTS = ringData(2000, 1));
 
 const Vq = (function () {
-  let K = 16, init0 = 1, rule = 1, rs = false, seed = 1, st = null, u = null, paths = [], timer = 0, restarts = 0;
+  let K = 16, init0 = 1, rule = 1, rs = false, seed = 1, st = null, u = null, paths = [], timer = 0, restarts = 0, stat = null, dyn = null;
   function reset() {
     stop();
     st = vqState(vqInit(K, init0, vqPts(), seed), 1, 0.9); u = rngU(seed * 13 + 5); restarts = 0;
@@ -248,27 +251,32 @@ const Vq = (function () {
   }
   function render() {
     const pts = vqPts(), s = vqStats(pts, st.E);
-    const svg = $("#s132VqSvg"); clear(svg);
+    const root = $("#s132VqSvg");
     const sx = x => 160 + x * 62, sy = y => 160 - y * 62;
-    for (let i = 0; i < pts.length; i += 2) svgEl("circle", { cx: sx(pts[i][0]).toFixed(1), cy: sy(pts[i][1]).toFixed(1), r: 1.1, opacity: 0.45 }, svg).style.fill = css("--muted");
-    for (const c of RING) { const r = svgEl("circle", { cx: sx(c[0]), cy: sy(c[1]), r: 0.3 * 62, fill: "none", "stroke-width": 0.8, "stroke-dasharray": "2 2" }, svg); r.style.stroke = css("--line"); }
-    paths.forEach((p) => { if (p.length < 2) return; let d = ""; p.forEach((q, i) => { d += (i ? "L" : "M") + sx(q[0]).toFixed(1) + " " + sy(q[1]).toFixed(1); }); const pa = svgEl("path", { d, fill: "none", "stroke-width": 0.9, opacity: 0.7 }, svg); pa.style.stroke = css("--accent"); });
+    if (!stat) { /* the data and the mode circles do not change: draw them once per theme */
+      clear(root); stat = svgEl("g", {}, root);
+      for (let i = 0; i < pts.length; i += 2) svgEl("circle", { cx: sx(pts[i][0]).toFixed(1), cy: sy(pts[i][1]).toFixed(1), r: 1.1, opacity: 0.45 }, stat).style.fill = pc("--muted");
+      for (const c of RING) { const r = svgEl("circle", { cx: sx(c[0]), cy: sy(c[1]), r: 0.3 * 62, fill: "none", "stroke-width": 0.8, "stroke-dasharray": "2 2" }, stat); r.style.stroke = pc("--line"); }
+      txt(stat, { x: 8, y: 312 }, "dashed circles: 0.3 around each mode");
+      dyn = svgEl("g", {}, root);
+    }
+    const svg = dyn; clear(svg);
+    paths.forEach((p) => { if (p.length < 2) return; let d = ""; p.forEach((q, i) => { d += (i ? "L" : "M") + sx(q[0]).toFixed(1) + " " + sy(q[1]).toFixed(1); }); const pa = svgEl("path", { d, fill: "none", "stroke-width": 0.9, opacity: 0.7 }, svg); pa.style.stroke = pc("--accent"); });
     st.E.forEach((e, k) => {
       const live = s.n[k] > 0;
       const c = svgEl("rect", { x: (sx(e[0]) - 4).toFixed(1), y: (sy(e[1]) - 4).toFixed(1), width: 8, height: 8, "stroke-width": 1.5 }, svg);
-      c.style.stroke = css(live ? "--accent" : "--bad"); c.style.fill = live ? css("--accent") : "none";
+      c.style.stroke = pc(live ? "--accent" : "--bad"); c.style.fill = live ? pc("--accent") : "none";
     });
     txt(svg, { x: 8, y: 16 }, `step ${st.t} · filled: used · hollow: dead`, "--ink");
-    txt(svg, { x: 8, y: 312 }, "dashed circles: 0.3 around each mode");
     /* histogram of quantized points per mode, against the target 12.5% */
     const h = $("#s132VqHist"); clear(h);
     const bw = 30, x0 = 22, y0 = 96, sc = 160; // 100% would be 160 px; axis to 50%
-    const ax = svgEl("path", { d: `M${x0 - 4} 14 V${y0} H310`, fill: "none", "stroke-width": 1 }, h); ax.style.stroke = css("--line");
+    const ax = svgEl("path", { d: `M${x0 - 4} 14 V${y0} H310`, fill: "none", "stroke-width": 1 }, h); ax.style.stroke = pc("--line");
     s.freq.forEach((f, k) => {
       const x = x0 + k * (bw + 2.5), hh = Math.min(0.5, f) * sc;
-      svgEl("rect", { x, y: (y0 - hh).toFixed(1), width: bw, height: hh.toFixed(1) }, h).style.fill = css(k < 8 ? "--accent" : "--bad");
+      svgEl("rect", { x, y: (y0 - hh).toFixed(1), width: bw, height: hh.toFixed(1) }, h).style.fill = pc(k < 8 ? "--accent" : "--bad");
       const t = k < 8 ? 0.125 : 0, ty = y0 - t * sc;
-      const tl = svgEl("line", { x1: x - 1, y1: ty, x2: x + bw + 1, y2: ty, "stroke-width": 2 }, h); tl.style.stroke = css("--ink");
+      const tl = svgEl("line", { x1: x - 1, y1: ty, x2: x + bw + 1, y2: ty, "stroke-width": 2 }, h); tl.style.stroke = pc("--ink");
       txt(h, { x: x + bw / 2, y: y0 + 12, "text-anchor": "middle" }, k < 8 ? String(k) : "out");
       if (f > 0.5) txt(h, { x: x + bw / 2, y: 24, "text-anchor": "middle" }, Math.round(100 * f) + "%", "--ink");
     });
@@ -295,7 +303,7 @@ const Vq = (function () {
     Course.onCleanup(stop);
     reset();
   }
-  return { init, render: () => { if (st) render(); } };
+  return { init, render: () => { stat = null; if (st) render(); } };
 })();
 
 /* ================= 4 · tokenizer budget calculator ================= */
@@ -343,21 +351,21 @@ const Tok = (function () {
       ["Bits per token", b.bpt.toFixed(b.bpt % 1 ? 2 : 0), `log₂ ${fmtN(b.codes)} codes`],
       ["Bits per image", fmtN(Math.round(b.bits)), `raw: ${fmtN(b.raw)} bits`],
       ["Compression", ratioTxt + "×", "raw bits ÷ token bits"],
-      ["Values per token", b.vpt.toFixed(1), o.m ? "mask pixels per token" : "pixel values (H·W·3) per token"],
+      ["Values per token", b.vpt >= 100 ? fmtN(Math.round(b.vpt)) : b.vpt.toFixed(1), o.m ? "mask pixels per token" : "pixel values (H·W·3) per token"],
       ["Sequence cost", `${fmtN(b.tokens)} positions`, `full attention ${b.att >= 1 ? b.att.toFixed(b.att < 10 ? 2 : 0) + "×" : "1/" + Math.round(1 / b.att)} of 256 tokens`]
     ]);
     const svg = $("#s132TokSvg"); clear(svg);
     const lg = v => Math.log10(Math.max(1, v)), maxL = 7, px = v => 120 + lg(v) / maxL * 220;
     const bar = (y, v, label, color, val) => {
       txt(svg, { x: 114, y: y + 13, "text-anchor": "end" }, label);
-      svgEl("rect", { x: 120, y, width: Math.max(1, px(v) - 120).toFixed(1), height: 18 }, svg).style.fill = css(color);
+      svgEl("rect", { x: 120, y, width: Math.max(1, px(v) - 120).toFixed(1), height: 18 }, svg).style.fill = pc(color);
       txt(svg, { x: Math.min(px(v) + 4, 300), y: y + 13 }, val, "--ink");
     };
     bar(14, b.raw, "raw bits", "--muted", fmtN(b.raw));
     bar(40, b.bits, "token bits", "--accent", fmtN(Math.round(b.bits)));
     bar(80, b.tokens, "tokens", "--hot", fmtN(b.tokens));
     bar(106, 256, "VQGAN ref.", "--line", "256");
-    for (let e = 0; e <= maxL; e++) { txt(svg, { x: px(Math.pow(10, e)), y: 150, "text-anchor": "middle" }, e === 0 ? "1" : "10" + "⁰¹²³⁴⁵⁶⁷"[e]); svgEl("line", { x1: px(Math.pow(10, e)), y1: 132, x2: px(Math.pow(10, e)), y2: 138, "stroke-width": 1 }, svg).style.stroke = css("--line"); }
+    for (let e = 0; e <= maxL; e++) { txt(svg, { x: px(Math.pow(10, e)), y: 150, "text-anchor": "middle" }, e === 0 ? "1" : "10" + "⁰¹²³⁴⁵⁶⁷"[e]); svgEl("line", { x1: px(Math.pow(10, e)), y1: 132, x2: px(Math.pow(10, e)), y2: 138, "stroke-width": 1 }, svg).style.stroke = pc("--line"); }
     txt(svg, { x: 230, y: 172, "text-anchor": "middle" }, "log scale");
   }
   function init() {
@@ -567,7 +575,7 @@ Course.lesson({
   id: "m13-l02",
   setup() {
     Elbo.init(); Grad.init(); Vq.init(); Tok.init();
-    Course.onTheme(() => { Elbo.render(); Grad.render(); Vq.render(); Tok.render(); });
+    Course.onTheme(() => { PAL = {}; Elbo.render(); Grad.render(); Vq.render(); Tok.render(); });
   },
   cards: CARDS, questions: QS, openEnded: OES
 });
