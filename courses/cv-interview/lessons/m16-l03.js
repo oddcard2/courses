@@ -466,7 +466,7 @@ const OES = [
     model: `<p><b>Self-hosted cost.</b> GPUs needed: \\(n(V) = \\max(m, \\lceil r V/86400 / (X u_p) \\rceil)\\) for V images a day, peak ratio r, throughput X, utilization at peak u_p. Monthly: \\(S = n\\,c\\,730 + F\\).</p>
 <p><b>API cost.</b> \\(A = 30.4\\,V\\,p\\) (ignoring tiers).</p>
 <p><b>Crossover while n = m.</b> \\(V^* = (m\\,c\\,730 + F)/(30.4\\,p)\\). Example: m = 2, c = $0.35, F = 0, p = $1.50 per 1,000: \\(511/0.0456 \\approx 11{,}200\\) images a day. Throughput is absent.</p>
-<p><b>When throughput matters.</b> Once \\(r V/86400 > m X u_p\\), the fleet grows with V and the self-hosted cost per image tends to \\(r c/(3600 X u_p)\\). For D-FINE-S on a T4 (X = 286.5, u_p = 0.7, r = 3) the minimum fleet carries about 11.6 million images a day, so throughput only matters above that; for SAM 3 on an H200 (X ≈ 33) the threshold is about 100 times lower.</p>`,
+<p><b>When throughput matters.</b> Once \\(r V/86400 > m X u_p\\), the fleet grows with V and the self-hosted cost per image tends to \\(r c/(3600 X u_p)\\). For D-FINE-S on a T4 (X = 286.5, u_p = 0.7, r = 3) the minimum fleet carries about 11.6 million images a day, so throughput only matters above that; for SAM 3 on an H200 (X ≈ 33) it is about 1.3 million, nine times lower, and the fleet already grows at 1.5 million a day.</p>`,
     must: ["Writes the fleet size with peak and minimum", "Derives V* and notes throughput does not appear while n = m", "Gives a numeric example"],
     nice: ["States the high-volume per-image limit r c / (3600 X u_p)"],
     senior: ["Explains how fixed engineering cost and API tiers shift the crossover and why it should be crossed with margin"],
