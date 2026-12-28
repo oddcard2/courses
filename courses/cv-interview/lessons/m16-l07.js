@@ -149,7 +149,7 @@ const Range = {
       ["Focal length", comma(r.f) + " px", comma(p.W) + " px over " + Math.round(p.hfov) + "°"],
       ["Object at that range", f1(r.px) + " px tall", ok ? "at least the " + sig(p.minPx, 3) + " px you need" : "below the " + sig(p.minPx, 3) + " px you need"],
       ["Reliable up to", f1(r.maxR) + " m", "where the object is " + sig(p.minPx, 3) + " px tall"],
-      ["Field of view for that", f1(r.hfovNeed) + "°", "at this width, to see " + sig(p.minPx, 3) + " px at " + f1(r.need) + " m"],
+      ["Widest lens that works", f1(r.hfovNeed) + "°", (r.hfovNeed >= p.hfov ? "this " + Math.round(p.hfov) + "° lens is enough" : "narrower than this " + Math.round(p.hfov) + "° lens") + " for " + sig(p.minPx, 3) + " px at " + f1(r.need) + " m"],
       ["LiDAR rows on it", f2(r.beams), "at " + sig(p.lidar, 3) + "° between rows"]
     ]);
     $("#cs7RgOut").textContent = ok
@@ -411,7 +411,7 @@ const CASES = [
     ["Before-and-after pairs labelled with change polygons (LEVIR-CD: 637 pairs, 31,333 building changes; xBD: 850,736 buildings, four damage levels); many no-change pairs with hard negatives (season, shadows, construction).", "Split by region, not by crop: LEVIR-CD's 20 regions are all in Texas.", "Random 256 × 256 crops of the same scene in train and test."],
     ["A Siamese encoder on co-registered pairs with feature differences (FC-Siam-diff, BIT, ChangeFormer), on overlapping tiles (lesson 6.6), with cloud and shadow masks.", "LEVIR-CD F1: FC-Siam-diff 86.31, BIT 89.31, ChangeFormer 90.40.", "Subtract the two images and threshold."],
     ["Object-level precision and recall of changed buildings, per region and season; precision at our real change rate, not the benchmark's.", "At 0.5% of tiles changing, a 1% false alarm rate gives two false alarms per true change.", "Pixel F1 on a benchmark split."],
-    ["Batch pipeline: orthorectify, co-register, mask clouds, tile with overlap, run, stitch, vectorize, send to review.", "20,164 tiles of 512 px per date for 1,000 km² at 0.5 m; about 0.11 GPU-hours (assumed 20 ms per tile pair).", "Resize the scene to the model's input."],
+    ["Batch pipeline: orthorectify, co-register, mask clouds, tile with overlap, run, stitch, vectorize, send to review.", "199,810 tiles of 512 px per date for 10,000 km² at 0.5 m: about 1.1 GPU-hours per pair of dates (assumed 20 ms per tile pair).", "Resize the scene to the model's input."],
     ["Review outcomes per region; false-change rate by season and sensor; share of the area with a clear view each month.", "Clear-view share per month is a data-availability metric, not a model metric.", "Track only model F1."],
     ["Clouds and their shadows, seasons and snow, different sun or viewing angles, a new sensor, misregistration at building edges, changes nobody defined (a roof repainted?).", "A one-pixel registration error at 0.5 m puts a false 0.5 m band along every edge.", "Assume the two dates look alike except for real change."],
     ["Sees that compute is cheap and that imagery, clouds and review time decide; defines what counts as change with the customer; adds radar for cloudy deadlines.", "With a clear share of 0.33 and one pass a day, 30% of 3-day windows get no clear optical view.", "Optimizes the network first."],
