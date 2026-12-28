@@ -503,7 +503,7 @@ const FS7_MAP = [
   ["coco", "UFOGen (0.09 s)", "dist", 1, 22.5, "ADD, table 2"],
   ["coco", "ADD-M (0.09 s)", "dist", 1, 19.7, "ADD, table 2"]
 ];
-const FS7_KIND = { solver: ["--ink", "many-step model with a sampler"], dist: ["--accent", "distilled from a teacher"], scratch: ["--hot", "few-step model trained without a teacher"] };
+const FS7_KIND = { solver: ["--ink", "sampler on a many-step model"], dist: ["--accent", "distilled from a teacher"], scratch: ["--hot", "few steps, trained without a teacher"] };
 const MapW = (function () {
   let set = 0;
   const keys = Object.keys(FS7_SETS);
@@ -513,7 +513,7 @@ const MapW = (function () {
     const fids = rows.map(r => r[4]), nfes = rows.map(r => r[3]);
     const fLo = Math.floor(Math.log10(Math.min(...fids)) * 4) / 4, fHi = Math.ceil(Math.log10(Math.max(...fids)) * 4) / 4;
     const nHi = Math.max(1, Math.ceil(Math.log10(Math.max(...nfes))));
-    const x0 = 44, x1 = 340, y0 = 22, y1 = 196, X = (n) => x0 + Math.log10(n) / nHi * (x1 - x0), Y = (f) => y1 - (Math.log10(f) - fLo) / (fHi - fLo) * (y1 - y0);
+    const x0 = 44, x1 = 340, y0 = 22, y1 = 186, X = (n) => x0 + Math.log10(n) / nHi * (x1 - x0), Y = (f) => y1 - (Math.log10(f) - fLo) / (fHi - fLo) * (y1 - y0);
     txt(svg, { x: 4, y: 13, class: "rs-t" }, "FID (lower is better) against network evaluations, log scales");
     const ticks = [1, 1.5, 2, 3, 5, 7, 10, 15, 20, 30, 40].filter(v => Math.log10(v) >= fLo - 1e-9 && Math.log10(v) <= fHi + 1e-9);
     ticks.forEach(v => { svgEl("line", { x1: x0, y1: Y(v), x2: x1, y2: Y(v), stroke: line, "stroke-width": 0.5 }, svg); txt(svg, { x: x0 - 4, y: Y(v) + 4, "text-anchor": "end", class: "rs-n" }, String(v)); });
@@ -530,7 +530,7 @@ const MapW = (function () {
         else svgEl("path", { d: `M${cx} ${cy - 5}L${cx + 5} ${cy + 4}L${cx - 5} ${cy + 4}Z`, fill: col }, svg);
       });
     });
-    let ly = y0 + 2; Object.entries(FS7_KIND).forEach(([kk, [c, label]]) => { const col = css(c); if (!rows.some(r => r[2] === kk)) return; const lx = x0 + 150; if (kk === "scratch") svgEl("rect", { x: lx - 4, y: ly - 4, width: 8, height: 8, fill: col }, svg); else if (kk === "dist") svgEl("circle", { cx: lx, cy: ly, r: 4.5, fill: col }, svg); else svgEl("path", { d: `M${lx} ${ly - 5}L${lx + 5} ${ly + 4}L${lx - 5} ${ly + 4}Z`, fill: col }, svg); txt(svg, { x: lx + 9, y: ly + 4, class: "rs-n", style: "fill:" + ink }, label); ly += 14; });
+    let ly = y1 + 44; Object.entries(FS7_KIND).forEach(([kk, [c, label]]) => { const col = css(c); if (!rows.some(r => r[2] === kk)) return; const lx = x0 + 6; if (kk === "scratch") svgEl("rect", { x: lx - 4, y: ly - 4, width: 8, height: 8, fill: col }, svg); else if (kk === "dist") svgEl("circle", { cx: lx, cy: ly, r: 4.5, fill: col }, svg); else svgEl("path", { d: `M${lx} ${ly - 5}L${lx + 5} ${ly + 4}L${lx - 5} ${ly + 4}Z`, fill: col }, svg); txt(svg, { x: lx + 9, y: ly + 4, class: "rs-n", style: "fill:" + ink }, label); ly += 14; });
     $("#fs7MapCap").textContent = FS7_SETS[k] + ". " + rows.length + " published results.";
     $("#fs7MapTab").innerHTML = `<thead><tr><th>Method</th><th>Kind</th><th class="num">NFE</th><th class="num">FID</th><th>Source</th></tr></thead><tbody>` +
       rows.slice().sort((a, b) => a[3] - b[3] || a[4] - b[4]).map(r => `<tr><td>${r[1]}</td><td>${{ solver: "sampler", dist: "distilled", scratch: "no teacher" }[r[2]]}</td><td class="num">${comma(r[3])}</td><td class="num">${r[4].toFixed(2)}</td><td>${r[5]}</td></tr>`).join("") + "</tbody>";
@@ -550,11 +550,13 @@ const FS7_PRE = [
 ];
 function fs7Cost(n, g, ts, t0, price) { const t = t0 + g * n * ts; return { t, perH: 3600 / t, per1k: 1000 * t / 3600 * price }; }
 const Cost = (function () {
-  let pre = 0;
+  let pre = 0, exact = { ts: FS7_PRE[0].ts, t0: FS7_PRE[0].t0 };
   const val = (id) => Math.max(0, +$("#" + id).value || 0);
-  function setPre(i) { const p = FS7_PRE[i]; $("#fs7CoN").value = p.n; $("#fs7CoG").checked = p.g === 2; $("#fs7CoTs").value = p.ts.toFixed(4); $("#fs7CoT0").value = p.t0.toFixed(4); }
+  /* the fields show 4 decimals; until the reader edits them, the preset's unrounded fit is used */
+  function setPre(i) { const p = FS7_PRE[i]; $("#fs7CoN").value = p.n; $("#fs7CoG").checked = p.g === 2; $("#fs7CoTs").value = p.ts.toFixed(4); $("#fs7CoT0").value = p.t0.toFixed(4); exact = { ts: p.ts, t0: p.t0 }; }
   function render() {
-    const n = Math.max(1, Math.round(val("fs7CoN"))), g = $("#fs7CoG").checked ? 2 : 1, ts = val("fs7CoTs"), t0 = val("fs7CoT0"), price = val("fs7CoP");
+    const n = Math.max(1, Math.round(val("fs7CoN"))), g = $("#fs7CoG").checked ? 2 : 1, price = val("fs7CoP");
+    const ts = exact.ts !== null ? exact.ts : val("fs7CoTs"), t0 = exact.t0 !== null ? exact.t0 : val("fs7CoT0");
     const r = fs7Cost(n, g, ts, t0, price);
     $("#fs7CoRes").innerHTML = resHTML([
       ["Network passes", String(g * n), n + " step" + (n === 1 ? "" : "s") + (g === 2 ? " × 2 (guidance)" : "")],
@@ -579,7 +581,9 @@ const Cost = (function () {
   function init() {
     segInit("fs7CoPre", pre, (v) => { pre = v; setPre(v); render(); });
     setPre(pre);
-    ["fs7CoN", "fs7CoTs", "fs7CoT0", "fs7CoP"].forEach(id => $("#" + id).addEventListener("input", render));
+    ["fs7CoN", "fs7CoP"].forEach(id => $("#" + id).addEventListener("input", render));
+    $("#fs7CoTs").addEventListener("input", () => { exact.ts = null; render(); });
+    $("#fs7CoT0").addEventListener("input", () => { exact.t0 = null; render(); });
     $("#fs7CoG").addEventListener("change", render);
     render();
   }
@@ -687,7 +691,7 @@ const QS = [
       ["Heun used fewer evaluations, 9 instead of 10.", "One evaluation does not explain 0% against 81%."],
       ["The EDM time grid is wrong for this toy.", "DDIM on the same EDM grid gets 77.4% at 10; the grid is not the main problem."]
     ], correct: [0],
-    explain: "<p>With 5 Heun steps from σ̃ = 152, the first step's trapezoid averages two very different slopes. Few-step sampling needs methods built for it: exponential integrators with data prediction (DPM-Solver++ gets 86.9% at 10) or distillation.</p>" },
+    explain: "<p>With four Heun steps (nine evaluations, the last a plain Euler step) from σ̃ = 152, the first step's trapezoid averages two very different slopes. Few-step sampling needs methods built for it: exponential integrators with data prediction (DPM-Solver++ gets 86.9% at 10) or distillation.</p>" },
   { id: "fs7q_onestep", type: "single", diff: 3,
     stem: "<p>One DDIM step with the exact denoiser on the 5 × 5 grid gives 100% good samples, 1 of 25 modes and TV 0.960. What happened?</p>",
     options: [
