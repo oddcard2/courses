@@ -126,7 +126,7 @@ const Req = {
     $("#sd1RqRes2").innerHTML = resHTML(rows);
     const ratio = r.storMonth / Math.max(r.gpuMonth, 1e-9);
     let msg;
-    if (ratio > 2) msg = `Storage costs ${f1(ratio)}× the GPUs: retention and where the video lives decide this design, not the model.`;
+    if (ratio > 2) msg = `Storage costs ${f1(ratio)}× the GPUs: retention and where the data lives decide this design, not the model.`;
     else if (ratio < 0.5) msg = `Compute costs ${f1(1 / Math.max(ratio, 1e-9))}× the storage: model cost and utilization are the levers here.`;
     else msg = "Compute and storage cost about the same: both need a design decision.";
     if (r.rho < 0.3) msg += ` The GPUs are mostly idle (${Math.round(r.rho * 100)}% at peak); share them with other models, or batch work to them.`;
