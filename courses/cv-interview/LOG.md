@@ -2,7 +2,7 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
-## 2026-12-28 · Claude · branch cv-interview/module-16-wrapup · PR #WRAP
+## 2026-12-28 · Claude · branch cv-interview/module-16-wrapup · PR #217
 Done: T-021 done. Eight agents wrote module 16, one PR each (#209 16.1, #211 16.2, #210 16.3, #213 16.4, #214 16.5, #212 16.6, #216 16.7 new, #215 16.8); this wrap-up adds their catalog lines and the eight titles (version 33; module hours 9 → 16 h, 943 minutes), `review` rows, the new 16.7 row, 16.8 and totals (119 lessons) in `PLAN.md`, a decision with the lab results and deviations, outline corrections, the open-ended code `L` in the course `AGENTS.md`, T-066 (your module review, with the open questions), T-067 (browser checks, not possible on this machine), T-068 (9.4's audit-size sentence, after #183) and T-069 (2.3's note on Mechanical Turk, after #196).
 Checks: #208, all eight lesson branches and this wrap-up merge without conflicts; `css_ids.py` 0 shared ids; `node --check` on every module 16 script; each agent computed its widgets' numbers in Node and clicked every control in jsdom; the merged result loads all eight lessons (both parts) in jsdom without script errors; the links to the Experimentation course resolve to existing files. Claims spot-checked: the AI Act amendment (Regulation (EU) 2026/1744), Mechanical Turk's closure, RAND's 275 million miles, 9.4's sample-size gap (1,774 per period recomputed). No browser checks (T-067).
 Merge order: modules 9, 0, 2 and 12 first (#177, #179–#184, #185–#191, #192–#198, #199–#207), then #208, then #209–#216 (any order), this PR last.
