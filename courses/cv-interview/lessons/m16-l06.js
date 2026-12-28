@@ -8,7 +8,7 @@ const comma = (n) => Math.round(n).toLocaleString("en-US");
 const f1 = (n) => n.toLocaleString("en-US", { maximumFractionDigits: 1, minimumFractionDigits: 1 });
 const f2 = (n) => n.toLocaleString("en-US", { maximumFractionDigits: 2, minimumFractionDigits: 2 });
 const sig = (n, d) => Number(n.toPrecision(d || 3)).toLocaleString("en-US", { maximumSignificantDigits: d || 3 });
-const money = (n) => "$" + (n >= 100 ? comma(n) : f2(n));
+const money = (n) => "$" + (n >= 100 ? comma(n) : n >= 0.01 || n === 0 ? f2(n) : sig(n, 2));
 
 const HOURS_MONTH = 730;
 const DAYS_MONTH = 365 / 12;
@@ -151,7 +151,7 @@ const Sizer = {
     let msg;
     if (p.br > 0 && r.bw > 500) msg = `The streams carry ${f2(r.bw / 1000)} Gbit/s and ${f1(r.gbDay / 1000)} TB a day: moving pixels, not computing on them, is the problem. Process at the edge and send counts and events (M2).`;
     else if (api) msg = r.apiMonth > r.gpuMonth ? `The API costs ${f1(r.apiMonth / Math.max(r.gpuMonth, 1e-9))}× the minimum GPU bill at this volume; it still needs no serving team. Compare with your fixed costs (16.3's crossover).` : `The API costs less than one always-on GPU at this volume: start with it, and revisit at a higher volume (16.3's crossover).`;
-    else if (r.rho < 0.2) msg = `One GPU is ${Math.round(r.rho * 100)}% busy at peak: compute is not the issue here. The design time goes to data, evaluation and the people in the loop.`;
+    else if (r.rho < 0.2 || r.gpuMonth < 600) msg = `${r.gpus === 1 ? "One GPU" : r.gpus + " GPUs"} at ${Math.round(r.rho * 100)}% at peak, ${money(r.gpuMonth)} a month: compute is not the issue here. The design time goes to data, evaluation and the people in the loop.`;
     else msg = `${r.gpus} GPUs at ${Math.round(r.rho * 100)}% at peak: compute is a real line in this budget. Check the GPU-ms per item by measuring it (lesson 5.5).`;
     $("#cs6SzOut").textContent = msg;
   }
@@ -437,7 +437,7 @@ const QS = [
   { id: "auroc", type: "single", diff: 3,
     stem: "<p>An anomaly detector reports 99.1% image-level AUROC on MVTec AD. The line needs a false positive rate of 2 × 10⁻⁴ per image. What can you conclude?</p>",
     options: [
-      ["It meets the requirement, since 99.1% is above 99.98%.", "AUROC is not one minus the false positive rate; it averages over all thresholds."],
+      ["It meets the requirement: 99.1% AUROC means fewer than 1% of good images are flagged.", "AUROC is not one minus the false positive rate; it is the chance that a defective image outscores a good one, averaged over all thresholds."],
       ["Little: AUROC averages over thresholds, and MVTec AD has only 467 good test images, which can at best show a rate below about 0.64%.", "Correct. You need weeks of your own good parts at the chosen threshold."],
       ["It fails the requirement, since 0.9% of images are misclassified.", "AUROC does not give an error rate at any threshold."],
       ["Use pixel AUROC instead.", "Also threshold-free, and per pixel rather than per part."]
@@ -472,7 +472,7 @@ const QS = [
 const OES = [
   { id: "welds", code: "S", label: "System design", diff: 3,
     prompt: "Design a system that inspects spot welds on car bodies at the end of a body-in-white line: about 4,000 welds per body, one body per minute, two shifts a day. A missed bad weld is a safety issue; a false reject stops the line for a manual check.",
-    model: `<p><b>Clarify and numbers.</b> 4,000 welds × 60 bodies/h × 16 h = 3.84 M weld inspections a day. What does a false reject cost (a stop, minutes of a worker)? Agree a budget, say 2 false stops per shift: per-weld false positive rate ≤ 2 / (4,000 × 480) ≈ 1.0 × 10⁻⁶. Showing that takes about 3 / p ≈ 2.9 M good welds with no alarm: weeks of production, not a test set.</p>
+    model: `<p><b>Clarify and numbers.</b> 4,000 welds × 60 bodies/h × 16 h = 3.84 M weld inspections a day. What does a false reject cost (a stop, minutes of a worker)? Agree a budget, say 2 false stops per shift: per-weld false positive rate ≤ 2 / (4,000 × 480) ≈ 1.0 × 10⁻⁶. Showing that takes about 3 / p ≈ 2.9 M good welds with no alarm, most of a day's 3.84 M: production volume in shadow mode, not a test set, and over weeks so that lighting, tips and steel lots vary.</p>
 <p><b>Data.</b> Good welds are plentiful; bad welds are rare and varied. Use destructive test results and existing ultrasonic checks as labels; collect images under fixed lighting from robots or fixed cameras.</p>
 <p><b>Model.</b> Anomaly detection on good welds (memory bank of patch features, PatchCore-style) as the first stage, plus a supervised classifier for known defect types; a second stage for alarms (another view, a higher-resolution crop, or ultrasonic re-test) so that the first stage can run at higher recall.</p>
 <p><b>Evaluation.</b> Recall per defect type against destructive tests; false alarms per shift measured over weeks at the chosen threshold; per robot cell and per weld location.</p>
