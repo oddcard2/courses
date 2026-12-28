@@ -249,7 +249,7 @@ const Rf = (function () {
     const fcn = k === 4 ? IG4_FCN[String(n)] : null, P = ig4Params(L);
     const cover = Math.min(1, r / inSize);
     $("#ig4RfRes").innerHTML = resHTML([
-      ["Receptive field", r + " × " + r, r >= inSize ? "covers the whole input (an ImageGAN)" : pct(cover * cover, 1) + " of the image area"],
+      ["Receptive field", r + " × " + r, r >= inSize ? "covers the whole input (an ImageGAN)" : r === 1 ? "one pixel: colour only" : pct(cover * cover, 1) + " of the image area"],
       ["Output grid", last.n + " × " + last.n, (last.n * last.n).toLocaleString("en-US") + " real/fake decisions, averaged"],
       ["Overlap of neighbours", last.n > 1 ? Math.max(0, r - last.j) + " px" : "–", "jump " + last.j + " px"],
       ["Weights", (P / 1e6).toFixed(P < 1e5 ? 4 : 2) + " M", "6 input channels, no biases"],
@@ -493,7 +493,7 @@ const QS = [
       ["The opinion study was too small to be trusted", "26 raters gave 29,328 ratings; and the pattern repeats on Set5 and Set14."],
       ["PSNR measures distance to the one true image; realistic textures with slightly wrong details are far from it in pixels but look natural, so the two measures can move in opposite directions", "Correct. This is the perception–distortion trade-off: beyond a point, more realism costs distortion."],
       ["SRGAN was trained on a different dataset", "Training data are not the reason; SRResNet, trained the same way with MSE, has the best PSNR and a low MOS."],
-      ["Bicubic interpolation adds sharp detail", "Bicubic is the blurriest of the learned and classical methods except nearest neighbour; it scores low on MOS."]
+      ["Bicubic interpolation adds sharp detail", "Bicubic interpolation is smooth, not sharp: it has the lowest MOS after nearest neighbour (1.47)."]
     ], correct: [1],
     explain: "<p>SRGAN's table 2: SRResNet 27.58 dB / 2.29, SRGAN 25.16 dB / 3.56, real images MOS 4.46.</p>" },
   { id: "rf70", type: "numeric", diff: 2,
