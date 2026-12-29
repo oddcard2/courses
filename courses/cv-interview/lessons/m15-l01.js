@@ -296,7 +296,7 @@ function drawHg() {
 }
 function drawEg() {
   const svg = $("#mv1EgSvg"); if (!svg) return; clear(svg);
-  const ink = css("--ink"), mu = css("--muted"), ac = css("--accent"), bad = css("--bad"), good = css("--good"), line = css("--line");
+  const ink = css("--ink"), mu = css("--muted"), ac = css("--accent"), bad = css("--bad"), good = css("--good");
   const C1 = [90, 225], C2 = [510, 225], X = [300, 40];
   svgEl("path", { d: `M${C1[0]} ${C1[1]} L${X[0]} ${X[1]} L${C2[0]} ${C2[1]} Z`, fill: css("--accent-soft"), stroke: "none" }, svg);
   /* image planes as tilted quadrilaterals */
@@ -324,7 +324,6 @@ function drawEg() {
   T(150, 112, "l", bad); T(452, 112, "l′", bad);
   T(Xa[0] - 10, Xa[1] + 2, "X₁", mu, "end"); T(Xb[0] - 10, Xb[1] + 2, "X₂", mu, "end");
   T(300, 248, "baseline", mu); T(300, 150, "epipolar plane", mu);
-  svgEl("line", { x1: 0, y1: 0, x2: 0, y2: 0, stroke: line }, svg);
 }
 
 /* ================= epipolar line explorer ================= */
@@ -686,7 +685,7 @@ const QS = [
     explain: "<p>In the widget, \\(\\sigma_1/\\sigma_8\\) of the system drops from about \\(10^5\\) to about 40, and the median epipolar error at 1 px noise and 50 matches drops from 9.1 px to 0.51 px.</p>" },
   { id: "ransac5", type: "numeric", diff: 2,
     stem: "<p>Half of your matches are outliers. How many RANSAC iterations does the five-point solver need for 99% confidence, using \\(T = \\lceil \\ln(1-z)/\\ln(1-w^s)\\rceil\\)?</p>",
-    answer: 146, tol: 1, unit: "iterations",
+    answer: 146, tol: 0.5, unit: "iterations",
     mistakes: { 1177: "That is for the eight-point solver (s = 8).", 588: "That is the seven-point solver (s = 7).", 147: "Close: 4.605/0.03175 = 145.04, and the ceiling is 146. Did you use the approximation 4.6/w^s = 147.2?", 72: "That is the 4-point homography." },
     explain: "<p>\\(w^5 = 1/32\\); \\(\\ln 0.01/\\ln(31/32) = -4.605/-0.0317 = 145.04\\), so 146. The eight-point solver needs 1,177: eight times more.</p>" },
   { id: "cheir", type: "single", diff: 2,
@@ -730,7 +729,7 @@ const QS = [
       ["Use <code>np.linalg.lstsq(A, 0)</code> instead of the SVD.", "The right-hand side is zero; least squares returns f = 0. The constraint ‖f‖ = 1 needs the SVD."]
     ], correct: [1],
     explain: "<p>A correct linear F needs three things: Hartley normalization, the smallest singular vector, and rank-2 projection. Then refine with a geometric error.</p>" },
-  { id: "order", type: "order", diff: 2,
+  { id: "order", type: "order", diff: 1,
     stem: "<p>Put the steps of estimating relative pose from two calibrated images in order.</p>",
     items: [
       "Detect and match features (for example SuperPoint and LightGlue)",
