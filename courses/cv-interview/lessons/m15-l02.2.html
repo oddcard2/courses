@@ -1,0 +1,393 @@
+    <!-- ===================== SLAM ===================== -->
+    <section class="sec" id="slam" data-title="SLAM: filters and keyframes">
+      <div class="slide">
+        <h2>SLAM: filters against keyframes</h2>
+        <div class="prose">
+          <p><b>Three related problems.</b> <i>Visual odometry</i> estimates the camera's motion from frame to frame and keeps no lasting map, so its error grows without bound. <i>SLAM</i> keeps a map, recognizes when it returns to a mapped place and uses that to correct the past. <i>SfM</i> solves the same estimation problem offline, with all images available and no time limit. SLAM must answer for every frame within a few tens of milliseconds, using only the past.</p>
+          <p><b>The filtering answer (MonoSLAM, 2007).</b> Keep one state vector with the camera (position, orientation, velocity, angular velocity: 13 numbers in MonoSLAM) and every map point, plus a full covariance matrix that records how uncertain each is and how they are correlated. Each frame, predict the camera's motion with a constant-velocity model, measure a few features, and update everything with an extended Kalman filter. The covariance has one entry per pair of points, so cost and memory grow with the square of the map size. MonoSLAM ran at 30 Hz with a map of about 100 features, enough for a room.</p>
+          <p><b>The keyframe answer (PTAM, 2007).</b> Split the work. A <i>tracking</i> thread estimates each frame's pose against the current map at frame rate (a small PnP-like optimization). A <i>mapping</i> thread, which may lag behind, adds selected frames as keyframes, triangulates new points and runs bundle adjustment on the keyframes. Frames between keyframes are tracked and then forgotten. Because mapping is not tied to the frame rate, the map can hold thousands of points.</p>
+          <p><b>The verdict.</b> Strasdat, Montiel and Davison compared the two ("Visual SLAM: Why Filter?", 2012) and found that keyframe bundle adjustment gives more accuracy per unit of computing time. The filter's cost grows steeply with the number of points it observes, while bundle adjustment's grows roughly linearly; and accuracy improves much more by adding points than by adding frames, which favours the method that can afford many points.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does keyframe bundle adjustment beat filtering?</summary><div class="why-body">
+          <ol>
+            <li><b>Linearize once versus relinearize.</b> A filter linearizes each measurement once, at the estimate it had when the measurement arrived, and folds it into the state for good. If that estimate was poor, the error is baked in. Bundle adjustment keeps the raw measurements and relinearizes them at every iteration, at the current best estimate.</li>
+            <li><b>Marginalizing the past fills in.</b> A filter keeps only the current camera; old poses are marginalized out. Marginalizing a pose that saw many points correlates all those points with each other, so the covariance becomes dense, and cost grows with the square of the number of points per update. Keeping keyframes as variables keeps the problem sparse (the Schur structure of part 1).</li>
+            <li><b>Where the information is.</b> Many points per keyframe constrain each pose strongly; many nearly identical frames add little. Bundle adjustment spends its budget on points; a filter is forced to spend it on every frame.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> With 100 map points the filter's covariance has \(100 \cdot 3 + 13 = 313\) rows: about 98,000 entries, updated every frame. With 10,000 points it would have about \(9 \times 10^8\) entries, far beyond a 33 ms budget. A keyframe system with 10,000 points and 20 keyframes in its local window solves a reduced camera system of \(6 \cdot 20 = 120\) unknowns.</p></div>
+          <p class="tip"><b>In an interview:</b> "Filters linearize once and densify when they marginalize old poses; keyframe BA keeps the measurements, relinearizes, and stays sparse. Per unit of compute, BA wins, which is why ORB-SLAM, VINS-Mono and DROID-SLAM all optimize."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== ORB-SLAM AND LOOP CLOSURE ===================== -->
+    <section class="sec" id="loops" data-title="ORB-SLAM and loop closure">
+      <div class="slide">
+        <h2>ORB-SLAM and loop closure</h2>
+        <div class="prose">
+          <p><b>ORB-SLAM</b> (2015) is the keyframe design carried to completion, with one binary feature type (ORB) used for every task: tracking, mapping, relocalization and loop closing. It runs three threads.</p>
+          <ul>
+            <li><b>Tracking</b> estimates each frame's pose by matching its features to map points and minimizing reprojection error over the pose alone, and decides whether the frame becomes a keyframe.</li>
+            <li><b>Local mapping</b> inserts keyframes, triangulates new points, runs bundle adjustment over the new keyframe and its neighbours in the <i>covisibility graph</i> (keyframes linked when they see enough common points), and culls redundant keyframes and weak points.</li>
+            <li><b>Loop closing</b> checks every new keyframe against all earlier ones with a bag-of-words place recognizer (DBoW2, Gálvez-López and Tardós 2012): local descriptors are quantized into visual words and keyframes are compared by word histograms, as in the retrieval of <a href="#m08-l05">8.5</a>. A candidate is verified geometrically, the transformation between the two keyframes is estimated, and the accumulated error is distributed over a pose graph, followed by bundle adjustment.</li>
+          </ul>
+          <p><b>ORB-SLAM3</b> (2021) adds visual-inertial modes, fisheye cameras and an <i>Atlas</i> of disconnected maps: when tracking is lost, a new map starts, and when a later place-recognition match links it to an old map, the two are merged. The transformation estimated at a loop or merge is a similarity, Sim(3), for monocular maps and for visual-inertial maps that are not yet initialized, and a rigid SE(3) otherwise.</p>
+        </div>
+      </div>
+      <div class="slide">
+        <h3>Why loops matter: drift</h3>
+        <div class="prose">
+          <p>Odometry composes relative motions, and each carries a small error. Errors in position add up like a random walk: after \(n\) steps the expected error grows like \(\sqrt{n}\). Errors in heading are worse: a heading error made early rotates every later step, so position error grows like \(n^{3/2}\) (both derived in <a href="#math">M4</a>). Nothing in the odometry itself can correct this. A <b>loop closure</b> is a measurement that links the current pose to a pose far back in time, typically by recognizing a place seen before. Added to the graph, it says "these two poses are close"; least squares then spreads the accumulated error over the whole loop.</p>
+          <p>A <b>pose graph</b> keeps only poses as unknowns and the relative-pose measurements between them as edges, with no 3-D points. It is the bundle adjustment of SLAM's backend: smaller (6 or 7 parameters per keyframe), and fast enough to correct thousands of keyframes after a loop is found.</p>
+        </div>
+        <div class="bench" id="slmPg">
+          <header><h3>Loop closure on a 2-D pose graph</h3><span class="eyebrow">Gauss–Newton, computed live · seeded noise</span></header>
+          <div class="bench-body">
+            <div class="controls slm-ctl">
+              <div class="ctl"><span>Odometry</span><div class="seg" id="slmPgMono"><button type="button" data-v="0">metric</button><button type="button" data-v="1">monocular</button></div></div>
+              <div class="ctl"><span>Heading noise per step</span><div class="seg" id="slmPgHead"><button type="button" data-v="0">0°</button><button type="button" data-v="1">0.5°</button><button type="button" data-v="2">1°</button><button type="button" data-v="3">2°</button></div></div>
+              <div class="ctl"><span>Graph</span><div class="seg" id="slmPgSim"><button type="button" data-v="0">SE(2)</button><button type="button" data-v="1">Sim(2)</button></div></div>
+              <div class="ctl"><span>Seed</span><div class="seg" id="slmPgSeed"><button type="button" data-v="1">1</button><button type="button" data-v="2">2</button><button type="button" data-v="3">3</button><button type="button" data-v="4">4</button><button type="button" data-v="5">5</button></div></div>
+              <label class="check"><input type="checkbox" id="slmPgLoop"> Loop-closure edge</label>
+              <div class="ctl"><span>Statistics</span><button class="btn sm" type="button" id="slmPgRun">Run seeds 1–10</button></div>
+            </div>
+            <svg class="diag" id="slmPgMap" viewBox="0 0 340 258" role="img" aria-label="Top-down view of a 60-pose circular trajectory: truth dashed, dead reckoning from noisy odometry, and the pose graph after optimization, with the loop-closure edge from the last pose to the first."></svg>
+            <div class="results" id="slmPgOut"></div>
+            <p class="small" id="slmPgSum" aria-live="polite"></p>
+            <svg class="diag" id="slmPgDrift" viewBox="0 0 340 196" role="img" aria-label="Log-log plot of RMS position error against number of 1-metre steps: with translation noise only the error grows like the square root of n; with heading noise it grows like n to the power 1.5."></svg>
+            <p class="figcap">A robot drives a circle of radius 8 m in 60 steps (about 0.84 m each). Odometry adds 2 cm of noise per step in each axis and the chosen heading noise. "Monocular" also shrinks the measured step lengths by 1% per step on average (±0.5%), the scale drift of a single camera; the loop edge then also measures the scale ratio between the last and first poses (1% noise). Node 0 is held fixed (the gauge). ATE is computed after an SE(2) alignment for metric odometry and a Sim(2) alignment for monocular. The lower plot averages 400 random straight walks of 1 m steps.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> Without the loop edge, optimization changes nothing: every odometry edge can be satisfied exactly, so the optimum <i>is</i> dead reckoning. Add the loop and press "Run seeds 1–10" with metric odometry and 1° heading noise: median ATE drops from 0.32 m to 0.10 m. Raise heading noise to 2°: dead reckoning doubles (0.66 m), while the loop keeps the error at 0.16 m. Switch to <b>monocular</b>: dead reckoning shrinks the circle (the last step is measured at 0.51–0.58 of its true length over seeds 1–10), and an SE(2) graph cannot fix it (median 0.90 m at 1°), because it has no variable for scale. A Sim(2) graph, the 2-D version of Strasdat's Sim(3), brings it to 0.13 m. Then put Sim(2) on metric odometry: it is worse than SE(2) (0.16 m against 0.10 m at 1°), because it estimates a scale that does not drift. In the lower plot, the translation-noise curve rises by √10 per decade (0.088 m at 10 steps, 0.28 m at 100) and the heading-noise curve by about 10^1.5 (0.36 m to 9.9 m).</div>
+        </div>
+      </div>
+      <div class="slide">
+        <details class="why"><summary data-k="Why">Why does monocular SLAM drift in scale, and why does an SE(3) pose graph not fix it?</summary><div class="why-body">
+          <ol>
+            <li><b>Scale is never measured.</b> A single camera observes only projective geometry; doubling the scene and the motion gives the same images. The scale of the map is fixed arbitrarily at initialization and then propagated from keyframe to keyframe through triangulated points.</li>
+            <li><b>Propagation is noisy.</b> Each new keyframe's points are triangulated from slightly noisy poses and depths, and the new pose is estimated from those points. Small errors in depth become small errors in scale, and they accumulate like any other drift. Strasdat et al. (RSS 2010) reported a scale change of about 1 : 0.37 discovered at the loop closure of a 6,000-frame outdoor sequence.</li>
+            <li><b>Monocular SLAM has 7 gauge freedoms, so it can drift in all 7.</b> A rigid SE(3) correction can rotate and move the end of the loop onto its start, but it cannot make a shrunken map large again; the error is pushed into bent and stretched edges instead.</li>
+            <li><b>The fix</b>: give every keyframe its own scale, so poses live in Sim(3) (rotation, translation, scale: 7 parameters). Sequential edges say "relative scale 1"; the loop edge carries the scale change measured between the two ends (from matched 3-D points). Optimization distributes the scale correction around the loop.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Monocular scale is a gauge freedom, so it drifts like position does. Loop closure must be solved in Sim(3), not SE(3); with stereo, depth or an IMU, scale is observable and SE(3) is right."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why must a loop closure be verified so strictly?</summary><div class="why-body">
+          <p>Odometry errors are small and spread out; a false loop closure is one huge, confident wrong constraint. Least squares will bend the whole trajectory to satisfy it, wrecking a map that was nearly right. The cost is asymmetric: missing a true loop leaves drift that the next loop can fix, while accepting a false one corrupts everything. So systems demand agreement at several levels: high bag-of-words similarity, consistency over several consecutive keyframes or covisible neighbours, a geometric transformation with many inliers, and, in ORB-SLAM3, checks in three covisible keyframes and of gravity direction for visual-inertial maps. Robust losses on loop edges, or methods that switch off inconsistent edges, are a second line of defence.</p>
+          <p class="tip"><b>In an interview:</b> "Precision over recall for loop closure: a missed loop costs drift, a false loop destroys the map. Verify with geometry and temporal or covisibility consistency, and make loop edges robust."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== DIRECT AND VIO ===================== -->
+    <section class="sec" id="vio" data-title="Direct methods and visual-inertial odometry">
+      <div class="slide">
+        <h2>Direct methods and visual-inertial odometry</h2>
+        <div class="prose">
+          <p><b>Direct methods</b> skip keypoints. Instead of matching descriptors and minimizing reprojection error, they warp pixels from one frame into another using the current depth and pose estimates and minimize the difference in brightness, the <i>photometric error</i>. LSD-SLAM (Engel, Schöps and Cremers, ECCV 2014) tracked semi-dense depth maps on image gradients and closed loops on a Sim(3) pose graph. DSO (Direct Sparse Odometry; Engel, Koltun and Cremers, preprint 2016, TPAMI 2018) samples pixels evenly across the image, including weak edges, optimizes pose and inverse depth jointly, and models the camera's exposure time, vignetting and response curve, because brightness differences are its only measurement.</p>
+          <p>The trade-off: direct methods use all image gradients, including texture too weak for keypoint detectors, and give denser maps; but they need a good initial guess (photometric error is very non-convex beyond a few pixels of motion), they assume constant brightness, and rolling shutter and auto-exposure hurt them more. Feature methods tolerate larger motion and lighting change, and their descriptors give relocalization and loop closure for free.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does photometric error need a much better initial guess than reprojection error?</summary><div class="why-body">
+          <p>Reprojection error compares positions of matched keypoints, and matching was done by descriptors that work over large displacements; the cost is smooth in the pose over tens of pixels. Photometric error compares intensities at the warped location, and image intensity as a function of position is smooth only over a few pixels (the size of image structures). Beyond that, the cost has many local minima: a pixel lands on the wrong edge and is satisfied there. Direct methods therefore track at frame rate with small motions, use coarse-to-fine image pyramids, and rely on a motion model or an IMU for the initial guess. The same reasoning explains why optical-flow networks such as RAFT (lesson <a href="#m14-l01">14.1</a>) refine flow iteratively from a correlation volume rather than by local gradient steps.</p>
+          <p class="tip"><b>In an interview:</b> "Photometric cost has a basin of a few pixels, reprojection cost has the basin of the descriptor matcher. Direct methods need frame-rate input and pyramids."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <h3>Visual-inertial odometry</h3>
+        <div class="prose">
+          <p>An inertial measurement unit (IMU) measures angular velocity (gyroscope) and specific force, acceleration minus gravity (accelerometer), hundreds of times per second. Integrated alone, it drifts within seconds: bias errors integrated twice grow quadratically. Combined with a camera it changes what is observable.</p>
+          <ul>
+            <li><b>Scale.</b> The accelerometer measures metric acceleration. The visual trajectory, differentiated twice, must match it, which fixes the visual map's scale. Monocular VIO is metric.</li>
+            <li><b>Gravity.</b> When the device is not accelerating much, the accelerometer measures gravity, so the "down" direction, and with it roll and pitch, is observed.</li>
+            <li><b>What remains unobservable</b>: absolute position (3) and yaw, the rotation about gravity (1). That is why VINS-Mono's loop closure optimizes a 4-DoF pose graph, not 6 or 7.</li>
+          </ul>
+          <p>Two families exist. Filters such as the MSCKF (Mourikis and Roumeliotis, 2007) keep a sliding window of poses in an extended Kalman filter, cheap enough for small processors. Optimization-based systems such as VINS-Mono (2018) and ORB-SLAM3's visual-inertial mode minimize reprojection errors and IMU residuals together over a window of keyframes; IMU measurements between two keyframes are <i>pre-integrated</i> into one relative-motion constraint so they need not be re-integrated at every iteration. ORB-SLAM3 reports an average of 3.5 cm absolute trajectory error on EuRoC with its stereo-inertial mode (Table II of the paper).</p>
+          <p><b>On phones.</b> Apple's ARKit documentation ("Understanding World Tracking", read December 2026) says ARKit uses <i>visual-inertial odometry</i>: it tracks distinctive features across video frames and compares their motion with the device's motion-sensing data. It warns that tracking degrades when the camera sees no detail (a blank wall, a dark scene) and under excessive motion. Google's ARCore documentation ("Fundamental concepts", last updated 31 October 2024, read December 2026) describes the same recipe as SLAM: feature points in the camera image combined with inertial measurements from the device's IMU. Both platforms expose the pose to apps in a y-up, z-towards-the-viewer frame (stated in Apple's documentation), not the OpenCV frame used in this lesson: one more convention to convert correctly.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does an IMU make scale and gravity observable but not yaw?</summary><div class="why-body">
+          <ol>
+            <li><b>Scale.</b> Over a short interval the camera gives a displacement \(s \cdot \hat d\) in map units, with unknown \(s\). The accelerometer, after removing gravity and bias, integrates to a metric displacement \(d\). Requiring \(s \hat d = d\) over many intervals with varying acceleration determines \(s\). Constant-velocity motion gives zero acceleration and leaves \(s\) unobserved, which is why VIO initialization asks the user to move the device.</li>
+            <li><b>Gravity.</b> The accelerometer measures \(a - g\) in the device frame. Averaged over time, real accelerations cancel and \(-g\) remains: a vector of known length 9.81 m/s² pointing up, expressed in the device frame. That fixes the device's tilt relative to gravity: roll and pitch.</li>
+            <li><b>Yaw.</b> Rotating the whole world about the gravity axis changes neither the gravity vector in the device frame nor any acceleration magnitude or image. No sensor here measures heading relative to the world (a magnetometer would, unreliably indoors).</li>
+            <li><b>Position.</b> Moving the whole world changes nothing either. So 4 of the 7 monocular gauge freedoms remain: x, y, z, yaw.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Monocular vision: 7 unobservable DoF. Stereo: 6. Visual-inertial: 4, position and yaw, so the loop-closure pose graph is 4-DoF. Excitation matters: no acceleration, no scale."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== LEARNED SLAM ===================== -->
+    <section class="sec" id="learned" data-title="Learned SLAM">
+      <div class="slide">
+        <h2>Learned SLAM</h2>
+        <div class="prose">
+          <p><b>DROID-SLAM</b> (Teed and Deng, NeurIPS 2021) keeps the structure of bundle adjustment and learns the correspondences. For each edge of a frame graph (pairs of frames that see common content), a recurrent update operator, a convolutional GRU in the style of the optical-flow network RAFT (lesson <a href="#m14-l01">14.1</a>), looks up a correlation volume and predicts a correction to the dense flow between the two frames and a per-pixel confidence. A <b>dense bundle adjustment layer</b> then updates all camera poses and a per-pixel inverse depth for every frame so that reprojected pixels agree with the corrected flow, weighted by confidence. Each residual involves one depth value, so the depth block is diagonal, and the layer solves the reduced camera system by the Schur complement of part 1 and back-substitutes the depths. The network was trained only on monocular video from the synthetic TartanAir dataset (about a week on four RTX 3090 GPUs) and runs with stereo or RGB-D input at test time. On EuRoC monocular (Table 3 of the paper), it averages 0.022 m ATE over all 11 sequences; ORB-SLAM3 fails on one sequence there. On TUM RGB-D monocular (Table 4) it averages 0.038 m, where ORB-SLAM3 fails on 5 of 9 sequences.</p>
+          <p><b>MASt3R-SLAM</b> (Murai, Dexheimer and Davison, CVPR 2025) builds SLAM on MASt3R, a network that takes two images and predicts a 3-D point for every pixel of both, in one frame, with matching features (lesson <a href="#m15-l10">15.10</a>). It assumes only a generic central camera, no calibration. Keyframe poses are Sim(3); tracking and the backend minimize a <i>ray error</i> between normalized pointmap directions (pixel reprojection error when calibration is known). Loop candidates are retrieved from a database of MASt3R features and checked by the decoder, and a second-order Gauss–Newton backend solves the whole keyframe graph with a sparse Cholesky factorization, the first pose fixed to remove the gauge. It runs at about 15 FPS on an Intel Core i9-12900K with one RTX 4090.</p>
+        </div>
+        <div class="scroll-x">
+          <table class="slm-tab">
+            <thead><tr><th>Average ATE (m), monocular, after scale alignment</th><th class="num">TUM RGB-D</th><th class="num">EuRoC</th></tr></thead>
+            <tbody>
+              <tr><td>DROID-SLAM, calibrated</td><td class="num">0.038</td><td class="num">0.022</td></tr>
+              <tr><td>MASt3R-SLAM, calibrated</td><td class="num">0.030</td><td class="num">0.041</td></tr>
+              <tr><td>MASt3R-SLAM, uncalibrated</td><td class="num">0.060</td><td class="num">0.164</td></tr>
+              <tr><td>DROID-SLAM, intrinsics from GeoCalib</td><td class="num">0.158</td><td class="num">—</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="figcap">From the MASt3R-SLAM paper: Table 1 (TUM RGB-D) and Table 9 in its supplement (EuRoC), RMSE after scaled (Sim(3)) alignment. DROID-SLAM's own paper reports the same two calibrated averages. No method wins both columns.</p>
+        <details class="why"><summary data-k="Why">Why keep bundle adjustment inside a learned SLAM system instead of regressing poses directly?</summary><div class="why-body">
+          <ol>
+            <li><b>Geometry is known exactly.</b> How a pose and a depth map warp one image onto another is a fixed formula. A network that must learn it from data wastes capacity and generalizes worse to new cameras and scenes.</li>
+            <li><b>Global consistency needs optimization.</b> A regressed pose for a pair of frames is a local estimate; combining many of them consistently, closing loops and fixing the gauge is exactly what least squares does.</li>
+            <li><b>Learning goes where classical methods fail.</b> Correspondence in low texture, motion blur and lighting change is where hand-crafted matching breaks. DROID-SLAM learns that part (flow and confidence) and leaves the rest to the solver, and the confidence weights make the solver robust to what the network gets wrong.</li>
+            <li><b>Differentiability.</b> Because the BA layer is differentiable, the network is trained by the quality of the final poses, not only of the flow.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Learn correspondence and confidence, keep the geometric optimizer. Pose regression alone generalizes poorly and cannot close loops; a differentiable BA layer gets the best of both."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== EVALUATION ===================== -->
+    <section class="sec" id="evaluation" data-title="Evaluating trajectories">
+      <div class="slide">
+        <h2>Evaluating trajectories</h2>
+        <div class="prose">
+          <p>An estimated trajectory lives in its own frame: its origin is wherever the system started, and for a monocular system its scale is arbitrary. Before comparing it with ground truth, it must be aligned.</p>
+          <ul>
+            <li><b>Absolute trajectory error (ATE).</b> Find the transformation that best aligns the estimated positions to the true ones in the least-squares sense, then report the RMS of the remaining position errors. The TUM RGB-D benchmark (Sturm et al., IROS 2012) defined it with a rigid alignment computed by Horn's closed-form method. Umeyama's method (1991) gives the same rigid solution and adds the optimal scale, which monocular systems need (derivation in <a href="#math">M5</a>). ATE measures global consistency: loops closed well or not.</li>
+            <li><b>Relative pose error (RPE).</b> Compare relative motions over a fixed interval \(\Delta\): the error of \((Q_i^{-1}Q_{i+\Delta})^{-1}(P_i^{-1}P_{i+\Delta})\), with \(Q\) the truth and \(P\) the estimate. With \(\Delta = 30\) frames at 30 Hz it is drift per second. RPE measures local accuracy and needs no global alignment.</li>
+            <li><b>KITTI odometry</b> (Geiger et al. 2012) uses a relative metric over all sub-sequences of 100, 200, …, 800 m: translation error in percent of distance travelled and rotation error in degrees per metre. It has 22 stereo sequences, 00–10 with public ground truth and 11–21 held out.</li>
+          </ul>
+          <p>The alignment must match the sensor. A monocular result is aligned with a similarity, Sim(3), because its scale is a gauge freedom; a stereo, RGB-D or visual-inertial result with a rigid SE(3), because its scale is supposed to be right. Sim(3) alignment has one more free parameter, so it never gives a larger error than SE(3) on the same trajectory.</p>
+        </div>
+        <div class="bench" id="slmAte">
+          <header><h3>Trajectory error with SE(3) and Sim(3) alignment</h3><span class="eyebrow">Umeyama, computed live · seeded drift</span></header>
+          <div class="bench-body">
+            <div class="controls slm-ctl">
+              <div class="ctl"><span>Estimate's scale</span><div class="seg" id="slmAtScale"><button type="button" data-v="0">0.4 ×</button><button type="button" data-v="1">1 ×</button><button type="button" data-v="2">2.5 ×</button></div></div>
+              <div class="ctl"><span>Scale drift over the loop</span><div class="seg" id="slmAtDrift"><button type="button" data-v="0">0%</button><button type="button" data-v="1">10%</button><button type="button" data-v="2">30%</button></div></div>
+              <div class="ctl"><span>Odometry noise</span><div class="seg" id="slmAtNoise"><button type="button" data-v="0">none</button><button type="button" data-v="1">normal</button><button type="button" data-v="2">high</button></div></div>
+              <div class="ctl"><span>Alignment</span><div class="seg" id="slmAtAlign"><button type="button" data-v="0">none</button><button type="button" data-v="1">SE(3)</button><button type="button" data-v="2">Sim(3)</button></div></div>
+              <div class="ctl"><span>Seed</span><div class="seg" id="slmAtSeed"><button type="button" data-v="1">1</button><button type="button" data-v="2">2</button><button type="button" data-v="3">3</button><button type="button" data-v="4">4</button><button type="button" data-v="5">5</button></div></div>
+            </div>
+            <svg class="diag" id="slmAtSvg" viewBox="0 0 340 260" role="img" aria-label="Top-down view of a camera walk around the shared room's boxes: the true circular path, the estimated path after the chosen alignment, and error segments every tenth pose."></svg>
+            <div class="results" id="slmAtOut"></div>
+            <p class="figcap">The truth closes the shared room's camera arc into a full circle: radius 5 m around the boxes, 1.5 m high with a 5 cm bob, 200 poses, 31.3 m of path. The estimate composes the true steps with a random walk in yaw and pitch (0.05° and 0.02° per step at "normal", three times that at "high"), 2 mm step noise per axis, and a step-length factor growing linearly from 1 to 1 + drift. It is then expressed in an arbitrary frame: rotated, shifted and multiplied by the chosen scale, as a monocular system's output would be.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> With no alignment the error is meaningless (7.5 m for a perfect trajectory at scale 1): the frames differ. At scale 2.5 ×, SE(3) alignment leaves 7.5–7.6 m of error over seeds 1–5, while Sim(3) recovers the scale (0.398–0.401 against the true 0.4) and leaves 0.015–0.047 m: a monocular trajectory scored with SE(3) looks like a failure. At scale 1 ×, Sim(3) still comes out lower than SE(3) on every seed (0.015–0.047 m against 0.016–0.056 m): the extra freedom flatters any trajectory, which is why a Sim(3)-aligned monocular number cannot be compared directly with an SE(3)-aligned stereo one. Add 30% scale drift: no single scale fits both ends of the loop, and even Sim(3) leaves 0.31–0.32 m; this is the error that Sim(3) loop closure in a pose graph removes, and alignment cannot.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <details class="why"><summary data-k="Example">Example: ORB-SLAM3's EuRoC table, read carefully</summary><div class="why-body">
+          <p>Table II of the ORB-SLAM3 paper reports average RMS ATE on EuRoC: monocular 0.041 m, stereo 0.084 m, monocular-inertial 0.043 m, stereo-inertial 0.035 m. Read naively, a single camera beats a stereo pair by a factor of two. Three details change the reading.</p>
+          <ol>
+            <li><b>Alignment.</b> The paper aligns the monocular results with Sim(3) and the others with SE(3). Monocular gets a free scale correction per sequence; stereo is penalized for any scale error.</li>
+            <li><b>Failures.</b> The monocular average is marked as incomplete: one sequence (V203) failed and is not in it. An average over successful runs hides robustness.</li>
+            <li><b>What wins honestly.</b> The inertial modes are aligned rigidly and are still among the best: metric scale and gravity come from the IMU, not from the evaluation.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Always ask which alignment a trajectory number used and how failures were counted. Sim(3)-aligned monocular ATE is not comparable with SE(3)-aligned stereo ATE, and an average over successful sequences says nothing about robustness."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why report both ATE and RPE?</summary><div class="why-body">
+          <p>They answer different questions. ATE is dominated by the worst part of the trajectory after one global alignment: a single heading error early in a long run rotates everything after it, and ATE becomes large even if every later step is perfect. RPE over a short interval measures how well each piece of motion is estimated, independent of what happened earlier; it is what matters for a controller or an AR overlay that needs smooth, locally correct motion. A system with excellent RPE and poor ATE has good odometry and no (or failing) loop closure. A system with good ATE and noisy RPE is globally consistent but jittery, perhaps because loop corrections jump the pose.</p>
+          <p class="tip"><b>In an interview:</b> "ATE: global consistency after one alignment. RPE: drift per unit time or distance. Report both, plus the alignment type and the failure count."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== MATH ===================== -->
+    <section class="sec" id="math" data-title="Math deep-dive">
+      <div class="slide">
+        <h2>Math deep-dive</h2>
+        <div class="prose"><p>The bundle adjustment normal equations, the Schur complement and its cost, the gauge null space, drift and loop closure as least squares, and Umeyama alignment.</p></div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M1</span> The bundle adjustment objective and the Gauss–Newton and Levenberg–Marquardt normal equations</h3>
+          <ol class="steps">
+            <li><div><p>Stack all parameters in \(\theta\) (poses, points, intrinsics) and write each observation's residual \(r_k(\theta) \in \mathbb{R}^2\) in pixels. With a loss \(\rho\) of the squared error \(s_k = \|r_k\|^2\):</p>
+              \[ E(\theta) = \sum_k \rho\big(\|r_k(\theta)\|^2\big). \]</div></li>
+            <li><div><p>Gradient: \(\nabla E = \sum_k 2\rho'(s_k)\, J_k^\top r_k\), with \(J_k = \partial r_k/\partial\theta\). This equals the gradient of a weighted least-squares problem \(\sum_k w_k \|r_k\|^2\) with weights \(w_k = \rho'(s_k)\) held fixed: iteratively reweighted least squares. For L2, \(w_k = 1\).</p></div></li>
+            <li><div><p>Linearize each residual around the current \(\theta\): \(r_k(\theta + \delta) \approx r_k + J_k \delta\). The weighted model is</p>
+              \[ m(\delta) = \sum_k w_k \|r_k + J_k \delta\|^2 . \]
+              <p>Setting \(\nabla_\delta m = 2\sum_k w_k J_k^\top (r_k + J_k\delta) = 0\) gives the <b>Gauss–Newton normal equations</b></p>
+              \[ H\delta = -g, \]
+              \[ H = \sum_k w_k J_k^\top J_k,\quad g = \sum_k w_k J_k^\top r_k . \]</div></li>
+            <li><div><p>Why this approximates Newton: the exact Hessian of \(\sum\|r_k\|^2\) is \(2\sum_k (J_k^\top J_k + \sum_a r_{ka} \nabla^2 r_{ka})\). Gauss–Newton drops the second term, which is small when residuals are small (near a good solution) or the model is nearly linear. It never needs second derivatives, and \(H\) is positive semi-definite by construction.</p></div></li>
+            <li><div><p><b>Levenberg–Marquardt</b> minimizes \(m(\delta) + \lambda\, \delta^\top D \delta\) with \(D = \mathrm{diag}(H)\):</p>
+              \[ (H + \lambda D)\,\delta = -g . \]
+              <p>As \(\lambda \to 0\) this is the Gauss–Newton step. As \(\lambda \to \infty\), \(\delta \approx -(\lambda D)^{-1} g\): a short step along the diagonally scaled negative gradient. The step is accepted only if \(E\) really decreases; then \(\lambda\) is divided by 10, otherwise multiplied by 10 and the step recomputed (the widget's rule). This is a trust-region method with the radius controlled by \(\lambda\).</p></div></li>
+            <li><div><p><b>The Jacobian of one observation.</b> With \(x_c = R X + t\) and pixel \(u = f\, x_c/z_c + c_x\), \(v = f\, y_c/z_c + c_y\):</p>
+              \[ \frac{\partial (u,v)}{\partial x_c} = \frac{f}{z_c}\begin{bmatrix} 1 & 0 & -x_c/z_c \\ 0 & 1 & -y_c/z_c \end{bmatrix}. \]
+              <p>For the rotation update \(R \leftarrow \exp([\omega]_\times)R\), to first order \(x_c \leftarrow x_c + \omega \times (RX)\), so \(\partial x_c/\partial\omega = -[RX]_\times\); also \(\partial x_c/\partial t = I\) and \(\partial x_c/\partial X = R\). Each observation's 2-row Jacobian has 6 non-zero columns for its camera and 3 for its point, and zeros elsewhere: the sparsity that M2 exploits.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M2</span> The Schur complement and the cost of the reduced camera system</h3>
+          <ol class="steps">
+            <li><div><p>Order camera parameters first (\(p_c m\) of them) and point parameters second (\(3n\)). Since each \(J_k\) touches one camera \(i\) and one point \(j\), \(H = \sum_k J_k^\top J_k\) has the block form</p>
+              \[ \begin{bmatrix} U & W \\ W^\top & V \end{bmatrix}\begin{bmatrix} \delta_c \\ \delta_p \end{bmatrix} = \begin{bmatrix} b_c \\ b_p \end{bmatrix}, \]
+              <p>with \(U = \mathrm{blockdiag}(U_i)\) (\(p_c \times p_c\) blocks), \(V = \mathrm{blockdiag}(V_j)\) (3×3 blocks) and \(W_{ij} \ne 0\) only if camera \(i\) observes point \(j\).</p></div></li>
+            <li><div><p>Multiply the second block row by \(W V^{-1}\) and subtract it from the first. The \(\delta_p\) terms cancel:</p>
+              \[ \underbrace{(U - W V^{-1} W^\top)}_{S}\,\delta_c = b_c - W V^{-1} b_p . \]
+              <p>Then each point follows independently: \(\delta_{p_j} = V_j^{-1}\big(b_{p_j} - \sum_i W_{ij}^\top \delta_{c_i}\big)\).</p></div></li>
+            <li><div><p><b>Structure of \(S\).</b> Its block \((a,b)\) is \(U_a \delta_{ab} - \sum_j W_{aj} V_j^{-1} W_{bj}^\top\), non-zero exactly when cameras \(a\) and \(b\) observe a common point. \(S\) is positive definite whenever \(H\) is (it is the Schur complement of a positive-definite block).</p></div></li>
+            <li><div><p><b>Cost.</b> Inverting \(V\): \(n\) inversions of 3×3 blocks, linear in \(n\). Forming \(S\): a point seen by \(k_j\) cameras contributes \(k_j^2\) block products, about \(2(p_c k_j)^2 \cdot 3\) flops, so \(\sum_j k_j^2\) overall: linear in the number of points, quadratic in track length. Factoring \(S\) with dense Cholesky: \((p_c m)^3/3\) flops. Back-substitution: linear in the observations. The dense alternative factors all of \(H\): \((p_c m + 3n)^3/3\).</p></div></li>
+            <li><div><p><b>Numbers.</b> Shared room: \(N = 6 \cdot 5 + 3 \cdot 40 = 150\), reduced to 30. BAL problem-13682-4456117: \(N = 9 \cdot 13{,}682 + 3 \cdot 4{,}456{,}117 = 13{,}491{,}489\); dense \(H\) would take \(8N^2 \approx 1.46\) PB. The reduced system has \(9 \cdot 13{,}682 = 123{,}138\) unknowns: 121 GB if stored dense and \(6.2 \times 10^{14}\) flops to factor. Real implementations store it sparse or never form it (conjugate gradients, part 1).</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M3</span> The gauge freedom: a 7-dimensional null space of JᵀJ</h3>
+          <ol class="steps">
+            <li><div><p>Take any similarity transform of the world, \(X' = sQX + d\), with \(s > 0\), \(Q\) a rotation and \(d\) a translation. Transform every point this way and every camera as</p>
+              \[ R' = R Q^\top, \qquad t' = s\,t - R Q^\top d . \]</div></li>
+            <li><div><p>Then for every observation</p>
+              \[ x_c' = R Q^\top(sQX + d) + s t - R Q^\top d \]
+              \[ = s(RX + t) = s\, x_c . \]
+              <p>The perspective division \(\pi\) is unchanged by scaling \(x_c\), so every projected pixel, and every residual, is exactly the same. (The camera centre becomes \(C' = -R'^\top t' = sQC + d\): it moves like a point, as it should.)</p></div></li>
+            <li><div><p>The family \((s, Q, d)\) has \(1 + 3 + 3 = 7\) parameters. Differentiating the transformed parameters with respect to each of them at the identity gives 7 linearly independent tangent directions \(v_1, \dots, v_7\) in parameter space (as long as the points are not all collinear). Since \(r(\theta)\) is constant along each curve, \(J v_a = 0\), hence \(J^\top J\, v_a = 0\): \(H\) has a null space of dimension at least 7.</p></div></li>
+            <li><div><p><b>Measured on the shared room.</b> With all 150 parameters free, \(J^\top J\) at the starting point has exactly 7 eigenvalues below \(10^{-10}\) in magnitude; the next is 390 and the largest \(1.6 \times 10^7\). With camera 0 and one coordinate of camera 1's translation held fixed (143 unknowns), the smallest eigenvalue is 15: the system is solvable.</p></div></li>
+            <li><div><p><b>Fixing it.</b> Remove 7 unknowns (one camera's 6 pose parameters and one coordinate that changes with scale, as here); or add the inner constraints \(v_a^\top \delta = 0\); or solve with a pseudo-inverse; or add priors. Other sensors shrink the gauge: a stereo baseline fixes scale (6 left), an IMU fixes scale and gravity's roll and pitch (4 left: position and yaw).</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M4</span> Drift as a random walk, and loop closure as pose-graph least squares</h3>
+          <ol class="steps">
+            <li><div><p><b>Position noise.</b> Moving straight with independent errors \(\varepsilon_k\) of variance \(\sigma^2\) per axis per step, the position error after \(n\) steps is \(\sum_{k=1}^n \varepsilon_k\), with variance \(n\sigma^2\) per axis: RMS error \(\sigma\sqrt{2n}\) in the plane. With \(\sigma = 2\) cm: 0.089 m after 10 steps and 0.283 m after 100 (the widget's walks measure 0.088 and 0.280).</p></div></li>
+            <li><div><p><b>Heading noise.</b> Let each step add heading error \(\eta_i\) with variance \(\sigma_\theta^2\). The heading after step \(k\) is off by \(\theta_k = \sum_{i \le k}\eta_i\), and for small angles the lateral error after \(n\) steps of length \(L\) is</p>
+              \[ y_n \approx L\sum_{k=1}^n \theta_k = L\sum_{i=1}^n (n - i + 1)\,\eta_i , \]
+              \[ \mathrm{Var}(y_n) = L^2\sigma_\theta^2 \sum_{m=1}^n m^2 = L^2\sigma_\theta^2\,\tfrac{n(n+1)(2n+1)}{6} \approx L^2\sigma_\theta^2\,\tfrac{n^3}{3}. \]
+              <p>The error grows like \(n^{3/2}\). With \(L = 1\) m and \(\sigma_\theta = 1^\circ\): 0.34 m after 10 steps and 10.2 m after 100 (measured: 0.36 and 9.9). Heading errors dominate drift.</p></div></li>
+            <li><div><p><b>Pose graph.</b> Unknown poses \(T_i\); each edge carries a measured relative pose \(Z_{ij}\) with information matrix \(\Omega_{ij}\). The error of an edge is \(e_{ij} = \log\big(Z_{ij}^{-1} T_i^{-1} T_j\big)\), a 3-vector in 2-D (6 in SE(3), 7 in Sim(3)), and the problem is</p>
+              \[ \min_{\{T_i\}} \sum_{(i,j)} e_{ij}^\top \Omega_{ij}\, e_{ij}, \]
+              <p>solved by Gauss–Newton with one pose held fixed. A chain without loops has as many unknowns as constraints, so the optimum reproduces dead reckoning exactly; only a loop adds redundancy.</p></div></li>
+            <li><div><p><b>The 1-D case in closed form.</b> Steps \(\tilde d_i = d_i + \varepsilon_i\), \(i = 1..n\), all with variance \(\sigma^2\), and a loop measurement saying \(\sum_i d_i = z\) exactly. Minimizing \(\sum (d_i - \tilde d_i)^2\) subject to \(\sum d_i = z\) gives \(d_i = \tilde d_i - \frac{1}{n}(\sum_j \tilde d_j - z)\): the closure error is spread equally. The position error becomes \(e_k = W_k - \frac{k}{n}W_n\), with \(W_k = \sum_{i \le k}\varepsilon_i\), a Brownian bridge:</p>
+              \[ \mathrm{Var}(e_k) = \sigma^2\,\frac{k(n-k)}{n}. \]
+              <p>Averaged over the trajectory this is about \(\sigma^2 n/6\), against \(\sigma^2 n/2\) for the random walk: the loop cuts RMS error by \(\sqrt{1/3} \approx 0.58\), and more when heading errors dominate (the widget: 0.32 → 0.10 m at 1°).</p></div></li>
+            <li><div><p><b>Scale drift.</b> For monocular odometry give each node a log-scale \(\ell_i\) and predict an edge's translation as \(e^{\ell_i} R_i^\top(t_j - t_i)\), with residual \(\ell_j - \ell_i - \tilde\ell_{ij}\) on the scales: sequential edges measure \(\tilde\ell = 0\), the loop edge measures the scale change found at the loop. This is Sim(2) in the widget and Sim(3) in Strasdat et al.; median ATE over seeds 1–10 at 1° heading noise: 1.18 m dead reckoning, 0.90 m with SE(2), 0.13 m with Sim(2).</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M5</span> Umeyama alignment and absolute trajectory error</h3>
+          <ol class="steps">
+            <li><div><p>Estimated positions \(x_i\), true positions \(y_i\), \(i = 1..n\). Find the similarity that minimizes</p>
+              \[ e^2(s, R, t) = \frac{1}{n}\sum_i \|y_i - (sRx_i + t)\|^2 . \]</div></li>
+            <li><div><p><b>Translation.</b> For fixed \(s, R\), the derivative in \(t\) vanishes at \(t = \mu_y - sR\mu_x\) (the means). Substituting, with centred points \(x_i' = x_i - \mu_x\), \(y_i' = y_i - \mu_y\):</p>
+              \[ e^2 = \sigma_y^2 - 2s\,\mathrm{tr}\big(R^\top \Sigma_{xy}\big) + s^2\sigma_x^2, \]
+              <p>where \(\sigma_x^2 = \frac1n\sum\|x_i'\|^2\), \(\sigma_y^2 = \frac1n\sum\|y_i'\|^2\) and \(\Sigma_{xy} = \frac1n\sum y_i' x_i'^\top\) (using \(y'^\top R x' = \mathrm{tr}(R^\top y' x'^\top)\)).</p></div></li>
+            <li><div><p><b>Rotation.</b> For any \(s > 0\), maximize \(\mathrm{tr}(R^\top \Sigma_{xy})\). With the SVD \(\Sigma_{xy} = U D V^\top\), the maximum over rotations is</p>
+              \[ R = U\,\mathrm{diag}(1, 1, \det(U)\det(V))\,V^\top ; \]
+              <p>the last sign keeps \(\det R = +1\) (without it the "best" orthogonal matrix can be a reflection when the data are noisy or nearly planar).</p></div></li>
+            <li><div><p><b>Scale.</b> Setting \(\partial e^2/\partial s = 0\) gives</p>
+              \[ s = \frac{\mathrm{tr}(D S)}{\sigma_x^2}, \quad S = \mathrm{diag}(1, 1, \det U \det V). \]
+              <p>For a rigid SE(3) alignment, set \(s = 1\) and keep the same \(R\) and \(t\) (with \(s = 1\) in \(t\)).</p></div></li>
+            <li><div><p><b>ATE</b> is \(\sqrt{e^2}\) at the optimum, the RMS of \(\|y_i - (sRx_i + t)\|\). Sim(3) minimizes over a superset of SE(3), so its ATE is never larger. Widget, seed 1, scale 2.5 ×: SE(3) ATE 7.48 m; Sim(3) ATE 0.018 m with \(s = 0.401\) (true 0.4). The hand-written SVD in this lesson's script recovers a known similarity (\(s = 2.5\), a random rotation and translation) to \(10^{-15}\) in a Node test.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== DOMAINS ===================== -->
+    <section class="sec" id="domains" data-title="Domain lens">
+      <div class="slide">
+        <h2>Domain lens</h2>
+        <div class="domains">
+          <article class="domain">
+            <span class="code">AR · Phones</span>
+            <h4>Visual-inertial tracking in every phone</h4>
+            <p class="small">ARKit and ARCore both describe their tracking as visual features fused with the IMU (Apple's and Google's documentation, read December 2026). The IMU gives metric scale and gravity, so a virtual object stays the right size and upright. The product issues are the ones this lesson predicts: blank walls and darkness starve the feature tracker, fast motion blurs it, and the platform's y-up, z-towards-viewer frame must be converted before any OpenCV-style geometry. City-scale relocalization is the visual localization of part 1 (ARCore's Geospatial API matches against a Street View–based model).</p>
+          </article>
+          <article class="domain">
+            <span class="code">ROB · Drones and robots</span>
+            <h4>Odometry you can fly on</h4>
+            <p class="small">A drone's controller needs locally accurate, low-latency motion (good RPE) more than a globally perfect map. Visual-inertial odometry is the standard answer; VINS-Mono's authors used it to fly a micro aerial vehicle in closed loop, and EuRoC, a visual-inertial dataset recorded on one, is the standard benchmark. Ground robots add wheel odometry as another relative constraint, and close loops with place recognition when they return to a charging dock or a known corridor.</p>
+          </article>
+          <article class="domain">
+            <span class="code">AV · Driving</span>
+            <h4>Long trajectories, few loops</h4>
+            <p class="small">A car drives kilometres without returning, so loop closure rarely helps and drift dominates; KITTI's metric reports it as percent of distance over 100–800 m segments. Monocular scale drift is unacceptable for planning, so vehicles use stereo, LiDAR, wheel speed and GNSS, and localize against prior maps built offline by SfM-like pipelines. The sensor trade-offs belong to lesson <a href="#m16-l07">16.7</a>.</p>
+          </article>
+          <article class="domain">
+            <span class="code">3D · Capture and mapping</span>
+            <h4>COLMAP as the first stage of everything</h4>
+            <p class="small">Photogrammetry for surveying, cultural heritage and construction, and novel-view synthesis for film and e-commerce, all start with SfM poses. Radiance fields (<a href="#m15-l08">15.8</a>) and Gaussian splats (<a href="#m15-l09">15.9</a>) are trained from COLMAP's cameras and initialized from its points; a bad pose shows up as blur or floating artefacts, not as an error message. Feed-forward models (<a href="#m15-l10">15.10</a>) now give a fast first guess that bundle adjustment refines.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== SENIOR ===================== -->
+    <section class="sec" id="senior" data-title="Senior discussion">
+      <div class="slide">
+        <h2>Senior discussion points</h2>
+        <div class="senior">
+          <div><h4>Offline or online decides the architecture</h4><p>SfM has all images and unlimited time: incremental or global SfM with repeated global bundle adjustment. SLAM has one frame budget and only the past: keyframes, local windows, a pose graph for loops. Mapping for a later localization service is offline; tracking a headset is online. Say which you are building before naming a method.</p></div>
+          <div><h4>Know what your sensors make observable</h4><p>Monocular: 7 gauge freedoms, scale drifts, use Sim(3) for loops and for evaluation. Stereo or depth: 6. Visual-inertial: 4, position and yaw, if the motion excites the IMU. Most "the scale is wrong" and "the map is tilted" bugs are observability, not code.</p></div>
+          <div><h4>Initialization is the whole game</h4><p>Bundle adjustment is local optimization. The seed pair, PnP-RANSAC registration and IMU initialization decide whether it converges. Use Levenberg–Marquardt, a convex robust loss from rough starts and a redescending one only near convergence, and check that the final reprojection error sits near the keypoint noise.</p></div>
+          <div><h4>Read trajectory numbers adversarially</h4><p>Ask for the alignment (SE(3) or Sim(3)), ATE and RPE, and the failure count. A Sim(3)-aligned monocular average over successful sequences is a different quantity from an SE(3)-aligned stereo average over all of them, as ORB-SLAM3's own table shows.</p></div>
+          <div><h4>Classical and learned are complementary</h4><p>ORB-SLAM3 runs in real time on a CPU and needs calibration. DROID-SLAM is more robust in low texture and fast motion but needs a GPU. MASt3R-SLAM needs no calibration and runs at about 15 FPS on a desktop RTX 4090. Neither learned system wins every benchmark. Choose by compute, calibration and failure tolerance, and keep geometric optimization in the loop either way.</p></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== CHEATS ===================== -->
+    <section class="sec" id="cheats" data-title="Cheat sheet">
+      <div class="slide">
+        <h2>Cheat sheet</h2>
+        <p class="muted">Click a card to flip it. Try to answer before flipping.</p>
+        <div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div>
+        <div class="cards" id="cards"></div>
+      </div>
+    </section>
+
+    <!-- ===================== QUIZ ===================== -->
+    <section class="sec" id="quiz" data-title="Check yourself">
+      <div class="slide">
+        <h2>Check yourself</h2>
+        <div class="quiz-summary">
+          <div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div>
+          <div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div>
+          <p class="muted small" style="flex:1 1 240px">Every option has an explanation, shown after you check. Results are saved in this browser.</p>
+          <button class="btn sm" type="button" id="qsReset">Reset answers</button>
+        </div>
+      </div>
+      <div class="qlist" id="qlist"></div>
+    </section>
+
+    <!-- ===================== PRACTICE ===================== -->
+    <section class="sec" id="practice" data-title="Interview practice">
+      <div class="slide">
+        <h2>Interview practice</h2>
+        <div class="prose"><p>Answer out loud or in writing first, as you would in an interview. Then reveal the model answer, tick the checklist items your answer covered, and read the follow-up questions an interviewer would ask next.</p></div>
+      </div>
+      <div class="qlist" id="oelist"></div>
+    </section>
+
+    <!-- ===================== NEXT ===================== -->
+    <section class="sec" id="next" data-title="What comes next">
+      <div class="slide">
+        <h2>What comes next</h2>
+        <div class="prose"><p>SfM and SLAM give camera poses and a sparse set of points. The next lesson makes the geometry dense: with known poses, stereo and multi-view stereo estimate a depth for every pixel, first with classical cost volumes and then with learned ones. Lessons 15.8 and 15.9 use the same poses to fit radiance fields and Gaussian splats, and 15.10 asks whether a single network can predict poses and geometry directly, and when bundle adjustment still wins.</p></div>
+        <div class="bridge">
+          <a href="#m15-l03"><span class="eyebrow">15.3 · 1996–2025</span><b>Learned stereo and multi-view stereo</b><span class="muted small">Cost volumes, RAFT-Stereo, MVSNet</span></a>
+          <a href="#m15-l08"><span class="eyebrow">15.8 · 2020–2024</span><b>Neural radiance fields</b><span class="muted small">Trained from SfM poses</span></a>
+          <a href="#m15-l10"><span class="eyebrow">15.10 · 2024–2026</span><b>Feed-forward 3D reconstruction</b><span class="muted small">DUSt3R, MASt3R, VGGT</span></a>
+        </div>
+      </div>
+    </section>

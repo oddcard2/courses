@@ -381,5 +381,249 @@ function schurCount(m, npts, k, pc) {
   };
 }
 
+/* ================= drawing helpers ================= */
+const col = (v) => css(v) || "#888";
+function axisFrame(svg, x0, y0, w, h) { svgEl("rect", { x: x0, y: y0, width: w, height: h, fill: "none", stroke: col("--line") }, svg); }
+const pathOf = (pts) => pts.map((p, k) => (k ? "L" : "M") + p[0].toFixed(1) + " " + p[1].toFixed(1)).join("");
+const lab = (svg, x, y, s, anchor, colour, size) => txt(svg, { x, y, "text-anchor": anchor || "start" }, s, `fill:${colour || col("--muted")};font-size:${size || 11}px;font-family:var(--font-mono)`);
+
+/* ================= Widget 1: bundle adjustment step by step ================= */
+const BaW = (function () {
+  let level = 0, out = 0, loss = 0, gaugeFree = 0, seed = 1, P = null, runs = null, eig = null;
+  function reset() {
+    P = BAcore.makeProblem(seed, level, out === 1);
+    runs = [BAcore.startRun(P, 0, loss, gaugeFree === 1), BAcore.startRun(P, 1, loss, gaugeFree === 1)];
+    eig = BAcore.eigAtStart(P, gaugeFree === 1);
+    render();
+  }
+  function step(k) { for (let i = 0; i < k; i++) runs.forEach(r => { if (r.k < 20) BAcore.iterate(P, r); }); render(); }
+  function status(r) {
+    if (r.method === 0) return r.status === "singular" ? (r.k === 1 && gaugeFree ? "JᵀJ singular: no step" : "diverged (singular system)") : (r.rmsIn > 50 ? "diverging" : "full step taken");
+    if (r.status === "rejected") return "no lower cost found: converged";
+    return r.status === "start" ? "start" : "step accepted";
+  }
+  function render() {
+    if (!P) return;
+    const svg = $("#slmBaPlot"); svg.innerHTML = "";
+    const X0 = 46, Y0 = 14, W = 280, H = 190, ymin = -0.3, all = runs[0].hist.concat(runs[1].hist).filter(Number.isFinite);
+    const ymax = Math.max(1.5, Math.log10(Math.min(1e4, Math.max(...all)))) + 0.1;
+    const xs = (k) => X0 + W * k / 20, ys = (v) => Y0 + H * (1 - (Math.log10(Math.max(0.5, Math.min(1e4, v))) - ymin) / (ymax - ymin));
+    axisFrame(svg, X0, Y0, W, H);
+    for (let e = 0; e <= 4; e++) { const v = 10 ** e; if (Math.log10(v) > ymax) break; const y = ys(v); svgEl("line", { x1: X0, x2: X0 + W, y1: y, y2: y, stroke: col("--line"), "stroke-dasharray": "2 3" }, svg); lab(svg, X0 - 5, y + 4, String(v), "end"); }
+    for (let k = 0; k <= 20; k += 5) lab(svg, xs(k), Y0 + H + 14, String(k), "middle");
+    lab(svg, X0 + W / 2, Y0 + H + 28, "iteration", "middle");
+    lab(svg, 12, Y0 + H / 2, "inlier RMS error (px, log)", "middle").setAttribute("transform", `rotate(-90 12 ${Y0 + H / 2})`);
+    const fl = ys(1.13); svgEl("line", { x1: X0, x2: X0 + W, y1: fl, y2: fl, stroke: col("--good"), "stroke-dasharray": "5 4" }, svg);
+    lab(svg, X0 + W - 4, fl - 4, "noise floor ≈ 1.13 px", "end", col("--good"));
+    [[runs[0], "--hot", "Gauss–Newton"], [runs[1], "--accent", "Levenberg–Marquardt"]].forEach(([r, c, name], i) => {
+      const pts = r.hist.map((v, k) => [xs(k), ys(v)]);
+      svgEl("path", { d: pathOf(pts), fill: "none", stroke: col(c), "stroke-width": 2, "stroke-dasharray": i ? "" : "6 3" }, svg);
+      pts.forEach(p => svgEl("circle", { cx: p[0], cy: p[1], r: 2.2, fill: col(c) }, svg));
+      lab(svg, X0 + 8, Y0 + 14 + 14 * i, name, "start", col(c));
+    });
+    /* top-down map: world x to the right, depth z up */
+    const m = $("#slmBaMap"); m.innerHTML = "";
+    const mx = (x) => 20 + (x + 3.6) * 300 / 7.2, mz = (z) => 228 - (z + 0.6) * 214 / 8.0;
+    axisFrame(m, 20, 14, 300, 214);
+    ROOM.boxes.forEach(b => { svgEl("rect", { x: mx(b.x - b.w / 2), y: mz(b.z + b.d / 2), width: (b.w) * 300 / 7.2, height: b.d * 214 / 8, fill: col(b.c), "fill-opacity": 0.18, stroke: col(b.c) }, m); lab(m, mx(b.x), mz(b.z) + 4, b.n, "middle", col(b.c)); });
+    P.pts.forEach(X => svgEl("circle", { cx: mx(X[0]), cy: mz(X[2]), r: 3.6, fill: "none", stroke: col("--muted") }, m));
+    const drawCam = (R, t, c, fill) => { const Rt = tr3(R), C = mv3(Rt, t).map(v => -v), z = Rt.map(r => r[2]); const ang = Math.atan2(-(z[2]), z[0]); const p = [mx(C[0]), mz(C[2])], a1 = ang + 0.45, a2 = ang - 0.45, L = 16; svgEl("path", { d: `M${p[0]} ${p[1]}L${p[0] + L * Math.cos(a1)} ${p[1] + L * Math.sin(a1)}L${p[0] + L * Math.cos(a2)} ${p[1] + L * Math.sin(a2)}Z`, fill: fill ? col(c) : "none", "fill-opacity": fill ? 0.7 : 1, stroke: col(c) }, m); };
+    P.cams.forEach(c => drawCam(c.R, c.t, "--muted", false));
+    const g = runs[0].S, l = runs[1].S;
+    g.X.forEach(X => { const x = mx(X[0]), y = mz(X[2]); if (Math.abs(X[0]) < 20 && Math.abs(X[2]) < 30) svgEl("path", { d: `M${x - 3} ${y - 3}L${x + 3} ${y + 3}M${x - 3} ${y + 3}L${x + 3} ${y - 3}`, stroke: col("--hot"), "stroke-width": 1.4 }, m); });
+    l.X.forEach(X => svgEl("circle", { cx: mx(X[0]), cy: mz(X[2]), r: 2.4, fill: col("--accent") }, m));
+    l.R.forEach((R, i) => drawCam(R, l.t[i], "--accent", true));
+    lab(m, 26, 28, "○ true  × GN  ● LM", "start", col("--ink"));
+    lab(m, 314, 222, "x →  (z: depth ↑)", "end");
+    /* readout */
+    const pe = runs.map(r => BAcore.pointError(P, r.S));
+    const nin = P.obs.filter(o => !o.out).length;
+    const ev = eig.ev, small = ev.filter(v => Math.abs(v) < 1e-6 * ev[ev.length - 1]).length;
+    $("#slmBaOut").innerHTML = resHTML([
+      ["Gauss–Newton", runs[0].rmsIn < 1e4 ? runs[0].rmsIn.toFixed(2) + " px" : "> 10,000 px", `${status(runs[0])} · 3-D error ${(pe[0].rmse * 100).toFixed(1)} cm`],
+      ["Levenberg–Marquardt", runs[1].rmsIn.toFixed(2) + " px", `${status(runs[1])} · λ = ${runs[1].lambda.toExponential(0)} · 3-D error ${(pe[1].rmse * 100).toFixed(1)} cm`],
+      ["Problem", `${eig.n} unknowns`, `${P.obs.length} observations (${P.obs.length - nin} outliers) · iteration ${runs[1].k}`],
+      ["Hessian JᵀJ at start", `${small} zero eigenvalue${small === 1 ? "" : "s"}`, `smallest non-zero ${ev[small].toExponential(1)}, largest ${ev[ev.length - 1].toExponential(1)}`],
+      ["LM reconstruction scale", pe[1].scale.toFixed(3) + " × true", gaugeFree ? "free gauge: scale and pose of the whole scene can drift" : "fixed gauge: camera 0 and one coordinate of camera 1 held"]
+    ]);
+  }
+  function init() {
+    segInit("slmBaInit", level, v => { level = v; reset(); });
+    segInit("slmBaOutl", out, v => { out = v; reset(); });
+    segInit("slmBaLoss", loss, v => { loss = v; reset(); });
+    segInit("slmBaGauge", gaugeFree, v => { gaugeFree = v; reset(); });
+    segInit("slmBaSeed", seed, v => { seed = v; reset(); });
+    $("#slmBaStep").addEventListener("click", () => step(1));
+    $("#slmBaRun").addEventListener("click", () => step(20));
+    $("#slmBaReset").addEventListener("click", reset);
+    reset();
+  }
+  return { init, render };
+})();
+
+/* ================= Widget 2: sparsity and Schur-complement counter ================= */
+const ScW = (function () {
+  const PRESETS = [
+    { m: 5, n: 40, k: 5, pc: 6, name: "Shared room: 5 cameras, 40 box corners, every corner in every view" },
+    { m: 10, n: 2000, k: 4, pc: 6, name: "Illustrative SLAM local window: 10 keyframes, 2,000 points, 4 views each" },
+    { m: 1936, n: 649673, k: 5213733 / 649673, pc: 9, name: "BAL Final problem-1936-649673 (Agarwal et al. 2010): 5,213,733 observations" },
+    { m: 13682, n: 4456117, k: 28987644 / 4456117, pc: 9, name: "BAL Final problem-13682-4456117: 28,987,644 observations" }
+  ];
+  let st = Object.assign({}, PRESETS[2]), preset = 2;
+  const toLog = (v, lo, hi) => Math.round(1000 * Math.log(v / lo) / Math.log(hi / lo)), fromLog = (s, lo, hi) => lo * Math.pow(hi / lo, s / 1000);
+  const bytes = (b) => b >= 1e15 ? (b / 1e15).toFixed(1) + " PB" : b >= 1e12 ? (b / 1e12).toFixed(1) + " TB" : b >= 1e9 ? (b / 1e9).toFixed(1) + " GB" : b >= 1e6 ? (b / 1e6).toFixed(1) + " MB" : b >= 1e3 ? (b / 1e3).toFixed(1) + " kB" : Math.round(b) + " B";
+  const fl = (f) => { const e = Math.floor(Math.log10(Math.max(f, 1))); return e < 4 ? comma(f) : (f / 10 ** e).toFixed(1) + "×10" + String(e).split("").map(d => "⁰¹²³⁴⁵⁶⁷⁸⁹"[d]).join(""); };
+  function syncInputs() {
+    $("#slmScM").value = toLog(st.m, 2, 20000); $("#slmScN").value = toLog(st.n, 10, 1e7); $("#slmScK").value = Math.round(st.k * 10);
+    $("#slmScMo").textContent = comma(st.m); $("#slmScNo").textContent = comma(st.n); $("#slmScKo").textContent = st.k.toFixed(2);
+  }
+  function render() {
+    const c = schurCount(st.m, st.n, st.k, st.pc);
+    $("#slmScNote").textContent = preset >= 0 ? PRESETS[preset].name : "Custom problem";
+    $("#slmScOut").innerHTML = resHTML([
+      ["Unknowns", comma(c.N), `${st.pc}·${comma(st.m)} camera + 3·${comma(st.n)} point parameters`],
+      ["Observations", comma(c.obs), `${comma(2 * c.obs)} residuals`],
+      ["Hessian non-zeros", (100 * c.density < 0.01 ? (100 * c.density).toExponential(1) : (100 * c.density).toFixed(2)) + " %", `${comma(c.nnzFull)} of ${fl(c.N * c.N)} entries`],
+      ["Dense solve of H", bytes(c.denseBytes), `${fl(c.denseFlops)} flops (Cholesky, N³/3)`],
+      ["Reduced camera system S", comma(c.Nc) + " × " + comma(c.Nc), `${bytes(c.redBytes)} if stored dense`],
+      ["Schur route", fl(c.formFlops + c.redFlops + c.backFlops) + " flops", `form S ${fl(c.formFlops)} · factor ${fl(c.redFlops)} · back-substitute ${fl(c.backFlops)}`],
+      ["Saving", fl(c.denseFlops / (c.formFlops + c.redFlops + c.backFlops)) + " ×", "fewer flops than the dense solve of H"]
+    ]);
+    drawPattern();
+  }
+  /* illustration: 8 cameras, 24 points, each point seen by 3 consecutive cameras */
+  function drawPattern() {
+    const svg = $("#slmScSvg"); svg.innerHTML = "";
+    const mC = 8, nP = 24, cpar = 6, N = cpar * mC + 3 * nP, cell = 2, X0 = 24, Y0 = 18, sz = N * cell;
+    const see = (j, i) => { const c0 = Math.floor(j * (mC - 2) / nP); return i >= c0 && i < c0 + 3; };
+    const fillA = col("--accent"), fillH = col("--hot"), fillG = col("--good");
+    svgEl("rect", { x: X0, y: Y0, width: sz, height: sz, fill: col("--sunk"), stroke: col("--line") }, svg);
+    const blk = (r, c, h, w, f) => svgEl("rect", { x: X0 + c * cell, y: Y0 + r * cell, width: w * cell, height: h * cell, fill: f }, svg);
+    for (let i = 0; i < mC; i++) blk(i * cpar, i * cpar, cpar, cpar, fillA);
+    for (let j = 0; j < nP; j++) { const o = cpar * mC + 3 * j; blk(o, o, 3, 3, fillG); for (let i = 0; i < mC; i++) if (see(j, i)) { blk(i * cpar, o, cpar, 3, fillH); blk(o, i * cpar, 3, cpar, fillH); } }
+    const e = Y0 + cpar * mC * cell; svgEl("line", { x1: X0, x2: X0 + sz, y1: e, y2: e, stroke: col("--ink"), "stroke-width": 0.6 }, svg); svgEl("line", { x1: X0 + cpar * mC * cell, x2: X0 + cpar * mC * cell, y1: Y0, y2: Y0 + sz, stroke: col("--ink"), "stroke-width": 0.6 }, svg);
+    lab(svg, X0 + 48, Y0 - 5, "cameras", "middle", col("--ink")); lab(svg, X0 + 96 + 72, Y0 - 5, "points", "middle", col("--ink"));
+    lab(svg, X0 + 48, Y0 + 52, "U", "middle", col("--ink"), 13); lab(svg, X0 + 96 + 72, Y0 + 52, "W", "middle", col("--ink"), 13); lab(svg, X0 + 48, Y0 + 96 + 76, "Wᵀ", "middle", col("--ink"), 13); lab(svg, X0 + 96 + 72, Y0 + 96 + 76, "V (block-diagonal)", "middle", col("--ink"), 12);
+    /* reduced camera system pattern */
+    const X1 = X0 + sz + 34, c2 = 10;
+    lab(svg, X1 + mC * c2 / 2, Y0 - 5, "S = U − W V⁻¹ Wᵀ", "middle", col("--ink"));
+    svgEl("rect", { x: X1, y: Y0, width: mC * c2, height: mC * c2, fill: col("--sunk"), stroke: col("--line") }, svg);
+    for (let a = 0; a < mC; a++) for (let b = 0; b < mC; b++) { let share = a === b; for (let j = 0; j < nP && !share; j++) if (see(j, a) && see(j, b)) share = true; if (share) svgEl("rect", { x: X1 + b * c2 + 0.5, y: Y0 + a * c2 + 0.5, width: c2 - 1, height: c2 - 1, fill: fillA }, svg); }
+    lab(svg, X1, Y0 + mC * c2 + 16, "8×8 camera blocks:", "start", col("--muted"), 10.5);
+    lab(svg, X1, Y0 + mC * c2 + 30, "non-zero where two", "start", col("--muted"), 10.5);
+    lab(svg, X1, Y0 + mC * c2 + 44, "cameras share a point", "start", col("--muted"), 10.5);
+  }
+  function init() {
+    segInit("slmScPre", preset, v => { preset = v; st = Object.assign({}, PRESETS[v]); segPc(st.pc); syncInputs(); render(); });
+    const segPc = segInit("slmScPc", st.pc, v => { st.pc = v; preset = -1; segPre(-1); render(); });
+    const segPre = (v) => $("#slmScPre").querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.v === String(v))));
+    $("#slmScM").addEventListener("input", e => { st.m = Math.round(fromLog(+e.target.value, 2, 20000)); preset = -1; segPre(-1); $("#slmScMo").textContent = comma(st.m); render(); });
+    $("#slmScN").addEventListener("input", e => { st.n = Math.round(fromLog(+e.target.value, 10, 1e7)); preset = -1; segPre(-1); $("#slmScNo").textContent = comma(st.n); render(); });
+    $("#slmScK").addEventListener("input", e => { st.k = +e.target.value / 10; preset = -1; segPre(-1); $("#slmScKo").textContent = st.k.toFixed(2); render(); });
+    syncInputs(); render();
+  }
+  return { init, render };
+})();
+
+/* ================= Widget 3: loop closure on a 2-D pose graph ================= */
+const PgW = (function () {
+  const HEADS = [0, 0.5, 1, 2];
+  let mono = 0, head = 2, sim = 0, loop = true, seed = 1, summary = null, drift = null;
+  function solve(P) { return PGcore.optimize(P, loop, sim === 1, 8); }
+  function render() {
+    const P = PGcore.makeProblem(seed, HEADS[head], mono === 1), r = solve(P), withS = mono === 1;
+    const aDR = PGcore.ate2(P.dr, P.gt, withS), aOpt = PGcore.ate2(r.X, P.gt, withS);
+    const svg = $("#slmPgMap"); svg.innerHTML = "";
+    const all = P.gt.concat(P.dr, r.X), xs = all.map(p => p[0]), ys = all.map(p => p[1]);
+    const x0 = Math.min(...xs) - 1, x1 = Math.max(...xs) + 1, y0 = Math.min(...ys) - 1, y1 = Math.max(...ys) + 1, sc = Math.min(300 / (x1 - x0), 230 / (y1 - y0));
+    const X = (x) => 20 + (x - x0) * sc + (300 - (x1 - x0) * sc) / 2, Y = (y) => 244 - (y - y0) * sc - (230 - (y1 - y0) * sc) / 2;
+    const tr = (arr) => arr.map(p => [X(p[0]), Y(p[1])]);
+    svgEl("path", { d: pathOf(tr(P.gt)) + "Z", fill: "none", stroke: col("--muted"), "stroke-dasharray": "4 4", "stroke-width": 1.5 }, svg);
+    svgEl("path", { d: pathOf(tr(P.dr)), fill: "none", stroke: col("--hot"), "stroke-width": 1.8 }, svg);
+    svgEl("path", { d: pathOf(tr(r.X)), fill: "none", stroke: col("--accent"), "stroke-width": 2.2 }, svg);
+    tr(r.X).forEach(p => svgEl("circle", { cx: p[0], cy: p[1], r: 1.8, fill: col("--accent") }, svg));
+    if (loop) { const a = r.X[PGcore.N - 1], b = r.X[0]; svgEl("line", { x1: X(a[0]), y1: Y(a[1]), x2: X(b[0]), y2: Y(b[1]), stroke: col("--good"), "stroke-width": 3 }, svg); }
+    svgEl("circle", { cx: X(P.gt[0][0]), cy: Y(P.gt[0][1]), r: 4, fill: col("--ink") }, svg);
+    lab(svg, 24, 22, "- - truth", "start", col("--muted")); lab(svg, 24, 36, "— dead reckoning", "start", col("--hot")); lab(svg, 24, 50, "— optimized graph", "start", col("--accent"));
+    if (loop) lab(svg, 24, 64, "▬ loop edge", "start", col("--good"));
+    const gap = Math.hypot(P.dr[PGcore.N - 1][0] - P.gt[PGcore.N - 1][0], P.dr[PGcore.N - 1][1] - P.gt[PGcore.N - 1][1]);
+    $("#slmPgOut").innerHTML = resHTML([
+      ["Dead reckoning", aDR.rmse.toFixed(2) + " m", `ATE after ${withS ? "Sim(2)" : "SE(2)"} alignment · end ${gap.toFixed(2)} m from the truth`],
+      [`${sim ? "Sim(2)" : "SE(2)"} graph${loop ? "" : ", no loop"}`, aOpt.rmse.toFixed(2) + " m", `ATE · cost ${r.costs[0].toFixed(0)} → ${r.costs[r.costs.length - 1].toFixed(1)} in ${r.costs.length - 1} Gauss–Newton steps`],
+      ["Odometry", mono ? "monocular" : "wheel or stereo", mono ? `scale shrinks to ${P.sig[PGcore.N - 1].toFixed(2)} × by the last pose` : "metric steps, no scale drift"]
+    ]);
+    $("#slmPgSum").innerHTML = summary ? summary : "";
+  }
+  function runSeeds() {
+    const med = (a) => { const b = a.slice().sort((x, y) => x - y); return (b[4] + b[5]) / 2; };
+    const d = [], s2 = [], s3 = [], withS = mono === 1;
+    for (let s = 1; s <= 10; s++) { const P = PGcore.makeProblem(s, HEADS[head], mono === 1); d.push(PGcore.ate2(P.dr, P.gt, withS).rmse); s2.push(PGcore.ate2(PGcore.optimize(P, true, false, 8).X, P.gt, withS).rmse); s3.push(PGcore.ate2(PGcore.optimize(P, true, true, 8).X, P.gt, withS).rmse); }
+    const f = (a) => `${med(a).toFixed(2)} m (${Math.min(...a).toFixed(2)}–${Math.max(...a).toFixed(2)})`;
+    summary = `Seeds 1–10, ${mono ? "monocular" : "metric"} odometry, ${HEADS[head]}° heading noise, loop edge on. Median ATE: dead reckoning ${f(d)} · SE(2) graph ${f(s2)} · Sim(2) graph ${f(s3)}.`;
+    render();
+  }
+  function renderDrift() {
+    if (!drift) drift = PGcore.driftCurves(400, 100, 9);
+    const svg = $("#slmPgDrift"); svg.innerHTML = "";
+    const X0 = 50, Y0 = 12, W = 270, H = 150, lx = (k) => X0 + W * Math.log10(k) / 2, ly = (v) => Y0 + H * (1 - (Math.log10(v) + 2) / 3.2);
+    axisFrame(svg, X0, Y0, W, H);
+    [1, 10, 100].forEach(k => lab(svg, lx(k), Y0 + H + 14, String(k), "middle"));
+    [0.01, 0.1, 1, 10].forEach(v => { const y = ly(v); svgEl("line", { x1: X0, x2: X0 + W, y1: y, y2: y, stroke: col("--line"), "stroke-dasharray": "2 3" }, svg); lab(svg, X0 - 5, y + 4, v + " m", "end"); });
+    lab(svg, X0 + W / 2, Y0 + H + 28, "steps of 1 m (log)", "middle");
+    [[drift.tr, "--accent", "2 cm step noise: ∝ √n"], [drift.hd, "--hot", "1° heading noise: ∝ n^1.5"]].forEach(([a, c, name], i) => {
+      const pts = []; for (let k = 1; k <= 100; k++) pts.push([lx(k), ly(a[k])]);
+      svgEl("path", { d: pathOf(pts), fill: "none", stroke: col(c), "stroke-width": 2 }, svg);
+      lab(svg, X0 + 8, Y0 + 16 + 14 * i, name, "start", col(c));
+    });
+  }
+  function init() {
+    segInit("slmPgMono", mono, v => { mono = v; summary = null; render(); });
+    segInit("slmPgHead", head, v => { head = v; summary = null; render(); });
+    segInit("slmPgSim", sim, v => { sim = v; render(); });
+    segInit("slmPgSeed", seed, v => { seed = v; render(); });
+    $("#slmPgLoop").checked = loop;
+    $("#slmPgLoop").addEventListener("change", e => { loop = e.target.checked; render(); });
+    $("#slmPgRun").addEventListener("click", runSeeds);
+    render(); renderDrift();
+  }
+  return { init, render: () => { render(); renderDrift(); } };
+})();
+
+/* ================= Widget 4: trajectory error with SE(3) and Sim(3) alignment ================= */
+const AtW = (function () {
+  const SCALES = [0.4, 1, 2.5], DRIFTS = [0, 0.1, 0.3], NOISE = [0, 1, 3];
+  let si = 2, di = 0, ni = 1, al = 1, seed = 1;
+  function render() {
+    const { gt, est } = TEcore.estimate(seed, SCALES[si], DRIFTS[di], NOISE[ni]);
+    const mode = ["none", "se3", "sim3"][al], r = ate(est, gt, mode), rs = ate(est, gt, "se3"), rm = ate(est, gt, "sim3");
+    const shown = est.map(p => applySim(r.T, p));
+    const svg = $("#slmAtSvg"); svg.innerHTML = "";
+    const pts = gt.concat(shown), xs = pts.map(p => p[0]), zs = pts.map(p => p[2]);
+    const x0 = Math.min(...xs), x1 = Math.max(...xs), z0 = Math.min(...zs), z1 = Math.max(...zs), sc = Math.min(300 / (x1 - x0 + 1), 230 / (z1 - z0 + 1));
+    const X = (x) => 170 + (x - (x0 + x1) / 2) * sc, Z = (z) => 130 - (z - (z0 + z1) / 2) * sc;
+    for (let k = 0; k < gt.length; k += 10) svgEl("line", { x1: X(gt[k][0]), y1: Z(gt[k][2]), x2: X(shown[k][0]), y2: Z(shown[k][2]), stroke: col("--bad"), "stroke-width": 1 }, svg);
+    svgEl("path", { d: pathOf(gt.map(p => [X(p[0]), Z(p[2])])) + "Z", fill: "none", stroke: col("--muted"), "stroke-width": 2, "stroke-dasharray": "5 4" }, svg);
+    svgEl("path", { d: pathOf(shown.map(p => [X(p[0]), Z(p[2])])), fill: "none", stroke: col("--accent"), "stroke-width": 2 }, svg);
+    ROOM.boxes.forEach(b => svgEl("rect", { x: X(b.x - b.w / 2), y: Z(b.z + b.d / 2), width: b.w * sc, height: b.d * sc, fill: col(b.c), "fill-opacity": 0.25, stroke: col(b.c) }, svg));
+    lab(svg, 12, 18, "- - truth (walk around the room)", "start", col("--muted")); lab(svg, 12, 32, "— estimate after " + ["no", "SE(3)", "Sim(3)"][al] + " alignment", "start", col("--accent")); lab(svg, 12, 46, "| error every 10th pose", "start", col("--bad"));
+    $("#slmAtOut").innerHTML = resHTML([
+      ["ATE (RMSE)", r.rmse < 10 ? r.rmse.toFixed(3) + " m" : r.rmse.toFixed(1) + " m", `max ${r.max.toFixed(2)} m over ${gt.length} poses`],
+      ["SE(3) alignment", rs.rmse.toFixed(3) + " m", "rotation and translation only"],
+      ["Sim(3) alignment", rm.rmse.toFixed(3) + " m", `recovered scale ${rm.T.s.toFixed(3)} (true ${(1 / SCALES[si]).toFixed(3)})`]
+    ]);
+  }
+  function init() {
+    segInit("slmAtScale", si, v => { si = v; render(); });
+    segInit("slmAtDrift", di, v => { di = v; render(); });
+    segInit("slmAtNoise", ni, v => { ni = v; render(); });
+    segInit("slmAtAlign", al, v => { al = v; render(); });
+    segInit("slmAtSeed", seed, v => { seed = v; render(); });
+    render();
+  }
+  return { init, render };
+})();
+
+/* @@DATA@@ */
+
 if (typeof module === "object" && module.exports) module.exports = { cholSolve, jacobiEig, svd3, umeyama, ate, rotExp, mm3, mv3, det3, tr3, ROOM, roomCams, roomPoints, project, BAcore, PGcore, TEcore, schurCount, rngU, gauss };
 })();
