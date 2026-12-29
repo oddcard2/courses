@@ -1,0 +1,354 @@
+    <!-- ===================== CENTERPOINT ===================== -->
+    <section class="sec" id="centerpoint" data-title="CenterPoint">
+      <div class="slide">
+        <h2>CenterPoint: objects as centres in bird's-eye view</h2>
+        <div class="prose">
+          <p><b>The head.</b> CenterPoint keeps a VoxelNet-style sparse backbone (or PointPillars) that ends in a BEV feature map, and replaces anchors with lesson <a href="#m06-l08">6.8</a>'s recipe. For each class it predicts a heatmap; the target is a Gaussian bump at every object's centre cell, with radius \(\sigma = \max(f(wl), \tau)\), where \(f\) is CornerNet's radius function of the box's BEV size and \(\tau = 2\) cells is the minimum. The heatmap is trained with the penalty-reduced focal loss. At each ground-truth centre, other heads regress, with an L1 loss: the sub-cell offset (2 numbers), the height above ground (1), the size in log space (3), the yaw as \((\sin\theta, \cos\theta)\) (2) and the velocity (2).</p>
+          <p><b>The grid in practice.</b> The paper reports 0.1 m voxels on nuScenes and Waymo. The public repository's nuScenes configuration uses 0.075 m voxels over [−54, 54] m with a backbone stride of 8: <b>0.6 m BEV cells, 180 × 180 of them</b>. It draws the Gaussians with a minimum overlap of 0.1 and the minimum radius of 2, and decodes with rotated NMS at IoU 0.2 rather than only a max-pool. Its radius function is the CenterNet copy whose quirk lesson 6.8 dissected; at 0.6 m cells a car (7.5 × 3 cells) gets 1.98, rounded down to 1, so cars and pedestrians alike get the minimum radius of 2 cells, 1.2 m (M5).</p>
+          <p><b>What centres bought.</b> CenterPoint's own ablations, on validation splits: on Waymo (LEVEL_2 mAPH, VoxelNet backbone) centres instead of anchors raised pedestrians from 54.4 to 62.7 and vehicles from 66.1 to 66.5 (table 5); on nuScenes from 52.6 mAP and 63.0 NDS to 56.4 and 64.8 (table 6). On the test sets it reported 58.0 mAP and 65.5 NDS on nuScenes (table 2) and 71.8 vehicle and 66.4 pedestrian LEVEL_2 mAPH on Waymo (table 1).</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why do centres help pedestrians far more than vehicles?</summary><div class="why-body">
+          <ol>
+            <li><b>Anchors assign by BEV IoU.</b> A 0.6 × 0.6 m pedestrian against an anchor of the same size: a 0.2 m offset already halves the IoU (the IoU widget). Many cells near a pedestrian get no positive anchor, and the ones that do depend on the grid's alignment.</li>
+            <li><b>A centre is always in one cell.</b> Every object gets exactly one positive location plus a soft Gaussian neighbourhood, whatever its size or yaw. Small objects stop being under-assigned.</li>
+            <li><b>Yaw leaves the assignment.</b> Vehicles are long, so an anchor at the wrong yaw overlaps them poorly too; but vehicles were already reasonably served by two yaw anchors, so the gain there was small (66.1 to 66.5).</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Anchor assignment by rotated IoU is brittle for small and turned objects; a centre heatmap gives every object one positive regardless of size and yaw. CenterPoint's ablation shows the gain is mostly on pedestrians."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Velocity and tracking.</b> For velocity the head sees two BEV maps, the current one and the previous, and regresses each object's displacement, supervised at the current centre. On nuScenes, sweeps between annotated frames are merged into the next keyframe, which densifies the cloud and makes motion visible. Tracking is then almost free. Multi-object tracking (lesson <a href="#m14-l04">14.4</a>, not yet written) usually means <i>tracking by detection</i>: detect in each frame, then link detections to existing tracks with a motion model and a matching step. CenterPoint's version is the simplest that works: move each current detection back to the previous frame using its predicted velocity, match it greedily to the closest track centre (closest pairs first, with a class-specific distance limit), start a track for each unmatched detection, and keep an unmatched track alive for up to 3 frames, coasting on its last velocity. This took about 1 ms and gave 63.8 AMOTA on the nuScenes tracking test set (table 4), with no Kalman filter and no appearance features.</p>
+          <p><b>A light second stage.</b> A box's top and bottom centres project to the same BEV point as its centre, so the second stage reads BEV features (bilinearly interpolated) at the centre and the four side-face centres of each first-stage box, and an MLP predicts an IoU-guided confidence and a box refinement. On Waymo validation (table 9) it added 1.8 vehicle and 2.6 pedestrian LEVEL_2 mAPH for 6 ms.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does a predicted velocity make greedy matching enough?</summary><div class="why-body">
+          <p>Matching fails when objects move further between frames than the distance between neighbours. A pedestrian walking at 1.5 m/s moves 0.75 m between nuScenes keyframes at 2 Hz; in a group, the nearest previous detection might be someone else. Projecting each detection back by \(-\mathbf{v}\,\Delta t\) removes most of that motion before matching, so the right partner is usually the closest one, and greedy closest-first assignment gets it.</p>
+          <p>The velocity comes from the same network and the same multi-sweep input, so it is learned from the point smears of moving objects (the next sections). Where velocity is poor (a car starting to turn, an occluded pedestrian reappearing), greedy matching swaps identities, and full trackers add a motion filter, appearance cues or learned association.</p>
+          <p class="tip"><b>In an interview:</b> "CenterPoint predicts velocity, back-projects detections by it, and matches greedily by distance: simple tracking by detection. It works because the predicted motion removes most of the displacement; its failure is identity swaps in crowds and at sudden manoeuvres."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>The collision limit.</b> As in lesson <a href="#m06-l08">6.8</a>, two objects of the same class whose centres fall into the same heatmap cell share one peak: one of them can never be detected. In an image this is rare because the stride is small in pixels. In BEV the cell is in metres and objects keep their real size, so the limit is geometric. If two centres can come no closer than \(d_{\min}\), they can never share a square cell of side \(c\) when the cell's diagonal is shorter: \(c\sqrt{2} &lt; d_{\min}\) (M5). Cars side by side are at least 1.8 m apart, so any cell under 1.27 m is safe for cars. People in a crowd can stand with centres 0.4 to 0.6 m apart, which needs cells under 0.28 to 0.42 m. The 0.6 m cells are a compromise: safe for vehicles, not for crowds.</p>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="bench" id="ld6Grd">
+          <header><h3>Grid and collision budget</h3><span class="eyebrow">Computed; crowds simulated with fixed seeds</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Range (± m)</span><div class="seg" id="ld6GrdR"><button type="button" data-v="54">54</button><button type="button" data-v="75.2">75.2</button><button type="button" data-v="100">100</button><button type="button" data-v="200">200</button></div></div>
+              <div class="ctl"><span>Voxel (m)</span><div class="seg" id="ld6GrdV"><button type="button" data-v="0.075">0.075</button><button type="button" data-v="0.1">0.1</button><button type="button" data-v="0.2">0.2</button></div></div>
+              <div class="ctl"><span>Output stride</span><div class="seg" id="ld6GrdS"><button type="button" data-v="2">2</button><button type="button" data-v="4">4</button><button type="button" data-v="8">8</button></div></div>
+              <div class="ctl"><span>Crowd (people per m²)</span><div class="seg" id="ld6GrdD"><button type="button" data-v="0.25">0.25</button><button type="button" data-v="0.5">0.5</button><button type="button" data-v="1">1</button><button type="button" data-v="1.5">1.5</button></div></div>
+              <div class="ctl"><span>Closest centres (m)</span><div class="seg" id="ld6GrdM"><button type="button" data-v="0.4">0.4</button><button type="button" data-v="0.6">0.6</button></div></div>
+            </div>
+            <div class="ld6-two">
+              <svg class="diag" id="ld6GrdSvg" viewBox="0 0 220 226" role="img" aria-label="A 10 by 10 metre patch of a crowd with the BEV grid; people whose centres share a cell with another person are marked"></svg>
+              <div class="results" id="ld6GrdRes"></div>
+            </div>
+            <p class="figcap">BEV cell = voxel × stride; cells per side = 2 × range ÷ cell. Heatmap memory: 10 classes in FP32; feature memory: 512 channels in FP16 (the input width of CenterPoint's nuScenes head), one frame. Crowd: 20 patches of 10 × 10 m (seeds 1–20), people placed at random with centres at least the chosen distance apart, the grid shifted at random per patch; the share counts people whose centre shares a cell with someone else's. The Poisson line is the share if people could stand anywhere, \(1 - e^{-\lambda c^2}\) (M5). Radius: CenterPoint's code rule at this cell size (minimum overlap 0.1, rounded down, at least 2 cells). The drawing shows seed 1.</p>
+          </div>
+          <div class="note" id="ld6GrdNote"><b>What to notice.</b> Defaults (CenterPoint's nuScenes configuration, ±54 m, 0.075 m voxels, stride 8): 0.6 m cells, 180 × 180 of them, 33.2 MB of BEV features per frame, and a heatmap radius of 2 cells for cars and pedestrians alike. In a crowd of 1 person per m² with centres down to 0.4 m apart, 11.3% of people share a cell with someone (Poisson bound 30.2%). Choose 0.1 m voxels (0.8 m cells): 29.7%. Then stride 4 (0.4 m cells): 0.4%, for 74.6 MB. With closest centres 0.6 m, the 0.6 m cells collide for 0.9%. Cars never collide at any of these cells, all below 1.27 m. Range ±200 m at 0.8 m cells: 500 × 500 cells and 256 MB, against 188 × 188 and 36.2 MB at ±75.2 m.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <details class="why"><summary data-k="Why">Why not simply use smaller cells?</summary><div class="why-body">
+          <ol>
+            <li><b>Memory and compute grow with the square.</b> Halving the cell quadruples the BEV map: from 180 × 180 to 360 × 360 at ±54 m, and the dense 2D layers and the head cost four times as much.</li>
+            <li><b>The receptive field shrinks in metres.</b> The same convolution stack covers half the distance; a bus needs a field of 12 m or more.</li>
+            <li><b>Sparse points per cell.</b> At 30 m a pedestrian returns a handful of points (the first widget); smaller cells leave most of an object's cells empty, which hurts a dense head.</li>
+            <li><b>Alternatives.</b> Separate heads or strides per class group (CenterPoint's configuration already splits classes into six task heads), a finer stride only for small classes, or sparse heads that predict from voxels and never form a common grid (VoxelNeXt, next section).</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "The cell size is bounded below by memory and receptive field and above by collisions; c√2 &lt; d_min makes a class collision-free. 0.6 m is safe for vehicles, not for dense crowds, so small classes need a finer stride or a sparse head."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== SPARSE AND LONG RANGE ===================== -->
+    <section class="sec" id="sparse" data-title="Points, transformers and long range">
+      <div class="slide">
+        <h2>Points, transformers and long range</h2>
+        <div class="prose">
+          <p><b>PV-RCNN: voxels propose, points refine.</b> PV-RCNN (Shi et al., CVPR 2020) runs a sparse voxel CNN to produce proposals, condenses the scene into a small set of keypoints whose features are gathered from several voxel levels by PointNet-style set abstraction, and pools each proposal's features from those keypoints on a regular grid of points inside the box (RoI-grid pooling). It combined the fast proposals of voxels with the fine geometry of points, and outperformed the earlier methods on KITTI and Waymo in its paper.</p>
+          <p><b>DSVT: attention on sparse voxels.</b> Transformers (lesson <a href="#m10-l01">10.1</a>) need sets of equal size to run in parallel, and sparse voxels give windows with wildly different counts. DSVT (Wang et al., CVPR 2023) partitions the non-empty voxels of each window into sets of equal size, alternates two partition directions between layers so sets exchange information, and downsamples with an attention-style pooling that needs no custom CUDA operators, so it deploys with TensorRT (27 Hz in its paper). On Waymo validation its table 1 lists 72.1 LEVEL_2 mAPH for the voxel version, against 65.8 for CenterPoint-Voxel and 67.2 for PV-RCNN as re-run there; on the nuScenes test set the pillar version reached 68.4 mAP and 72.7 NDS (table 2).</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why is sparse attention harder to make fast than sparse convolution?</summary><div class="why-body">
+          <p>A submanifold sparse convolution visits each active voxel and its active neighbours through a precomputed rule table; the work per voxel is bounded by the kernel. Attention over a window needs all tokens of the window in one dense batch. With 3 voxels in one window and 300 in the next, padding to the maximum wastes almost everything. DSVT's answer is to cut each window's voxels into fixed-size sets so every attention call has the same shape, and to rotate the cut between layers (as Swin shifts windows) so information crosses set boundaries.</p>
+          <p class="tip"><b>In an interview:</b> "Sparse attention's problem is ragged batches; DSVT makes equal-size sets per window and alternates the partition, so attention runs as dense batched kernels and deploys without custom operators."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Long range breaks the dense grid.</b> A sensor returns a fixed number of points per sweep (34,720 at most for the shared street's), wherever they land. A dense BEV grid grows with the square of the range: at 0.8 m cells, ±75.2 m is 188 × 188 cells and ±200 m is 500 × 500, seven times more, almost all of it empty. FSD's abstract makes the comparison explicit: Argoverse 2 is annotated to 200 m against Waymo's 75 m, and its fully sparse detector ran 2.4 times faster than its dense counterpart there.</p>
+          <p><b>The centre has no points.</b> A fully sparse network computes only at voxels that contain points, but LiDAR sees surfaces, and the centre of a car is inside it, empty. A centre-based head has no feature where it must put the peak. FSD calls this "center feature missing" and solves it by grouping points into instances first (sparse instance recognition) and predicting per instance. VoxelNeXt (Chen et al., CVPR 2023) predicts each box directly from the voxel features nearest the object, replaces NMS by a max-pool over sparse voxels (56.2 mAP and 64.3 NDS against 56.0 and 64.2 with NMS, table 10), and cuts the head from 123.7 to 5.1 GFLOPs against CenterPoint (table 1). On the nuScenes test set its table 12 lists 64.5 mAP and 70.0 NDS at 66 ms, against CenterPoint's 58.0 and 65.5 at 96 ms; on Argoverse 2 its table 16 lists 30.0 mAP against FSD's 28.2.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why can a dense BEV head put a peak at an empty centre while a sparse one cannot?</summary><div class="why-body">
+          <p>In a dense map every cell has a feature, computed by convolutions whose receptive field spreads information from the occupied cells (the car's rear and sides) into the empty ones (its middle). The peak at the centre is predicted from features that diffused there. A sparse network never creates features at empty cells; submanifold convolutions keep the active set fixed. So the centre cell simply does not exist in its output.</p>
+          <p>The fixes put the prediction where features exist: at an instance formed from the object's own points (FSD), or at the nearest occupied voxel, which regresses an offset to the centre (VoxelNeXt). Either way, the head's cost now follows the number of points, not the area of the map.</p>
+          <p class="tip"><b>In an interview:</b> "Dense heads hallucinate features into the empty centre by diffusion; fully sparse networks have no feature there. FSD groups points into instances, VoxelNeXt predicts from the nearest voxel. Cost then scales with points, which is what makes 200 m affordable."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== TRAINING ===================== -->
+    <section class="sec" id="training" data-title="Sweeps, augmentation and domain gaps">
+      <div class="slide">
+        <h2>Sweeps, augmentation and domain gaps</h2>
+        <div class="prose">
+          <p><b>Multi-sweep input.</b> One 20 Hz sweep of a 32-beam sensor is sparse, so nuScenes detectors stack the keyframe with the 9 sweeps before it (10 sweeps, spanning 0.45 s). Each older sweep is transformed into the current ego frame with the ego poses (<b>ego-motion compensation</b>), and every point gets the time lag of its sweep as an extra input channel. CenterPoint's loader does exactly this: a transform per sweep, then the time lag appended, five numbers per point. Compensation aligns the static world. It cannot align moving objects: a car at 15 m/s (54 km/h) leaves a trail 6.75 m long across the ten sweeps. That trail, stamped with time lags, is the signal the velocity head reads.</p>
+          <p><b>Augmentation.</b> Global rotations of the whole scene (CenterPoint's nuScenes config: ±π/4), global scaling (0.9 to 1.1), flips, and ground-truth sampling (SECOND; PointPillars pasted 15 cars, 0 pedestrians and 8 cyclists per KITTI training sample). Each has a pitfall that silently caps accuracy:</p>
+          <ul>
+            <li>a rotation or flip must also rotate the yaw labels and the velocity vectors, and flip the sign conventions; a missed velocity rotation trains the network on wrong motion;</li>
+            <li>pasted objects ignore occlusion: they can stand inside a wall, in front of a car whose points they should hide, or in a place with no ground, so the network learns that objects appear without the shadows they cast in real data;</li>
+            <li>pasted LiDAR points have no matching camera pixels, which breaks fusion models unless the image is pasted consistently too;</li>
+            <li>scaling the scene changes object sizes, and size is a feature (it separates cars from vans).</li>
+          </ul>
+        </div>
+        <details class="why"><summary data-k="Why">Why does ego-motion compensation not remove the smear of a moving car?</summary><div class="why-body">
+          <p>Compensation applies one rigid transform per sweep: the ego vehicle's motion between that sweep and now. A static object's points then land where they are now. A moving object also moved between sweeps, by its own velocity, which the ego pose knows nothing about. Its older points stay where it was: a trail of length \(v\,\Delta t\) behind it, \(15 \times 0.45 = 6.75\) m for a car at 54 km/h over ten nuScenes sweeps.</p>
+          <p>The time-lag channel tells the network which points are old. With it, the trail is evidence: its direction and length divided by its time span is the velocity. Without the channel, the trail is just a longer car.</p>
+          <p class="tip"><b>In an interview:</b> "Stack sweeps after transforming each with the ego pose, and add the time lag per point. Static things align; moving things smear, and the smear plus time stamps is what velocity is learned from."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Domain gaps.</b> A LiDAR detector learns the sensor as much as the scene:</p>
+          <ul>
+            <li><b>Beam count and spacing.</b> A model trained on 64 beams sees, on 32, objects with half the rows and a different ring pattern; points per object are a strong cue it learned. The first widget's beam setting shows the change per range.</li>
+            <li><b>Mounting height.</b> A sensor lower down sees under trucks and over fewer cars, and its flat-ground cut-off moves: at 0.5 m on a delivery robot the HDL-32E's −1.33° beam meets the road at 21.5 m instead of 79 m.</li>
+            <li><b>Country.</b> Car sizes differ. Wang et al. ("Train in Germany, Test in the USA", CVPR 2020) measured mean car sizes from 3.89 × 1.62 × 1.53 m in KITTI to 4.80 × 2.11 × 1.79 m in Waymo (their table S8), and found size the main obstacle when moving a detector between datasets: PointRCNN trained on Waymo scored 13.2 moderate car AP3D on KITTI, and 47.1 after normalizing object sizes to the target statistics (table 4).</li>
+            <li><b>Weather and surfaces.</b> Rain, spray and snow add spurious near returns; wet roads and dark paint return fewer echoes. Both shift the point statistics the network relies on.</li>
+          </ul>
+        </div>
+        <details class="why"><summary data-k="Why">Why does a size mismatch hurt so much under IoU 0.7?</summary><div class="why-body">
+          <p>A detector learns size priors from its training set, especially for the unseen half of the box. Moved to a country with longer cars, it predicts 3.9 m where the truth is 4.8 m. Even with a perfect centre, two aligned boxes of lengths 3.9 and 4.8 m (and widths 1.62 and 2.11 m, heights 1.53 and 1.79 m) have a 3D IoU equal to the ratio of volumes, \(3.89 \cdot 1.62 \cdot 1.53 / (4.80 \cdot 2.11 \cdot 1.79) \approx 0.53\): below 0.7, so a correct, well-placed detection counts as a miss. That is how 47.1 became 13.2, and why rescaling the training boxes to the target's statistics recovered most of it.</p>
+          <p class="tip"><b>In an interview:</b> "Under IoU 0.7 a size prior from the wrong country turns well-placed boxes into misses; check the size statistics of the target domain first, and adapt with size normalization or a few target labels."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== FUSION ===================== -->
+    <section class="sec" id="fusion" data-title="Fusion with cameras and radar">
+      <div class="slide">
+        <h2>Fusion with cameras and radar</h2>
+        <div class="prose">
+          <p><b>Why fuse.</b> LiDAR gives geometry but few points far away and little about what an object is (a pedestrian and a pole of the same size return similar points). A camera gives dense appearance and semantics but no direct depth. The projection that links them is the camera model of lesson <a href="#m15-l01">15.1</a>: with the LiDAR-to-camera extrinsics and the intrinsics, every LiDAR point has a pixel.</p>
+          <p><b>PointPainting: decorate the points.</b> Vora et al. (CVPR 2020) run an image semantic segmentation network, project each LiDAR point into the image, and append the class scores at its pixel to the point. Any LiDAR detector then runs on the "painted" cloud. On the nuScenes test set (their tables 3 and 4), painting the stronger PointPillars+ baseline raised it from 40.1 to 46.4 mAP and from 55.0 to 58.1 NDS, with the largest gains on small, ambiguous classes: bicycles from 14.0 to 24.1 AP, traffic cones from 45.6 to 62.4. Painting itself added 0.75 ms.</p>
+          <p><b>BEVFusion: fuse in the bird's-eye view.</b> Painting keeps only what lands on a LiDAR point; most pixels have none. BEVFusion (Liu et al.; arXiv May 2022) lifts camera features into the same BEV grid as the LiDAR features (lesson <a href="#m15-l07">15.7</a> teaches that lift), concatenates them and runs one BEV decoder for detection and map segmentation. Its optimized BEV pooling cut the camera-to-BEV step from over 500 ms to 12 ms. Its table 1 lists 70.2 mAP and 72.9 NDS on the nuScenes test set, against 60.3 and 67.3 for CenterPoint in the same table, a later CenterPoint entry than the paper's own 58.0 and 65.5. The same method name with two scores is a reminder to cite the table, not the name.</p>
+          <p><b>Radar.</b> Automotive radar measures range and, through the Doppler shift, radial speed directly, and works through fog and spray, with coarse angular resolution and few points. nuScenes carries five. It enters the same BEV grids as another set of points with velocities (lesson <a href="#m16-l07">16.7</a> argues why its different failure causes matter).</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why did painting help bicycles and cones the most?</summary><div class="why-body">
+          <p>Points alone describe shape. A bicycle is a thin, sparse structure; a traffic cone is a small blob like many other blobs (a post, a bin, a child's leg). With a few points each, a LiDAR network cannot tell them from clutter. The image segmentation network sees colour and texture at high resolution and has a confident opinion about what each pixel is. Appending that opinion to the points turns a shape problem into an easy lookup for exactly the classes where shape is least informative. Cars, which LiDAR already recognizes well, gain less.</p>
+          <p class="tip"><b>In an interview:</b> "Painting adds image semantics where LiDAR shape is ambiguous: thin or small classes gain most. Its limits: it depends on precise calibration and time sync, and it discards every pixel without a LiDAR point, which BEV fusion keeps."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">What breaks fusion in production that never shows on a benchmark?</summary><div class="why-body">
+          <ul>
+            <li><b>Calibration drift.</b> A camera knocked by a few tenths of a degree shifts painted labels by \(R\tan\Delta\) at range R: 0.3° is 0.26 m at 50 m, enough to paint a pedestrian's class onto the wall behind them.</li>
+            <li><b>Timing.</b> A spinning LiDAR takes 50 ms per turn at 20 Hz; a camera exposes in milliseconds. A car crossing at 15 m/s moves 0.75 m within one LiDAR turn, so points and pixels of a moving object disagree unless the fusion corrects for when each point was measured.</li>
+            <li><b>A missing sensor.</b> A model trained always with both inputs may collapse when a camera fails. Train with sensors dropped out, and test the degraded mode explicitly.</li>
+          </ul>
+          <p class="tip"><b>In an interview:</b> name calibration, time sync and sensor dropout as the three failure modes, each with a number, and propose a test for each.</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== MATH ===================== -->
+    <section class="sec" id="math" data-title="Math deep-dive">
+      <div class="slide">
+        <h2>Math deep-dive</h2>
+        <div class="prose"><p>Points on target and the flat-ground cut-off, IoU of rotated boxes and its sensitivity to yaw, the sin(Δθ) loss, NDS, and the heatmap radius with the collision limit. Frame: ego, x forward, y left, z up, angles in radians unless marked.</p></div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M1</span> Points on target against range and beam spacing</h3>
+          <ol class="steps">
+            <li><div><p><b>Row spacing.</b> \(N\) beams evenly spaced over a vertical field from \(\epsilon_{\min}\) to \(\epsilon_{\max}\) are</p>
+              \[ \delta = \frac{\epsilon_{\max} - \epsilon_{\min}}{N - 1} \]
+              <p>apart: \(41.33°/31 = 1.333°\) for the HDL-32E (16.7 used nuScenes' rounded \(40°/31 = 1.29°\)).</p></div></li>
+            <li><div><p><b>Azimuth step.</b> A laser firing \(F\) times per second on a sensor turning \(f\) times per second fires every</p>
+              \[ \Delta\phi = 360° \cdot f / F. \]
+              <p>HDL-32E: one cycle per 46.08 µs, \(F = 21{,}701\) s⁻¹; at 20 Hz \(\Delta\phi = 0.332°\), at 10 Hz 0.166°.</p></div></li>
+            <li><div><p><b>Angles subtended.</b> An object of height \(H\) and visible width \(W\) at range \(R\) subtends</p>
+              \[ \alpha_v = 2\arctan\frac{H}{2R} \approx \frac{H}{R}, \qquad \alpha_h \approx \frac{W}{R}. \]</div></li>
+            <li><div><p><b>Expected points.</b> Rows ≈ \(\alpha_v/\delta\) (16.7's formula), points per row ≈ \(\alpha_h/\Delta\phi\), so</p>
+              \[ n \approx \frac{H\,W}{R^2\,\delta\,\Delta\phi} \;\propto\; \frac{1}{R^2}. \]
+              <p>Car seen from behind at 30 m (H = 1.5, W = 1.8, angles in radians): \(\alpha_v = 2.86°\), 2.15 rows; \(\alpha_h = 3.44°\), 10.4 points per row by this approximation (11.2 from the exact azimuth span of the box); about 22 to 24 points. The exact ray cast gives 22.</p></div></li>
+            <li><div><p><b>Flat-ground cut-off.</b> The point of a beam at elevation \(\epsilon &lt; 0\) at distance \(R\) is at height \(h_s + R\tan\epsilon\). It reaches the road at</p>
+              \[ R_0 = \frac{h_s}{\tan|\epsilon|}. \]
+              <p>Beyond the shallowest downward beam's \(R_0\), objects lower than \(h_s\) get no points (the beams at or above 0° pass above them). HDL-32E at 1.84 m: \(\epsilon = -1.33°\), \(R_0 = 79.1\) m; at 0.5 m on a robot, 21.5 m.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M2</span> IoU of rotated boxes, and its sensitivity to yaw</h3>
+          <ol class="steps">
+            <li><div><p><b>Corners.</b> A BEV box with centre \((x, y)\), length \(l\) along its heading \(\theta\) and width \(w\) has corners</p>
+              \[ (x, y) + R(\theta)\,(\pm l/2,\, \pm w/2), \]
+              <p>listed counter-clockwise, with \(R(\theta)\) the 2D rotation.</p></div></li>
+            <li><div><p><b>Clip.</b> For each edge \(AB\) of box 2, a point \(p\) is inside when the cross product \((B - A) \times (p - A) \ge 0\). Keep inside vertices of box 1's polygon and add the crossing point \(p + t(q - p)\), \(t = s_p/(s_p - s_q)\), on edges where the sign changes. After four edges the polygon is the intersection.</p></div></li>
+            <li><div><p><b>Areas.</b> Shoelace: \(A_\cap = \tfrac12|\sum_i x_i y_{i+1} - x_{i+1} y_i|\). Then</p>
+              \[ \text{IoU}_{\text{BEV}} = \frac{A_\cap}{l_1 w_1 + l_2 w_2 - A_\cap}, \]
+              \[ \text{IoU}_{3D} = \frac{A_\cap\, h_\cap}{V_1 + V_2 - A_\cap\, h_\cap}, \]
+              <p>with \(h_\cap\) the overlap of the two height intervals.</p></div></li>
+            <li><div><p><b>Pure yaw error, small θ.</b> Turning a box about its centre makes each of its four edges cross the original edge near its midpoint at angle θ. Beyond each original edge of length \(s\) sticks out a thin triangle with legs \(s/2\) and \((s/2)\tan\theta\): area \(s^2\theta/8\). Two long and two short edges lose</p>
+              \[ \Delta A \approx \frac{(l^2 + w^2)\,\theta}{4}, \]
+              \[ \text{IoU} \approx \frac{lw - \Delta A}{lw + \Delta A} = \frac{1 - k\theta}{1 + k\theta}, \quad k = \frac{l^2 + w^2}{4lw}. \]</div></li>
+            <li><div><p><b>Numbers.</b> Car 4.5 × 1.8 m: \(k = 0.725\). At 5° (0.0873 rad): 0.881 against 0.887 exact. The approximation drifts for larger angles (10°: 0.775 against 0.796) because the triangles start to overlap; IoU 0.7 is reached at 16.5° exactly. A long, thin box (large \(k\)) is far more yaw-sensitive than a square one: a 0.6 × 0.6 m pedestrian never drops below 0.71, even at 45°.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M3</span> The sin(Δθ) loss and the direction classifier</h3>
+          <ol class="steps">
+            <li><div><p><b>The raw residual.</b> \(L = |\theta_p - \theta_t|\) with both in \([-\pi, \pi)\). For \(\theta_t = 170°\), \(\theta_p = -175°\) (15° apart on the circle) \(L = 345°\), and \(\partial L/\partial\theta_p = -1\) pushes \(\theta_p\) down, the long way round.</p></div></li>
+            <li><div><p><b>SECOND's loss.</b> \(L = \text{smoothL1}(\sin(\theta_p - \theta_t))\). It is periodic with period π in \(\Delta = \theta_p - \theta_t\), smooth across ±π, and zero at \(\Delta = 0\) and \(\Delta = \pm\pi\), the two angles at which the boxes coincide. For \(|\sin\Delta|\) above β its gradient is</p>
+              \[ \frac{\partial L}{\partial \theta_p} = \cos\Delta \cdot \operatorname{sign}(\sin\Delta), \]
+              <p>which pushes towards the nearer of the two zeros.</p></div></li>
+            <li><div><p><b>The blind spots.</b> At \(\Delta = \pm\pi/2\) the gradient is 0: a box turned by a right angle sits on a maximum of the loss, and only noise moves it off. And \(\Delta = \pi\) is a minimum: the loss cannot see a flipped heading.</p></div></li>
+            <li><div><p><b>The direction classifier.</b> A two-way softmax predicts whether the heading is positive (SECOND) or which of two bins it falls in (PointPillars: discretized directions). Decoding: take the regressed angle modulo π and add π if its sign disagrees with the predicted bin. The classifier only has to decide front from back, an easy question when the car's shape is visible.</p></div></li>
+            <li><div><p><b>The alternative.</b> Regress \((s, c) = (\sin\theta, \cos\theta)\) with L1 and decode \(\theta = \operatorname{atan2}(s, c)\) (CenterPoint). The target is continuous on the circle and unique for each heading, so no bin is needed, but the loss at \(\Delta = \pi\) is now maximal: \(|2\sin\theta_t| + |2\cos\theta_t|\), between 2 and \(2\sqrt2\).</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M4</span> NDS and its true-positive errors</h3>
+          <ol class="steps">
+            <li><div><p><b>Definition.</b> With mAP in [0, 1] and the five class-averaged errors \(\text{mTP}_k\),</p>
+              \[ \text{NDS} = \tfrac{1}{10}\Big(5\,\text{mAP} + \sum_k \max(1 - \text{mTP}_k, 0)\Big). \]</div></li>
+            <li><div><p><b>Exchange rates.</b> While no error exceeds 1,</p>
+              \[ \frac{\partial\,\text{NDS}}{\partial\,\text{mAP}} = \frac12, \qquad \frac{\partial\,\text{NDS}}{\partial\,\text{mTP}_k} = -\frac{1}{10}. \]
+              <p>One point of mAP is worth half a point of NDS; cutting mATE by 0.1 m, or mAVE by 0.1 m/s, is worth a full point.</p></div></li>
+            <li><div><p><b>Example (nuScenes table 4, PointPillars).</b> mAP 0.305; errors 0.52, 0.29, 0.50, 0.32, 0.37. Scores 0.48, 0.71, 0.50, 0.68, 0.63, sum 3.00:</p>
+              \[ \text{NDS} = (1.525 + 3.00)/10 = 45.25\%, \]
+              <p>which the table rounds to 45.3 (its own unrounded errors give the published figure).</p></div></li>
+            <li><div><p><b>The clip.</b> MonoDIS in the same table: mAVE 1.55 m/s gives a velocity score of \(\max(1 - 1.55, 0) = 0\). Any velocity error at or above 1 m/s scores the same zero, so halving it from 1.55 to 0.78 m/s would add 2.2 NDS, while cutting it to 1.0 adds nothing.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M5</span> The heatmap radius in BEV and the collision rate against cell size</h3>
+          <ol class="steps">
+            <li><div><p><b>Cells.</b> Cell side \(c\) = voxel × stride; a box of \(l \times w\) metres covers \(l/c \times w/c\) cells. CenterPoint's nuScenes config: \(c = 0.075 \times 8 = 0.6\) m; a car covers 7.5 × 3 cells, a pedestrian 1 × 1.</p></div></li>
+            <li><div><p><b>Radius.</b> CenterPoint calls CornerNet's radius function (lesson <a href="#m06-l08">6.8</a>, M4, in the CenterNet copy) with minimum overlap \(t = 0.1\), rounds down, and takes at least 2. Car: the third case gives \(r_3 = 1.98\), floor 1, so \(r = 2\); pedestrian 0.43, so \(r = 2\). At 0.6 m cells every common class gets the minimum: a Gaussian of 2 cells, 1.2 m, around each centre.</p></div></li>
+            <li><div><p><b>Safe cell.</b> Two points in one square cell are at most its diagonal \(c\sqrt2\) apart. If centres are never closer than \(d_{\min}\),</p>
+              \[ c &lt; \frac{d_{\min}}{\sqrt2} \]
+              <p>makes collisions impossible: 1.27 m for cars side by side (\(d_{\min} = 1.8\) m), 0.42 m and 0.28 m for people at 0.6 and 0.4 m.</p></div></li>
+            <li><div><p><b>Upper bound: people anywhere.</b> If centres were scattered as a Poisson process of density λ per m², the number of others in a given person's cell is Poisson with mean \(\lambda c^2\), so</p>
+              \[ P(\text{collision}) = 1 - e^{-\lambda c^2}. \]
+              <p>At λ = 1 m⁻² and c = 0.6 m: \(1 - e^{-0.36} = 30.2\%\); at 0.8 m, 47.3%.</p></div></li>
+            <li><div><p><b>Real crowds sit between.</b> People cannot overlap, which lowers the rate below the Poisson bound but not to zero once \(c\sqrt2 > d_{\min}\). The widget's simulation (centres at least 0.4 m apart, 1 person per m², 20 patches): 11.3% at 0.6 m cells, 29.7% at 0.8 m, 0.4% at 0.4 m. Collisions remove those people from the detector's reach before training starts.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== DOMAINS ===================== -->
+    <section class="sec" id="domains" data-title="Domain lens">
+      <div class="slide">
+        <h2>Domain lens</h2>
+        <div class="domains">
+          <article class="domain">
+            <span class="code">AV · Robotaxi in a city</span>
+            <h4>Short range, crowds, velocity</h4>
+            <p class="small">Urban driving is the nuScenes setting: objects within 50 m (40 m for people and bikes), dense crowds at crossings, many parked and moving cars, and a planner that needs headings and velocities more than tight boxes. That favours centre heads with velocity, multi-sweep input and fine cells for pedestrians (0.6 m cells already let about one person in nine in a crowd of 1 per m² collide with a neighbour, by the grid widget), and an evaluation per range bin and per class rather than a single NDS.</p>
+          </article>
+          <article class="domain">
+            <span class="code">TRUCK · Highway</span>
+            <h4>Long range breaks the dense grid and the sensor</h4>
+            <p class="small">A truck at 90 km/h must see a stopped object 100 m or more ahead (lesson <a href="#m16-l07">16.7</a>'s stopping distance). A roof-mounted 32-beam sensor stops seeing low objects at 79 m on flat ground, and a dense BEV grid to ±200 m at 0.8 m is 250,000 cells, seven times ±75 m. So long-range stacks pair sensors with dense beams near the horizon (or radar and long-range cameras) with fully sparse detectors such as FSD and VoxelNeXt, evaluated on Argoverse 2's 200 m labels.</p>
+          </article>
+          <article class="domain">
+            <span class="code">LABEL · Offboard auto-labelling</span>
+            <h4>A detector that sees the whole drive</h4>
+            <p class="small">Labels do not have to come from a real-time model. Qi et al.'s "Offboard 3D Object Detection from Point Cloud Sequences" (CVPR 2021, Waymo) ran multi-frame detection over whole sequences and refined each object using all its frames, and reported quality on par with human labels in their study. Offboard models can be large, use future frames and run for minutes; their output trains the onboard detector (the data engine of lesson <a href="#m16-l02">16.2</a>).</p>
+          </article>
+          <article class="domain">
+            <span class="code">ROB · Robots and low mounts</span>
+            <h4>Same math, different sensor</h4>
+            <p class="small">Delivery robots, forklifts and warehouse vehicles mount LiDARs low and often use fewer beams. The flat-ground cut-off moves with the height: the HDL-32E's −1.33° beam at 0.5 m meets the floor at 21.5 m. A detector trained on car data meets a new point distribution, new object classes (pallets, carts, people very close) and a different useful range, so it is retrained or fine-tuned on the robot's own sensor, and the cell size is chosen for the smallest object at the closest spacing.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== SENIOR ===================== -->
+    <section class="sec" id="senior" data-title="Senior discussion">
+      <div class="slide">
+        <h2>Senior discussion points</h2>
+        <div class="senior">
+          <div><h4>Points, not pixels, set the range</h4><p>Before choosing a detector, compute points on the smallest object at the required range for the actual sensor, mounting and spin rate, and check the flat-ground cut-off. If the answer is zero, no architecture recovers it: change the sensor, add radar or a long-range camera, or change the requirement.</p></div>
+          <div><h4>Choose the metric the planner needs</h4><p>KITTI's 3D AP rewards tight boxes, NDS rewards placement, velocity and attributes, APH punishes flipped headings. A product needs per-class, per-range-bin recall at a centre-distance and heading tolerance the planner can use, plus latency. Report benchmark numbers with split, variant and table, and never mix R11 with R40 or validation with test.</p></div>
+          <div><h4>The cell size is a product decision</h4><p>Finer cells cost memory with the square and shrink the receptive field; coarser cells merge objects. c√2 &lt; d_min tells you which classes are collision-free; for the rest, decide whether a finer stride for small classes or a sparse head is cheaper than the missed pedestrians in crowds.</p></div>
+          <div><h4>Sparse or dense is a hardware question</h4><p>Sparse convolution and sparse attention save arithmetic but need libraries that the target accelerator supports; dense 2D BEV networks run everywhere at predictable latency. PointPillars persisted in deployments for that reason; DSVT made its operators TensorRT-friendly for the same one. Measure on the target, at the range you need.</p></div>
+          <div><h4>The model learns the sensor</h4><p>Beam count, spacing, mounting height, intensity calibration and country (car sizes) all shift the input distribution. Plan for each new vehicle platform: re-measure points per object, size statistics and per-range recall, and budget labels or adaptation before launch.</p></div>
+          <div><h4>Fusion adds failure modes</h4><p>Painting and BEV fusion raise accuracy, most on small and ambiguous classes, but depend on calibration, time sync and both sensors working. Test with a camera dropped, with injected calibration error and with moving objects at speed, and keep a LiDAR-only fallback whose performance you know.</p></div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="optional">
+          <span class="eyebrow">Optional practice</span>
+          <p>With the nuScenes mini split (10 scenes, free after registration) and the devkit, count LiDAR points inside each annotated car and pedestrian box and plot the median against range in 5 m bins, for 1 sweep and for 10 accumulated sweeps. Overlay this lesson's formula for the HDL-32E at 20 Hz. Then train or download a CenterPoint or PointPillars model in an open-source codebase and break its nuScenes validation AP down by the same range bins: where does recall fall, and does it fall where the points do?</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== CHEATS ===================== -->
+    <section class="sec" id="cheats" data-title="Cheat sheet">
+      <div class="slide">
+        <h2>Cheat sheet</h2>
+        <p class="muted">Click a card to flip it. Try to answer before flipping.</p>
+        <div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div>
+        <div class="cards" id="cards"></div>
+      </div>
+    </section>
+
+    <!-- ===================== QUIZ ===================== -->
+    <section class="sec" id="quiz" data-title="Check yourself">
+      <div class="slide">
+        <h2>Check yourself</h2>
+        <div class="quiz-summary">
+          <div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div>
+          <div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div>
+          <p class="muted small" style="flex:1 1 240px">Multiple-choice, numeric, code-reading and ordering questions. Every option has an explanation, shown after you check. Results are saved in this browser.</p>
+          <button class="btn sm" type="button" id="qsReset">Reset answers</button>
+        </div>
+      </div>
+      <div class="qlist" id="qlist"></div>
+    </section>
+
+    <!-- ===================== PRACTICE ===================== -->
+    <section class="sec" id="practice" data-title="Interview practice">
+      <div class="slide">
+        <h2>Interview practice</h2>
+        <div class="prose"><p>Answer out loud or in writing first, as you would in an interview. Then reveal the model answer, tick the checklist items your answer covered, and read the follow-up questions an interviewer would ask next.</p></div>
+      </div>
+      <div class="qlist" id="oelist"></div>
+    </section>
+
+    <!-- ===================== NEXT ===================== -->
+    <section class="sec" id="next" data-title="What comes next">
+      <div class="slide">
+        <h2>What comes next</h2>
+        <div class="prose"><p>LiDAR detection measures geometry and works in the bird's-eye view. The next lesson builds the same bird's-eye-view grid from cameras alone, where depth must be inferred, and fuses it with LiDAR. Tracking turns this lesson's per-frame boxes and velocities into object histories, and lesson 16.7 asks which of these sensors a product should carry.</p></div>
+        <div class="bridge">
+          <a href="#m15-l07"><span class="eyebrow">15.7 · 2020–2024</span><b>Multi-camera BEV perception</b><span class="muted small">Lift-Splat-Shoot, BEVFormer, BEVFusion</span></a>
+          <a href="#m14-l04"><span class="eyebrow">14.4</span><b>Multi-object tracking</b><span class="muted small">Tracking by detection, beyond greedy matching</span></a>
+          <a href="#m16-l07"><span class="eyebrow">16.7 · Applied</span><b>More domain case studies</b><span class="muted small">Stopping distance, sensors and the safety case</span></a>
+        </div>
+      </div>
+    </section>
