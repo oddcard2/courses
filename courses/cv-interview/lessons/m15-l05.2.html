@@ -1,0 +1,334 @@
+    <!-- ===================== SPARSE CONVOLUTION ===================== -->
+    <section class="sec" id="sparse" data-title="Sparse voxel convolutions">
+      <div class="slide">
+        <h2>Sparse voxel convolutions</h2>
+        <div class="prose">
+          <p><b>Back to a grid, but only where the surface is.</b> Quantize every point to a voxel of side s (2 cm indoors, 5 to 10 cm outdoors are common), average the features of the points that fall in the same voxel, and you have a 3D image. Convolutions, strides and U-Nets then work as in 2D, with neighbours found by index arithmetic instead of search. The problem is size: a surface is two-dimensional, so it fills a thin shell of the volume, and a dense grid stores and convolves the empty space too. A 10 × 10 × 3 m room at 2 cm is 37.5 million voxels, of which about 2% touch a wall, the floor or the ceiling.</p>
+          <p><b>Sparse convolution</b> stores only the active (occupied) voxels: a list of integer coordinates and a feature matrix with one row per active voxel, plus a hash table from coordinates to rows. A convolution visits each active output, looks up which of its 27 neighbours (for a 3 × 3 × 3 kernel) are active, and multiplies only those. Cost and memory now grow with the surface area, not the volume.</p>
+          <p><b>Submanifold sparse convolution</b> (Graham, Engelcke and van der Maaten, CVPR 2018) adds one rule: an output voxel is active only if the same voxel is active in the input. A regular sparse convolution makes a voxel active if <i>any</i> input in its window is active, so a one-voxel-thick surface becomes three voxels thick after one 3 × 3 × 3 layer and five after two: the paper calls this <b>submanifold dilation</b>, and after a few layers the sparsity is gone. The submanifold rule keeps the active set fixed through a block, so a deep network stays as sparse as its input. Downsampling uses ordinary strided sparse convolutions, which coarsen the active set on purpose.</p>
+          <p><b>MinkowskiEngine</b> (Choy, Gwak and Savarese, CVPR 2019) generalised this to arbitrary kernel shapes, output coordinate sets and dimensions (including time, for 4D), with a library that made sparse 3D U-Nets ("MinkUNet") routine. On the ScanNet test set, its MinkowskiNet42 at 2 cm voxels reached 73.4 mIoU, against 72.5 for Graham's SparseConvNet and 33.9 for PointNet++ in the same table: sparse voxel networks beat point-based ones by a wide margin on indoor segmentation, and they also became the backbones of LiDAR detection (SECOND, CenterPoint, lesson <a href="#m15-l06">15.6</a>).</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why did sparse voxels beat point networks for years?</summary><div class="why-body">
+          <ol>
+            <li><b>Neighbours are cheap and exact.</b> A hash lookup per kernel offset replaces a kNN or radius search. At every layer, point networks pay for a search; sparse networks pay for 27 hash lookups per voxel, computed once per resolution and reused by every layer at that resolution (the "kernel map").</li>
+            <li><b>Real convolutions.</b> A 3 × 3 × 3 kernel has a separate weight matrix for each relative position, so it distinguishes "above" from "beside" like a 2D convolution does. PointNet-style max-pooling over a neighbourhood forgets where each neighbour was, apart from what the shared MLP encodes from relative coordinates.</li>
+            <li><b>Depth and width.</b> Because the cost per layer is low and predictable, sparse U-Nets could be made deep (the 42 in MinkowskiNet42 is its depth) and trained on whole rooms at 2 cm, where point networks were trained on small crops.</li>
+            <li><b>Voxelization as free downsampling.</b> One voxel per 2 cm cell evens out density near the sensor, the job FPS did in PointNet++, at almost no cost.</li>
+          </ol>
+          <p><b>What they give up.</b> Detail below the voxel size, and translation-equivariance only on the grid. Hash tables and gather–scatter kernels are less friendly to embedded accelerators than dense convolutions, a deployment issue in cars (senior discussion).</p>
+          <p class="tip"><b>In an interview:</b> "Sparse convolution makes 3D cost grow with surface area, not volume; the submanifold rule stops the active set from dilating layer after layer; and exact hashed neighbours with real 3D kernels beat search-based point operators until transformers made search unnecessary."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="pc5vx">
+          <header><h3>Dense against sparse 3D convolution</h3><span class="eyebrow">Computed · formulas</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Scene</span><div class="seg" id="pc5VxScene"><button type="button" data-v="0">room</button><button type="button" data-v="1">street</button></div></div>
+              <div class="ctl"><span>Voxel size</span><div class="seg" id="pc5VxS"><button type="button" data-v="0">2 cm</button><button type="button" data-v="1">5 cm</button><button type="button" data-v="2">10 cm</button><button type="button" data-v="3">20 cm</button></div></div>
+              <div class="ctl"><span>Channels in = out</span><div class="seg" id="pc5VxC"><button type="button" data-v="0">32</button><button type="button" data-v="1">64</button><button type="button" data-v="2">128</button></div></div>
+            </div>
+            <div class="results" id="pc5VxOut"></div>
+            <div class="scroll-x"><svg class="diag pc5-vxsvg" id="pc5VxSvg" viewBox="0 0 520 150" role="img" aria-label="Multiply-adds of one layer on a log scale for dense, regular sparse and submanifold sparse convolution"></svg></div>
+            <p class="figcap">One 3 × 3 × 3 convolution layer, float32 features. <b>Room:</b> 10 × 10 × 3 m with 320 m² of surface (floor, ceiling and four walls). <b>Street:</b> a 100 × 100 m area, 6 m high, with 10,000 m² of surface (the ground; buildings and objects ignored). Active voxels = surface area / s², an assumption: a real scan fills fewer, because of gaps and range (a LiDAR leaves most far voxels empty). Submanifold cost assumes 9 active neighbours per active voxel, which is what a flat surface aligned with the grid has (M4). Sparse memory counts features plus three 4-byte coordinates per voxel, and ignores the hash table and kernel maps.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> Room at 2 cm with 64 channels: 2.13% of voxels are active, so one dense feature map takes 9.6 GB and one dense layer 4.1 trillion multiply-adds; the sparse map takes 0.21 GB and the submanifold layer 29.5 billion, 141 times less. Make the voxels coarser: the dense cost falls by eight per halving of resolution, the sparse cost by four (it follows the surface), so their ratio shrinks to 14 at 20 cm, where a dense network becomes reasonable but a chair leg disappears. Switch to the street at 10 cm: 15.4 GB dense against 0.27 GB sparse, 180 times fewer multiply-adds. The "regular sparse" bar shows the dilation problem: after one regular layer three times as many voxels are active, after two layers five times.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== POINT TRANSFORMERS ===================== -->
+    <section class="sec" id="ptv3" data-title="Point transformers and serialization">
+      <div class="slide">
+        <h2>Point transformers and serialization</h2>
+        <div class="prose">
+          <p><b>Attention fits sets.</b> Self-attention (lesson <a href="#m10-l01">10.1</a>) is permutation-equivariant by construction: shuffle the tokens and the outputs shuffle with them. Without positional encodings it does not even know an order exists. So points are natural tokens, with their coordinates supplying the position. The obstacle is cost: global attention over 100,000 points needs 10<sup>10</sup> pairs per layer.</p>
+          <p><b>Point Transformer</b> (Zhao, Jiang, Jia, Torr and Koltun, ICCV 2021) attends only within each point's k = 16 nearest neighbours and uses <i>vector</i> attention: instead of one scalar weight per neighbour, an MLP on the difference of query and key features (plus a learned encoding of the relative position \(p_i - p_j\)) produces a weight per channel. It reached 70.4 mIoU on S3DIS Area 5 and 93.7% on ModelNet40. <b>Point Transformer V2</b> (Wu et al., NeurIPS 2022) grouped the vector attention and pooled on grids, reaching 75.4 mIoU on ScanNet val and 71.6 on S3DIS Area 5.</p>
+          <p><b>Where the time went.</b> Profiling PTv2, the V3 authors found that the kNN search took 28% of the forward time and the relative positional encoding another 26%. The attention itself was not the bottleneck; finding and encoding neighbours was.</p>
+          <p><b>Point Transformer V3</b> (Wu et al., CVPR 2024) replaces the neighbour search with <b>serialization</b>. Quantize each point to a grid cell \(\lfloor p/g \rfloor\), map the cell to an integer along a space-filling curve (Z-order or Hilbert), sort the points by that integer, and cut the sorted list into patches of 1,024 points; attention runs inside each patch, as plain dot-product attention. A space-filling curve visits nearby cells at nearby positions in the sequence most of the time, so a patch is mostly a compact region. Positions enter through a sparse convolution placed before each attention block (an "enhanced conditional positional encoding") instead of a relative encoding inside attention. Its stated principle is that scale matters more than intricate mechanisms: give up exact neighbourhoods, gain speed, then spend the speed on larger receptive fields and more data.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why do space-filling curves keep neighbours together, and where do they fail?</summary><div class="why-body">
+          <p><b>Z-order (Morton order).</b> Write the cell's x and y coordinates in binary and interleave the bits: \(y_2x_2y_1x_1y_0x_0\). The resulting integer orders cells by the 2 × 2 block they belong to, then by the 4 × 4 block, and so on: points in the same small block get nearby keys. Cheap to compute with bit operations.</p>
+          <p><b>Hilbert order.</b> Also recursive, but each sub-square is rotated or reflected so the curve never jumps: consecutive cells on the curve are always adjacent in space (on a full grid). Better locality, slightly more costly to compute.</p>
+          <p><b>The failure mode.</b> Any curve must sometimes put spatial neighbours far apart in the sequence: two cells on either side of a major block boundary (x = 31 and x = 32 on a 64-wide grid) are adjacent in space but half the sequence apart in Z-order. If they fall into different patches, they never attend to each other in that layer.</p>
+          <p><b>PTv3's fix: several curves.</b> It uses four orders, Z-order, Hilbert, and "trans" versions of each that swap the roles of the axes, and assigns different orders to successive attention layers (and shuffles which goes where). A pair split by one curve's boundary is usually together under another, so after a few layers almost every neighbour pair has shared a patch. The widget below measures this.</p>
+          <p><b>Batch and resolution.</b> The batch index is put in the high bits of the 64-bit key, so a single sort orders a whole batch. Larger patches cover more neighbours: in PTv3's ablation on ScanNet val, patch size 16 gave 75.0 mIoU and 1,024 gave 77.3 (4,096: 77.1).</p>
+          <p class="tip"><b>In an interview:</b> "Sort points along a space-filling curve and attend within fixed-size chunks: neighbour search becomes a sort, attention becomes dense batched matrix multiplies, and alternating several curves repairs the boundaries any single curve cuts."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="pc5sr">
+          <header><h3>Serialization viewer: which neighbours share a patch?</h3><span class="eyebrow">Computed · synthetic floor plan</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Order</span><div class="seg" id="pc5SrCurve"><button type="button" data-v="raster">raster</button><button type="button" data-v="z">Z-order</button><button type="button" data-v="h">Hilbert</button><button type="button" data-v="tz">trans Z</button><button type="button" data-v="th">trans Hilbert</button></div></div>
+              <div class="ctl"><span>Patch size</span><div class="seg" id="pc5SrP"><button type="button" data-v="8">8</button><button type="button" data-v="16">16</button><button type="button" data-v="32">32</button><button type="button" data-v="64">64</button></div></div>
+              <label class="check"><input type="checkbox" id="pc5SrU"> Count a pair if any of the four curves puts it in one patch</label>
+            </div>
+            <div class="pc5-two">
+              <svg class="diag" id="pc5SrSvg" viewBox="0 0 320 320" role="img" aria-label="Occupied cells of a floor plan coloured by patch, with the curve drawn through them"></svg>
+              <div class="results" id="pc5SrOut"></div>
+            </div>
+            <p class="figcap">A synthetic floor plan scanned on a 64 × 64 grid (403 occupied cells: walls, a table, a counter, a partition and a round pillar). Cells are sorted along the chosen curve and cut into consecutive patches of the chosen size; each patch gets a colour and the thin line follows the sorted order. A "neighbour pair" is two occupied cells that touch, sideways or diagonally (445 pairs). Red marks show pairs split between patches.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> With patches of 16: the raster order (row by row) keeps 76% of neighbour pairs in one patch, because vertical neighbours are a whole row apart; Z-order and Hilbert keep 85% each, and the red marks gather along the big block boundaries (the middle lines of the grid). Tick "any of the four curves": 97.8% of pairs now share a patch under at least one order, which is why PTv3 alternates curves across layers. Raise the patch to 64: a single Z-order already keeps 95%, and the union reaches 100%. On this sparse plan Hilbert is not better than Z-order; its advantage is on dense grids, where it never jumps.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>What it bought.</b> In PTv3's own table on nuScenes (batch 1), inference took 44 ms and 1.2 GB against PTv2's 146 ms and 12.3 GB, and the sparse-convolution MinkUNet's 48 ms and 1.7 GB: as fast as a sparse U-Net, with a receptive field of 1,024 points per attention instead of 16 neighbours. Accuracy (mIoU, validation sets, single-dataset training, from its tables 5 and 7):</p>
+        </div>
+        <div class="scroll-x"><table class="pc5-tab">
+          <thead><tr><th>Model</th><th class="num">ScanNet</th><th class="num">ScanNet200</th><th class="num">S3DIS Area 5</th><th class="num">nuScenes</th><th class="num">SemanticKITTI</th><th class="num">Waymo</th></tr></thead>
+          <tbody>
+            <tr><td>Point Transformer V2 (2022)</td><td class="num">75.4</td><td class="num">30.2</td><td class="num">71.6</td><td class="num">80.2</td><td class="num">70.3</td><td class="num">70.6</td></tr>
+            <tr><td>Point Transformer V3 (2024)</td><td class="num">77.5</td><td class="num">35.2</td><td class="num">73.4</td><td class="num">80.4</td><td class="num">70.8</td><td class="num">71.3</td></tr>
+            <tr><td>PTv3 + multi-dataset training (PPT)</td><td class="num">78.6</td><td class="num">36.0</td><td class="num">74.7</td><td class="num">81.2</td><td class="num">72.3</td><td class="num">72.1</td></tr>
+          </tbody>
+        </table></div>
+        <p class="figcap">Wu et al., Point Transformer V3, CVPR 2024, tables 5 (indoor) and 7 (outdoor); semantic segmentation mIoU on validation splits. PPT is Point Prompt Training, joint training on several datasets with dataset-specific prompts. Validation numbers, not test-server numbers: do not compare them with test-set results such as MinkowskiNet's 73.4 on ScanNet test.</p>
+        <div class="prose">
+          <p>The gains are largest where the label space is large (ScanNet200: +5 points) and smallest on the outdoor LiDAR sets, where PTv2 was already close to saturation. PTv3 is also the backbone of the pretraining work in the next section.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== PRETRAINING AND 2D FEATURES ===================== -->
+    <section class="sec" id="pretrain" data-title="Pretraining and 2D features in 3D">
+      <div class="slide">
+        <h2>Pretraining and 2D features in 3D</h2>
+        <div class="prose">
+          <p><b>The label problem.</b> Labelling every point of a scan is slow, and 3D datasets are a thousand times smaller than image ones. Two routes get features without 3D labels: self-supervised learning on the points themselves, and borrowing features from 2D foundation models through the cameras that usually come with the scan.</p>
+          <p><b>Sonata</b> (Wu et al., CVPR 2025) is self-distillation for points, in the spirit of DINO (lesson <a href="#m11-l03">11.3</a>): a student network sees local crops and masked views of a scene, an exponential-moving-average teacher sees larger global views, and the student learns to match the teacher's features at corresponding points. Its central finding is the <b>geometric shortcut</b>: earlier point self-supervision collapsed onto low-level cues that are always available, such as the surface normal or the height of a point, because the coordinates are fed into every point operator and cannot be hidden like masked pixels. Sonata counters it by removing the decoder (self-distillation runs on the coarse encoder output, where such cues are less accessible), masking large grid patches (up to 70%) and jittering the coordinates of masked points. Pretrained on about 140,000 scene point clouds from seven real and synthetic datasets, with PTv3 as the backbone, a frozen Sonata with a <b>linear probe</b> reached 72.5 mIoU on ScanNet, against 21.8 for the best earlier self-supervised method (MSC): more than three times higher. Fine-tuned, it reached 79.4 on ScanNet val; with 1% of ScanNet's scenes, 45.3 against 25.8 from scratch.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why is a linear probe the test that matters for pretrained 3D features?</summary><div class="why-body">
+          <ol>
+            <li><b>What it measures.</b> Freeze the backbone and train one linear layer per point to predict the class. The score says how much semantic information is linearly readable from the features alone. Fine-tuning can rescue a weak initialisation with labels; a linear probe cannot.</li>
+            <li><b>Why it exposes the shortcut.</b> A network that learned only normals and heights can still be fine-tuned to good accuracy, because fine-tuning learns semantics from the labels. Its linear probe stays low (21.8 for MSC), because walls and floors are linearly separable from normals but chairs, tables and sofas are not.</li>
+            <li><b>Why it matters in practice.</b> Frozen features serve many heads at once (segmentation, retrieval, matching), adapt with very few labels, and are what 2D foundation models are judged by (lesson <a href="#m11-l05">11.5</a>). Sonata made the first 3D features usable that way.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Linear probing on frozen features is the honest test of representation quality; Sonata's tripling of it on ScanNet is the evidence that 3D self-supervision finally learned semantics rather than geometry shortcuts."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>DINO features lifted to 3D.</b> Most 3D scans come with posed RGB images: an RGB-D scanner, a phone, or a car's cameras next to its LiDAR. The cameras give the projection \(x \sim K[R\,|\,t]X\) of each 3D point into each image (lesson <a href="#m15-l01">15.1</a>), so any per-pixel 2D feature can be copied onto the points. The recipe: (1) run a frozen 2D model (DINOv2, lesson <a href="#m11-l05">11.5</a>) on every image; (2) project every point into every image where it is in front of the camera and inside the frame; (3) check visibility, by comparing the point's depth with the depth map at that pixel, so that points hidden behind a wall do not receive the wall's feature; (4) sample the patch feature there and average over the views that see the point. The result is a point cloud whose features carry 2D semantics learned from billions of images.</p>
+          <p><b>Concerto</b> (Zhang, Wu et al., NeurIPS 2025) turns this into a training signal. Alongside Sonata's 3D self-distillation, the point network must predict, from its point features averaged over each image patch's visible points, the frozen DINOv2 feature of that patch (a cosine loss, with a depth check within 0.01 for visibility). The linear probe on ScanNet rose to 77.3 mIoU, against 72.5 for Sonata alone, 63.1 for DINOv2's features lifted to the points, and 75.9 for the two concatenated: learning jointly beat combining the features after the fact. Fine-tuned, it reached 80.7 on ScanNet.</p>
+          <p><b>Language in 3D scenes: OpenScene</b> (Peng et al., CVPR 2023). The same lifting with a CLIP-aligned per-pixel model (OpenSeg or LSeg, lesson <a href="#m12-l03">12.3</a>) gives every point a feature in CLIP's text–image space (lesson <a href="#m12-l01">12.1</a>). Then a text prompt ("sofa", "something to sit on", "metal") becomes a query: embed it with CLIP's text encoder and score every point by cosine similarity. OpenScene also distils the lifted features into a 3D network (a MinkowskiNet trained to predict them from the points alone, which works where there are no images) and ensembles the two. With no 3D labels at all, its 2D–3D ensemble reached 47.5 mIoU on ScanNet's 20 classes (the 2D fusion alone 41.4, the 3D distillation alone 46.0), against 69.0 for the same MinkowskiNet fully supervised.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does the distilled 3D network beat the 2D features it learned from?</summary><div class="why-body">
+          <p><b>The numbers.</b> In OpenScene, the 3D network trained to imitate the fused 2D features scored 46.0 mIoU on ScanNet, above the 2D fusion itself at 41.4 (on Matterport3D: 41.3 against 32.4).</p>
+          <ol>
+            <li><b>Averaging over the training set.</b> The fused 2D features are noisy point by point: a view at a grazing angle, a wrong visibility test, a CLIP feature smeared across an object boundary. The 3D network cannot fit every error, because similar local geometry must map to similar features; it learns the consistent part and smooths the noise, like a student learning from many noisy teachers.</li>
+            <li><b>Geometry the images lacked.</b> The 3D network sees the shape directly, so points that no camera saw well (under a table, behind a chair) still get sensible features from their geometry.</li>
+            <li><b>Complementary failures.</b> 2D features are better on small or flat objects defined by appearance (a poster, a picture frame); 3D features on large shapes defined by geometry. OpenScene's ensemble picks, per point, whichever feature is more confident about some text prompt.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Distillation into a 3D network denoises the projected 2D features and fills in unseen points from geometry; then ensembling covers appearance-defined classes. Mention the visibility test: without it, back-facing points inherit the wrong feature."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== SEGMENTATION ===================== -->
+    <section class="sec" id="segment" data-title="Point-cloud segmentation in practice">
+      <div class="slide">
+        <h2>Point-cloud segmentation in practice</h2>
+        <div class="prose">
+          <p><b>The task.</b> Semantic segmentation gives each point a class; instance segmentation also separates the objects (this chair, that chair); panoptic combines both, as in 2D (lesson <a href="#m07-l01">7.1</a>). The metric is the same mean intersection over union: for each class, IoU = TP / (TP + FP + FN) counted over points, then averaged over classes, so a rare class counts as much as the floor. Module 7 promised 3D segmentation; these are the benchmarks where it is measured:</p>
+          <ul>
+            <li><b>ScanNet</b> (Dai et al., CVPR 2017): 1,513 indoor scenes reconstructed from 2.5 million RGB-D views; 20 classes in the benchmark (ScanNet200 uses 200, with a long tail). Validation results are reported in papers; the test set is on a server.</li>
+            <li><b>S3DIS</b> (Armeni et al., CVPR 2016): six areas of three office buildings, about 270 rooms, 13 classes. "Area 5" means trained on the other areas and tested on area 5 (a different building floor); "6-fold" averages all six held-out areas.</li>
+            <li><b>SemanticKITTI</b> (Behley et al., ICCV 2019): all 22 sequences of the KITTI odometry benchmark labelled point by point, 43,552 LiDAR scans with 28 classes, of which 19 are evaluated in single-scan segmentation; sequences 11–21 are the hidden test set. Its best single-scan baseline in 2019 scored 49.9 mIoU; PointNet++ scored 20.1.</li>
+            <li><b>nuScenes-lidarseg</b>: per-point labels for nuScenes' 32-beam LiDAR keyframes, 32 annotated classes merged into 16 for evaluation (10 foreground, 6 background).</li>
+          </ul>
+          <p><b>The pipeline in practice.</b> Voxelize (2 cm indoors; 5 cm outdoors is common), predict per voxel, then copy each voxel's label to the points inside it; train on crops or whole scenes with rotation about the vertical axis, scaling, flips, jitter and colour augmentation; at test time, many papers average predictions over augmented copies, which adds a point or two and should be stated.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why can two mIoU numbers on "the same" dataset not be compared?</summary><div class="why-body">
+          <ol>
+            <li><b>Split.</b> ScanNet validation against the test server; S3DIS Area 5 against 6-fold (PTv3: 73.4 against 77.7); SemanticKITTI sequence 08 (validation) against the test server. Validation numbers are usually higher, partly because of tuning on them.</li>
+            <li><b>Label set.</b> ScanNet 20 classes against ScanNet200; nuScenes-lidarseg's 16 merged classes.</li>
+            <li><b>Points or voxels.</b> Scoring per voxel and per original point differ when several points share a voxel; benchmarks score the original points.</li>
+            <li><b>Test-time augmentation and ensembling.</b> Voting over rotated and flipped copies, or several models, can add a point or two; papers do not always separate it.</li>
+            <li><b>Extra data.</b> Multi-dataset training (PTv3 + PPT: 78.6 against 77.5 on ScanNet) or pretraining on other scans changes what the number means.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> MinkowskiNet's 73.4 on the ScanNet <i>test</i> set and PTv3's 77.5 on ScanNet <i>val</i> are not a 4.1-point comparison. Compare within one paper's table, or on one split under one protocol.</p></div>
+          <p class="tip"><b>In an interview:</b> when you quote a 3D segmentation number, say the split, the class set and whether test-time augmentation or extra data was used. Interviewers who work in 3D will ask.</p>
+        </div></details>
+        <details class="why"><summary data-k="Debug">A LiDAR segmenter scores well overall but misses pedestrians beyond 40 m. Where do you look?</summary><div class="why-body">
+          <ol>
+            <li><b>Break the metric down by range.</b> mIoU over all points is dominated by near points, because near points are most of the scan (57% of the synthetic scan above is within 10 m). Report IoU per class in range bins.</li>
+            <li><b>Count points on target.</b> A pedestrian at 60 m gets a handful of points with 32 lasers (the density Why block); below some count, no model can classify it reliably. That is a sensor question as much as a model one (lessons <a href="#m15-l06">15.6</a> and <a href="#m16-l07">16.7</a>).</li>
+            <li><b>Check the neighbourhoods.</b> kNN at range spans metres; a pedestrian's few points get mixed with ground and wall. Metric neighbourhoods, multi-scale features or range-aware sampling help.</li>
+            <li><b>Check the data.</b> Distant pedestrians are rare in training and their labels noisier. Ground-truth sampling (pasting labelled objects into other scans at varied ranges, lesson <a href="#m15-l06">15.6</a>) and multi-sweep accumulation add points and examples.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> lead with "slice the metric by range and count points on target", then model fixes. It shows you know where LiDAR models really fail.</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== MATH ===================== -->
+    <section class="sec" id="math" data-title="Math deep-dive">
+      <div class="slide">
+        <h2>Math deep-dive</h2>
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M1</span> Symmetric functions and PointNet's universal approximation (sketch)</h3>
+          <ol class="steps">
+            <li><div><p><b>Setting.</b> Points lie in the cube \([0,1]^d\). A set function f is continuous with respect to the Hausdorff distance \(d_H(S, S') = \max\{\max_{x\in S}\min_{y\in S'}\lVert x-y\rVert,\ \max_{y\in S'}\min_{x\in S}\lVert x-y\rVert\}\): moving every point a little and adding or removing points close to existing ones changes f a little.</p></div></li>
+            <li><div><p><b>Uniform continuity.</b> The space of nonempty closed subsets of the cube is compact under \(d_H\), so f is uniformly continuous: for every ε > 0 there is a δ > 0 with</p>
+              \[ d_H(S, S') &lt; \delta \;\Rightarrow\; |f(S) - f(S')| &lt; \varepsilon. \]</div></li>
+            <li><div><p><b>A grid of detectors.</b> Cut the cube into K cells of side \(\delta' = \delta/\sqrt{d}\) (so \(K = \lceil 1/\delta' \rceil^d\)). For cell k, let \(h_k(x)\) be a continuous bump that is 1 inside the cell and falls to 0 within a short distance outside it. The per-point network is \(h(x) = (h_1(x), \dots, h_K(x))\).</p></div></li>
+            <li><div><p><b>Max-pooling reads occupancy.</b> \(u_k = \max_i h_k(x_i)\) is 1 if some point lies in cell k and (nearly) 0 if none is near it. So \(u\) is an occupancy vector of the grid, the same for every order of the points and every number of points per cell.</p></div></li>
+            <li><div><p><b>Decode a nearby set.</b> Let \(\tilde S(u)\) be the set of centres of occupied cells. Every point of S is within \(\sqrt{d}\,\delta'/2 &lt; \delta\) of a centre, and every centre is that close to a point of S, so \(d_H(S, \tilde S(u)) &lt; \delta\). Define \(\gamma(u) = f(\tilde S(u))\), extended continuously between occupancy patterns. Then</p>
+              \[ \Big|\,f(S) - \gamma\big(\max_i h(x_i)\big)\Big| &lt; \varepsilon. \]</div></li>
+            <li><div><p><b>Networks for h and γ.</b> Both are continuous functions on compact sets, so ordinary MLPs approximate them (the classical universal approximation theorem). This is PointNet's Theorem 1: any continuous set function is approximated by \(\gamma \circ \text{MAX} \circ h\).</p></div></li>
+            <li><div><p><b>What the sketch does not promise.</b> This construction needs \(K \sim (\sqrt{d}/\delta)^d\) channels, exponential in the dimension and in the precision; real networks learn far more efficient features (support functions, extremes, as in the lab). The theorem says the architecture loses nothing in principle, not that it is efficient. Deep Sets proved the analogous result for sum-pooling, \(\rho(\sum_i \phi(x_i))\), for sets from a countable universe.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M2</span> The critical set: at most K points decide a K-channel max-pool</h3>
+          <ol class="steps">
+            <li><div><p><b>The pooled vector.</b> For a set S, \(u_k(S) = \max_{x\in S} h_k(x)\) for \(k = 1..K\). For each k pick one point \(c_k \in S\) that attains the maximum (ties broken arbitrarily).</p></div></li>
+            <li><div><p><b>The critical set</b> is \(C_S = \{c_1, \dots, c_K\}\). It has at most K elements, fewer when one point wins several channels.</p></div></li>
+            <li><div><p><b>Any subset containing it gives the same output.</b> Let \(C_S \subseteq T \subseteq S\). For each k:</p>
+              \[ u_k(S) = h_k(c_k) \le \max_{x\in T} h_k(x) \le \max_{x\in S} h_k(x) = u_k(S), \]
+              <p>so \(u(T) = u(S)\) and \(f(T) = \gamma(u(T)) = f(S)\). Deleting every non-critical point changes nothing, exactly.</p></div></li>
+            <li><div><p><b>The upper-bound set.</b> Let \(N_S = \{x : h_k(x) \le u_k(S) \text{ for all } k\}\), all points of space that would beat no channel. Any T with \(C_S \subseteq T \subseteq N_S\) also gives \(u(T) = u(S)\). Adding points inside \(N_S\) changes nothing either. These are PointNet's Theorem 2 statements.</p></div></li>
+            <li><div><p><b>The gradient.</b> \(\partial u_k / \partial x_i = \partial h_k(x_i)/\partial x_i\) if \(x_i = c_k\), and 0 otherwise. Each training step sends gradient to at most K points per cloud.</p></div></li>
+            <li><div><p><b>Measured in the lab.</b> With K = 32 and 24 to 64 input points, the critical sets have between 4 and 19 points (means 10.4 to 12.7 over seeds 1–5), and keeping only them leaves PointNet's scores unchanged on every test shape, as step 3 says.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M3</span> Farthest point sampling is a 2-approximation of k-center</h3>
+          <ol class="steps">
+            <li><div><p><b>The problem.</b> Given points P and a number M, choose M centres \(Z \subseteq P\) to minimise the covering radius \(r(Z) = \max_{p\in P} \min_{z\in Z} \lVert p - z\rVert\). Let \(r^*\) be the optimum.</p></div></li>
+            <li><div><p><b>FPS.</b> \(z_1\) is any point; \(z_{j+1}\) is a point maximising the distance to \(\{z_1,\dots,z_j\}\). Let \(r = r(\{z_1..z_M\})\), attained at some point \(p\), the next point FPS would pick.</p></div></li>
+            <li><div><p><b>The chosen points are spread.</b> When \(z_{j+1}\) was picked, its distance to the earlier centres was the largest remaining, and the covering radius only shrinks as centres are added. So every pair among \(z_1, \dots, z_M, p\) is at least r apart:</p>
+              \[ \lVert z_a - z_b \rVert \ge r, \quad \lVert z_a - p\rVert \ge r. \]</div></li>
+            <li><div><p><b>Pigeonhole.</b> The optimal solution has M centres, and we have M + 1 points that are pairwise at least r apart. Two of them, a and b, are served by the same optimal centre c, so \(\lVert a - c\rVert \le r^*\) and \(\lVert b - c\rVert \le r^*\).</p></div></li>
+            <li><div><p><b>Triangle inequality.</b></p>
+              \[ r \le \lVert a - b\rVert \le \lVert a - c\rVert + \lVert c - b\rVert \le 2 r^*. \]
+              <p>FPS's covering radius is at most twice the optimum, whatever the density of the points.</p></div></li>
+            <li><div><p><b>Cost and context.</b> Each step updates N distances: \(O(NM)\) in total. Doing better than factor 2 in polynomial time would imply P = NP (Gonzalez; Hochbaum and Shmoys, 1985). In the widget, 128 FPS centres cover the 10,428-point scan within 3.49 m; no choice of 128 centres can do better than half of that, 1.75 m.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M4</span> The cost of dense against submanifold sparse convolution</h3>
+          <ol class="steps">
+            <li><div><p><b>Dense.</b> A scene of size \(L_x \times L_y \times L_z\) at voxel size s has \(V = L_xL_yL_z / s^3\) voxels. A 3 × 3 × 3 convolution from \(C_{\text{in}}\) to \(C_{\text{out}}\) channels costs</p>
+              \[ \text{MAC}_{\text{dense}} = 27\, V\, C_{\text{in}} C_{\text{out}}, \qquad \text{memory} = 4\,V\,C \text{ bytes (float32)}. \]</div></li>
+            <li><div><p><b>Active voxels.</b> A surface of area A cut by voxels of side s touches about \(N_a \approx A/s^2\) of them. The occupancy is</p>
+              \[ \frac{N_a}{V} \approx \frac{A\, s}{L_xL_yL_z}, \]
+              <p>which falls in proportion to s: finer voxels make the grid sparser. Room: \(320 \cdot 0.02 / 300 = 2.13\%\).</p></div></li>
+            <li><div><p><b>Submanifold sparse.</b> Outputs exist only at the \(N_a\) active voxels, and each multiplies only its active neighbours. A flat surface aligned with the grid passes through 9 of the 27 cells of a 3 × 3 × 3 window, so on average \(\bar n \approx 9\):</p>
+              \[ \text{MAC}_{\text{sub}} \approx \bar n\, N_a\, C_{\text{in}} C_{\text{out}}. \]</div></li>
+            <li><div><p><b>The ratio.</b></p>
+              \[ \frac{\text{MAC}_{\text{dense}}}{\text{MAC}_{\text{sub}}} = \frac{27\, V}{\bar n\, N_a} \approx \frac{3\, L_xL_yL_z}{A\, s}. \]
+              <p>Room at 2 cm: \(3 \cdot 300 / (320 \cdot 0.02) \approx 141\). With 64 channels: dense \(27 \cdot 3.75\times10^7 \cdot 64^2 \approx 4.1\times10^{12}\) MACs; submanifold \(9 \cdot 8\times10^5 \cdot 64^2 \approx 2.9\times10^{10}\).</p></div></li>
+            <li><div><p><b>Regular sparse convolution dilates.</b> If an output is active whenever any input in its window is, a one-voxel-thick plane becomes three voxels thick after one layer and \(2\ell + 1\) after \(\ell\) layers. Active voxels grow as \((2\ell+1)N_a\), and after a handful of layers the "sparse" network costs a sizeable fraction of the dense one. The submanifold rule keeps \(N_a\) fixed inside a resolution level; only strided layers, which shrink the grid on purpose, change it.</p></div></li>
+            <li><div><p><b>Overheads the formula leaves out.</b> Building the hash table and the kernel map (which input feeds which output for each of the 27 offsets), and gather–scatter memory traffic. On GPUs these, not the multiply-adds, often dominate small layers, which is why libraries reuse kernel maps across all layers at one resolution.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M5</span> Chamfer distance and Earth Mover's distance between point sets</h3>
+          <ol class="steps">
+            <li><div><p><b>Why a set loss.</b> When a network outputs a point set (completion, reconstruction, generation in <a href="#m15-l10">15.10</a> and <a href="#m15-l11">15.11</a>), there is no correspondence between predicted point 7 and target point 7. The loss must itself be permutation invariant.</p></div></li>
+            <li><div><p><b>Chamfer distance</b> matches each point to its nearest neighbour in the other set, in both directions:</p>
+              \[ \text{CD}(S_1, S_2) = \frac{1}{|S_1|}\sum_{x\in S_1} \min_{y\in S_2}\lVert x-y\rVert^2 \]
+              \[ \qquad\qquad + \frac{1}{|S_2|}\sum_{y\in S_2} \min_{x\in S_1}\lVert x-y\rVert^2. \]
+              <p>Papers vary: squared or not, sums or means, halved. State the variant when quoting numbers. Cost: \(O(|S_1||S_2|)\) naively, \(O(N\log N)\) with a k-d tree.</p></div></li>
+            <li><div><p><b>Earth Mover's distance</b> for sets of equal size finds the best one-to-one matching:</p>
+              \[ \text{EMD}(S_1, S_2) = \min_{\phi: S_1 \to S_2 \text{ bijection}} \frac{1}{|S_1|}\sum_{x\in S_1} \lVert x - \phi(x)\rVert. \]
+              <p>Exact solution: the Hungarian algorithm, \(O(N^3)\); in practice, approximations (auction or Sinkhorn iterations).</p></div></li>
+            <li><div><p><b>Worked example (1D).</b> Target \(S_1 = \{0, 1, 2, 3\}\); prediction \(S_2 = \{0, 0.1, 0.2, 3\}\), with three points clumped at the left end. Chamfer: from \(S_1\), the nearest squared distances are 0, 0.64, 1, 0, mean 0.41; from \(S_2\): 0, 0.01, 0.04, 0, mean 0.0125; CD = 0.4225. EMD matches in sorted order (optimal in 1D): distances 0, 0.9, 1.8, 0, mean 0.675.</p></div></li>
+            <li><div><p><b>What each misses.</b> Chamfer only asks that every point have <i>a</i> neighbour, so a prediction can pile many points in one place and leave a region thinly covered at small cost: the second term barely noticed the clump. EMD forces a one-to-one matching, so it penalises wrong density, but it is expensive and needs equal sizes. Common compromises: Chamfer plus a repulsion or density term, or the F-score at a distance threshold (precision and recall of points within τ), which <a href="#m15-l03">15.3</a> uses for reconstruction benchmarks.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== DOMAINS ===================== -->
+    <section class="sec" id="domains" data-title="Domain lens">
+      <div class="slide">
+        <h2>Domain lens</h2>
+        <div class="domains">
+          <article class="domain"><span class="code">DRV · Autonomous driving</span><h4>Segmenting a LiDAR sweep in tens of milliseconds</h4><p class="small">A spinning LiDAR gives a new sweep every 50 to 100 ms, and segmentation (drivable ground, curb, vegetation, vehicles, people) must finish inside that budget next to detection (<a href="#m15-l06">15.6</a>). Sparse voxel U-Nets and PTv3 lead the accuracy tables; range-image networks are cheaper on embedded hardware because they are dense 2D convolutions, at the cost of errors at object edges. Density falls with range, so evaluate per range bin, and expect domain gaps when the beam count, mounting height or country changes. Lifted camera features (as in Concerto) help classes that geometry alone confuses, such as a painted line or a sign's face.</p></article>
+          <article class="domain"><span class="code">ROB · Robotics and AR</span><h4>Rooms you can query with words</h4><p class="small">A home robot or an AR headset reconstructs a room from RGB-D or a phone's video and must find "the mug on the table" or "somewhere to sit". Closed-set labels (ScanNet's 20 classes) do not cover such requests; lifted CLIP features (OpenScene) let any phrase score every point, and lifted DINO features give instance-level similarity for "another one like this". Visibility checks and multi-view averaging matter more than the backbone: a single wrong view smears a label onto the wall behind the object.</p></article>
+          <article class="domain"><span class="code">MFG · Manufacturing and metrology</span><h4>Comparing a scanned part with its CAD model</h4><p class="small">Structured-light and laser scanners measure machined or cast parts to sub-millimetre accuracy. The classical pipeline registers the scan to the CAD model and reports deviations; learning enters for defect classification, segmentation of features (holes, fillets) and scan-to-CAD retrieval. Chamfer-style distances (M5) appear as both losses and acceptance metrics, but with the variant and units stated, and with outliers removed first, because a max-pooled or nearest-neighbour measure is sensitive to stray points.</p></article>
+          <article class="domain"><span class="code">GEO · Mapping and forestry</span><h4>Airborne LiDAR at country scale</h4><p class="small">Aircraft and drones scan cities and forests into billions of points, to be classified into ground, buildings, vegetation, water and power lines (for terrain models, flood maps, tree inventories). The scale makes cost per point the constraint: voxel downsampling, tiling with overlap, and sparse or serialized backbones. Density varies with flight lines and canopy (returns through leaves), so neighbourhoods must be metric and multi-scale, PointNet++'s lesson at country scale.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== SENIOR ===================== -->
+    <section class="sec" id="senior" data-title="Senior discussion">
+      <div class="slide">
+        <h2>Senior discussion</h2>
+        <div class="senior">
+          <div><h4>Pick the representation by the cost driver and the hardware</h4><p>Points cost search, dense voxels cost volume, sparse voxels cost surface plus hashing, range images cost nothing extra but break at edges. A senior answer ties the choice to the target: a GPU in the cloud runs sparse convolution or PTv3 well; an automotive accelerator may only support dense convolutions efficiently, which pushes toward pillars, BEV grids or range images. Ask what the compiler supports before choosing the backbone.</p></div>
+          <div><h4>Know what invariance you are buying</h4><p>Permutation invariance is architectural and exact (max, sum, attention without order). Rotation invariance is usually <i>not</i>: it comes from augmentation, a canonical frame (gravity is known in driving and indoors), or a T-Net. Say which one your model relies on, and test it: rotate the validation set and see whether accuracy holds.</p></div>
+          <div><h4>Labels are the bottleneck; plan around them</h4><p>Per-point labels cost hours per scene. Start from pretrained features (Sonata, Concerto), use 2D models to pre-label through the cameras, label sparsely (a few clicks per object) and propagate, and spend labelling on the classes and ranges where the model fails. A linear probe on frozen features is the quickest check of whether a pretrained backbone suits your data (link <a href="#m16-l02">16.2</a> for data strategy).</p></div>
+          <div><h4>Evaluate where it matters, not where the points are</h4><p>Point-level mIoU is dominated by near, large, common surfaces. Report per class, per range bin and per sensor; separate validation from test, and say whether test-time augmentation or extra data were used. For safety-relevant classes, the question is recall at the ranges your system needs, which depends on points on target as much as on the model.</p></div>
+          <div><h4>Use 2D foundation models, but respect geometry</h4><p>Lifting DINO or CLIP features is the fastest way to semantics in 3D, but it inherits the cameras' calibration, synchronisation and visibility errors: a 50 ms timing offset on a moving car shifts features by over a metre at 25 m/s. Check calibration and occlusion handling before blaming the model, and distil into a 3D network when you need to work where the cameras did not see.</p></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== CHEATS ===================== -->
+    <section class="sec" id="cheats" data-title="Cheat sheet">
+      <div class="slide">
+        <h2>Cheat sheet</h2>
+        <p class="muted">Click a card to flip it. Try to answer before flipping.</p>
+        <div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div>
+        <div class="cards" id="cards"></div>
+      </div>
+    </section>
+
+    <!-- ===================== QUIZ ===================== -->
+    <section class="sec" id="quiz" data-title="Check yourself">
+      <div class="slide">
+        <h2>Check yourself</h2>
+        <div class="quiz-summary">
+          <div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div>
+          <div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div>
+          <p class="muted small" style="flex:1 1 240px">Every option has an explanation, shown after you check. Results are saved in this browser.</p>
+          <button class="btn sm" type="button" id="qsReset">Reset answers</button>
+        </div>
+      </div>
+      <div class="qlist" id="qlist"></div>
+    </section>
+
+    <!-- ===================== PRACTICE ===================== -->
+    <section class="sec" id="practice" data-title="Interview practice">
+      <div class="slide">
+        <h2>Interview practice</h2>
+        <div class="prose"><p>Answer out loud or in writing before opening the model answer, then tick what you covered. The mix: a mechanism question, a derivation, a comparison, a debugging scenario and a system design. In a real interview the follow-ups matter as much as the first answer.</p></div>
+      </div>
+      <div class="qlist" id="oelist"></div>
+    </section>
+
+    <!-- ===================== NEXT ===================== -->
+    <section class="sec" id="next" data-title="What comes next">
+      <div class="slide">
+        <h2>What comes next</h2>
+        <div class="prose">
+          <p>This lesson gave the tools for learning on points: order-invariant set functions, metric sampling and grouping, sparse voxels and serialized attention, and features borrowed from 2D models. Lesson 15.6 puts them to work on the hardest outdoor task, finding cars, pedestrians and cyclists in a LiDAR sweep: PointPillars runs a small PointNet in every vertical column, SECOND and CenterPoint run sparse convolutions, and the bird's-eye-view grid becomes the place where objects are detected. Lesson 15.7 builds the same grid from cameras alone, and 15.10 returns to point sets as the output of feed-forward reconstruction, scored with the Chamfer distance of M5.</p>
+        </div>
+        <div class="bridge">
+          <a href="#m15-l06"><span class="eyebrow">15.6 · 2017–2023</span><b>LiDAR 3D object detection</b><span class="muted small">VoxelNet, SECOND, PointPillars, CenterPoint</span></a>
+          <a href="#m15-l07"><span class="eyebrow">15.7 · 2020–2024</span><b>Multi-camera BEV perception</b><span class="muted small">Lift-Splat-Shoot, BEVFormer, occupancy</span></a>
+          <a href="#m15-l10"><span class="eyebrow">15.10 · 2023–2026</span><b>Feed-forward 3D reconstruction</b><span class="muted small">DUSt3R, VGGT and pointmaps</span></a>
+        </div>
+      </div>
+    </section>
