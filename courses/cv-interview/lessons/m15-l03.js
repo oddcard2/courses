@@ -602,7 +602,7 @@ const Mem = (function () {
 const Sweep = (function () {
   const W = 240, H = 180, NP = 64, Z0 = 2, Z1 = 14;
   const PIX = [[120, 80, "B front"], [198, 106, "A"], [62, 112, "E"], [38, 108, "C behind E"], [148, 88, "D plain"], [120, 160, "ground"]];
-  let views = null, planes = null, pi = 25, nv = 3, rad = 1, bestHalf = false, sel = 0, px = PIX[0].slice(0, 2), depthRes = null, slice = null;
+  let views = null, planes = null, pi = 43, nv = 3, rad = 1, bestHalf = false, sel = 0, px = PIX[0].slice(0, 2), depthRes = null, slice = null;
   const SRC = { 2: [3], 3: [1, 3], 5: [0, 1, 3, 4] };
   function ensure() {
     if (views) return;
@@ -683,6 +683,7 @@ const Sweep = (function () {
     segInit("ls3SwV", nv, v => { nv = +v; settingsChanged(); });
     segInit("ls3SwR", rad, v => { rad = +v; settingsChanged(); });
     segInit("ls3SwP", sel, v => { sel = +v; px = PIX[sel].slice(0, 2); render(); });
+    $("#ls3PZ").value = pi;
     $("#ls3PZ").addEventListener("input", e => { pi = +e.target.value; render(); });
     $("#ls3BH").addEventListener("change", e => { bestHalf = e.target.checked; settingsChanged(); });
     $("#ls3Run").addEventListener("click", () => { ensure(); depthRes = sweepAll(ref(), srcs(), planes, rad, bestHalf); render(); });
