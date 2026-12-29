@@ -18,6 +18,16 @@
           <p><b>What they give up.</b> Detail below the voxel size, and translation-equivariance only on the grid. Hash tables and gather–scatter kernels are less friendly to embedded accelerators than dense convolutions, a deployment issue in cars (senior discussion).</p>
           <p class="tip"><b>In an interview:</b> "Sparse convolution makes 3D cost grow with surface area, not volume; the submanifold rule stops the active set from dilating layer after layer; and exact hashed neighbours with real 3D kernels beat search-based point operators until transformers made search unnecessary."</p>
         </div></details>
+        <details class="why"><summary data-k="How">How does a sparse convolution find its neighbours and run fast?</summary><div class="why-body">
+          <ol>
+            <li><b>Hash the coordinates.</b> Store the integer coordinates of the active voxels in a hash table that maps (i, j, k) to a row of the feature matrix.</li>
+            <li><b>Build the kernel map.</b> For each of the 27 offsets δ of a 3 × 3 × 3 kernel and each active output voxel u, look up u + δ. Every hit gives a pair (input row, output row). The result is 27 lists of pairs, one per offset.</li>
+            <li><b>One dense matrix multiply per offset.</b> For offset δ, gather the input rows of its pairs into a matrix, multiply by that offset's weight matrix \(W_\delta\) (\(C_{\text{in}} \times C_{\text{out}}\)) on the GPU's fast dense path, and scatter-add the products into the output rows.</li>
+            <li><b>Reuse.</b> Every submanifold layer at one resolution has the same active set, so the kernel map is built once and reused by all of them; strided layers build a new one.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> The room at 2 cm: 800,000 active voxels with about 9 active neighbours each gives 7.2 million (input, output) pairs per layer. With 64 channels, the multiplies are \(7.2\times10^6 \cdot 64 \cdot 64 \approx 2.9\times10^{10}\) MACs, the widget's figure. The gather alone reads \(7.2\times10^6 \cdot 64 \cdot 4 \approx 1.8\) GB per layer, so memory traffic, not arithmetic, usually limits the speed.</p></div>
+          <p class="tip"><b>In an interview:</b> "Hash table from coordinates to rows, a kernel map of (input, output) pairs per offset, then one gather–GEMM–scatter per offset; the map is reused across layers at one resolution, and bandwidth dominates."</p>
+        </div></details>
       </div>
       <div class="slide">
         <div class="bench" id="pc5vx">
@@ -54,6 +64,16 @@
           <p><b>PTv3's fix: several curves.</b> It uses four orders, Z-order, Hilbert, and "trans" versions of each that swap the roles of the axes, and assigns different orders to successive attention layers (and shuffles which goes where). A pair split by one curve's boundary is usually together under another, so after a few layers almost every neighbour pair has shared a patch. The widget below measures this.</p>
           <p><b>Batch and resolution.</b> The batch index is put in the high bits of the 64-bit key, so a single sort orders a whole batch. Larger patches cover more neighbours: in PTv3's ablation on ScanNet val, patch size 16 gave 75.0 mIoU and 1,024 gave 77.3 (4,096: 77.1).</p>
           <p class="tip"><b>In an interview:</b> "Sort points along a space-filling curve and attend within fixed-size chunks: neighbour search becomes a sort, attention becomes dense batched matrix multiplies, and alternating several curves repairs the boundaries any single curve cuts."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why can a sparse convolution serve as the positional encoding?</summary><div class="why-body">
+          <ol>
+            <li><b>Attention alone is blind to position.</b> Inside a patch, dot-product attention treats the tokens as a set; without positional information a point cannot tell a neighbour 2 cm away from one across the room that the curve happened to put in the same patch.</li>
+            <li><b>The PTv2 way: relative encoding per pair.</b> An MLP on \(p_i - p_j\) for every attending pair. With patches of 1,024 that is a million pairs per patch per layer, and in PTv2, with only 16 neighbours, it already took 26% of the forward time.</li>
+            <li><b>The PTv3 way: a convolution per point.</b> Before each attention block, a submanifold sparse convolution with a skip connection mixes each point's feature with its exact 3 × 3 × 3 voxel neighbourhood. Its weights differ per relative offset, so the output encodes local geometry and relative position; the cost is per point (27 lookups), not per pair. This is the conditional positional encoding idea from 2D vision transformers, done with a sparse convolution.</li>
+            <li><b>A second benefit.</b> The convolution sees true spatial neighbours, including those the curve put in another patch, so it partly repairs serialization's boundary splits in every layer.</li>
+          </ol>
+          <p>In PTv3's ablation on ScanNet val, this encoding scored 77.3 mIoU against 76.8 for relative positional encoding, at a fraction of the cost.</p>
+          <p class="tip"><b>In an interview:</b> "Encode position with a cheap local convolution before attention instead of a per-pair MLP inside it: cost per point instead of per pair, and it reconnects true neighbours that the serialization split."</p>
         </div></details>
       </div>
       <div class="slide">
