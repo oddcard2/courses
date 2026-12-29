@@ -1,0 +1,400 @@
+    <!-- ===================== OVERVIEW ===================== -->
+    <section class="sec" id="intro" data-title="Overview">
+      <div class="slide hero">
+        <div class="eyebrow">Module 15 · 3D Vision, Depth and Scene Reconstruction</div>
+        <h1>Learned stereo and multi-view stereo</h1>
+        <p class="lede">Lesson <a href="#m15-l01">15.1</a> gave the geometry of two views, and <a href="#m15-l02">15.2</a> turned many photos into camera poses and a sparse cloud of points. This lesson makes the reconstruction dense: a depth value for every pixel. With two cameras side by side, depth comes from one number per pixel, the disparity, through Z = fB/d, and the same formula says how fast the error grows with range. Finding the disparity is a search along one image row, and for thirty years the hard part has been the pixels where that search is ambiguous: blank walls, repeated patterns, reflections and the strips that only one camera sees. The lesson follows how the field attacked that: hand-made matching costs and semi-global smoothing (still running in products), learned costs, 4D cost volumes with the differentiable soft-argmin (and its bias), iterative refinement in the style of RAFT, and stereo foundation models trained on a million synthetic pairs. Part 2 does the same for many cameras: the plane sweep, PatchMatch, MVSNet's differentiable warping and variance cost volume, the memory wall and the cascade that broke it, fusing depth maps into one model, and how DTU and Tanks and Temples score the result.</p>
+        <div class="meta">
+          <span class="pill core">Core · Z = fB/d, cost volumes, soft-argmin, plane sweep, MVSNet</span>
+          <span class="pill">≈ 115 min</span>
+          <span class="pill">Builds on <a href="#m15-l01">15.1</a>, <a href="#m15-l02">15.2</a>, <a href="#m07-l03">7.3</a></span>
+          <span class="pill">Leads to <a href="#m15-l04">15.4</a>, <a href="#m15-l08">15.8</a>, <a href="#m15-l10">15.10</a>, <a href="#m14-l01">14.1</a></span>
+        </div>
+      </div>
+      <div class="slide">
+        <h3>After this lesson you can</h3>
+        <ul class="objectives">
+          <li><span>derive Z = fB/d and the depth spread σ<sub>Z</sub> ≈ Z²σ<sub>d</sub>/(fB), and size a stereo rig (baseline, focal length, matching accuracy) for a range requirement;</span></li>
+          <li><span>explain the classical pipeline (matching cost, aggregation, optimization, refinement), semi-global matching's recurrence and its P1/P2 penalties, and why textureless areas, occlusions and repeated patterns break local matching;</span></li>
+          <li><span>describe a 4D cost volume and its 3D convolutions, write the soft-argmin, give its gradient, and show why it lands between the peaks of a two-peaked cost and how practice fixes that;</span></li>
+          <li><span>explain iterative refinement (RAFT-Stereo, IGEV-Stereo) and what stereo foundation models such as FoundationStereo changed, with their published zero-shot numbers;</span></li>
+          <li><span>derive the plane-induced homography that the plane sweep and MVSNet's warping use, and explain the variance cost and depth regression;</span></li>
+          <li><span>compute the memory of a cost volume, explain what R-MVSNet and CasMVSNet change, and how depth maps are fused into a point cloud or a TSDF and scored on DTU and Tanks and Temples.</span></li>
+        </ul>
+        <details class="why"><summary data-k="How to use">How the "Why?" blocks in this lesson work</summary><div class="why-body">
+          <p>The main text gives every claim with a short reason. Blocks like this one hold the full explanation: the step-by-step argument, a worked example with numbers, and what to say in an interview. They are optional. Skip them on a first read if the short reason is enough, and open them when you could not defend the claim to an interviewer who keeps asking "why?". The buttons in the overview open or close all of them at once.</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== HISTORY ===================== -->
+    <section class="sec" id="history" data-title="Where this comes from">
+      <div class="slide">
+        <h2>Where this comes from</h2>
+        <div class="prose">
+          <p><b>The problem.</b> Two calibrated cameras see the same scene. If you know which pixel in the right image shows the same point as a given pixel in the left image, triangulation (<a href="#m15-l01">15.1</a>) gives its depth. Sparse matching of a few thousand keypoints (<a href="#m08-l05">8.5</a>) is enough for camera poses, but robots, cars and 3D scanning need depth at <i>every</i> pixel, including on walls with no texture, on shiny cars and in the strips that one camera cannot see.</p>
+          <p><b>A shared vocabulary, 2002.</b> Scharstein and Szeliski's taxonomy split every dense two-view method into four steps: compute a matching cost for each pixel and each candidate disparity, aggregate the costs over a neighbourhood, pick a disparity (locally or by a global optimization), and refine it. Their Middlebury benchmark gave the field a common test set. Hirschmüller's semi-global matching (CVPR 2005, the journal version in PAMI 2008) found a cheap middle path between fast local matching and slow global optimization, and versions of it still run in libraries and in hardware today (OpenCV's StereoSGBM; NVIDIA's VPI stereo estimator, version 4.1, documents SGM on its CUDA backend).</p>
+          <p><b>Benchmarks from cars, 2012 and 2015.</b> KITTI (Geiger, Lenz and Urtasun, CVPR 2012) recorded a stereo rig with a 54 cm baseline on real roads and scored methods against a Velodyne laser scanner; KITTI 2015 (Menze and Geiger) added cars with fitted 3D models and the D1 error that leaderboards still report. Real driving data with ground truth was scarce: about 200 training pairs per benchmark.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why did dense stereo need its own benchmarks and metrics?</summary><div class="why-body">
+          <p>Sparse matching is scored by whether the camera pose comes out right. Dense stereo must be scored pixel by pixel, and the errors are not evenly spread: most pixels are easy, and the failures cluster at object boundaries, on textureless surfaces and in occlusions. A single average hides that.</p>
+          <ol>
+            <li><b>End-point error (EPE).</b> The mean absolute disparity error in pixels. Sensitive to a few huge errors.</li>
+            <li><b>Bad-x.</b> The share of pixels whose error exceeds x pixels (Middlebury reports bad 0.5, 1, 2 and 4; ETH3D's bad-1 is common).</li>
+            <li><b>KITTI's D1.</b> A pixel is an outlier when its error is more than 3 px <i>and</i> more than 5% of the true disparity. D1-all is the share of outliers over all labelled pixels, D1-fg over cars only, D1-bg over the rest. The 5% clause forgives near pixels with large disparities; the 3 px clause dominates far away.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> A car at 10 m on KITTI (f ≈ 719 px, B = 0.54 m) has disparity 719 · 0.54 / 10 ≈ 38.8 px; an error of 2.5 px is not an outlier (below 3 px). At 60 m the disparity is 6.5 px; a 3.5 px error is an outlier, and it means the depth is off by more than a factor of two.</p></div>
+          <p class="tip"><b>In an interview:</b> name the metric and the split before quoting a number ("2.87% D1-all on the KITTI 2015 test set"), and say that D1 counts outliers, so two methods with the same D1 can differ a lot in sub-pixel accuracy, which is what decides depth error at range.</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Learning enters, 2015 to 2017.</b> Žbontar and LeCun's MC-CNN (CVPR 2015; JMLR 2016) replaced the hand-made matching cost with a network that compares two small patches, and kept the rest of the classical pipeline (cross-based aggregation, semi-global matching, a left-right check, sub-pixel refinement, median and bilateral filters). Mayer et al. (CVPR 2016) generated about 35,000 synthetic stereo frames (FlyingThings3D, Monkaa, Driving: the "Scene Flow" datasets) and trained DispNetC end to end: a network with a 1D correlation layer that compares features along each row and regresses disparity directly, at 0.06 s per KITTI pair. Kendall et al.'s GC-Net (ICCV 2017) built the design that dominated the next five years: a 4D cost volume of features for every candidate disparity, 3D convolutions over it, and a differentiable <b>soft-argmin</b> to read out the disparity.</p>
+          <p><b>Refinement and scale, 2018 to 2025.</b> PSMNet (2018) and GwcNet (2019) improved the volume and its regularization. RAFT-Stereo (Lipson, Teed and Deng, 3DV 2021) borrowed RAFT's idea from optical flow: build an all-pairs correlation once and refine one disparity estimate by repeated small updates, with no 3D convolutions. IGEV-Stereo (2023) combined the two. FoundationStereo (Wen et al., NVIDIA, CVPR 2025) trained on about one million synthetic pairs and added features from a monocular depth network, and generalized to real benchmarks without fine-tuning far better than earlier models.</p>
+          <p><b>Many views.</b> Collins's plane sweep (CVPR 1996) tested depth hypotheses for many cameras at once. Curless and Levoy (SIGGRAPH 1996) fused range images into a signed-distance volume, the idea KinectFusion (ISMAR 2011) ran in real time. PatchMatch stereo (Bleyer, Rhemann and Rother, BMVC 2011) and COLMAP's multi-view stereo (Schönberger et al., ECCV 2016) made per-pixel plane search fast and robust. Yao et al.'s MVSNet (ECCV 2018) made the plane sweep differentiable, and R-MVSNet (CVPR 2019) and CasMVSNet (CVPR 2020) tamed its memory.</p>
+        </div>
+      </div>
+      <div class="slide">
+        <ol class="timeline" aria-label="Milestones">
+          <li><span class="yr">1996</span><span class="ev">Collins's plane sweep; Curless and Levoy's volumetric fusion</span></li>
+          <li><span class="yr">2002</span><span class="ev">Scharstein and Szeliski: taxonomy and the Middlebury benchmark</span></li>
+          <li><span class="yr">2005</span><span class="ev">Semi-global matching (Hirschmüller)</span></li>
+          <li><span class="yr">2011</span><span class="ev">KinectFusion; PatchMatch stereo</span></li>
+          <li><span class="yr">2012</span><span class="ev">KITTI stereo benchmark (2015 edition: D1 metric)</span></li>
+          <li><span class="yr">2015</span><span class="ev">MC-CNN: a learned matching cost</span></li>
+          <li><span class="yr">2016</span><span class="ev">DispNetC and the Scene Flow synthetic datasets; COLMAP MVS</span></li>
+          <li class="now"><span class="yr">2017</span><span class="ev">GC-Net: 4D cost volume, 3D convolutions, soft-argmin</span></li>
+          <li class="now"><span class="yr">2018</span><span class="ev">MVSNet: differentiable homography warping, variance cost volume</span></li>
+          <li><span class="yr">2020</span><span class="ev">CasMVSNet: cascade cost volumes</span></li>
+          <li><span class="yr">2021</span><span class="ev">RAFT-Stereo: iterative refinement without 3D convolutions</span></li>
+          <li><span class="yr">2023</span><span class="ev">IGEV-Stereo: geometry encoding volume plus iterations</span></li>
+          <li><span class="yr">2025</span><span class="ev">FoundationStereo: 1 M synthetic pairs, monocular priors, zero-shot</span></li>
+        </ol>
+      </div>
+      <div class="slide">
+        <h3>Papers for this lesson</h3>
+        <div class="papers">
+          <article class="paper">
+            <span class="tag">Foundation</span>
+            <h4><a href="https://www.cvlibs.net/projects/autonomous_vision_survey/literature/Hirschmueller2008PAMI.pdf" target="_blank" rel="noopener">Stereo Processing by Semiglobal Matching and Mutual Information</a></h4>
+            <span class="cite">Hirschmüller · IEEE TPAMI · 2008 (CVPR 2005)</span>
+            <p class="read"><b>Read:</b> the aggregation along 1D paths with the two penalties, and the left-right consistency check.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Milestone</span>
+            <h4><a href="https://arxiv.org/abs/1703.04309" target="_blank" rel="noopener">End-to-End Learning of Geometry and Context for Deep Stereo Regression</a></h4>
+            <span class="cite">Kendall et al. · ICCV · 2017</span>
+            <p class="read"><b>Read:</b> section 3 (the cost volume, 3D convolutions and the soft-argmin, with its remark on multi-modal costs) and table 1 (every layer's shape).</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Milestone</span>
+            <h4><a href="https://arxiv.org/abs/1804.02505" target="_blank" rel="noopener">MVSNet: Depth Inference for Unstructured Multi-view Stereo</a></h4>
+            <span class="cite">Yao, Luo, Li, Fang &amp; Quan · ECCV · 2018</span>
+            <p class="read"><b>Read:</b> section 3 (differentiable homography, variance cost metric, depth regression) and table 1 (DTU).</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Core</span>
+            <h4><a href="https://arxiv.org/abs/1912.06378" target="_blank" rel="noopener">Cascade Cost Volume for High-Resolution Multi-View Stereo and Stereo Matching</a></h4>
+            <span class="cite">Gu et al. · CVPR · 2020</span>
+            <p class="read"><b>Read:</b> the cascade design (hypotheses and intervals per stage) and table 1 (accuracy, memory and runtime against MVSNet).</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Core</span>
+            <h4><a href="https://arxiv.org/abs/2109.07547" target="_blank" rel="noopener">RAFT-Stereo: Multilevel Recurrent Field Transforms for Stereo Matching</a></h4>
+            <span class="cite">Lipson, Teed &amp; Deng · 3DV · 2021</span>
+            <p class="read"><b>Read:</b> the correlation pyramid along rows and the multi-level GRU update.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">State of the art</span>
+            <h4><a href="https://arxiv.org/abs/2501.09898" target="_blank" rel="noopener">FoundationStereo: Zero-Shot Stereo Matching</a></h4>
+            <span class="cite">Wen et al. · CVPR · 2025</span>
+            <p class="read"><b>Read:</b> the data pipeline and self-curation, the side-tuned monocular features, and table 2 (zero-shot results).</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Senior depth</span>
+            <h4><a href="https://arxiv.org/abs/1806.01677" target="_blank" rel="noopener">Practical Deep Stereo (PDS): Toward Applications-Friendly Deep Stereo Matching</a></h4>
+            <span class="cite">Tulyakov, Ivanov &amp; Fleuret · NeurIPS · 2018</span>
+            <p class="read"><b>Read:</b> the argument that the soft-argmin is right only for unimodal, symmetric costs, and the sub-pixel MAP estimator.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== RECTIFIED STEREO ===================== -->
+    <section class="sec" id="rectified" data-title="Rectified stereo and depth">
+      <div class="slide">
+        <h2>Rectified stereo: depth from one number per pixel</h2>
+        <div class="prose">
+          <p><b>The setup.</b> Two cameras with the same intrinsics, the same orientation, and centres a distance B apart along their x axes (the <b>baseline</b>). Use OpenCV's camera axes: x to the right, y down, z forward, and put the world origin at the left camera. A point at depth Z and horizontal position X appears in the left image at \(x_L = f X / Z + c_x\) and in the right image, whose centre is at X = B, at \(x_R = f (X - B)/Z + c_x\). Both images show it on the same row, and the horizontal shift between them, the <b>disparity</b>, is</p>
+          \[ d = x_L - x_R = \frac{f B}{Z}, \qquad Z = \frac{f B}{d}. \]
+          <p>Here f is the focal length in pixels, B is in metres, d in pixels. Disparity falls as 1/Z: near points shift a lot, far points barely move, and a point at infinity has zero disparity.</p>
+          <p><b>Why the error grows with Z².</b> A matcher finds d with some error σ<sub>d</sub> (a fraction of a pixel for a good one). Since Z = fB/d, a small change of d changes Z by \(|dZ/dd| = fB/d^2 = Z^2/(fB)\) per pixel, so the depth spread is \(\sigma_Z \approx Z^2 \sigma_d / (f B)\). Doubling the range quadruples the error in metres and doubles it as a share of the range. The derivation and a second-order bias are in M1; <a href="#m15-l01">15.1</a>'s triangulation-uncertainty widget shows the same Z² law for any two views.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why is disparity exactly fB/Z, and where does each convention matter?</summary><div class="why-body">
+          <ol>
+            <li><b>Project the point into both cameras.</b> The left camera is at the origin, the right one at (B, 0, 0) with the same rotation, so a point (X, Y, Z) in the left camera's coordinates is (X − B, Y, Z) in the right camera's. With the pinhole model x = f·X/Z + c<sub>x</sub>, the left pixel is f X/Z + c<sub>x</sub> and the right pixel is f (X − B)/Z + c<sub>x</sub>.</li>
+            <li><b>Subtract.</b> The c<sub>x</sub> terms and the f X/Z terms cancel, leaving f B/Z. Y does not appear: the vertical coordinate is f Y/Z + c<sub>y</sub> in both images, so a match always lies on the same row.</li>
+            <li><b>Sign.</b> With the right camera to the right of the left one, x<sub>R</sub> &lt; x<sub>L</sub>: the point moves left in the right image, so d = x<sub>L</sub> − x<sub>R</sub> is positive. Datasets that store a right-reference disparity, or a rig mounted the other way round, flip the sign. A model that outputs negative disparities on someone else's data usually has the images swapped.</li>
+            <li><b>Different principal points.</b> If rectification gives the two cameras different c<sub>x</sub> (OpenCV's stereoRectify can do this to keep more pixels), then x<sub>L</sub> − x<sub>R</sub> = fB/Z + (c<sub>x,L</sub> − c<sub>x,R</sub>). The constant offset must be removed before Z = fB/d. KITTI's projection matrices encode −fB in the right camera's P matrix: its odometry calibration has f = 718.856 px and fB = 386.145 px·m, so B = 0.537 m.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> On KITTI's rig (f = 718.9 px, B = 0.537 m, fB = 386.1 px·m), a pixel with disparity 12.87 px is at 386.1 / 12.87 = 30.0 m, and one with 3.86 px is at 100 m. A one-pixel mistake at 100 m moves the point to 386.1 / 2.86 = 135 m or 386.1 / 4.86 = 79 m: the error is lopsided, larger when the disparity is underestimated.</p></div>
+          <p class="tip"><b>In an interview:</b> derive d = fB/Z in two lines from the two projections and say why Y drops out (same row), then say which way the sign goes and that unequal principal points add a constant offset.</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why not simply use a very long baseline?</summary><div class="why-body">
+          <p>The formula σ<sub>Z</sub> = Z²σ<sub>d</sub>/(fB) rewards a long baseline: doubling B halves the depth error at every range. Four costs pull the other way.</p>
+          <ol>
+            <li><b>Occlusion and appearance change.</b> The farther apart the cameras, the more surface one sees and the other does not, and the more a surface's appearance differs between the views (perspective distortion of slanted surfaces, specular highlights that move). Matching gets harder exactly where the geometry promised it would be easier.</li>
+            <li><b>Minimum depth and search range.</b> Near points get huge disparities. A matcher that searches 192 pixels (a common setting since GC-Net) cannot see anything closer than fB/192: about 2 m on KITTI's rig, 11 cm for a RealSense D435 at 848×480. A longer baseline pushes that limit outwards and makes the cost volume bigger (part 2's memory calculator).</li>
+            <li><b>Calibration stability.</b> A wide rig flexes with temperature and vibration; an error in the relative rotation of the cameras shifts every disparity by a constant, which matters most for small disparities, that is, far away. The wider the rig, the harder it is to keep stiff.</li>
+            <li><b>Packaging.</b> A phone's rear cameras sit a centimetre or two apart; a robot depth camera such as the D435 has 50 mm; a car rig is limited by the windscreen.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> treat baseline as a trade-off, not a free parameter: it buys far-range accuracy and costs near-range coverage, occlusion, compute (a wider disparity search) and calibration stability.</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="ls3Err">
+          <header><h3>Disparity-to-depth error calculator</h3><span class="eyebrow">Exact formulas</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Rig</span><div class="seg ls3-wrap" id="ls3Pre"><button type="button" data-v="0">Phone</button><button type="button" data-v="1">Robot</button><button type="button" data-v="2">KITTI</button><button type="button" data-v="3">Street</button></div></div>
+              <label class="ctl"><span>Focal length f</span><input type="range" id="ls3F" min="100" max="3000" step="1"><output id="ls3Fo"></output></label>
+              <label class="ctl"><span>Baseline B</span><input type="range" id="ls3B" min="5" max="1500" step="1"><output id="ls3Bo"></output></label>
+              <label class="ctl"><span>Matching error σ<sub>d</sub></span><input type="range" id="ls3S" min="0.05" max="2" step="0.01"><output id="ls3So"></output></label>
+              <label class="ctl"><span>Range Z</span><input type="range" id="ls3Z"><output id="ls3Zo"></output></label>
+            </div>
+            <div class="scroll-x"><svg class="diag ls3-plot" id="ls3Svg" viewBox="0 0 640 260" role="img" aria-label="Depth spread against range for the chosen stereo rig, with the 5 percent line"></svg></div>
+            <div class="results" id="ls3Res"></div>
+            <p class="figcap"><span id="ls3Cap"></span> Robot: Intel RealSense D435 at 848 × 480, f = 424 px from Intel's tuning paper (horizontal field of view ≈ 90°), 50 mm baseline, 0.08 px subpixel error (Intel's reference value). KITTI: odometry calibration, f = 718.9 px, B = 0.537 m. Street: the shared street's front camera (f = 800 / tan 35° ≈ 1,143 px, as in <a href="#m16-l07">16.7</a>) with a <i>hypothetical</i> second camera 0.54 m to its side; nuScenes has no stereo pair. Phone: illustrative values, not a specific model. σ<sub>d</sub> of 0.5 px for the road rigs is an assumption for a good matcher; move it.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> The street preset opens at 128.4 m, the range at which <a href="#m16-l07">16.7</a> needs a pedestrian detected at 130 km/h. The disparity there is only 4.80 px, and a 0.5 px matching error gives σ<sub>Z</sub> = 13.4 m, 10.4% of the range, with a 1.39 m upward bias on top. The 5% line is crossed at 61.7 m. Switch to the robot: at 2 m the D435 has a disparity of 10.6 px and σ<sub>Z</sub> = 15 mm (0.75%), because Intel's 0.08 px is six times better than our road assumption; its nearest depth for a 192 px search is 11 cm. Drag the baseline on any preset: the curve scales as 1/B, so doubling B halves every error.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Rectification makes this setup.</b> Real cameras are never perfectly parallel. <b>Rectification</b> warps both images by homographies so that they look as if taken by two identical cameras rotated to a common orientation whose x axis lies along the baseline. Lesson <a href="#m15-l01">15.1</a> builds those homographies (each is a rotation homography K R<sub>rect</sub> R<sub>i</sub><sup>T</sup> K<sup>−1</sup>, the pure-rotation case of its homography section); what matters here is the result: after rectification every epipolar line is a horizontal image row (M2), so the search for a match is one-dimensional, along the same row, over a range of disparities.</p>
+          <p><b>Why that matters for cost.</b> Without rectification each pixel's candidates lie on a slanted line that must be computed and sampled; with it, the candidates for pixel (x, y) are simply (x − d, y) for d = 0 … D−1. That regular structure is what makes cost volumes, correlation layers and hardware matchers simple. Its price: rectification resamples the images (a little blur), and when the cameras are far from parallel, or the epipole lies inside the image (a camera moving forward), the warp becomes extreme and rectified stereo is the wrong tool; multi-view stereo in part 2 works in the original images instead.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does a forward-moving camera break rectification?</summary><div class="why-body">
+          <p>The epipole is the image of the other camera's centre. For a side-by-side pair it lies far to the side, at infinity after rectification, which is what makes epipolar lines parallel. When a camera moves straight forward, the epipole is the point it moves towards, in the middle of the image: epipolar lines radiate from it like spokes. No pair of homographies can make spokes parallel without sending the epipole to infinity, which stretches the image around it without bound. Depth from forward motion is still possible (it is how a single car camera gets parallax over time), but it is done by searching along the radial lines or by optical flow (<a href="#m14-l01">14.1</a>), not by rectified stereo. Disparity there is also smallest near the epipole, so depth straight ahead, where a car most needs it, is the least accurate.</p>
+          <p class="tip"><b>In an interview:</b> "rectification needs the epipoles outside the images; for forward motion they are in the middle, so we use flow or polar rectification instead, and accept poor depth near the focus of expansion".</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== CLASSICAL ===================== -->
+    <section class="sec" id="classical" data-title="The classical pipeline">
+      <div class="slide">
+        <h2>The classical pipeline: cost, aggregation, optimization</h2>
+        <div class="prose">
+          <p><b>Step 1, matching cost.</b> For each pixel and each candidate disparity, a number that is small when the two pixels look alike. The table of all of them, H × W × D, is the <b>cost volume</b> (here 3D: one number per pixel and disparity). Classic costs: the absolute or squared intensity difference (SAD, SSD) over a small window; normalized cross-correlation, which ignores gain and offset; and the <b>census transform</b>, which replaces each pixel by a bit string saying which neighbours are darker than it and compares bit strings by Hamming distance. Census is robust to any monotonic change of brightness between the cameras and to outliers in the window, which is why it dominates hardware matchers.</p>
+          <p><b>Step 2, aggregation.</b> A single pixel's cost is noisy and ambiguous (many disparities match one gray value), so costs are summed over a support window. A bigger window averages out noise but blurs depth edges, because a window that straddles a boundary mixes two depths. Adaptive windows (cross-based, bilateral weights) shrink at colour edges on the assumption that depth edges follow colour edges.</p>
+          <p><b>Step 3, choose a disparity.</b> Local methods take the minimum cost per pixel, <b>winner-take-all</b> (WTA). Global methods minimize an energy over the whole image: data cost plus a smoothness penalty between neighbours. That energy is a Markov random field, and minimizing it exactly in 2D is NP-hard for the useful penalties; graph cuts and belief propagation approximate it, slowly.</p>
+          <p><b>Step 4, refine.</b> Sub-pixel interpolation (fit a parabola through the cost at d−1, d, d+1), a <b>left-right check</b> (compute disparities with each image as the reference and discard pixels where they disagree; these are mostly occlusions and mismatches), hole filling and median filtering.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why is a textureless wall ambiguous, and why does a bigger window help only partly?</summary><div class="why-body">
+          <ol>
+            <li><b>Matching needs a signature.</b> A pixel's cost curve over d has a sharp minimum only if the patch around it differs from patches at other disparities. On a plain wall every patch along the row looks the same, so the cost curve is flat: any disparity in the wall's span fits equally well, and noise picks the winner.</li>
+            <li><b>A window helps when it reaches texture.</b> If the window is wide enough to include the wall's edge or a light switch, the patch gets a signature and the minimum reappears. So the window must be larger than the largest blank area, which can be hundreds of pixels.</li>
+            <li><b>But windows blur boundaries.</b> A window that crosses a depth edge is pulled towards the depth of whichever side has more texture ("foreground fattening"): objects look wider than they are.</li>
+            <li><b>The way out is propagation.</b> Instead of a big window, let neighbouring pixels share information along paths, so a textureless pixel inherits the depth of the textured pixels at the ends of the wall. That is what semi-global matching does along 1D paths and what learned 3D convolutions and iterative updates do with learned rules.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "local matching needs texture inside the window; big windows fatten foregrounds; the fix is to propagate evidence with a smoothness prior (SGM) or learned context (3D convolutions, iterative refinement, monocular priors)".</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why is census so popular in hardware and in cars?</summary><div class="why-body">
+          <p>The census transform of a pixel is a bit string: for each neighbour in, say, a 7 × 7 window, 1 if the neighbour is darker than the centre, else 0. The matching cost between two pixels is the number of bits that differ (Hamming distance).</p>
+          <ul>
+            <li><b>Invariant to monotonic brightness changes.</b> If one camera has a different gain, exposure or gamma, the order "darker than the centre" is unchanged, so the bit string is unchanged. SAD would see a large cost.</li>
+            <li><b>Robust to outliers.</b> A single wild pixel flips at most one bit, while it can dominate an SSD sum.</li>
+            <li><b>Cheap in silicon.</b> Comparisons and a population count, no multiplications: ideal for FPGAs and ASICs.</li>
+          </ul>
+          <p>Its weakness: it discards the size of intensity differences, so it is weak on low-contrast texture and sensitive to noise around the centre pixel's value.</p>
+          <p class="tip"><b>In an interview:</b> say census plus SGM as the classical production baseline, and give the reason (gain invariance between two separately exposed cameras, cheap logic).</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Semi-global matching.</b> Hirschmüller's idea: approximate the 2D smoothness energy by several 1D problems that can each be solved exactly by dynamic programming. Along a path direction r (left to right, top to bottom, the diagonals; the paper asks for at least 8 directions and recommends 16), the aggregated cost at pixel p and disparity d is</p>
+          \[ L_r(p, d) = C(p, d) + \min\big( L_r(p{-}r, d),\; L_r(p{-}r, d{\pm}1) + P_1,\; \min_k L_r(p{-}r, k) + P_2 \big) - \min_k L_r(p{-}r, k). \]
+          <p>Staying at the same disparity costs nothing, a step of one pixel costs P<sub>1</sub> (slanted surfaces), and any larger jump costs P<sub>2</sub> ≥ P<sub>1</sub> (depth discontinuities); the last term only keeps the numbers from growing. The path costs are summed over all directions and WTA picks the disparity. The total work is O(W·H·D) per direction, the same order as computing the costs themselves, and the passes are regular enough for FPGAs and GPUs. The paper lowers P<sub>2</sub> where neighbouring pixels differ strongly in intensity (never below P<sub>1</sub>), so that depth may jump at colour edges.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why is it called "semi"-global, and what does each path miss?</summary><div class="why-body">
+          <ol>
+            <li><b>The global energy.</b> E(D) = Σ<sub>p</sub> C(p, d<sub>p</sub>) + Σ<sub>neighbours p,q</sub> V(d<sub>p</sub>, d<sub>q</sub>), with V = 0, P<sub>1</sub> or P<sub>2</sub>. On a 2D grid with such a penalty, the exact minimum is NP-hard to find.</li>
+            <li><b>On a 1D chain it is easy.</b> Along a single row the neighbours form a chain, and dynamic programming finds the exact minimum in O(N·D) (with the min-over-k trick, not O(N·D²)). The recurrence above is that dynamic program, run forward.</li>
+            <li><b>Several chains approximate the grid.</b> One path direction gives streaks: errors propagate along the row. Summing 8 or 16 directions lets each pixel collect evidence from every side, so the streaks average out. It is "semi" global: each pixel's decision uses information from far away, but only along straight lines, and the combined result is not the minimum of any single energy.</li>
+            <li><b>What it still misses.</b> Large textureless regions bounded only on one side, repeated patterns (the dynamic program happily follows the wrong period), and occlusions, which it cannot model; the left-right check marks those afterwards.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> A 1248 × 384 KITTI image with D = 128 has 61 M cost cells. Each of 8 paths visits every cell once with a handful of comparisons: about 0.5 billion simple operations, which hardware matchers run at video rate.</p></div>
+          <p class="tip"><b>In an interview:</b> write the recurrence, explain P<sub>1</sub> (slopes) against P<sub>2</sub> (jumps), and say "exact 1D dynamic programming along 8 or 16 directions, summed, as a cheap stand-in for an NP-hard 2D MRF".</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why does the left-right check find occlusions?</summary><div class="why-body">
+          <p>Compute the disparity map twice: D<sub>L</sub> with the left image as reference (match x to x − d) and D<sub>R</sub> with the right image as reference (match x to x + d). For a pixel visible in both images, the two maps agree: D<sub>R</sub>(x − D<sub>L</sub>(x)) = D<sub>L</sub>(x). For a left pixel that is <b>occluded</b> in the right image, there is no true match, so D<sub>L</sub>(x) points to some wrong right pixel, usually one on the foreground object, whose own D<sub>R</sub> is the foreground's disparity; the two disagree and the pixel is flagged.</p>
+          <p>Occlusions in the left view appear just to the left of a foreground object, with a width equal to the difference between the foreground's and the background's disparities (12 px in the scanline widget below: 20 − 8). The check also flags plain mismatches, so it is a filter, not a labeller: production systems fill the flagged pixels from the background side, because an occluded pixel is always farther than its occluder.</p>
+          <p class="tip"><b>In an interview:</b> "occluded pixels have no correct match; the two one-sided maps disagree there; fill from the background neighbour".</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="ls3Scan">
+          <header><h3>Scanline matcher on a synthetic stereo pair</h3><span class="eyebrow">Computed in your browser</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Method</span><div class="seg" id="ls3Meth"><button type="button" data-v="wta">Winner-take-all</button><button type="button" data-v="soft">Soft-argmin</button><button type="button" data-v="sgm">Semi-global</button></div></div>
+              <label class="ctl"><span>Window</span><input type="range" id="ls3H" min="0" max="5" step="1" value="2"><output id="ls3Ho"></output></label>
+              <label class="ctl"><span>Image noise σ</span><input type="range" id="ls3N" min="0" max="0.06" step="0.005" value="0.02"><output id="ls3No"></output></label>
+              <label class="ctl" id="ls3TauRow"><span>Softmax temperature τ</span><input type="range" id="ls3T" min="0.001" max="0.03" step="0.001" value="0.003"><output id="ls3To"></output></label>
+              <label class="ctl" id="ls3P2Row"><span>Jump penalty P<sub>2</sub> (P<sub>1</sub> = P<sub>2</sub>/4)</span><input type="range" id="ls3P" min="0" max="0.3" step="0.01" value="0.12"><output id="ls3Po"></output></label>
+              <label class="check"><input type="checkbox" id="ls3LR"> Left-right check</label>
+            </div>
+            <div class="scroll-x"><canvas class="ls3-scan" id="ls3Cv" width="600" height="260" role="img" aria-label="Left and right scanlines, the cost volume over position and disparity, the true disparity as a line and the estimate as dots"></canvas></div>
+            <div class="results" id="ls3SRes"></div>
+            <p class="figcap">One 200-pixel row of a rectified pair: a background at disparity 8 with a 35-pixel plain stretch, and an object at disparity 20 that hides a 12-pixel strip of background from the right camera. Cost: mean absolute difference over the window, disparities 0 to 31; the cost image is normalized per column (dark = low cost). The line is the true disparity, dots the estimate. "Semi-global" runs SGM's recurrence left-to-right and right-to-left along this one row and sums them; real SGM uses 8 or 16 directions in 2D. The first 32 columns, where a match can fall off the right image, are not scored. Seed 1, fixed.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> With the default 5-pixel window and winner-take-all, the textured background is right almost everywhere (0.24 px mean error, 3% of pixels off by more than 1 px), but the plain stretch is 94% wrong and the occluded strip 100% wrong. Shrink the window to 1 pixel: even the textured part fails (76% wrong), because one gray value matches many disparities. Switch to semi-global: the plain stretch drops to 0% wrong (0.63 px mean error), because the penalty carries the disparity in from both ends; the occluded strip stays wrong, since no method can match what one camera cannot see. Tick the left-right check: with semi-global it flags 100% of the occluded strip and 2% of the textured pixels. Soft-argmin on these hand-made costs is worse than winner-take-all (0.41 px against 0.24 px at τ = 0.003, and 94% wrong at τ = 0.03): the costs are too flat, so the expectation is dragged towards the middle of the range, the bias of the next section.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== LEARNED COSTS ===================== -->
+    <section class="sec" id="learned" data-title="Learned costs and cost volumes">
+      <div class="slide">
+        <h2>Learned costs and 4D cost volumes</h2>
+        <div class="prose">
+          <p><b>MC-CNN: learn only the cost.</b> Žbontar and LeCun trained a siamese network on KITTI and Middlebury to say whether two small patches show the same point, using pairs at the true disparity as positives and pairs at a nearby wrong disparity as negatives. Its output replaced SAD or census as step 1; the rest of the pipeline (aggregation, SGM, left-right check, filters) stayed classical. It topped the KITTI and Middlebury tables of its time, which showed that the weakest link was the cost itself. It still decided pixel by pixel what matches, with no notion of objects.</p>
+          <p><b>DispNetC: end to end with a correlation layer.</b> Mayer et al. needed far more training data than KITTI's 200 pairs, so they rendered about 35,000 synthetic stereo frames with exact disparity. DispNetC computes features for both images, then a <b>1D correlation layer</b>: for each left pixel and each shift d (up to 40 at its feature resolution, 160 px in the image), the dot product of the left feature with the right feature d columns away. The resulting stack of correlation maps, one channel per disparity, goes into an ordinary 2D encoder–decoder that regresses disparity. Fine-tuned on KITTI 2015 it reached 4.34% D1-all at 0.06 s per pair (its table 3): fast, but blurry at edges.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why did synthetic data work for stereo when it often fails for recognition?</summary><div class="why-body">
+          <ol>
+            <li><b>Matching is local and geometric.</b> Recognizing a car needs the statistics of real cars; matching a patch to its shifted copy needs only that the same surface looks the same in both views. Random objects flying in front of random backgrounds (FlyingThings3D) teach that skill with exact labels at every pixel.</li>
+            <li><b>Labels are free and perfect.</b> The renderer knows each pixel's depth, so every pixel is labelled, including the hard ones (thin structures, occlusions) that a laser scanner on a car misses. KITTI's ground truth is sparse and absent on glass and the sky.</li>
+            <li><b>The gap is in appearance, not geometry.</b> What transfers badly is texture statistics, lighting, noise and reflections. Fine-tuning on a few hundred real pairs closed the gap for KITTI; FoundationStereo's answer in 2025 was more diverse and more realistic rendering at a scale of a million pairs, plus features from a network pretrained on real images.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> link it to <a href="#m16-l02">16.2</a>: synthetic data works best for tasks defined by geometry with exact labels; the domain gap is in appearance, so diversify rendering and borrow real-image features.</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>GC-Net: a 4D cost volume.</b> Kendall et al. did not collapse the features to one correlation number per disparity. For each disparity d, they concatenated each left feature with the right feature d columns away and kept the whole vector, giving a volume of shape D × H × W × 2F. With F = 32 features computed at half resolution and a maximum disparity of 192, the volume is ½D × ½H × ½W × 64 (their table 1). A stack of <b>3D convolutions</b>, in an encoder–decoder with skip connections like a 3D U-Net (<a href="#m07-l03">7.3</a>), learns to turn this volume into a cost per disparity, using context across neighbouring pixels <i>and</i> neighbouring disparities, which is learned aggregation and optimization in one. It reached 2.87% D1-all on the KITTI 2015 test set (2.61% on non-occluded pixels; table 3b) at 0.9 s per pair.</p>
+          <p><b>The soft-argmin.</b> Taking the minimum of the cost over d (argmin) is not differentiable: its output jumps between integers and its gradient is zero almost everywhere. GC-Net turns the negated costs into a probability over disparities with a softmax and reads out the expected value:</p>
+          \[ \hat d = \sum_{d=0}^{D_{\max}} d \cdot \sigma(-c_d), \qquad \sigma(-c)_d = \frac{e^{-c_d}}{\sum_k e^{-c_k}} . \]
+          <p>This is differentiable, gives sub-pixel values for free, and lets the network train with a plain L1 loss on disparity. Its price: it is the <b>mean</b> of the distribution, which is the right answer only if the distribution has one symmetric peak. The paper says so itself: with several modes, the soft-argmin averages them.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why is the soft-argmin differentiable and sub-pixel, when argmin is neither?</summary><div class="why-body">
+          <ol>
+            <li><b>Argmin is piecewise constant.</b> As the costs change slightly, argmin stays at the same integer until another disparity takes over, then jumps. Its derivative with respect to every cost is zero, except at the jump where it does not exist. No gradient reaches the network.</li>
+            <li><b>The expectation moves smoothly.</b> d̂ = Σ d p<sub>d</sub> with p = softmax(−c). Lower one cost c<sub>j</sub> a little and p<sub>j</sub> grows a little, so d̂ moves a little towards j. The exact derivative is ∂d̂/∂c<sub>j</sub> = −p<sub>j</sub>(j − d̂) (M3): disparities above the current estimate pull it up when their cost drops, those below pull it down, each in proportion to its probability.</li>
+            <li><b>Sub-pixel for free.</b> If the network makes a symmetric peak centred between 20 and 21, the expectation is 20.4 or wherever the centre is, with no parabola fit. The scanline widget above, run on a peaked distribution, gives 20.400 for a peak centred at 20.4.</li>
+            <li><b>Scale matters.</b> The softmax of −c is peaked only if the costs differ by several units. A network can learn to scale its costs (GC-Net notes that it pre-scales them to control the peakiness); hand-made SAD costs of 0.01 to 0.3 give an almost flat distribution, which is why the soft-argmin did badly on them in the scanline widget unless τ was tiny.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "soft-argmin is the expectation under softmax(−cost); gradient −p<sub>j</sub>(j − d̂); sub-pixel and trainable with L1, but it is a mean, so it is only right for a unimodal symmetric distribution".</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="ls3Soft">
+          <header><h3>Soft-argmin bias with a two-peaked cost</h3><span class="eyebrow">Exact computation</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <label class="ctl"><span>Second peak at</span><input type="range" id="ls3M2" min="0" max="63" step="1" value="44"><output id="ls3M2o"></output></label>
+              <label class="ctl"><span>Weight of second peak</span><input type="range" id="ls3W2" min="0" max="0.6" step="0.01" value="0.3"><output id="ls3W2o"></output></label>
+              <label class="ctl"><span>Flat floor (share of mass)</span><input type="range" id="ls3Fl" min="0" max="0.3" step="0.01" value="0"><output id="ls3Flo"></output></label>
+              <label class="ctl"><span>Peak width</span><input type="range" id="ls3Sg" min="0.5" max="4" step="0.1" value="1.5"><output id="ls3Sgo"></output></label>
+              <label class="ctl"><span>Window half-width δ</span><input type="range" id="ls3Dl" min="1" max="8" step="1" value="4"><output id="ls3Dlo"></output></label>
+              <label class="check"><input type="checkbox" id="ls3Tgt"> Show a unimodal training target (AcfNet style, σ = 1)</label>
+            </div>
+            <div class="scroll-x"><svg class="diag ls3-plot" id="ls3SoSvg" viewBox="0 0 640 250" role="img" aria-label="Probability over 64 disparities with two peaks, and where the argmax, the soft-argmin and the windowed estimate land"></svg></div>
+            <div class="results" id="ls3SoRes"></div>
+            <p class="figcap">The true disparity is 20. The distribution mixes a Gaussian bump at 20 (the right match), a second bump (a repeated pattern or the background behind a thin object) and an optional flat floor (a textureless pixel's uncertainty). "Window" is the expectation over the most probable disparity ± δ, renormalized: the idea of PDS's sub-pixel MAP estimator (δ = 4 in that paper). The unimodal target is softmax(−|d − 20|/σ), the shape AcfNet trains the cost volume towards.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> With 30% of the mass on a wrong peak at 44, the soft-argmin reports 27.20, a 7.2 px error, at a disparity where the network itself gives almost no probability; the argmax and the window both say 20.00. The error is exactly the weight times the distance between the peaks, 0.3 × 24 (M3). Move the second peak next to the first (around 23 to 24): the estimates converge, because a mean of two nearby bumps is still near both. Set the second weight to 0 and add a 10% flat floor: the soft-argmin drifts to 21.15, pulled towards the middle of the range (31.5); a textureless pixel on a far wall, with a true disparity near 0, is pulled outward the same way, which turns into a large depth error.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>How practice handles the bias.</b> Three answers, used together.</p>
+          <ul>
+            <li><b>Make the distribution unimodal by training.</b> A loss on the disparity alone does not care what the distribution looks like, only its mean. AcfNet (AAAI 2020) adds a loss on the cost volume itself, pulling each pixel's distribution towards softmax(−|d − d<sub>gt</sub>|/σ), with σ predicted from a confidence; with the distribution trained to one peak, the mean is the mode.</li>
+            <li><b>Read out locally.</b> PDS (NeurIPS 2018) takes the most probable disparity and averages only in a window around it, which keeps sub-pixel accuracy and ignores the far peak. Many later networks use a top-k or windowed variant at inference.</li>
+            <li><b>Refine iteratively.</b> RAFT-style models (next section) start from an estimate and repeatedly look up the cost only near it, so a distant second peak never enters the update.</li>
+          </ul>
+          <p><b>Better volumes: PSMNet and GwcNet.</b> PSMNet (Chang and Chen, CVPR 2018) added spatial pyramid pooling for context and a stacked-hourglass 3D network over a ¼D × ¼H × ¼W × 64 concatenation volume: 2.32% D1-all on KITTI 2015 at 0.41 s. GwcNet (Guo et al., CVPR 2019) observed that a concatenation volume makes the 3D network learn similarity from scratch, while a single correlation channel (DispNetC) throws information away; it splits 320 feature channels into 40 groups and computes one correlation per group, then concatenates a small 24-channel concatenation volume: 2.11% D1-all at 0.32 s (its KITTI 2015 table).</p>
+        </div>
+        <details class="why"><summary data-k="Why">Correlation, concatenation or group-wise: what does each volume let the network learn?</summary><div class="why-body">
+          <ul>
+            <li><b>Full correlation</b> (DispNetC): one number per pixel and disparity, the dot product of the two feature vectors. Cheap (a 3D volume), and similarity is explicit, but a 64-dimensional comparison is squeezed into one number; two very different mismatches can give the same score.</li>
+            <li><b>Concatenation</b> (GC-Net, PSMNet): keep both feature vectors, 2F channels per cell. Nothing is lost, but the 3D network must learn how to compare them, which costs parameters and data, and the volume is 2F times bigger than a correlation volume.</li>
+            <li><b>Group-wise correlation</b> (GwcNet): split the F channels into G groups and take one dot product per group, so each cell holds G similarity scores. Similarity is explicit (easy to learn from) and richer than one number. With G = 40 over 320 channels, each score compares 8 channels.</li>
+          </ul>
+          <p>FoundationStereo's hybrid volume (next section) combines group-wise correlation with a few reduced concatenated features, the same compromise.</p>
+          <p class="tip"><b>In an interview:</b> name the three, the shape of each, and the trade-off: explicit similarity (cheap, easy to learn, lossy) against raw features (complete, expensive, harder to learn).</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why are 3D convolutions over the cost volume so expensive?</summary><div class="why-body">
+          <p>A 3 × 3 × 3 convolution from C to C channels costs 27·C² multiply-adds per cell of the volume. PSMNet's volume for a 1248 × 384 KITTI image at quarter resolution with D/4 = 48 has 312 × 96 × 48 = 1.44 M cells, so one layer with C = 64 costs 1.44 M × 27 × 64² ≈ 159 G MACs, more than a whole ResNet-50 on a 1248 × 384 image. Stacked hourglasses use dozens of such layers. Memory is as bad: every intermediate volume must be kept for backpropagation. That is the motivation for the two later moves: iterative refinement, which drops 3D convolutions, and cascades, which shrink the volume (part 2's calculator gives the numbers).</p>
+          <p class="tip"><b>In an interview:</b> give the cost per cell, 27·C², and multiply by the number of cells; it explains why cost-volume models run at quarter resolution and why D is a hyperparameter you pay for.</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== ITERATIVE AND FOUNDATION ===================== -->
+    <section class="sec" id="iterative" data-title="Iterative refinement and foundation models">
+      <div class="slide">
+        <h2>Iterative refinement and stereo foundation models</h2>
+        <div class="prose">
+          <p><b>RAFT in one paragraph.</b> RAFT (Teed and Deng, ECCV 2020) was built for optical flow, the 2D motion of every pixel between two frames (lesson <a href="#m14-l01">14.1</a> covers it fully). Its recipe has three parts. First, compute features for both images once and take the dot product of <i>every</i> pixel in one image with <i>every</i> pixel in the other: an all-pairs correlation volume, pooled into a pyramid of coarser versions. Second, keep a current estimate (initially zero) and a hidden state. Third, repeat a small update many times: at each pixel, look up the correlation values in a small neighbourhood around where the current estimate points, at every pyramid level, feed them with the hidden state into a convolutional GRU, and let it output a correction to add to the estimate. The loss supervises every iteration's output, with weights that grow towards the last one. No 3D convolutions, a fixed-size update, and as many iterations at test time as you can afford.</p>
+          <p><b>RAFT-Stereo.</b> For rectified stereo the correlation is needed only along rows: dot products between pixels on the same row give an H × W × W volume, built with one matrix multiplication and pooled along the last dimension into a 4-level pyramid. Three convolutional GRUs at 1/8, 1/16 and 1/32 resolution exchange information, and only the finest one reads the correlation and outputs the disparity update. It trained with 22 iterations and tested with 32 (80 for ETH3D), with a loss Σ γ<sup>N−i</sup>|d<sub>gt</sub> − d<sub>i</sub>| and γ = 0.9. It reported 1.96% D1-all on KITTI 2015 and first place on Middlebury (4.74% bad-2), and a real-time variant ran at 26 frames per second on KITTI-size images.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does iterative refinement avoid both the soft-argmin bias and the 3D-convolution cost?</summary><div class="why-body">
+          <ol>
+            <li><b>Look only near the current estimate.</b> Each update reads correlation values within a few pixels of where the estimate points, at several pyramid levels. A wrong peak 24 pixels away is visible only at a coarse level, blurred, and once the estimate is near the right peak, the far one no longer enters the lookup. The output is a sum of corrections, not a mean over the whole range.</li>
+            <li><b>Memory scales with the image, not with D × C.</b> The all-pairs row correlation is one number per pair, H × W × W, and needs no C channels and no 3D network. A KITTI-size image at 1/4 resolution (312 × 96 pixels) gives 312 × 96 × 312 = 9.3 M numbers, against PSMNet's 1.44 M cells × 64 channels = 92 M for a single volume layer.</li>
+            <li><b>Compute is adjustable.</b> The same network can run 8 iterations on a robot and 32 offline; accuracy degrades gracefully. A cost-volume network has a fixed cost.</li>
+            <li><b>Its weakness:</b> many sequential iterations (latency), and a start from zero that can converge to a wrong local optimum in large textureless or reflective areas. IGEV-Stereo's answer is to start from a good initial estimate.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "RAFT replaces global regularization with a learned local search: all-pairs correlation once, then a GRU reads the cost near the current estimate and adds corrections; iterations trade compute for accuracy at test time".</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>IGEV-Stereo: both ideas.</b> Xu et al. (CVPR 2023) build a group-wise correlation volume, regularize it with a light 3D U-Net into a <b>geometry encoding volume</b>, take a soft-argmin of it as the starting disparity, and let a ConvGRU refine from there while reading both the geometry volume and RAFT-style all-pairs correlations. Starting near the answer pays: with 3 iterations it reached 0.58 px EPE on Scene Flow in about 100 ms, where RAFT-Stereo needed 32 iterations for 0.61 px in about 440 ms; with its full schedule it reported 0.47 px on Scene Flow and 1.59% D1-all on KITTI 2015 at 0.18 s (its table 5, where RAFT-Stereo's entry reads 1.82%; RAFT-Stereo's own paper reports 1.96%, so compare within one table).</p>
+          <p><b>FoundationStereo: generalization as the goal.</b> Until 2024, top KITTI numbers came from models fine-tuned on KITTI, and the same models did much worse on other real data. Wen et al. (NVIDIA, CVPR 2025) aimed at <b>zero-shot</b> accuracy, no fine-tuning on the target. Three ingredients:</p>
+          <ul>
+            <li><b>Data.</b> The FoundationStereo Dataset (FSD): about one million synthetic stereo pairs rendered for diversity and realism, with an automatic self-curation step that removes ambiguous samples.</li>
+            <li><b>Monocular priors.</b> Features of a frozen Depth Anything V2 (lesson <a href="#m15-l04">15.4</a>) adapted by a side-tuned CNN, so the matcher knows what surfaces look like in real images. It uses the monocular network's features, not its depth output, since that depth has an unknown scale.</li>
+            <li><b>Long-range filtering of the cost.</b> A hybrid volume (group-wise correlation with 8 groups plus 14 reduced feature channels) filtered by convolutions split into a spatial and a disparity part, and four transformer blocks that attend along the disparity axis; a soft-argmin gives the initial disparity and GRU iterations refine it (22 in training, 32 at test).</li>
+          </ul>
+        </div>
+        <details class="why"><summary data-k="Why">Why do monocular priors help a stereo matcher, when stereo is the "real" depth signal?</summary><div class="why-body">
+          <ol>
+            <li><b>Matching fails where appearance carries the answer.</b> A white wall, a window, a glossy car door: the two views give no reliable correspondence, but a person still knows the wall is flat and continues the floor's depth. A monocular depth network (<a href="#m15-l04">15.4</a>) has learned exactly those cues from millions of real images.</li>
+            <li><b>Stereo supplies what monocular depth lacks.</b> Monocular depth has no reliable scale and its error grows with range; stereo gives metric depth wherever matching works. Combined, the matcher propagates metric depth from textured pixels along surfaces that the monocular features say belong together.</li>
+            <li><b>Why features, not depth.</b> FoundationStereo takes the frozen network's latent features rather than its depth map, because the depth output has an unknown scale and shift per image; the features carry surface and boundary information without that ambiguity.</li>
+            <li><b>The risk.</b> Where the prior is wrong (a photo of a scene on a wall, a mirror), it can override weak geometric evidence. Lesson <a href="#m15-l10">15.10</a> returns to such cue conflicts for feed-forward 3D models.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "geometry where it is observable, learned priors where it is not": the module's thread. Name the failure: the prior can win against real but weak parallax.</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <h3>Zero-shot results (FoundationStereo, table 2)</h3>
+        <div class="scroll-x">
+          <table class="wrap">
+            <thead><tr><th>Method</th><th>Trained on</th><th class="num">Middlebury BP-2</th><th class="num">ETH3D BP-1</th><th class="num">KITTI-12 D1</th><th class="num">KITTI-15 D1</th></tr></thead>
+            <tbody>
+              <tr><td>RAFT-Stereo</td><td>Scene Flow only</td><td class="num">12.6</td><td class="num">3.3</td><td class="num">4.7</td><td class="num">5.5</td></tr>
+              <tr><td>IGEV-Stereo</td><td>Scene Flow only</td><td class="num">8.8</td><td class="num">4.0</td><td class="num">5.2</td><td class="num">5.7</td></tr>
+              <tr><td>NMRF</td><td>Scene Flow only</td><td class="num">7.5</td><td class="num">3.8</td><td class="num">4.2</td><td class="num">5.1</td></tr>
+              <tr><td>FoundationStereo</td><td>Scene Flow only</td><td class="num">5.5</td><td class="num">1.8</td><td class="num">3.2</td><td class="num">4.9</td></tr>
+              <tr><td>Selective-IGEV</td><td>any data except the four targets</td><td class="num">7.5</td><td class="num">3.4</td><td class="num">3.2</td><td class="num">4.5</td></tr>
+              <tr class="tot"><td>FoundationStereo</td><td>any data except the four targets (incl. FSD)</td><td class="num">1.1</td><td class="num">0.5</td><td class="num">2.3</td><td class="num">2.8</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="figcap">Error rates in percent, lower is better; no model was trained on the four target datasets. BP-x: share of pixels with error above x px. Values from FoundationStereo's table 2 (arXiv v4, April 2025). Fine-tuned leaderboard numbers are a different setting and are not mixed in here. The paper reports about 0.7 s per 375 × 1242 pair on an A100 and says the model is not yet optimized for speed; its supplement gives 8.1 s and 18.5 GB at full Middlebury resolution on an RTX 3090.</p>
+        <div class="prose">
+          <p><b>Two things to read from it.</b> First, the architecture alone helps (the Scene Flow rows: 5.5% against 7.5 to 12.6% on Middlebury), but the large jump comes from the data (1.1%). Second, the error on KITTI 2015 zero-shot, 2.8% D1, is close to what fine-tuned models reached a few years earlier, which is what "foundation model" means in practice here: good enough out of the box that fine-tuning becomes optional.</p>
+          <p><b>Active depth, in brief.</b> Stereo is passive: it needs texture and light. Active sensors make their own signal. <b>Structured light</b> projects a known pattern (stripes or a pseudo-random dot field) and triangulates between the projector and a camera, exactly the stereo geometry with the projector as the second camera; it fails in sunlight, which drowns the pattern, and at range. <b>Active stereo</b> (the RealSense D400 family) projects a dot pattern only to add texture to a normal stereo pair, so it still works outdoors without the pattern. <b>Time of flight</b> measures the round-trip time of light, directly (pulses, as in LiDAR) or indirectly (the phase shift of modulated light); its error does not grow with Z² the way triangulation does, but it suffers from multipath reflections and limited resolution. LiDAR for driving is lesson <a href="#m15-l06">15.6</a>.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does a projector turn structured light into a stereo problem, and why does sunlight kill it?</summary><div class="why-body">
+          <p>A projector is a camera run backwards: each pattern element leaves along a known ray. If the camera sees an element at pixel x and its pattern identifies which projector ray it came from, the point is the intersection of two known rays, which is triangulation with the projector as the second "view" and the projector–camera distance as the baseline. All of this lesson's geometry holds, including σ<sub>Z</sub> ∝ Z²/B.</p>
+          <p>The pattern must stand out against ambient light. An eye-safe projector in a phone or depth camera spreads a small optical power over the whole scene, while direct sunlight contains a large near-infrared component at every point. Narrow-band filters help, but outdoors, a few metres away, the pattern's contrast falls below the noise. That is why structured light is an indoor and close-range technology (face unlock, indoor scanning), and why outdoor depth uses passive or active stereo, time of flight with strong pulses, or LiDAR.</p>
+          <p class="tip"><b>In an interview:</b> "structured light is stereo with a projector as the second camera; it needs to beat ambient light, so it is short-range and indoor".</p>
+        </div></details>
+      </div>
+    </section>
