@@ -1,0 +1,400 @@
+    <!-- ===================== OVERVIEW ===================== -->
+    <section class="sec" id="intro" data-title="Overview">
+      <div class="slide hero">
+        <div class="eyebrow">Module 15 · 3D Vision, Depth and Scene Reconstruction</div>
+        <h1>LiDAR 3D object detection</h1>
+        <p class="lede">A spinning LiDAR fires a few dozen laser beams at fixed elevation angles and times the echoes, so every point it returns is a measured position in metres, not an estimate. That is why driving stacks lean on it for 3D boxes. But the points are few and uneven: a car at 10 m gets hundreds, the same car at 60 m a handful, and on flat ground a 32-beam sensor on a car roof returns nothing at all from a pedestrian beyond about 79 m. Detectors therefore turn the cloud into a regular grid seen from above (voxels, pillars, a bird's-eye-view map), run fast convolutions there, and predict oriented boxes with seven numbers each. This lesson follows that line from VoxelNet and SECOND through PointPillars to CenterPoint's centre heatmaps and today's fully sparse long-range detectors, with the parts interviewers probe: points on target against range, rotated IoU and why 0.7 is strict, the yaw loss that confuses 0 with π, how KITTI, nuScenes and Waymo score, and the limit that two objects cannot share one cell of the grid.</p>
+        <div class="meta">
+          <span class="pill core">Core · voxels and pillars, rotated IoU, NDS, CenterPoint</span>
+          <span class="pill">≈ 115 min</span>
+          <span class="pill">Builds on <a href="#m06-l08">6.8</a>, <a href="#m15-l05">15.5</a></span>
+          <span class="pill">Leads to <a href="#m15-l07">15.7</a>, <a href="#m14-l04">14.4</a>, <a href="#m16-l07">16.7</a></span>
+        </div>
+      </div>
+      <div class="slide">
+        <h3>After this lesson you can</h3>
+        <ul class="objectives">
+          <li><span>estimate how many LiDAR points land on a car, a pedestrian or a cyclist at a given range from the beam spacing and the spin rate, and explain why density falls with range squared and stops entirely on flat ground beyond a computable range;</span></li>
+          <li><span>write down a 3D box (centre, size, yaw) in a stated frame, compute BEV and 3D IoU for rotated boxes by polygon clipping, and say how much centre and yaw error a 0.7 threshold tolerates;</span></li>
+          <li><span>explain KITTI's AP with 11 against 40 recall points, nuScenes' NDS with its centre-distance matching and true-positive errors, and Waymo's heading-weighted APH, and say which errors each one rewards;</span></li>
+          <li><span>trace VoxelNet, SECOND and PointPillars from points to boxes, and explain the sin(Δθ) loss, why it needs a direction classifier, and what each design bought in speed;</span></li>
+          <li><span>describe CenterPoint's centre heatmaps, velocity head, greedy tracking and second stage, and choose a BEV cell size from the collision limit; place sparse transformers, fully sparse detectors and camera fusion in the same picture.</span></li>
+        </ul>
+        <details class="why"><summary data-k="How to use">How the "Why?" blocks in this lesson work</summary><div class="why-body">
+          <p>The main text gives every claim with a short reason. Blocks like this one hold the full explanation: the step-by-step argument, a worked example with numbers, and what to say in an interview. They are optional. Skip them on a first read if the short reason is enough, and open them when you could not defend the claim to an interviewer who keeps asking "why?". The buttons in the overview open or close all of them at once.</p>
+        </div></details>
+        <div class="note"><b>Where this lesson sits in the module.</b> Module 15 follows two threads. <i>What is measured and what is inferred:</i> a LiDAR measures range directly, so this lesson is on the measured side, unlike the camera-only depth of <a href="#m15-l04">15.4</a> and <a href="#m15-l07">15.7</a>; what the detector still infers is what the object is and where its unseen sides are. <i>Which representation:</i> raw points (<a href="#m15-l05">15.5</a>), voxels, pillars and bird's-eye-view grids here, each with its memory and compute cost. Numbers use the module's <b>shared street</b>: the nuScenes-style rig with a 32-beam LiDAR mounted 1.84 m up, and a car (4.5 × 1.8 × 1.5 m), a pedestrian (0.6 × 0.6 × 1.7 m) and a cyclist (1.8 × 0.6 × 1.7 m) at 10, 30, 60 and 128 m. Point networks (PointNet, sparse convolution) are taught in <a href="#m15-l05">15.5</a>; IoU, AP and NMS in <a href="#m06-l01">6.1</a>; CenterNet's heatmaps in <a href="#m06-l08">6.8</a>; tracking in <a href="#m14-l04">14.4</a>; why a car carries a LiDAR at all in <a href="#m16-l07">16.7</a>.</div>
+      </div>
+    </section>
+
+    <!-- ===================== HISTORY ===================== -->
+    <section class="sec" id="history" data-title="Where this comes from">
+      <div class="slide">
+        <h2>Where this comes from</h2>
+        <div class="prose">
+          <p><b>A benchmark and a sensor.</b> KITTI (Geiger et al., CVPR 2012) put a Velodyne HDL-64E on a car: 64 beams at 10 Hz, about 100,000 points per turn, with cameras alongside. Its 3D object benchmark (7,481 training and 7,518 test frames) asked for oriented 3D boxes of cars, pedestrians and cyclists and scored them by 3D IoU. Image detectors of the time worked on dense pixel grids; a LiDAR sweep is an unordered set of 3D points, dense near the car and nearly empty far away. The first question was how to feed it to a network.</p>
+          <p><b>Projections first.</b> MV3D (Chen et al., CVPR 2017) rendered the cloud into views a 2D network could read, a bird's-eye view among them, proposed 3D boxes in the bird's-eye view and fused region features with the camera image. Rendering by hand-made rules (height, density and intensity per cell) threw information away, and the next step was to learn the encoding.</p>
+          <p><b>Learned voxels, then sparse, then flat.</b> VoxelNet (Zhou and Tuzel, CVPR 2018; arXiv November 2017) learned a feature for each voxel from its points and ran 3D convolutions over the voxel grid, end to end. It took 225 ms per frame, 170 ms of it in the 3D convolutions. SECOND (Yan, Mao and Li, <i>Sensors</i> 2018) replaced them with sparse convolutions that compute only where points are, and added a yaw loss and an augmentation that are still used. PointPillars (Lang et al., CVPR 2019) dropped the vertical voxel axis altogether: one learned feature per vertical column, scattered into a 2D "pseudo-image", then only 2D convolutions, at 62 Hz. PointRCNN (Shi, Wang and Li, CVPR 2019) went the other way, working on the points themselves (lesson <a href="#m15-l05">15.5</a>'s PointNet++ line).</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why could a sensor that measures 3D positions not simply be fed to an image detector?</summary><div class="why-body">
+          <ol>
+            <li><b>No grid.</b> A convolution needs values on a regular lattice. A sweep is a list of (x, y, z, intensity) in whatever order the sensor fired; there is no "pixel to the right".</li>
+            <li><b>Uneven density.</b> Points per square metre fall with range squared (the next section). A fixed-size neighbourhood holds hundreds of points near the car and none far away.</li>
+            <li><b>Mostly empty.</b> Points lie on surfaces. A 3D grid over the scene is overwhelmingly empty space, so dense 3D convolution spends almost all its arithmetic on zeros: that is exactly VoxelNet's 170 ms.</li>
+            <li><b>The answer of the field.</b> Choose a grid where the data is regular enough (voxels or pillars), learn the per-cell encoding from the points (VoxelNet's feature encoder, PointNet-style), and skip the empty cells (sparse convolution) or collapse the axis that carries least (PointPillars' vertical one). Everything after the grid is a 2D detector in the bird's-eye view.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Points are unordered, uneven and sparse. Detectors learn a per-voxel or per-pillar encoding from the points, then work on a bird's-eye-view grid where objects don't overlap and keep their metric size, so a 2D detector applies."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>New datasets changed the scoring.</b> nuScenes (Caesar et al., CVPR 2020; released 2019) recorded 1,000 scenes of 20 s with six cameras, five radars and one 32-beam LiDAR at 20 Hz, annotated at 2 Hz, and scored detections by the distance between centres on the ground plane, not IoU, with extra terms for size, orientation, velocity and attribute errors: the nuScenes detection score (NDS). The Waymo Open Dataset (Sun et al., CVPR 2020) brought 1,150 scenes of 20 s, a top LiDAR with 75 m range, and AP weighted by heading accuracy (APH). In 2019 KITTI changed its own AP from 11 to 40 recall points after Simonelli et al. showed a flaw in the old one.</p>
+          <p><b>Centres instead of anchors.</b> CenterPoint (Yin, Zhou and Krähenbühl, CVPR 2021) carried CenterNet's idea (lesson <a href="#m06-l08">6.8</a>) to the bird's-eye view: a heatmap peak at each object centre, then size, height, yaw and velocity regressed there, and tracking by greedy matching of centres. It became the default head of LiDAR detectors. Since then the backbones have moved: points and voxels mixed (PV-RCNN, CVPR 2020), transformers on sparse voxels (DSVT, CVPR 2023), and detectors that never build a dense grid at all, for ranges of 200 m (FSD, NeurIPS 2022; VoxelNeXt, CVPR 2023). Fusion with cameras went from decorating points with image semantics (PointPainting, CVPR 2020) to fusing both in one bird's-eye-view grid (BEVFusion, 2022).</p>
+        </div>
+      </div>
+      <div class="slide">
+        <ol class="timeline" aria-label="Milestones">
+          <li><span class="yr">2012</span><span class="ev">KITTI: a 64-beam LiDAR, 3D boxes scored by 3D IoU</span></li>
+          <li><span class="yr">2017</span><span class="ev">MV3D: bird's-eye-view proposals fused with the image</span></li>
+          <li><span class="yr">2017</span><span class="ev">VoxelNet: learned voxel features, 3D convolutions, end to end</span></li>
+          <li><span class="yr">2018</span><span class="ev">SECOND: sparse convolution, sin(Δθ) loss, ground-truth sampling</span></li>
+          <li><span class="yr">2019</span><span class="ev">PointPillars (62 Hz) and PointRCNN; KITTI moves from AP R11 to R40</span></li>
+          <li><span class="yr">2020</span><span class="ev">nuScenes (NDS) and Waymo Open (APH); PV-RCNN; PointPainting</span></li>
+          <li class="now"><span class="yr">2021</span><span class="ev">CenterPoint: centre heatmaps in BEV, velocity, greedy tracking</span></li>
+          <li><span class="yr">2022</span><span class="ev">FSD: fully sparse detection for long range; BEVFusion</span></li>
+          <li><span class="yr">2023</span><span class="ev">DSVT (sparse voxel transformer) and VoxelNeXt (fully sparse heads)</span></li>
+        </ol>
+      </div>
+      <div class="slide">
+        <h3>Papers for this lesson</h3>
+        <div class="papers">
+          <article class="paper">
+            <span class="tag">Milestone</span>
+            <h4><a href="https://arxiv.org/abs/1711.06396" target="_blank" rel="noopener">VoxelNet: End-to-End Learning for Point Cloud Based 3D Object Detection</a></h4>
+            <span class="cite">Zhou &amp; Tuzel · CVPR · 2018 (arXiv 2017)</span>
+            <p class="read"><b>Read:</b> the voxel feature encoding layer and the timing breakdown in the experiments (where the 225 ms go).</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Core</span>
+            <h4><a href="https://www.mdpi.com/1424-8220/18/10/3337" target="_blank" rel="noopener">SECOND: Sparsely Embedded Convolutional Detection</a></h4>
+            <span class="cite">Yan, Mao &amp; Li · Sensors · 2018</span>
+            <p class="read"><b>Read:</b> the sparse convolutional middle extractor, the sine-error angle loss with the direction classifier, and the ground-truth sampling augmentation.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Core</span>
+            <h4><a href="https://arxiv.org/abs/1812.05784" target="_blank" rel="noopener">PointPillars: Fast Encoders for Object Detection from Point Clouds</a></h4>
+            <span class="cite">Lang, Vora, Caesar, Zhou, Yang &amp; Beijbom · CVPR · 2019</span>
+            <p class="read"><b>Read:</b> section 2 (pillar encoding and the pseudo-image), the loss, and the speed–accuracy discussion.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Milestone</span>
+            <h4><a href="https://arxiv.org/abs/2006.11275" target="_blank" rel="noopener">Center-based 3D Object Detection and Tracking</a></h4>
+            <span class="cite">Yin, Zhou &amp; Krähenbühl · CVPR · 2021 (CenterPoint)</span>
+            <p class="read"><b>Read:</b> the heatmap head and its regression targets, velocity and tracking, the second stage, and tables 5, 6 and 9 (anchors against centres, refinement).</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Benchmark</span>
+            <h4><a href="https://arxiv.org/abs/1903.11027" target="_blank" rel="noopener">nuScenes: A Multimodal Dataset for Autonomous Driving</a></h4>
+            <span class="cite">Caesar et al. · CVPR · 2020</span>
+            <p class="read"><b>Read:</b> the sensor table and the detection metrics (centre distance, the true-positive errors, NDS), and table 4. The <a href="https://github.com/nutonomy/nuscenes-devkit/tree/master/python-sdk/nuscenes/eval/detection" target="_blank" rel="noopener">devkit's detection README</a> is the exact definition.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Benchmark</span>
+            <h4><a href="https://arxiv.org/abs/1912.04838" target="_blank" rel="noopener">Scalability in Perception for Autonomous Driving: Waymo Open Dataset</a></h4>
+            <span class="cite">Sun et al. · CVPR · 2020</span>
+            <p class="read"><b>Read:</b> the LiDAR table and the AP, APH and difficulty-level definitions.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Senior depth</span>
+            <h4><a href="https://arxiv.org/abs/1905.12365" target="_blank" rel="noopener">Disentangling Monocular 3D Object Detection</a></h4>
+            <span class="cite">Simonelli et al. · ICCV · 2019</span>
+            <p class="read"><b>Read:</b> the section on the 11-point AP's flaw (one correct box scores 9.09%) and the 40-point fix KITTI adopted.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Context</span>
+            <h4><a href="https://arxiv.org/abs/2207.10035" target="_blank" rel="noopener">Fully Sparse 3D Object Detection</a></h4>
+            <span class="cite">Fan, Wang, Wang &amp; Zhang · NeurIPS · 2022 (FSD)</span>
+            <p class="read"><b>Read:</b> the "center feature missing" problem and sparse instance recognition; why cost grows with points, not with range.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== LIDAR DATA ===================== -->
+    <section class="sec" id="lidar" data-title="LiDAR data">
+      <div class="slide">
+        <h2>LiDAR data</h2>
+        <div class="prose">
+          <p><b>What a spinning LiDAR returns.</b> A column of lasers, each at a fixed elevation angle, spins about the vertical axis and fires many times per turn. Each echo gives a range \(r\) along a known direction (elevation \(\epsilon\), azimuth \(\phi\)), so the point is</p>
+          \[ (x, y, z) = r\,(\cos\epsilon\cos\phi,\; \cos\epsilon\sin\phi,\; \sin\epsilon) + (0, 0, h_s), \]
+          <p>with \(h_s\) the mounting height. Each point also carries an <b>intensity</b> (how strongly the surface reflected, high for licence plates and lane paint), often a <b>ring</b> index (which laser fired it) and a timestamp. The points of one laser over one turn form a ring; all rings of one turn form a <b>sweep</b>.</p>
+          <p><b>The shared street's sensor.</b> nuScenes uses a Velodyne HDL-32E. Its data sheet: 32 lasers covering +10.67° to −30.67° (41.33°) at 1.33° steps, 5 to 20 Hz, about 695,000 points per second in single-return mode, up to 100 m (nuScenes' own paper quotes ≤ 70 m and rounds the field to −30° to +10°). The user manual adds the firing schedule: all 32 lasers fire once every 46.08 µs, so each laser fires about 21,700 times a second. nuScenes spins it at 20 Hz, which gives 1,085 firings per laser per turn: one point every 0.332° of azimuth, and 32 × 1,085 = 34,720 points per sweep at most. The calibration puts it 1.840 m above the ego vehicle's reference point; the shared street treats that as height above the road.</p>
+        </div>
+        <details class="why"><summary data-k="Detail">Frames that cause bugs: which way is x?</summary><div class="why-body">
+          <p>The shared street uses the <b>ego frame</b>: x forward, y left, z up, metres. nuScenes' boxes and ego poses use it, and the nuScenes supplement places the ego origin at the midpoint of the rear axle. The raw nuScenes LiDAR frame is <i>not</i> that: its calibration quaternion is a rotation of about 90° about z, so in the sensor's own frame x points to the car's right and y forward. KITTI is different again: its labels are in the camera frame (x right, y down, z forward) with the yaw <code>rotation_y</code> about the camera's y axis, while the Velodyne frame is x forward, y left, z up. Waymo uses x forward, y left, z up with the heading measured from x towards y.</p>
+          <p>A box that lands 90° rotated, or mirrored left to right, almost always comes from one of these conversions. Unit tests that round-trip a box through every frame, and a plot of boxes over points in each frame, catch it in minutes.</p>
+          <p class="tip"><b>In an interview:</b> state the frame before the formula: "In the ego frame, x forward, y left, z up, yaw from x towards y." Then mention one real trap, such as KITTI's labels living in the camera frame.</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Density falls with range squared.</b> The beams fan out at fixed angles. An object of height \(H\) and width \(W\) at range \(R\) subtends about \(H/R\) radians vertically and \(W/R\) horizontally, so it catches about \(H/(R\,\delta)\) rows and \(W/(R\,\Delta\phi)\) points per row, with \(\delta\) the angle between rows and \(\Delta\phi\) the azimuth step. Points on the object scale as \(1/R^2\): three times farther, nine times fewer. Lesson <a href="#m16-l07">16.7</a> used the first half of this, rows = angle subtended ÷ angle between rows, to show that a 32-beam LiDAR puts less than one row on a pedestrian at 128 m.</p>
+          <p><b>And on flat ground it stops.</b> A beam aimed below the horizon at angle \(\epsilon &lt; 0\) hits the road at \(h_s/\tan|\epsilon|\). Beyond that range the beam is already in the road, below anything standing on it. The HDL-32E has a beam at exactly 0.00° (it stays at 1.84 m, above a car's or a person's head) and the next one down at −1.33°, which reaches the road at \(1.84/\tan 1.33° \approx 79\) m. So on flat, level ground, nothing lower than the sensor gets a single point beyond about 79 m, whatever the formula's average says. The widget computes both: the average from the formula, and an exact ray cast of every beam against the box.</p>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="bench" id="ld6Pot">
+          <header><h3>Points on target</h3><span class="eyebrow">Computed: formula and exact ray cast</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Object</span><div class="seg" id="ld6PotObj"><button type="button" data-v="0">Car</button><button type="button" data-v="1">Pedestrian</button><button type="button" data-v="2">Cyclist</button></div></div>
+              <div class="ctl"><span>Range preset</span><div class="seg" id="ld6PotPre"><button type="button" data-v="10">10 m</button><button type="button" data-v="30">30 m</button><button type="button" data-v="60">60 m</button><button type="button" data-v="128">128 m</button></div></div>
+              <label class="ctl"><span>Range ahead (m)</span><input type="range" id="ld6PotR" min="5" max="150" step="0.1" value="30"><output id="ld6PotRo"></output></label>
+              <label class="ctl"><span>Offset to the side (m)</span><input type="range" id="ld6PotY" min="-10" max="10" step="0.5" value="0"><output id="ld6PotYo"></output></label>
+              <div class="ctl"><span>Spin rate</span><div class="seg" id="ld6PotHz"><button type="button" data-v="10">10 Hz</button><button type="button" data-v="20">20 Hz</button></div></div>
+              <div class="ctl"><span>Beams over the same field</span><div class="seg" id="ld6PotB"><button type="button" data-v="16">16</button><button type="button" data-v="32">32</button><button type="button" data-v="64">64</button><button type="button" data-v="128">128</button></div></div>
+              <div class="ctl"><span>Vertical field</span><div class="seg" id="ld6PotF"><button type="button" data-v="0">HDL-32E sheet</button><button type="button" data-v="1">Rounded (16.7)</button></div></div>
+            </div>
+            <div class="results" id="ld6PotRes"></div>
+            <div class="scroll-x"><svg class="diag" id="ld6PotStrip" viewBox="0 0 360 92" role="img" aria-label="Elevation angles of the LiDAR beams near the object, with the band of angles the object covers"></svg></div>
+            <div class="scroll-x"><svg class="diag" id="ld6PotPlot" viewBox="0 0 360 214" role="img" aria-label="Points on the object against range: the formula's average and the exact ray cast, on a logarithmic scale"></svg></div>
+            <div class="readout" id="ld6PotOut"></div>
+            <p class="figcap">The LiDAR sits at the origin, 1.84 m above flat, level ground; the object stands on the ground, its length along x, its centre at the chosen range ahead and offset. Formula (lesson <a href="#m16-l07">16.7</a>, M1): rows = 2 arctan(H / 2R) ÷ angle between rows, points per row = the azimuth span of the box ÷ the azimuth step, expected points = their product. Ray cast: every beam at its exact elevation and every firing at its exact azimuth (starting at 0°) intersected with the box, roof included. Beams are evenly spaced over the field (true for the HDL-32E; the 16, 64 and 128 options are hypothetical sensors over the same field). The sheet's 100 m rated range is shown, not applied. No occlusion by other objects, no pitch of the sensor, no missed echoes from dark surfaces.</p>
+          </div>
+          <div class="note" id="ld6PotNote"><b>What to notice.</b> Notes are filled in by the script.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <details class="why"><summary data-k="Why">Why the formula and the ray cast disagree, and which one to quote</summary><div class="why-body">
+          <ol>
+            <li><b>The formula is an average over where the beams happen to fall.</b> If an object subtends 2.4 row spacings, it catches 2 or 3 rows depending on how its edges line up with the beams. Averaged over small shifts of range, the count is 2.4; at one exact position it is an integer.</li>
+            <li><b>The ray cast sees the roof.</b> A car is lower than the sensor (1.5 m against 1.84 m), so beams that pass over its rear face can still drop onto its roof. Near the car this adds points the height-only formula misses: at 10 m the ray cast counts more than the formula.</li>
+            <li><b>The ray cast sees the horizon.</b> For objects lower than the sensor only the downward beams can hit them, and the shallowest downward beam meets the road at a fixed range. Beyond it the formula still promises fractions of a row; the exact count is zero.</li>
+            <li><b>Real roads add noise to both.</b> A road that rises ahead, a sensor pitched down by a fraction of a degree, or a bump in the road moves the cut-off by tens of metres. A dark car or a wet road returns fewer echoes than geometry predicts.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> The pedestrian at 128.4 m (lesson 16.7's must-detect range) covers elevations from \(\arctan(-1.84/128.4) = -0.82°\) to \(\arctan(-0.14/128.4) = -0.06°\). The beams nearest are at −1.33° and 0.00°, both outside, so the ray cast gives 0 points. The formula gives 0.57 rows with the sheet's 1.33° spacing (0.59 with 16.7's rounded 1.29°). The front camera (f = 1,142.5 px) shows the same pedestrian 15.1 px tall.</p></div>
+          <p class="tip"><b>In an interview:</b> quote the formula for scaling ("points fall with 1/R²; a pedestrian at 60 m gets about one row"), then show you know its limits: "on flat ground the shallowest downward beam sets a hard cut-off, about 79 m for nuScenes' sensor, so long range needs more beams near the horizon or another sensor."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why do LiDAR makers bunch beams near the horizon?</summary><div class="why-body">
+          <p>The beams far below the horizon hit the road a few metres from the car, where every object is already covered by dozens of rows. The beams near the horizon are the only ones that reach far objects. An evenly spaced 32-beam sensor spends most of its lasers on the near field: of the HDL-32E's 32 beams, 22 point 2.67° or more below the horizon (−2.67° to −30.67°) and reach the road within \(1.84/\tan 2.67° \approx 39\) m.</p>
+          <p>So many automotive LiDARs space their beams unevenly, densest around the horizon. Then "beams" is a poor summary of a sensor: what matters for range is the spacing near 0°, which is why the formula needs the local spacing, not the field divided by the beam count.</p>
+          <p class="tip"><b>In an interview:</b> "Range performance depends on the angular resolution around the horizon, not the total beam count. A 32-beam sensor with even spacing loses small objects beyond 60 to 80 m."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>What this means for a detector.</b> Near the car an object is a dense surface fragment; far away it is a handful of points on its near side. The far side is never seen (LiDAR does not see through objects), so the detector must infer the box's far half from the near half and from what cars usually look like. Training labels are drawn on full boxes, so the network learns those priors. It also means a detector is trained mostly on near, dense objects: a dataset's far range bins are both rare and sparse, which is why lesson <a href="#m16-l07">16.7</a> insists on evaluating per range bin.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does a box from LiDAR still involve inference, if LiDAR "measures" 3D?</summary><div class="why-body">
+          <p>LiDAR measures where the visible surface is. A box is a claim about the whole object: its far corners, its full length, its heading. At 30 m a car seen from behind shows its rear and a strip of roof; its length is not observed at all. The network fills it in from the class prior (cars are about 4.5 m long) and from context.</p>
+          <p>This is why size errors grow with range even in LiDAR detectors, why trucks and buses (whose length varies most) have the lowest AP in nuScenes-style tables, and why a detector trained on one country's cars can be wrong about another country's: the Train-in-Germany study in part 2 measured exactly that.</p>
+          <p class="tip"><b>In an interview:</b> "LiDAR measures the visible surface; the box's unseen half is inferred from priors. That is the inferred part of a LiDAR detector, and it fails on unusual shapes."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== BOXES AND IOU ===================== -->
+    <section class="sec" id="boxes" data-title="3D boxes and rotated IoU">
+      <div class="slide">
+        <h2>3D boxes and rotated IoU</h2>
+        <div class="prose">
+          <p><b>Seven numbers per box.</b> Driving datasets label objects with boxes that stand upright on the road: centre \((x, y, z)\), size \((l, w, h)\) and one angle, the <b>yaw</b> \(\theta\) about the vertical axis. Roll and pitch are assumed zero, because vehicles and people stand on near-level ground. nuScenes adds a velocity \((v_x, v_y)\) and an attribute (moving, parked, standing). Yaw has a direction: a car facing forward and one facing backward have the same footprint but yaws that differ by π, which matters for predicting where it will go.</p>
+          <p><b>IoU of rotated boxes.</b> Lesson <a href="#m06-l01">6.1</a> computed IoU for axis-aligned 2D boxes by clamping coordinates. Rotated boxes need geometry: the bird's-eye-view (BEV) overlap of two rotated rectangles is a convex polygon with up to eight vertices, found by clipping one rectangle against the other's four edges (Sutherland–Hodgman); its area comes from the shoelace formula. The <b>3D IoU</b> multiplies the BEV overlap by the overlap of the two height intervals and divides by the union of the volumes (M2).</p>
+        </div>
+        <details class="why"><summary data-k="How">How does polygon clipping find the overlap of two rotated rectangles?</summary><div class="why-body">
+          <ol>
+            <li><b>Start</b> with rectangle A's four corners, listed counter-clockwise.</li>
+            <li><b>Clip by one edge of B.</b> The edge's line splits the plane; keep the side inside B. Walk around the current polygon: keep each vertex that is inside; where an edge of the polygon crosses the line, add the crossing point.</li>
+            <li><b>Repeat</b> for B's other three edges. Each step keeps the polygon convex, and what survives all four steps is exactly A ∩ B.</li>
+            <li><b>Area</b> by the shoelace formula \(\tfrac12\left|\sum_i (x_i y_{i+1} - x_{i+1} y_i)\right|\).</li>
+            <li><b>IoU</b> = area ÷ (area A + area B − area). For 3D, multiply the area by the height overlap and use volumes.</li>
+          </ol>
+          <p>Libraries vectorize this on the GPU for thousands of box pairs at once (rotated NMS needs it for every pair of candidates), and a common bug is a corner list in the wrong order, which flips the sign of the "inside" test.</p>
+          <p class="tip"><b>In an interview:</b> "Clip one rectangle by the other's four half-planes, shoelace the polygon, divide by the union. For 3D, multiply by the vertical overlap."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="ld6Iou">
+          <header><h3>Rotated IoU</h3><span class="eyebrow">Computed by polygon clipping</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Object</span><div class="seg" id="ld6IouObj"><button type="button" data-v="0">Car</button><button type="button" data-v="1">Pedestrian</button><button type="button" data-v="2">Cyclist</button></div></div>
+              <label class="ctl"><span>Yaw error (°)</span><input type="range" id="ld6IouT" min="-180" max="180" step="1" value="5"><output id="ld6IouTo"></output></label>
+              <label class="ctl"><span>Sideways error (m)</span><input type="range" id="ld6IouY" min="-1" max="1" step="0.05" value="0.1"><output id="ld6IouYo"></output></label>
+              <label class="ctl"><span>Forward error (m)</span><input type="range" id="ld6IouX" min="-2" max="2" step="0.05" value="0"><output id="ld6IouXo"></output></label>
+              <label class="ctl"><span>Height error (m)</span><input type="range" id="ld6IouZ" min="-0.5" max="0.5" step="0.05" value="0"><output id="ld6IouZo"></output></label>
+            </div>
+            <div class="ld6-two">
+              <svg class="diag" id="ld6IouBev" viewBox="0 0 220 220" role="img" aria-label="Bird's-eye view of the true box, the predicted box and their overlap"></svg>
+              <svg class="diag" id="ld6IouCurve" viewBox="0 0 260 200" role="img" aria-label="3D IoU against yaw error at the current position errors, with the threshold for the class"></svg>
+            </div>
+            <div class="results" id="ld6IouRes"></div>
+            <p class="figcap">True box (outline) and predicted box (filled) of the shared street's sizes, with the same size; the prediction is moved and turned by the errors you set. BEV IoU by clipping, 3D IoU with the height overlap. KITTI and Waymo count a match at 3D IoU 0.7 for cars and 0.5 for pedestrians and cyclists; nuScenes matches by centre distance at 0.5, 1, 2 and 4 m; Waymo's APH weights a true positive by 1 − |Δθ|/π. The curve sweeps the yaw error at your position errors.</p>
+          </div>
+          <div class="note" id="ld6IouNote"><b>What to notice.</b> Notes are filled in by the script.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <details class="why"><summary data-k="Why">Why is IoU 0.7 strict for a car, and why do pedestrians get 0.5?</summary><div class="why-body">
+          <ol>
+            <li><b>Shifts.</b> Two equal boxes shifted by \(d\) along a side of length \(s\) have IoU \((s - d)/(s + d)\). For IoU 0.7, \(d = 0.3\,s/1.7\): 0.32 m sideways for a 1.8 m wide car, 0.79 m along its 4.5 m length, 0.26 m in height for a 1.5 m tall car.</li>
+            <li><b>Rotation.</b> A pure yaw error of θ costs about \((l^2 + w^2)\,\theta/4\) of overlap at each end (M2): IoU ≈ \((1 - k\theta)/(1 + k\theta)\) with \(k = (l^2+w^2)/4lw = 0.725\) for the car. 5° alone gives 0.887 (the exact clipping gives the same to 0.01); IoU reaches 0.7 at 16.5°.</li>
+            <li><b>Errors combine.</b> Each error shrinks the overlap, and they multiply roughly. 0.1 m sideways and 5° together give 0.862; add 0.2 m forward and 0.1 m in height and the 3D IoU is 0.717, just above the threshold. A real detector's errors at 50 m are larger than that.</li>
+            <li><b>Small objects.</b> A pedestrian is 0.6 m across: a 0.1 m error already drops IoU to 0.714, and 0.2 m to 0.5. At 0.7 most pedestrians at range would never match, which is why KITTI and Waymo use 0.5 for them, and nuScenes dropped IoU for centre distance.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "IoU of equal boxes is (s − d)/(s + d) per axis; 0.7 on a car allows about 0.3 m sideways or 16° of yaw alone, and much less of both together. That's why small-object classes get 0.5 or a centre-distance criterion."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why is a box turned by 180° a perfect IoU match but a bad prediction?</summary><div class="why-body">
+          <p>A rectangle turned by π about its centre covers exactly the same area: IoU 1.0. IoU-based AP (KITTI's 3D AP, Waymo's AP) therefore cannot tell a car facing you from one facing away. But the heading is what a planner uses to predict motion: a car "reversing at 50 km/h" is a very different risk from one driving away.</p>
+          <p>So the benchmarks add a heading term. KITTI reports AOS (average orientation similarity) for its 2D task; Waymo's APH weights each true positive by \(1 - |\Delta\theta|/\pi\), which is 0 for a flipped box; nuScenes' AOE measures the orientation error in radians over 360° for every class except barriers (180°) and cones (ignored). Part 2 shows why the training loss has the same blind spot and how a direction classifier fixes it.</p>
+          <p class="tip"><b>In an interview:</b> "IoU is symmetric under a 180° flip, heading is not. APH and nuScenes' orientation error exist to score what IoU can't."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== METRICS ===================== -->
+    <section class="sec" id="metrics" data-title="How the benchmarks score">
+      <div class="slide">
+        <h2>How the benchmarks score</h2>
+        <div class="prose">
+          <p>Three benchmarks dominate LiDAR detection papers, and they reward different things. Never compare numbers across them, and inside one, check the split (validation or test), the variant and the class.</p>
+          <div class="scroll-x">
+            <table class="wrap">
+              <thead><tr><th>Benchmark</th><th>Match rule</th><th>Score</th><th>Difficulty and range</th></tr></thead>
+              <tbody>
+                <tr><td><b>KITTI 3D</b> (2012)</td><td>3D IoU ≥ 0.7 cars, ≥ 0.5 pedestrians and cyclists</td><td>AP at 40 recall points since 8 October 2019 (R40); 11 points before (R11). Ranked on moderate.</td><td>Easy, moderate, hard by the 2D box height in the image (40, 25, 25 px), occlusion and truncation (15%, 30%, 50%)</td></tr>
+                <tr><td><b>nuScenes</b> (2019)</td><td>Centre distance on the ground, at 0.5, 1, 2 and 4 m</td><td>NDS = mAP (weight 5) plus five true-positive scores (weight 1 each), divided by 10</td><td>Class-specific range: 50 m for vehicles, 40 m for pedestrians, bicycles and motorcycles, 30 m for cones and barriers</td></tr>
+                <tr><td><b>Waymo Open</b> (2020)</td><td>3D IoU ≥ 0.7 vehicles, ≥ 0.5 pedestrians and cyclists</td><td>AP and APH (each true positive weighted by heading accuracy)</td><td>LEVEL_2 adds boxes with ≤ 5 LiDAR points or marked hard; LEVEL_2 is cumulative</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p><b>KITTI's R11 against R40.</b> AP averages the interpolated precision (the best precision at that recall or higher, lesson <a href="#m06-l01">6.1</a>) at fixed recall levels. KITTI used Pascal VOC's eleven levels {0, 0.1, …, 1}. The level 0 is the flaw: precision at recall "0 or more" is the precision of the best-scoring box, almost always 1. A detector with one correct box per difficulty level scored \(1/11 = 9.09\%\). R40 uses {1/40, 2/40, …, 1}, drops 0, and approximates the area under the curve more finely. Papers before October 2019 report R11; later ones mostly R40; many report both. The two are not interchangeable.</p>
+        </div>
+        <details class="why"><summary data-k="Example">R11 against R40 on one precision–recall curve, with numbers</summary><div class="why-body">
+          <p>Take a detector whose interpolated precision falls linearly from 1.0 at recall 0 to 0.6 at its maximum recall of 0.85, and is 0 beyond.</p>
+          <ul>
+            <li><b>Area under the curve:</b> 68.00%.</li>
+            <li><b>R11:</b> the mean of the precision at 0, 0.1, …, 1.0 is 66.42%. The level 0 adds a full 1.0; the levels 0.9 and 1.0 add nothing.</li>
+            <li><b>R40:</b> the mean at 1/40, …, 1 is 67.50%, closer to the area.</li>
+          </ul>
+          <p>On this smooth curve the difference is about a point. It grows for detectors whose curves are short or jagged (rare classes, monocular methods), where the free precision at recall 0 is a large share of the score. Simonelli et al. showed it with the extreme case: one correct box per level gives 9.09% under R11 and next to nothing under R40.</p>
+          <p class="tip"><b>In an interview:</b> "R11 includes recall 0, where precision is free; R40 drops it and samples finer. Since October 2019 KITTI reports R40, so check which one a table uses before comparing."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>nuScenes: centre distance and true-positive errors.</b> The nuScenes authors argued that IoU couples location, size and orientation, and that small objects such as pedestrians and bikes with a small translation error get zero IoU. So a detection matches a ground-truth box of its class when their centres on the ground plane are within a threshold, and AP is averaged over thresholds of 0.5, 1, 2 and 4 m, integrating precision–recall only where recall and precision exceed 10%. Then, for the true positives at the 2 m threshold, five errors are measured: translation (ATE, metres), scale (ASE, 1 − IoU after aligning centre and orientation), orientation (AOE, radians), velocity (AVE, m/s) and attribute (AAE, 1 − accuracy). Each becomes a score \(\max(1 - \text{error}, 0)\), and</p>
+          \[ \text{NDS} = \frac{1}{10}\Big(5\,\text{mAP} + \sum_{k=1}^{5} \max(1 - \text{mTP}_k,\, 0)\Big). \]
+          <p>Half of NDS is mAP; the other half rewards boxes that are well placed, sized, oriented and, uniquely, moving at the right speed. A detector without a velocity head loses up to a tenth of the score.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does NDS clip the errors at 1, and what does that do to camera detectors?</summary><div class="why-body">
+          <p>ATE and AVE have no upper bound: a velocity can be wrong by 5 m/s. Without the clip, one bad term could make the sum negative and swamp mAP. With it, each term lies in [0, 1], so no single error can cost more than a tenth of the score.</p>
+          <p>The flip side: beyond an error of 1, improvements are invisible. In nuScenes' own table 4 the monocular MonoDIS has mAVE 1.55 m/s (it sees one frame and cannot measure motion), so its velocity score is 0, and cutting its velocity error to 1.0 m/s would not move NDS at all. The widget below shows it.</p>
+          <p class="tip"><b>In an interview:</b> "Each TP error is turned into max(1 − e, 0); the clip bounds each term's damage but hides progress on errors above 1, like single-frame velocity."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="ld6Nds">
+          <header><h3>NDS calculator</h3><span class="eyebrow">Published numbers, computed score</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Preset</span><div class="seg" id="ld6NdsPre"><button type="button" data-v="0">PointPillars</button><button type="button" data-v="1">Megvii (CBGS)</button><button type="button" data-v="2">MonoDIS</button><button type="button" data-v="3">CenterPoint, val</button></div></div>
+            </div>
+            <div class="controls ld6-nds-in">
+              <label class="ctl"><span>mAP (%)</span><input type="number" id="ld6NdsMap" min="0" max="100" step="0.1"></label>
+              <label class="ctl"><span>mATE (m)</span><input type="number" id="ld6NdsAte" min="0" max="5" step="0.01"></label>
+              <label class="ctl"><span>mASE (1 − IoU)</span><input type="number" id="ld6NdsAse" min="0" max="1" step="0.01"></label>
+              <label class="ctl"><span>mAOE (rad)</span><input type="number" id="ld6NdsAoe" min="0" max="3.2" step="0.01"></label>
+              <label class="ctl"><span>mAVE (m/s)</span><input type="number" id="ld6NdsAve" min="0" max="5" step="0.01"></label>
+              <label class="ctl"><span>mAAE (1 − acc)</span><input type="number" id="ld6NdsAae" min="0" max="1" step="0.01"></label>
+            </div>
+            <div class="scroll-x"><svg class="diag" id="ld6NdsBar" viewBox="0 0 360 96" role="img" aria-label="NDS as a stacked bar: the mAP half and the five true-positive scores"></svg></div>
+            <div class="results" id="ld6NdsRes"></div>
+            <p class="figcap" id="ld6NdsSrc">Source of the preset.</p>
+          </div>
+          <div class="note" id="ld6NdsNote"><b>What to notice.</b> Notes are filled in by the script.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Waymo: APH and two levels.</b> Waymo's AP is the area under the interpolated precision–recall curve (no fixed recall points), with 3D IoU matching. APH computes the same curve with each true positive counted as its heading accuracy \(1 - \min(|\tilde\theta - \theta|,\, 2\pi - |\tilde\theta - \theta|)/\pi\), so a box with the right footprint but flipped heading counts zero. Boxes with no LiDAR points are ignored. LEVEL_1 covers boxes with more than 5 points not marked hard; LEVEL_2 includes everything, and papers usually headline LEVEL_2 mAPH. The 5-point line is the points-on-target widget's subject: under the shared street's sensor a car beyond about 60 m falls under it.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why do the three benchmarks disagree about what "good" means?</summary><div class="why-body">
+          <ul>
+            <li><b>KITTI</b> (one country, front camera's field of view, 2012) asks for tight 3D boxes: IoU 0.7 on cars rewards precise size and position, and its difficulty is defined by image height, a camera notion.</li>
+            <li><b>nuScenes</b> (two cities, 360°, velocity annotated) asks for useful detections for planning: centre distance is forgiving on size and orientation, and NDS adds velocity, which planning needs. A detector that predicts loose but well-placed boxes with good velocity scores well here and poorly on KITTI's 3D AP.</li>
+            <li><b>Waymo</b> (large, 75 m range, 360°) keeps IoU but adds heading and splits by point count, so sparse far objects are measured separately.</li>
+          </ul>
+          <p>The consequence for papers: a method tuned on one benchmark can look weak on another for reasons unrelated to the idea. For your own product, write the metric the planner needs (often a centre distance and heading tolerance per range bin) and treat the benchmarks as proxies.</p>
+          <p class="tip"><b>In an interview:</b> "KITTI rewards tight boxes, nuScenes rewards placement plus velocity and attributes, Waymo rewards IoU plus heading with a sparse-object split. Pick the metric your downstream consumer needs."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== GRIDS ===================== -->
+    <section class="sec" id="grids" data-title="Voxels and pillars">
+      <div class="slide">
+        <h2>Voxels and pillars</h2>
+        <div class="prose">
+          <p><b>VoxelNet: learn the voxel encoding.</b> VoxelNet divides space into voxels; for KITTI cars, a box of [−3, 1] × [−40, 40] × [0, 70.4] m (z, y, x) in 0.4 × 0.2 × 0.2 m voxels gives a 10 × 400 × 352 grid. Each non-empty voxel keeps at most T = 35 points. A <b>voxel feature encoding</b> (VFE) layer turns them into one vector, the way PointNet does (lesson <a href="#m15-l05">15.5</a>): a shared per-point layer, a max-pool over the voxel's points, the pooled vector concatenated back to each point, repeated, then a final max-pool. The voxel vectors form a sparse 4D tensor; 3D convolutions shrink the vertical axis, the result is reshaped into a BEV feature map, and a region proposal network (RPN) predicts a score and a box residual for anchors at each BEV cell. The yaw residual was the plain difference \(\theta_{gt} - \theta_a\).</p>
+          <p><b>Where the time went.</b> VoxelNet's paper timed it on a Titan X: 5 ms to build voxel inputs, 20 ms for the feature learning, <b>170 ms for the 3D convolutional middle layers</b>, 30 ms for the RPN, 225 ms in all. Most voxels are empty, so dense 3D convolution computes mostly on zeros.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why max-pool inside a voxel, and why concatenate the pooled feature back?</summary><div class="why-body">
+          <p>The points in a voxel have no order, so the encoding must be a symmetric function of them; a max over a shared per-point feature is the PointNet answer (lesson <a href="#m15-l05">15.5</a>). One max-pool alone treats each point in isolation until the end. Concatenating the voxel's pooled vector back to every point lets the next shared layer see each point <i>in the context of its voxel</i>: "this point is the top of a vertical edge", not just "a point at height 1.4 m". Stacking two such layers gives a small set network per voxel.</p>
+          <p class="tip"><b>In an interview:</b> "VFE is a tiny PointNet per voxel: shared MLP, max-pool, concatenate the voxel summary to each point, repeat. It replaced hand-made features like height and density."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>SECOND: compute only where points are.</b> SECOND kept VoxelNet's pipeline but built the middle extractor from sparse convolutions: several <i>submanifold</i> layers, which keep an output active only where the input is active, and one ordinary sparse convolution to downsample the vertical axis (lesson <a href="#m15-l05">15.5</a> derives their cost). With a GPU rule-generation algorithm the large model ran at 20 fps and a small one at 40 fps (about 25 ms on a GTX 1080 Ti). SECOND also contributed two ideas every later detector uses:</p>
+          <ul>
+            <li><b>The sine-error yaw loss.</b> VoxelNet's raw difference treats 0 and π as far apart, although the boxes coincide. SECOND regresses with a smooth-L1 loss on \(\sin(\theta_p - \theta_t)\), which is zero at both, and adds a <b>direction classifier</b>: a softmax over whether the yaw is positive, which picks the half-turn the sine cannot see.</li>
+            <li><b>Ground-truth sampling.</b> Build a database of labelled objects with their points from the training set; paste several into each training sweep, removing any that collide with existing objects. Rare classes and far positions get seen far more often.</li>
+          </ul>
+        </div>
+        <details class="why"><summary data-k="Why">Why does a raw yaw residual fail exactly where boxes are most alike?</summary><div class="why-body">
+          <ol>
+            <li>Yaw lives on a circle; a number line does not. With yaws in [−π, π), a true yaw of 179° and a prediction of −179° are 2° apart on the circle and 358° apart as numbers.</li>
+            <li>An L1 loss on the numbers charges 358°, and its gradient pushes the prediction the long way round, through 0, towards +179°.</li>
+            <li>Worse, a car's footprint at θ and θ + π is the same. A prediction π off has IoU 1.0 and the maximum raw loss. SECOND's paper calls this an adversarial example for the loss.</li>
+            <li>\(\sin(\theta_p - \theta_t)\) is zero for both and smooth across ±π, so the regression only has to get the axis of the box right. The heading's sign is a separate, easy classification.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Regress the box axis with a π-periodic loss like sin(Δθ), and the direction with a two-way classifier. Or regress (sin θ, cos θ) and decode with atan2, as CenterPoint does."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="ld6Ang">
+          <header><h3>Angle losses across a full turn</h3><span class="eyebrow">Computed</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <label class="ctl"><span>True yaw (°)</span><input type="range" id="ld6AngG" min="-179" max="180" step="1" value="170"><output id="ld6AngGo"></output></label>
+              <label class="ctl"><span>Predicted yaw (°)</span><input type="range" id="ld6AngP" min="-179" max="180" step="1" value="-175"><output id="ld6AngPo"></output></label>
+            </div>
+            <div class="scroll-x"><svg class="diag" id="ld6AngPlot" viewBox="0 0 360 230" role="img" aria-label="Five losses against the predicted yaw for a fixed true yaw"></svg></div>
+            <div class="ld6-key" id="ld6AngKey"></div>
+            <div class="results" id="ld6AngRes"></div>
+            <p class="figcap">Yaws in [−180°, 180°). Raw: |θ<sub>p</sub> − θ<sub>t</sub>| on the numbers (VoxelNet's residual). sin: smooth-L1 (β = 1/9) of sin(θ<sub>p</sub> − θ<sub>t</sub>) (SECOND). sin, cos: L1 on (sin θ, cos θ) (CenterPoint). 1 − IoU: the BEV IoU loss of the shared street's car turned by the error. 1 − heading accuracy: Waymo's APH weight. Each curve is drawn scaled to its own maximum over the turn; the readout gives true values and the direction each gradient pushes the prediction.</p>
+          </div>
+          <div class="note" id="ld6AngNote"><b>What to notice.</b> Notes are filled in by the script.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>PointPillars: drop the vertical axis.</b> PointPillars divides only the ground plane, into 0.16 m × 0.16 m columns (pillars) of unlimited height. Each point is decorated to 9 numbers: x, y, z, reflectance, its offset from the mean of its pillar's points (3) and from the pillar's centre (2). A simplified PointNet (a linear layer, batch norm, ReLU, max over the points) turns each pillar into a C-dimensional vector; at most P = 12,000 non-empty pillars with N = 100 points each are kept, padded with zeros. The pillar vectors are scattered back to their grid positions to form a <b>pseudo-image</b> of C channels, and from there everything is 2D convolution and an SSD-style head with anchors, the sin residual and a direction classifier (weight 0.2). It ran at 62 Hz, and a faster variant at 105 Hz "with limited loss of accuracy". On KITTI's test set its car 3D AP (R11, the metric of the time) was 79.05 / 74.99 / 68.30 (easy / moderate / hard, table 2), against VoxelNet's 77.47 / 65.11 / 57.73.</p>
+          <p><b>PointRCNN: stay with points.</b> PointRCNN segmented the cloud into foreground and background points with a PointNet++ backbone, generated a 3D proposal from each foreground point bottom-up, then pooled each proposal's points into a canonical frame to refine the box. Point-based methods keep the finest geometry but pay for neighbour searches on irregular data; grid methods trade a little resolution for dense, fast hardware kernels.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does collapsing height lose so little for driving?</summary><div class="why-body">
+          <ol>
+            <li><b>Objects do not stack.</b> On a road, two objects rarely occupy the same ground position at different heights (a bridge or a traffic sign over a car is the exception). So a column of the scene usually belongs to one object or none, and its height profile is a property of that object, which the pillar's PointNet can encode in its features (the z coordinate and offsets are inputs).</li>
+            <li><b>The output is a BEV box anyway.</b> Detection on the ground plane needs features on the ground plane; 3D convolutions mostly served to compress height into channels.</li>
+            <li><b>2D convolution is what hardware is best at.</b> Dense 2D kernels on a few hundred by few hundred map are fast on every accelerator and easy to deploy, unlike sparse 3D convolution libraries.</li>
+          </ol>
+          <p>The price is fine vertical structure (a pedestrian's arm against their torso) and resolution: a pillar of 0.16 m is coarse for small objects, and a later PointPillars setup for Waymo in CenterPoint's paper used 0.32 m pillars with the output stride raised to 1 to compensate.</p>
+          <p class="tip"><b>In an interview:</b> "On a road the scene is close to 2.5D, so one learned feature per vertical column keeps most of the information and makes the rest a fast 2D detector: PointPillars at 62 Hz."</p>
+        </div></details>
+        <details class="why"><summary data-k="Example">Anchors in BEV, and why they were awkward</summary><div class="why-body">
+          <p>Anchor-based heads (VoxelNet, SECOND, PointPillars) place, at every BEV cell, boxes of each class's mean size at a couple of yaws (typically 0° and 90°) and classify each by its BEV IoU with the ground truth. For a car at 45°, both anchors overlap it poorly, and the regression must cover large angle residuals. More orientations mean more anchors per cell and more false positives to suppress. CenterPoint's paper makes this argument: points have no orientation, so a centre is a cleaner target than a set of rotated boxes, and its tables 5 and 6 measure the gain (part 2).</p>
+          <p class="tip"><b>In an interview:</b> "Rotated anchors make assignment orientation-dependent; turning cars fit neither anchor. Centre heatmaps remove the orientation from the assignment and regress it separately."</p>
+        </div></details>
+      </div>
+    </section>
