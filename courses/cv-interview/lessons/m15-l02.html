@@ -1,0 +1,359 @@
+    <!-- ===================== OVERVIEW ===================== -->
+    <section class="sec" id="intro" data-title="Overview">
+      <div class="slide hero">
+        <div class="eyebrow">Module 15 · 3D Vision, Depth and Scene Reconstruction</div>
+        <h1>Structure-from-Motion and SLAM</h1>
+        <p class="lede">Lesson <a href="#m15-l01">15.1</a> turned two views into a relative pose and a set of triangulated points. Real systems see hundreds of photos or a video of thousands of frames, and every pairwise estimate carries its own error. Structure-from-Motion (SfM) takes an unordered photo collection and returns every camera pose and a 3-D point cloud; SLAM (simultaneous localization and mapping) does the same for a moving camera in real time, while the camera is still moving. Both rest on one optimization, bundle adjustment: adjust all cameras and points together until every point projects where it was seen. This lesson builds the incremental SfM pipeline behind COLMAP, solves bundle adjustment with Gauss–Newton and Levenberg–Marquardt on the module's shared room, shows why its sparse structure lets a reconstruction of thousands of cameras and millions of points fit in memory, and then follows the camera through SLAM: keyframes, loop closure, scale drift, visual-inertial odometry, learned SLAM, and how trajectories are scored honestly.</p>
+        <div class="meta">
+          <span class="pill core">Core · bundle adjustment, loop closure, trajectory error</span>
+          <span class="pill">≈ 118 min</span>
+          <span class="pill">Builds on <a href="#m08-l05">8.5</a>, <a href="#m15-l01">15.1</a></span>
+          <span class="pill">Leads to <a href="#m15-l03">15.3</a>, <a href="#m15-l08">15.8</a>, <a href="#m15-l09">15.9</a>, <a href="#m15-l10">15.10</a></span>
+        </div>
+      </div>
+      <div class="slide">
+        <h3>After this lesson you can</h3>
+        <ul class="objectives">
+          <li><span>walk through incremental SfM step by step (verification, view graph, initial pair, PnP registration, triangulation, bundle adjustment, filtering) and say what goes wrong at each step;</span></li>
+          <li><span>write the bundle adjustment objective, derive the Gauss–Newton and Levenberg–Marquardt normal equations with robust weights, and explain when each converges;</span></li>
+          <li><span>derive the Schur complement, count the cost of the reduced camera system, and explain the 7-dimensional gauge freedom and how it is fixed;</span></li>
+          <li><span>contrast global with incremental SfM, and describe visual localization against a map (retrieve, match, PnP);</span></li>
+          <li><span>explain why keyframe optimization replaced filtering in SLAM, how loop closure and pose graphs remove drift, why monocular SLAM needs Sim(3), and what an IMU adds;</span></li>
+          <li><span>place DROID-SLAM and MASt3R-SLAM against classical systems, and compute absolute trajectory error with the right alignment.</span></li>
+        </ul>
+        <details class="why"><summary data-k="How to use">How the "Why?" blocks in this lesson work</summary><div class="why-body">
+          <p>The main text gives every claim with a short reason. Blocks like this one hold the full explanation: the step-by-step argument, a worked example with numbers, and what to say in an interview. They are optional. Skip them on a first read if the short reason is enough, and open them when you could not defend the claim to an interviewer who keeps asking "why?". The buttons in the overview open or close all of them at once.</p>
+        </div></details>
+        <div class="note"><b>Conventions in this lesson.</b> Cameras use OpenCV axes (x right, y down, z forward) and are stored world-to-camera: a world point \(X\) has camera coordinates \(x_c = R X + t\), and the camera centre is \(C = -R^\top t\). Points are column vectors. The shared room's world frame has y up, as module 15 defines it; the projection code converts. The camera model itself (intrinsics \(K\), the projection \(x \sim K[R \mid t]X\)) is taught in <a href="#m15-l01">15.1</a>.</div>
+      </div>
+    </section>
+
+    <!-- ===================== HISTORY ===================== -->
+    <section class="sec" id="history" data-title="Where this comes from">
+      <div class="slide">
+        <h2>Where this comes from</h2>
+        <div class="prose">
+          <p><b>Photogrammetry came first.</b> Long before computer vision, surveyors made maps from overlapping aerial photographs. They needed every camera's position and orientation and every ground point's coordinates, from measurements on film. The method they arrived at in the 1950s is the one this lesson calls bundle adjustment: write down how each point should appear in each photo, then adjust all unknowns together by least squares until the predictions match the measurements. The name comes from the "bundle" of light rays leaving each camera, adjusted until the rays from all cameras meet at the points. Duane Brown's 1958 method already eliminated the ground points first and solved a smaller system for the cameras alone, the trick this lesson derives as the Schur complement (Triggs et al. recount this history in their 2000 survey).</p>
+          <p><b>Computer vision rediscovered it.</b> Vision researchers of the 1990s worked on reconstruction from images with unknown cameras, the geometry of <a href="#m15-l01">15.1</a>. Many of their methods were linear or factorization-based, chosen because they had closed forms. Triggs, McLauchlan, Hartley and Fitzgibbon's "Bundle Adjustment — A Modern Synthesis" (written for a 1999 workshop, published in 2000) argued that the vision community should stop avoiding the nonlinear problem: bundle adjustment gives the statistically best answer under Gaussian image noise, its sparsity makes it fast, and the photogrammetrists had solved most of its practical problems decades before.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why is least-squares reprojection error the "right" objective, and not, say, error in 3-D?</summary><div class="why-body">
+          <ol>
+            <li><b>What is measured.</b> The data are pixel positions of features. Their errors come from the detector and from image noise, roughly independent and Gaussian with a spread of a pixel or less. The 3-D points and poses are not measured; they are unknowns.</li>
+            <li><b>Maximum likelihood.</b> If each observed pixel \(u_{ij}\) is the true projection plus Gaussian noise with variance \(\sigma^2\), the likelihood of all observations is a product of Gaussians. Its negative logarithm is, up to a constant, \(\frac{1}{2\sigma^2}\sum \|u_{ij} - \pi(\text{camera}_i, X_j)\|^2\). Minimizing reprojection error is maximum-likelihood estimation.</li>
+            <li><b>3-D error weights points wrongly.</b> A point 10 m away triangulated from a 0.5 m baseline has a depth uncertainty tens of times larger than its lateral uncertainty (the \(Z^2\) law of <a href="#m15-l01">15.1</a>). An error measured in metres would give a distant point's uncertain depth the same weight as a near point's precise one. Reprojection error measures each point in the space where its noise really lives.</li>
+            <li><b>Algebraic errors are not even geometric.</b> Linear methods such as the eight-point algorithm minimize an algebraic residual with no physical unit; they are good initializations, not final answers.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Bundle adjustment is maximum likelihood under Gaussian pixel noise: the measurements are pixels, so the error is measured in pixels. Linear solvers and 3-D errors are for initialization."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Internet photo collections.</b> In 2006 Snavely, Seitz and Szeliski's <i>Photo Tourism</i> reconstructed landmarks such as Notre Dame from tourists' photos found online: large sets of images from unknown cameras, with unknown focal lengths, taken years apart. Their open-source system, Bundler, added images one at a time and ran bundle adjustment after each addition; this is <b>incremental SfM</b>. Three years later, "Building Rome in a Day" (Agarwal, Snavely, Simon, Seitz and Szeliski, ICCV 2009) scaled matching and reconstruction to a cluster: 150,000 images of Rome on 496 cores, with 13 hours of matching, 1 hour to select a skeletal subset of images and 7 hours of reconstruction (the paper's Table 1). Most of the time went into finding which images overlap, not into geometry.</p>
+          <p><b>COLMAP.</b> Schönberger and Frahm's "Structure-from-Motion Revisited" (CVPR 2016) made incremental SfM robust enough to become the default tool. Its contributions are about failure modes: labelling image pairs as general, panoramic or planar during verification and filtering matches on watermarks, timestamps and frames; a next-best-view score that prefers images whose matched points are many and spread across the image; RANSAC-based triangulation of noisy feature tracks; and repeating bundle adjustment, re-triangulation and filtering until nothing changes. A decade later, COLMAP poses are still the starting point for neural radiance fields (<a href="#m15-l08">15.8</a>) and Gaussian splatting (<a href="#m15-l09">15.9</a>).</p>
+          <p><b>Global SfM returns.</b> Incremental SfM is accurate but slow, because it runs bundle adjustment again and again as the model grows. Global methods estimate all cameras at once from the pairwise geometry. They were long less robust than incremental ones; GLOMAP (Pan, Baráth, Pollefeys and Schönberger, ECCV 2024) closed most of that gap, as part 1 shows.</p>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>The SLAM line.</b> Robotics needed the same answer in real time: where is the robot, and what does the world around it look like? Davison's MonoSLAM (TPAMI 2007) ran a single camera at 30 Hz with an extended Kalman filter whose state held the camera and about 100 map features. The same year Klein and Murray's PTAM (ISMAR 2007) split the work into a tracking thread that runs at frame rate and a mapping thread that runs bundle adjustment on selected <b>keyframes</b> in the background. Strasdat, Montiel and Davison then showed that keyframe bundle adjustment gives more accuracy per unit of computation than filtering. That settled the architecture: ORB-SLAM (Mur-Artal, Montiel and Tardós, 2015) and ORB-SLAM3 (Campos et al., 2021) are keyframe systems with loop closure, and so is almost every system since.</p>
+          <p><b>Other branches.</b> Direct methods (LSD-SLAM 2014, DSO 2016) skip keypoints and minimize photometric error on pixels. Visual-inertial systems (VINS-Mono 2018; the phone AR platforms ARKit and ARCore) add an accelerometer and gyroscope, which make metric scale observable. Learned SLAM replaced parts of the pipeline with networks: DROID-SLAM (Teed and Deng, NeurIPS 2021) puts a dense bundle adjustment layer inside a recurrent network, and MASt3R-SLAM (Murai, Dexheimer and Davison, CVPR 2025) builds SLAM on a two-view 3-D reconstruction network from <a href="#m15-l10">15.10</a>.</p>
+        </div>
+        <ol class="timeline" aria-label="Milestones">
+          <li><span class="yr">1958</span><span class="ev">Brown: bundle adjustment for aerial survey, points eliminated first</span></li>
+          <li><span class="yr">2000</span><span class="ev">Triggs et al.: Bundle Adjustment — A Modern Synthesis</span></li>
+          <li><span class="yr">2006</span><span class="ev">Photo Tourism and Bundler: incremental SfM on Internet photos</span></li>
+          <li><span class="yr">2007</span><span class="ev">MonoSLAM (EKF) and PTAM (keyframes, two threads)</span></li>
+          <li><span class="yr">2009</span><span class="ev">Building Rome in a Day: 150,000 images on a cluster</span></li>
+          <li><span class="yr">2010</span><span class="ev">Strasdat et al.: scale drift and Sim(3) loop closure</span></li>
+          <li><span class="yr">2015</span><span class="ev">ORB-SLAM: tracking, local mapping and loop closing threads</span></li>
+          <li class="now"><span class="yr">2016</span><span class="ev">COLMAP: Structure-from-Motion Revisited</span></li>
+          <li><span class="yr">2018</span><span class="ev">VINS-Mono: tightly coupled visual-inertial optimization</span></li>
+          <li><span class="yr">2021</span><span class="ev">ORB-SLAM3; DROID-SLAM</span></li>
+          <li><span class="yr">2024</span><span class="ev">GLOMAP (global SfM) and VGGSfM (differentiable SfM)</span></li>
+          <li><span class="yr">2025</span><span class="ev">MASt3R-SLAM: dense SLAM on a 3-D reconstruction prior</span></li>
+        </ol>
+      </div>
+      <div class="slide">
+        <h3>Papers to read</h3>
+        <div class="papers">
+          <article class="paper"><span class="tag">Foundation</span><h4><a href="https://doi.org/10.1007/3-540-44480-7_21" target="_blank" rel="noopener">Bundle Adjustment — A Modern Synthesis</a></h4><span class="cite">Triggs, McLauchlan, Hartley, Fitzgibbon · Vision Algorithms (LNCS 1883) · 2000</span><p class="read"><b>Read:</b> the sections on the network structure and the reduced camera system, and on gauge freedom.</p></article>
+          <article class="paper"><span class="tag">Milestone</span><h4><a href="https://phototour.cs.washington.edu/" target="_blank" rel="noopener">Photo Tourism: Exploring Photo Collections in 3D</a></h4><span class="cite">Snavely, Seitz, Szeliski · SIGGRAPH · 2006</span><p class="read"><b>Read:</b> the reconstruction section: initial pair, adding cameras, bundle adjustment after each.</p></article>
+          <article class="paper"><span class="tag">Milestone</span><h4><a href="https://openaccess.thecvf.com/content_cvpr_2016/html/Schonberger_Structure-From-Motion_Revisited_CVPR_2016_paper.html" target="_blank" rel="noopener">Structure-from-Motion Revisited</a></h4><span class="cite">Schönberger, Frahm · CVPR · 2016</span><p class="read"><b>Read:</b> sections 2 and 4: the pipeline and each robustness fix.</p></article>
+          <article class="paper"><span class="tag">Scale</span><h4><a href="https://grail.cs.washington.edu/projects/bal/" target="_blank" rel="noopener">Bundle Adjustment in the Large</a></h4><span class="cite">Agarwal, Snavely, Seitz, Szeliski · ECCV · 2010</span><p class="read"><b>Read:</b> why conjugate gradients on the Schur complement beat factorization for very large problems.</p></article>
+          <article class="paper"><span class="tag">2024</span><h4><a href="https://arxiv.org/abs/2407.20219" target="_blank" rel="noopener">Global Structure-from-Motion Revisited (GLOMAP)</a></h4><span class="cite">Pan, Baráth, Pollefeys, Schönberger · ECCV · 2024</span><p class="read"><b>Read:</b> the global positioning step that replaces translation averaging.</p></article>
+          <article class="paper"><span class="tag">SLAM</span><h4><a href="https://www.doc.ic.ac.uk/~ajd/Publications/strasdat_etal_ivc2012.pdf" target="_blank" rel="noopener">Visual SLAM: Why Filter?</a></h4><span class="cite">Strasdat, Montiel, Davison · Image and Vision Computing · 2012</span><p class="read"><b>Read:</b> the conclusions on accuracy per unit of computation.</p></article>
+          <article class="paper"><span class="tag">SLAM</span><h4><a href="https://arxiv.org/abs/2007.11898" target="_blank" rel="noopener">ORB-SLAM3</a></h4><span class="cite">Campos, Elvira, Gómez Rodríguez, Montiel, Tardós · IEEE T-RO · 2021</span><p class="read"><b>Read:</b> the system overview (threads, Atlas, place recognition) and the EuRoC tables.</p></article>
+          <article class="paper"><span class="tag">VIO</span><h4><a href="https://arxiv.org/abs/1708.03852" target="_blank" rel="noopener">VINS-Mono</a></h4><span class="cite">Qin, Li, Shen · IEEE T-RO · 2018</span><p class="read"><b>Read:</b> initialization and the 4-DoF pose graph, and why it is 4-DoF.</p></article>
+          <article class="paper"><span class="tag">Learned</span><h4><a href="https://arxiv.org/abs/2108.10869" target="_blank" rel="noopener">DROID-SLAM</a></h4><span class="cite">Teed, Deng · NeurIPS · 2021</span><p class="read"><b>Read:</b> the update operator and the dense bundle adjustment layer.</p></article>
+          <article class="paper"><span class="tag">Learned</span><h4><a href="https://arxiv.org/abs/2412.12392" target="_blank" rel="noopener">MASt3R-SLAM</a></h4><span class="cite">Murai, Dexheimer, Davison · CVPR · 2025</span><p class="read"><b>Read:</b> the ray error, Sim(3) poses and the second-order backend.</p></article>
+          <article class="paper"><span class="tag">Evaluation</span><h4><a href="https://cvai.cit.tum.de/_media/spezial/bib/sturm12iros.pdf" target="_blank" rel="noopener">A Benchmark for the Evaluation of RGB-D SLAM Systems</a></h4><span class="cite">Sturm, Engelhard, Endres, Burgard, Cremers · IROS · 2012</span><p class="read"><b>Read:</b> the definitions of relative pose error and absolute trajectory error.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== INCREMENTAL SFM ===================== -->
+    <section class="sec" id="incremental" data-title="Incremental SfM">
+      <div class="slide">
+        <h2>The incremental SfM pipeline</h2>
+        <div class="prose">
+          <p>Input: a set of photos, possibly from different cameras, in no particular order. Output: a pose and intrinsics for every photo that could be placed, and a sparse 3-D point for every feature track that could be triangulated. COLMAP's pipeline has two stages. <b>Correspondence search</b> finds which images overlap and how; <b>incremental reconstruction</b> grows a model one image at a time.</p>
+        </div>
+        <div class="scroll-x"><svg class="diag slm-flow" id="slmFlow" viewBox="0 0 360 400" role="img" aria-label="The incremental SfM pipeline: features and matching, geometric verification, view graph, then a loop of initial pair, register the next image by PnP, triangulate new points, bundle adjustment and outlier filtering, repeated until no image can be added."></svg></div>
+        <p class="figcap">Correspondence search (left) runs once; the reconstruction loop (right) repeats once per added image. Numbers in brackets are the lessons that teach each piece.</p>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <ol>
+            <li><b>Features and matching.</b> Detect local features in every image and match them between pairs (lesson <a href="#m08-l05">8.5</a>; learned matchers such as LightGlue in <a href="#m15-l01">15.1</a>). Matching all pairs costs \(n(n-1)/2\) comparisons: about 11 billion for Rome's 150,000 images. Large collections first retrieve a few dozen likely neighbours per image with a global descriptor (8.5) and match only those; video matches each frame to its neighbours in time.</li>
+            <li><b>Geometric verification.</b> For each candidate pair, fit a fundamental or essential matrix (or a homography) with RANSAC (<a href="#m15-l01">15.1</a>) and keep the pair only if enough matches agree. Wrong pairs are common: repeated windows, symmetric buildings, and the watermarks, timestamps and frames that COLMAP filters explicitly.</li>
+            <li><b>The view graph.</b> Images are nodes; verified pairs are edges, weighted by their number of inlier matches. Matches chained across edges form <b>tracks</b>: the observations of one 3-D point in many images.</li>
+            <li><b>Initial pair.</b> Pick two images with many matches and a wide baseline, estimate their relative pose with the five-point solver, and triangulate. The scale of the whole reconstruction is set here, arbitrarily, by this first baseline.</li>
+            <li><b>Register the next image.</b> Choose the image that sees the most already-triangulated points, spread over the image, and estimate its pose from those 2-D–3-D matches with PnP and RANSAC (<a href="#m15-l01">15.1</a>).</li>
+            <li><b>Triangulate</b> the new image's matches with registered images that are not yet points, keeping only points seen at a sufficient triangulation angle.</li>
+            <li><b>Bundle adjustment</b> refines cameras and points together: locally (the new image and its neighbours) after each registration, globally after the model has grown by some fraction.</li>
+            <li><b>Filter</b> observations with large reprojection error and points with too small a triangulation angle; re-triangulate tracks that failed earlier. Then go back to step 5.</li>
+          </ol>
+        </div>
+        <details class="why"><summary data-k="Why">Why does the choice of the initial pair matter so much?</summary><div class="why-body">
+          <p>Everything after the initial pair is anchored to it: new images are registered against its points, and errors in those points propagate into every later pose. Two needs pull against each other.</p>
+          <ol>
+            <li><b>Wide baseline.</b> The two cameras must be far enough apart for triangulation to be well conditioned. With a tiny baseline, depth uncertainty explodes (the \(Z^2/(fB)\) law of <a href="#m15-l01">15.1</a>), and relative pose is ambiguous: a small rotation looks like a small translation.</li>
+            <li><b>Many matches.</b> The pair must share many reliable features, which is easier when the views are close.</li>
+            <li><b>Not a homography.</b> If most matches fit a homography (a planar scene or a pure rotation), the essential matrix is degenerate (15.1). Bundler preferred pairs whose matches are explained poorly by a homography; COLMAP labels pairs as general, planar or panoramic during verification for the same reason.</li>
+            <li><b>A dense region.</b> COLMAP reports that starting where many cameras overlap gives a more robust and accurate result, because the early model is checked by many views; starting in a sparse region keeps early bundle adjustments smaller and faster.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> Two shared-room cameras 15° apart on the 5 m arc have a baseline of \(2 \cdot 5 \sin 7.5^\circ \approx 1.31\) m to the boxes about 5 m away: a triangulation angle near 15°, comfortable. Two consecutive video frames 2 cm apart give an angle of about 0.2° at 5 m: depth would be a guess.</p></div>
+          <p class="tip"><b>In an interview:</b> "Pick a pair with enough matches, a real baseline and a non-planar, non-rotational relative motion; check the homography-versus-fundamental inlier ratio. A bad seed corrupts everything registered afterwards."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why register new images with PnP against the model, and not by chaining pairwise relative poses?</summary><div class="why-body">
+          <ol>
+            <li><b>Pairwise poses have no common scale.</b> Each essential matrix gives translation only up to scale (15.1). Chaining relative poses needs a scale for every link, and each scale estimate adds error.</li>
+            <li><b>PnP uses the model's own scale.</b> The 2-D–3-D matches tie the new camera directly to points already in the model, so its translation comes out in the model's units.</li>
+            <li><b>Errors do not compound along a chain.</b> The new camera is constrained by every point it sees, which were themselves constrained by many earlier cameras. A chain of relative poses accumulates error with every link, the drift that part 2 measures.</li>
+            <li><b>Outliers are cheap to reject.</b> P3P needs three correspondences, so RANSAC over 2-D–3-D matches needs few iterations even with many outliers (iteration count in <a href="#m08-l05">8.5</a>).</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Absolute pose against the map, not relative pose against one neighbour: the map fixes the scale, and many points constrain the new camera."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <h3>Where incremental SfM fails</h3>
+        <div class="prose">
+          <ul>
+            <li><b>Drift on long sequences.</b> Each registration adds a little error. A corridor or a street scanned in one direction has no later view that sees the beginning again, so nothing corrects it. Closing a loop (part 2) is the cure.</li>
+            <li><b>Wrong matches that agree.</b> Symmetric facades, repeated windows and identical rooms produce pairs that pass geometric verification but are wrong. The model folds onto itself or two buildings merge into one.</li>
+            <li><b>Order dependence and cost.</b> The result depends on which images are added first, and a bundle adjustment after every few images makes the total cost grow faster than linearly with the number of images. That is the motivation for global SfM.</li>
+            <li><b>Too little parallax.</b> Panoramas taken from one spot and forward-moving cameras with distant scenes give poorly conditioned triangulation.</li>
+            <li><b>Moving objects and changes.</b> Cars, people and seasonal changes produce tracks that are consistent within a few images and inconsistent overall; filtering by reprojection error removes most of them, after they have already pulled on the solution.</li>
+          </ul>
+        </div>
+        <details class="why"><summary data-k="Why">Why do repeated structures defeat RANSAC-based verification?</summary><div class="why-body">
+          <p>RANSAC (<a href="#m08-l05">8.5</a>) rejects matches that disagree with the majority. It cannot reject a majority that is consistently wrong. When a facade repeats every 4 m, matching window 3 in one photo to window 4 in another gives a whole set of matches that agree with a shifted but perfectly valid epipolar geometry. The pair passes verification with a high inlier count, and the error is only visible globally: the loop of pairwise poses around the building does not close, or a point appears in two places. Remedies work on the graph, not the pair: check that relative poses compose consistently around cycles of the view graph, prefer tracks that are confirmed by many images, and use context beyond the local patch (background, GPS, time).</p>
+          <p class="tip"><b>In an interview:</b> "Pairwise verification checks consistency inside one pair. Symmetry produces consistent but wrong pairs, which only cycle-consistency or extra priors catch."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== BUNDLE ADJUSTMENT ===================== -->
+    <section class="sec" id="ba" data-title="Bundle adjustment">
+      <div class="slide">
+        <h2>Bundle adjustment as nonlinear least squares</h2>
+        <div class="prose">
+          <p>Unknowns: camera poses \((R_i, t_i)\), \(i = 1 \dots m\) (and intrinsics, if unknown), and points \(X_j\), \(j = 1 \dots n\). Data: observations \(u_{ij}\), the pixel where point \(j\) was detected in image \(i\), for the pairs \((i,j)\) in the observation set \(\mathcal{O}\). Bundle adjustment minimizes</p>
+          \[ E = \sum_{(i,j)\in\mathcal{O}} \rho\big(\|r_{ij}\|^2\big), \]
+          \[ r_{ij} = \pi\big(K_i (R_i X_j + t_i)\big) - u_{ij}, \]
+          <p>where \(\pi(x, y, z) = (x/z,\, y/z)\) divides by depth, \(r_{ij}\) is the <b>reprojection error</b> in pixels and \(\rho\) is a loss: \(\rho(s) = s\) for plain least squares, or a robust loss that grows more slowly for large errors.</p>
+          <p><b>Gauss–Newton.</b> Stack all parameters in \(\theta\) and all residuals in \(r(\theta)\). Linearize: \(r(\theta + \delta) \approx r + J\delta\), with \(J = \partial r / \partial\theta\). Minimizing \(\|r + J\delta\|^2\) gives the normal equations \(J^\top J\,\delta = -J^\top r\). Solve, update \(\theta \leftarrow \theta + \delta\), repeat. Near the solution this converges very fast (the residuals are small, so \(J^\top J\) is a good approximation of the Hessian). Far from it, the linearization is poor and a full step can overshoot.</p>
+          <p><b>Levenberg–Marquardt</b> adds damping: \((J^\top J + \lambda\, \mathrm{diag}(J^\top J))\,\delta = -J^\top r\). If the step lowers the cost, accept it and reduce \(\lambda\); otherwise reject it and raise \(\lambda\). Small \(\lambda\) gives the Gauss–Newton step; large \(\lambda\) gives a short step along the scaled negative gradient. Derivation in <a href="#math">M1</a>.</p>
+          <p><b>Rotations need care.</b> A rotation has 3 degrees of freedom but 9 matrix entries, so the update is not added to \(R\). Each iteration solves for a small rotation vector \(\omega\) and applies \(R \leftarrow \exp([\omega]_\times) R\), which stays a rotation. The widget below does exactly this.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does Levenberg–Marquardt converge from starts where Gauss–Newton diverges?</summary><div class="why-body">
+          <ol>
+            <li><b>Gauss–Newton trusts its model everywhere.</b> It minimizes the quadratic model \(\|r + J\delta\|^2\) exactly, however large \(\delta\) turns out to be. Projection divides by depth, so far from the solution the true cost can differ wildly from the model: a step that moves a point behind a camera looks fine to the model and is catastrophic in reality.</li>
+            <li><b>LM limits the step.</b> The damping term penalizes \(\delta^\top \mathrm{diag}(J^\top J)\,\delta\). This is equivalent to minimizing the model inside a ball (a trust region) whose radius shrinks as \(\lambda\) grows.</li>
+            <li><b>LM checks the real cost.</b> A step is kept only if the true cost decreases. When the model is wrong, \(\lambda\) grows until steps are short enough for the model to be right locally; as the iterate approaches the solution, \(\lambda\) shrinks and LM becomes Gauss–Newton, with its fast convergence.</li>
+            <li><b>The diagonal scaling</b> makes the damping fair across parameters with different units (radians, metres, pixels of focal length).</li>
+          </ol>
+          <div class="eg"><p><b>Example (widget below, large initial error, no outliers, seeds 1–5).</b> Starting at an inlier RMS error of 307 to 1,988 px, Gauss–Newton diverges on four of five seeds; Levenberg–Marquardt converges on all five to 1.08–1.22 px, reaching within 5% of its final value after 6 to 14 iterations.</p></div>
+          <p class="tip"><b>In an interview:</b> "LM is Gauss–Newton with a trust region: it interpolates between a Gauss–Newton step and a short gradient step, and accepts a step only if the real cost drops. That is why every practical solver, Ceres included, uses it or a dogleg variant."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="slmBa">
+          <header><h3>Bundle adjustment step by step</h3><span class="eyebrow">Computed live · shared room</span></header>
+          <div class="bench-body">
+            <div class="controls slm-ctl">
+              <div class="ctl"><span>Initial error</span><div class="seg" id="slmBaInit"><button type="button" data-v="0">small</button><button type="button" data-v="1">medium</button><button type="button" data-v="2">large</button></div></div>
+              <div class="ctl"><span>Outliers</span><div class="seg" id="slmBaOutl"><button type="button" data-v="0">none</button><button type="button" data-v="1">10%</button></div></div>
+              <div class="ctl"><span>Loss</span><div class="seg" id="slmBaLoss"><button type="button" data-v="0">L2</button><button type="button" data-v="1">Huber</button><button type="button" data-v="2">Cauchy</button></div></div>
+              <div class="ctl"><span>Gauge</span><div class="seg" id="slmBaGauge"><button type="button" data-v="0">fixed</button><button type="button" data-v="1">free</button></div></div>
+              <div class="ctl"><span>Seed</span><div class="seg" id="slmBaSeed"><button type="button" data-v="1">1</button><button type="button" data-v="2">2</button><button type="button" data-v="3">3</button><button type="button" data-v="4">4</button><button type="button" data-v="5">5</button></div></div>
+              <div class="ctl"><span>Run</span><div class="slm-btns"><button class="btn sm primary" type="button" id="slmBaStep">One iteration</button><button class="btn sm" type="button" id="slmBaRun">Run 20</button><button class="btn sm" type="button" id="slmBaReset">Reset</button></div></div>
+            </div>
+            <div class="slm-two">
+              <svg class="diag" id="slmBaPlot" viewBox="0 0 340 246" role="img" aria-label="Inlier RMS reprojection error per iteration for Gauss–Newton and Levenberg–Marquardt, on a log scale, with the noise floor of about 1.13 pixels."></svg>
+              <svg class="diag" id="slmBaMap" viewBox="0 0 340 246" role="img" aria-label="Top-down view of the shared room: true box corners as rings, Gauss–Newton estimates as crosses, Levenberg–Marquardt estimates as dots, true and estimated cameras as triangles."></svg>
+            </div>
+            <div class="results" id="slmBaOut"></div>
+            <p class="figcap">5 cameras of the shared room (640 × 480, f ≈ 554 px) and the 40 corners of its 5 boxes; every corner is visible in every view (occlusion ignored), so there are 200 observations with 1 px Gaussian noise per axis. The start perturbs cameras 1–4 (rotation 1.5°, 6° or 15° per axis; centre 0.12, 0.5 or 1 m) and all points (0.12, 0.5 or 1 m). Outliers move 10% of observations by 20–80 px. Robust losses use a scale of 2 px. Both solvers start from the same point and use the same Jacobian; the 3-D error is measured after a similarity alignment to the true points.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> With a small start and no outliers, both solvers reach the floor in about two iterations (from 28–38 px to 1.05–1.17 px over seeds 1–5): Gauss–Newton is excellent near the answer. Choose <b>large</b>: Gauss–Newton diverges on seeds 1, 2, 4 and 5, while Levenberg–Marquardt lowers λ step by step and converges on all five. Now set <b>10% outliers</b> with <b>L2</b>, small start: the fit settles at 7.0–9.0 px and the points are 14–24 cm off, because each outlier pulls with a force proportional to its error. <b>Huber</b> brings this to 1.3–2.3 px (2.5–10.7 cm), <b>Cauchy</b> to 1.0–1.2 px on four seeds; but from the medium or large start Cauchy locks onto a wrong solution on some seeds (up to 13.1 px), because its loss is not convex. Finally switch the gauge to <b>free</b>: the readout finds exactly 7 zero eigenvalues in JᵀJ, Gauss–Newton cannot take a step at all, and Levenberg–Marquardt still reaches the same error while the scale of the whole scene wanders (1.009 to 1.025 over the seeds).</div>
+        </div>
+      </div>
+      <div class="slide">
+        <details class="why"><summary data-k="Why">Why does the error stop at about 1.1 px and not at 0?</summary><div class="why-body">
+          <ol>
+            <li>The observations carry 1 px of Gaussian noise in each axis, so even the true cameras and points leave an expected squared error of \(2 \cdot 1^2 = 2\) px² per observation: an RMS of 1.41 px.</li>
+            <li>The optimizer has 143 free parameters (5 cameras × 6 + 40 points × 3 = 150, minus 7 for the gauge). It uses them to fit part of the noise. For a linear least-squares problem with \(N\) residuals and \(p\) parameters, the expected residual sum of squares is \((N - p)\sigma^2\).</li>
+            <li>Here \(N = 400\) residuals (200 observations × 2), so the expected RMS per observation is \(\sqrt{2 \cdot (1 - 143/400)} \approx 1.13\) px. The widget's runs end at 1.05–1.17 px.</li>
+          </ol>
+          <p>This is a useful check in practice. A converged reprojection error far below the detector's noise means overfitting (too many parameters, for example per-image distortion); far above it means outliers or a wrong model.</p>
+          <p class="tip"><b>In an interview:</b> "Final reprojection error should sit near the keypoint noise, slightly below it because the fit absorbs a few degrees of freedom. 0.5–1 px is typical for good SIFT tracks."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why do robust losses work, and why can Cauchy end in the wrong place?</summary><div class="why-body">
+          <ol>
+            <li><b>Iteratively reweighted least squares.</b> For a loss \(\rho(s)\) of the squared error \(s = \|r\|^2\), the gradient is \(\sum \rho'(s)\, J^\top r\). This is the gradient of a weighted least-squares problem with weights \(w = \rho'(s)\), recomputed every iteration. Huber: \(w = 1\) inside the scale \(\kappa\), \(w = \kappa/\|r\|\) outside. Cauchy: \(w = 1/(1 + s/\kappa^2)\).</li>
+            <li><b>Influence.</b> An observation pulls on the solution with force \(w\|r\|\). For L2 that grows without limit: a 60 px outlier pulls 60 times harder than a 1 px inlier. Huber caps it at \(\kappa\); Cauchy's force rises to a maximum at \(\|r\| = \kappa\) and then falls towards zero (a "redescending" loss).</li>
+            <li><b>The price of redescending.</b> A loss whose influence falls to zero is not convex. From a poor start, inliers may have large residuals too; Cauchy then down-weights them as if they were outliers, and the solution can settle in a local minimum that explains a wrong subset of the data.</li>
+            <li><b>Practice.</b> Start with a good initialization, run Huber or L2 first and switch to Cauchy near convergence, or decrease the scale gradually. COLMAP uses the Cauchy loss in its local bundle adjustments, which start from good poses.</li>
+          </ol>
+          <div class="eg"><p><b>Example (widget, 10% outliers).</b> From the small start, Cauchy ends at 1.03–1.16 px on four seeds (point errors 1.6–2.0 cm) and at 3.5 px on seed 4 with LM; from the large start, Cauchy with LM ends between 1.08 and 13.1 px depending on the seed, Huber between 1.18 and 3.06 px. The convex loss is safer from a bad start; the redescending one is better from a good one.</p></div>
+          <p class="tip"><b>In an interview:</b> "Robust loss is IRLS. Huber is convex and safe; Cauchy and Tukey reject outliers completely but are non-convex, so use them only from a good initialization."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why did the robust fit with 10% outliers still leave one or two points 10 cm off?</summary><div class="why-body">
+          <p>Each box corner is seen by 5 cameras. With 10% of observations corrupted at random, the chance that a given point has 2 or more bad observations out of 5 is \(1 - 0.9^5 - 5 \cdot 0.1 \cdot 0.9^4 \approx 8\%\): about 3 of the 40 points. A point with 2 bad and 3 good views is barely determined. Its 3 good rays still meet, but the 2 bad rays pull it with the capped Huber force, and the remaining redundancy is small. Robust losses need redundancy: in real reconstructions points seen in only 2–3 images are the first to be filtered.</p>
+          <p class="tip"><b>In an interview:</b> "Robustness needs redundancy. A point seen twice cannot tell which ray is wrong; filter short tracks or require a minimum triangulation angle."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <h3>Gauge freedom</h3>
+        <div class="prose">
+          <p>Move every camera and every point by the same rotation and translation, and scale everything by the same factor: every reprojection error stays exactly the same. Images contain no information about where the world origin is, which way it faces, or how large the scene is. These 7 directions (3 rotation, 3 translation, 1 scale) form the <b>gauge freedom</b>. Along them the cost is flat, so \(J^\top J\) has a 7-dimensional null space and Gauss–Newton's normal equations have no unique solution (proof in <a href="#math">M3</a>).</p>
+          <p>Three standard fixes: hold some parameters constant (the first camera's 6 pose parameters plus one coordinate of a second camera, which is what the widget's "fixed" setting does), add damping (Levenberg–Marquardt's \(\lambda\) makes the system solvable, but the solution then drifts along the gauge directions), or add constraints or priors (GPS, a known distance, an IMU that measures gravity and metric acceleration). With a calibrated stereo rig or an IMU, scale is observed and only 6 freedoms remain; with an IMU, gravity also fixes two of the three rotation angles (part 2).</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why fix the gauge explicitly if LM converges anyway?</summary><div class="why-body">
+          <ol>
+            <li><b>Solvers prefer well-posed systems.</b> A Cholesky factorization of a singular matrix fails or produces huge values. Damping hides the problem only as long as \(\lambda\) is not tiny; as LM approaches the solution, \(\lambda\) falls and the system becomes nearly singular again.</li>
+            <li><b>Uncertainty needs a gauge.</b> A covariance of camera positions only means something relative to a frame: "camera 7 is known to 2 cm" requires saying relative to what. Without a fixed gauge the covariance is infinite along the null directions.</li>
+            <li><b>Comparisons need a frame.</b> Reconstructions from two runs differ by a similarity transform. Evaluation must align them first (part 2's trajectory error does exactly that).</li>
+          </ol>
+          <div class="eg"><p><b>Example (widget, free gauge, seeds 1–5).</b> LM reaches exactly the same inlier error as with the fixed gauge (1.06–1.17 px), but the reconstruction's scale relative to the truth ends at 1.009–1.025, against 0.989–1.016 when one coordinate of camera 1 is held at its true value. The data say nothing about the difference.</p></div>
+          <p class="tip"><b>In an interview:</b> "BA with calibrated cameras has a 7-DoF gauge, a similarity transform. Fix it by holding one camera and one distance, by priors, or handle it in the solver; and align with a similarity before comparing to ground truth."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== SPARSITY ===================== -->
+    <section class="sec" id="sparsity" data-title="Sparsity and the Schur complement">
+      <div class="slide">
+        <h2>Sparsity and the Schur complement</h2>
+        <div class="prose">
+          <p>The problem looks hopeless at scale. BAL's largest public problem (Agarwal et al. 2010) has 13,682 cameras with 9 parameters each and 4,456,117 points: 13.5 million unknowns. A dense \(J^\top J\) would need about 1.5 petabytes. But each residual \(r_{ij}\) depends on only one camera and one point, so \(J^\top J\) has a fixed block pattern. Order cameras first and points second:</p>
+          \[ \begin{bmatrix} U & W \\ W^\top & V \end{bmatrix} \begin{bmatrix} \delta_c \\ \delta_p \end{bmatrix} = \begin{bmatrix} b_c \\ b_p \end{bmatrix} \]
+          <p>\(U\) is block-diagonal with one 6×6 (or 9×9) block per camera, \(V\) is block-diagonal with one 3×3 block per point, and \(W\) has a non-zero block exactly where camera \(i\) sees point \(j\). Because \(V\) is block-diagonal, it is inverted point by point. Eliminating the points leaves the <b>reduced camera system</b></p>
+          \[ \big(U - W V^{-1} W^\top\big)\,\delta_c = b_c - W V^{-1} b_p , \]
+          <p>a system the size of the cameras only. Solve it, then recover each point's update independently: \(\delta_{p_j} = V_j^{-1}(b_{p_j} - W_j^\top \delta_c)\). The matrix \(S = U - W V^{-1} W^\top\) is the Schur complement of \(V\). Derivation and cost in <a href="#math">M2</a>.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why eliminate the points and not the cameras?</summary><div class="why-body">
+          <ol>
+            <li><b>Points are the many, cameras the few.</b> In the BAL example there are 4.46 million points and 13,682 cameras. Eliminating points leaves a 123,138 × 123,138 system (9 × 13,682); eliminating cameras would leave a 13.4 million × 13.4 million one.</li>
+            <li><b>Points do not touch each other.</b> No residual involves two points, so \(V\) is block-diagonal and its inverse is 4.46 million independent 3×3 inversions. Cameras are coupled through shared points, so \(U - \dots\) would not stay block-diagonal after eliminating cameras.</li>
+            <li><b>The reduced system inherits a meaningful pattern.</b> \(S\) has a non-zero block for every pair of cameras that see a common point. In video this is a band; in an Internet collection it can be nearly dense, which is when iterative solvers take over.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Order points last, invert the block-diagonal point block cheaply, solve the reduced camera system, back-substitute the points. The cost moves from the number of points to the number of cameras."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="slmSchur">
+          <header><h3>Sparsity and Schur-complement counter</h3><span class="eyebrow">Exact counts · flops are leading terms</span></header>
+          <div class="bench-body">
+            <div class="controls slm-ctl">
+              <div class="ctl"><span>Preset</span><div class="seg slm-wrap" id="slmScPre"><button type="button" data-v="0">Room</button><button type="button" data-v="1">SLAM window</button><button type="button" data-v="2">BAL 1,936</button><button type="button" data-v="3">BAL 13,682</button></div></div>
+              <label class="ctl"><span>Cameras</span><input type="range" id="slmScM" min="0" max="1000"><output id="slmScMo"></output></label>
+              <label class="ctl"><span>Points</span><input type="range" id="slmScN" min="0" max="1000"><output id="slmScNo"></output></label>
+              <label class="ctl"><span>Views per point</span><input type="range" id="slmScK" min="20" max="200"><output id="slmScKo"></output></label>
+              <div class="ctl"><span>Camera params</span><div class="seg" id="slmScPc"><button type="button" data-v="6">6 (pose)</button><button type="button" data-v="9">9 (+f, k₁, k₂)</button></div></div>
+            </div>
+            <p class="small muted" id="slmScNote"></p>
+            <div class="results" id="slmScOut"></div>
+            <div class="scroll-x"><svg class="diag slm-spy" id="slmScSvg" viewBox="0 0 400 270" role="img" aria-label="Sparsity pattern of the bundle adjustment normal matrix for 8 cameras and 24 points, each point seen by 3 consecutive cameras: block-diagonal camera block U, block-diagonal point block V, and coupling blocks W; and the 8 by 8 block pattern of the reduced camera system."></svg></div>
+            <p class="figcap">Counts: unknowns \(N = p_c m + 3n\); non-zero entries of \(J^\top J\): \(m p_c^2 + 9n + 2 \cdot 3 p_c \cdot \text{obs}\); dense Cholesky \(N^3/3\) flops and \(8N^2\) bytes; forming \(S\) about \(\sum_j 2(p_c k_j)^2 \cdot 3\) flops (with \(k_j = k\) for every point); factoring \(S\) as if dense, \((p_c m)^3/3\). The BAL presets use the problem sizes listed on the BAL page (9 parameters per camera: rotation, translation, focal length and two radial distortion terms). The SLAM window is an illustrative size, not a measurement. The pattern below is a drawing of a small sequential problem.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> For the shared room (5 cameras, 40 points) the dense solve is trivial either way, and the Schur route still needs 4.8 × fewer flops. For BAL's 1,936-camera problem the dense matrix would need 30.9 TB; the reduced camera system is 17,424 × 17,424, 2.4 GB even if stored dense, and the Schur route needs about 1.8 × 10¹² flops instead of 2.5 × 10¹⁸. On the 13,682-camera problem even the reduced system would need 121 GB stored dense and 6.2 × 10¹⁴ flops to factor: this is the regime where Agarwal et al. solve it with preconditioned conjugate gradients without forming \(S\), and where COLMAP switches from a sparse direct solver to conjugate gradients beyond a few hundred cameras. Drag "views per point" up: forming \(S\) grows with the square of the track length.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <details class="why"><summary data-k="Why">Why do very large problems use conjugate gradients instead of factoring the reduced system?</summary><div class="why-body">
+          <ol>
+            <li><b>Fill-in.</b> In an Internet photo collection many cameras see the same famous landmark, so \(S\) has non-zero blocks for most pairs of cameras around it. A Cholesky factorization of \(S\) fills in further. Memory grows towards the dense \(8(p_c m)^2\) bytes.</li>
+            <li><b>Conjugate gradients needs only products.</b> CG solves \(S\delta = b\) using products \(S v\). Each product can be computed as \(Uv - W(V^{-1}(W^\top v))\) without ever forming \(S\): one pass over the observations. Memory stays linear in the number of observations.</li>
+            <li><b>An inexact step is enough.</b> Far from the solution, an exact Gauss–Newton step is wasted effort; a few CG iterations give a good descent direction (an "inexact Newton" method). Agarwal et al. show that using the Schur complement inside CG is equivalent to choosing a particular preconditioner, and that simple preconditioners such as the block diagonal of \(S\) make CG converge in tens of iterations.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Small and medium problems: sparse Cholesky on the reduced camera system. Large city-scale problems: iterative Schur, conjugate gradients with a block-Jacobi preconditioner, never forming S. Ceres offers both."</p>
+        </div></details>
+        <details class="why"><summary data-k="How">How do real-time systems keep bundle adjustment bounded?</summary><div class="why-body">
+          <ul>
+            <li><b>Local windows.</b> Optimize only the last few keyframes and the points they see, with older keyframes that see those points held fixed (ORB-SLAM's local mapping, part 2).</li>
+            <li><b>Keyframes.</b> Keep a frame only when it adds new information; neighbouring video frames are nearly redundant. Strasdat et al. found that adding points improves accuracy far more than adding frames.</li>
+            <li><b>Marginalization.</b> When a keyframe leaves the window, replace it with a prior on the remaining variables (a Schur complement again). Visual-inertial systems such as VINS-Mono keep a sliding window this way.</li>
+            <li><b>Pose graphs.</b> For loop closure, drop the points entirely and optimize only poses linked by relative-pose constraints (part 2).</li>
+          </ul>
+          <p class="tip"><b>In an interview:</b> "Bound BA by a window of keyframes, marginalize what leaves, and close loops on a pose graph instead of a full BA."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== GLOBAL SFM ===================== -->
+    <section class="sec" id="global" data-title="Global and learned SfM">
+      <div class="slide">
+        <h2>Global SfM and learned SfM</h2>
+        <div class="prose">
+          <p><b>Global SfM</b> estimates all cameras at once from the view graph, then runs one bundle adjustment. It has three steps.</p>
+          <ol>
+            <li><b>Rotation averaging.</b> Each verified pair gives a relative rotation \(R_{ij}\). Find absolute rotations that satisfy \(R_{ij} \approx R_j R_i^\top\) for all pairs, robustly (wrong pairs exist). This works well: rotations are well determined even from short baselines.</li>
+            <li><b>Translation averaging</b>, the hard part. Each pair gives only the <i>direction</i> of the translation between the two cameras, not its length (15.1). Recovering positions from directions alone is ill-conditioned when cameras move along a line (all directions are nearly equal) and fragile to wrong directions.</li>
+            <li><b>Triangulation and global bundle adjustment.</b></li>
+          </ol>
+          <p><b>GLOMAP</b> (ECCV 2024) keeps rotation averaging but replaces translation averaging by a <b>global positioning</b> step: with rotations fixed, it estimates camera centres and 3-D points jointly, minimizing a bounded angular error between each observed ray and the direction from the camera centre to the point, starting from random positions. Pairwise translations are not used at all, which makes it insensitive to near-collinear motion and to inaccurate intrinsics. On the ETH3D SLAM benchmark (the paper's Table 1, average over scenes), GLOMAP reaches a camera-pose AUC at 0.1 m of 57.0 against COLMAP's 47.6, in 133.5 s against 1,115.4 s.</p>
+          <p><b>Learned and differentiable SfM.</b> VGGSfM (Wang, Karaev, Rupprecht and Novotny, CVPR 2024) makes every stage differentiable: deep point tracking instead of chained pairwise matches, all cameras estimated jointly from image and track features, and a differentiable bundle adjustment layer, so the whole pipeline is trained end to end. Lesson <a href="#m15-l10">15.10</a> goes further, to feed-forward networks such as VGGT that predict cameras and depth for many images in one pass, often used to initialize a classical bundle adjustment.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why is rotation averaging easy and translation averaging hard?</summary><div class="why-body">
+          <ol>
+            <li><b>Rotations are measured fully.</b> The relative rotation from an essential matrix is determined completely and is accurate even for a short baseline, because rotation affects all image points, near and far, in the same way.</li>
+            <li><b>Translations lose their length.</b> The essential matrix gives \(t_{ij}\) only up to scale. Translation averaging must find positions \(c_i\) with \((c_j - c_i) \parallel t_{ij}\): only directions constrain them.</li>
+            <li><b>Collinear motion is degenerate.</b> If cameras lie along a line (a car driving down a road), every direction is the same unit vector, and any spacing of the cameras along the line satisfies all constraints. Real data is nearly collinear surprisingly often.</li>
+            <li><b>Short baselines give noisy directions.</b> The direction of a 2 cm translation is estimated from tiny parallax and can be off by tens of degrees.</li>
+            <li><b>GLOMAP's fix</b>: points are seen from many cameras, so placing cameras and points together uses each camera's rays to all its points, which constrains positions even when pairwise directions are useless.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Global SfM is rotation averaging, then positions, then one BA. Positions from pairwise directions alone fail on collinear motion; GLOMAP estimates cameras and points jointly instead."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== VISUAL LOCALIZATION ===================== -->
+    <section class="sec" id="localization" data-title="Visual localization">
+      <div class="slide">
+        <h2>Visual localization against a map</h2>
+        <div class="prose">
+          <p>Once a scene is reconstructed, a new photo can be placed in it without running SfM again. This is how a robot or a phone finds its exact pose in a mapped city, the promise of lesson <a href="#m08-l05">8.5</a>'s domain card: retrieve the most similar geotagged photos, then compute the exact pose from local features.</p>
+          <ol>
+            <li><b>Retrieve.</b> Compute a global descriptor of the query image and find the most similar database images (8.5). This narrows a city to a few candidate places.</li>
+            <li><b>Match.</b> Match local features of the query to those candidate images. Each database feature belongs to a 3-D point of the SfM model, so every match is a 2-D–3-D correspondence.</li>
+            <li><b>PnP with RANSAC</b> on those correspondences gives the full 6-DoF pose (15.1), and the inlier count says whether to trust it.</li>
+            <li><b>Optionally refine</b> the pose by minimizing reprojection error of the inliers, or fuse it with odometry over time.</li>
+          </ol>
+          <p>Sarlin et al.'s hierarchical localization ("From Coarse to Fine", CVPR 2019; the open-source <i>hloc</i> toolbox grew from it) made this coarse-to-fine pipeline standard: global retrieval first, local matching only against the candidate places, which keeps it fast enough for real-time use; their HF-Net predicts both kinds of descriptor with one network. Google's ARCore Geospatial API (Google's documentation, last updated 11 December 2026, read December 2026) describes the same idea at planet scale: its Visual Positioning System builds a 3-D point cloud from Street View imagery, neural networks find and describe recognizable parts of the camera image, those are matched against the model, and the device's position and orientation are computed from the matches, more accurately than GPS alone.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why retrieve first instead of matching the query against the whole 3-D model?</summary><div class="why-body">
+          <ol>
+            <li><b>Cost.</b> A city model has millions of 3-D points with descriptors. Matching every query feature against all of them is slow and, worse, ambiguous.</li>
+            <li><b>Ambiguity grows with the map.</b> The ratio test (8.5) compares the best and second-best match. In a large map, a window or a sign has many near-identical twins somewhere, so the ratio test rejects good matches and accepts wrong ones. Restricting matching to a few retrieved places keeps the candidate set small and locally distinctive.</li>
+            <li><b>RANSAC needs a usable inlier ratio.</b> PnP's iteration count grows quickly as the inlier share falls (8.5). Matches against the right place have a high inlier ratio; matches against the whole city do not.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Coarse to fine: global descriptors to find the place, local features and PnP-RANSAC to find the pose. Retrieval keeps matching cheap and unambiguous; the 3-D map gives the 2-D–3-D correspondences PnP needs."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why is long-term localization hard even with a perfect map?</summary><div class="why-body">
+          <p>The map was built on one day; the query comes on another. Illumination (day and night), weather (snow), season (leaves) and construction change local appearance, so descriptors that matched perfectly during mapping stop matching. Learned features trained across conditions help, and so does retrieval that is robust to such changes (8.5). Systems also keep several maps of the same place under different conditions, or update the map from the queries themselves. A localization benchmark therefore reports recall at several position and angle thresholds per condition, not one number.</p>
+          <p class="tip"><b>In an interview:</b> "The hard part is not geometry but appearance change: day–night, seasons, construction. Evaluate per condition, at several thresholds."</p>
+        </div></details>
+      </div>
+    </section>
