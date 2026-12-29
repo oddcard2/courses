@@ -686,7 +686,11 @@ const Sweep = (function () {
     $("#ls3PZ").value = pi;
     $("#ls3PZ").addEventListener("input", e => { pi = +e.target.value; render(); });
     $("#ls3BH").addEventListener("change", e => { bestHalf = e.target.checked; settingsChanged(); });
-    $("#ls3Run").addEventListener("click", () => { ensure(); depthRes = sweepAll(ref(), srcs(), planes, rad, bestHalf); render(); });
+    $("#ls3Run").addEventListener("click", () => {
+      /* up to a few seconds on a phone for 5 views and a 5×5 window: show that it is working */
+      const b = $("#ls3Run"); b.disabled = true; b.textContent = "Computing…";
+      setTimeout(() => { ensure(); depthRes = sweepAll(ref(), srcs(), planes, rad, bestHalf); b.disabled = false; b.textContent = "Compute the full depth map"; render(); }, 30);
+    });
     $("#ls3Ref").addEventListener("click", e => {
       const r = e.target.getBoundingClientRect(); if (!r.width) return;
       px = [Math.max(0, Math.min(W - 1, Math.floor((e.clientX - r.left) / r.width * W))), Math.max(0, Math.min(H - 1, Math.floor((e.clientY - r.top) / r.height * H)))];
