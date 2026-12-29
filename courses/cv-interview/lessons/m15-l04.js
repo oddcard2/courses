@@ -364,7 +364,7 @@ const Mt = (function () {
     const X = (d) => L + (Math.log(Math.min(Math.max(d, 1), 160)) - lo) / (hi - lo) * (W - L - R), Y = (d) => H - B - (Math.log(Math.min(Math.max(d, 1), 160)) - lo) / (hi - lo) * (H - T - B);
     const mut = css("--muted");
     svgEl("rect", { x: L, y: T, width: W - L - R, height: H - T - B, fill: css("--sunk") }, svg);
-    for (const t of [1, 2, 5, 10, 20, 50, 100]) { svgEl("line", { x1: X(t), x2: X(t), y1: T, y2: H - B, stroke: css("--line") }, svg); svgEl("line", { x1: L, x2: W - R, y1: Y(t), y2: Y(t), stroke: css("--line") }, svg); txt(svg, { x: X(t), y: H - B + 18, "text-anchor": "middle" }, String(t), `fill:${mut};font-size:13px`); txt(svg, { x: L - 6, y: Y(t) + 4, "text-anchor": "end" }, String(t), `fill:${mut};font-size:13px`); }
+    for (const t of [1, 2, 5, 10, 20, 50, 100]) { svgEl("line", { x1: X(t), x2: X(t), y1: T, y2: H - B, stroke: css("--line") }, svg); svgEl("line", { x1: L, x2: W - R, y1: Y(t), y2: Y(t), stroke: css("--line") }, svg); txt(svg, { x: X(t), y: H - B + 18, "text-anchor": "middle" }, String(t), `fill:${mut};font-size:14px`); txt(svg, { x: L - 6, y: Y(t) + 4, "text-anchor": "end" }, String(t), `fill:${mut};font-size:14px`); }
     svgEl("line", { x1: X(1), y1: Y(1), x2: X(160), y2: Y(160), stroke: css("--good"), "stroke-width": 2 }, svg);
     svgEl("polygon", { points: [[1, 1.25], [128, 160], [160, 160], [160, 128], [1.25, 1]].map(q => fx(X(q[0]), 1) + "," + fx(Y(q[1]), 1)).join(" "), fill: css("--good"), "fill-opacity": 0.12 }, svg);
     const acc = css("--accent");
