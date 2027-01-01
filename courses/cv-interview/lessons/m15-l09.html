@@ -1,0 +1,324 @@
+    <!-- ===================== OVERVIEW ===================== -->
+    <section class="sec" id="intro" data-title="Overview">
+      <div class="slide hero">
+        <div class="eyebrow">Module 15 · 3D Vision, Depth and Scene Reconstruction</div>
+        <h1>3D Gaussian Splatting</h1>
+        <p class="lede">In 2023 a radiance field stopped being a neural network. Kerbl, Kopanas, Leimkühler and Drettakis represented a scene as a few million 3D Gaussians, each with a position, a shape, an opacity and a view-dependent colour, and drew them the way graphics cards like to draw: project each one to a 2D ellipse, sort by depth, and blend front to back in 16 × 16 pixel tiles. Because the renderer is differentiable, the Gaussians are fitted to photos by gradient descent, starting from the sparse points of Structure-from-Motion, and the optimizer adds Gaussians where the image is under-fitted and removes the transparent ones. The result matched the best NeRF of its time in quality on the Mip-NeRF 360 scenes, trained in about 40 minutes instead of 48 GPU-hours, and rendered at over 100 frames per second instead of one frame every 17 seconds. This lesson derives the projection of a Gaussian through the camera's Jacobian, shows that alpha blending is NeRF's quadrature, and explains the adaptive density control you will run yourself: a 2D splatting lab in the browser, fixed Gaussians against densification and pruning. Part 2 covers memory and compression, aliasing, surfaces, popping, dynamic and street scenes for driving simulation, feed-forward splats, and an honest comparison with NeRF.</p>
+        <div class="meta">
+          <span class="pill">Important · projection, rasterization, density control</span>
+          <span class="pill">≈ 118 min</span>
+          <span class="pill">Builds on <a href="#m15-l01">15.1</a>, <a href="#m15-l02">15.2</a>, <a href="#m15-l08">15.8</a>, <a href="#m03-l01">3.1</a></span>
+          <span class="pill">Leads to <a href="#m15-l10">15.10</a>, <a href="#m15-l11">15.11</a>, <a href="#m16-l04">16.4</a></span>
+        </div>
+      </div>
+      <div class="slide">
+        <h3>After this lesson you can</h3>
+        <ul class="objectives">
+          <li><span>list the parameters of one 3D Gaussian (59 numbers at spherical-harmonic degree 3), explain why the covariance is stored as a rotation and three scales, and why opacity and scale go through a sigmoid and an exponential;</span></li>
+          <li><span>derive the projection of a 3D Gaussian to a 2D ellipse, \(\Sigma' = J W \Sigma W^\top J^\top\), say what the local affine approximation gets wrong and when, and explain the 0.3 px² dilation of the reference code;</span></li>
+          <li><span>walk through tile-based rasterization (culling, 3σ footprints, 64-bit tile-and-depth keys, one radix sort, front-to-back blending with early stopping), show that its blending sum is NeRF's quadrature, and explain why it runs in real time;</span></li>
+          <li><span>derive the gradient of a pixel's colour with respect to one Gaussian's opacity and explain why the renderer clamps α at 0.99;</span></li>
+          <li><span>explain adaptive density control (clone, split, prune, opacity reset) and its thresholds, and predict from your own lab runs when densification beats a fixed set of Gaussians and when it does not;</span></li>
+          <li><span>size a scene's memory, name the fixes for aliasing (Mip-Splatting), surfaces (2DGS, SuGaR), popping (StopThePop) and densification (3DGS-MCMC), and choose between NeRF and Gaussian splatting for a product.</span></li>
+        </ul>
+        <details class="why"><summary data-k="How to use">How the "Why?" blocks in this lesson work</summary><div class="why-body">
+          <p>The main text gives every claim with a short reason. Blocks like this one hold the full explanation: the step-by-step argument, a worked example with numbers, and what to say in an interview. They are optional. Skip them on a first read if the short reason is enough, and open them when you could not defend the claim to an interviewer who keeps asking "why?". The buttons in the overview open or close all of them at once.</p>
+        </div></details>
+        <div class="note"><b>Where this lesson sits in the module.</b> On the module's first thread, <i>what is measured and what is inferred</i>, Gaussian splatting is measurement-driven: it needs posed photos (from <a href="#m15-l02">15.2</a>) and fits a scene to them, with no learned prior about what scenes look like. Where the photos do not constrain the scene, it is simply wrong, which is why feed-forward splats (<a href="#m15-l10">15.10</a>) add learned priors. On the second thread, <i>which representation</i>, Gaussians are an explicit, unordered set of soft primitives: more memory than a NeRF network (hundreds of megabytes against a few), far less compute per pixel, and they can be moved, deleted and copied one by one.</div>
+      </div>
+    </section>
+
+    <!-- ===================== HISTORY ===================== -->
+    <section class="sec" id="history" data-title="Where this comes from">
+      <div class="slide">
+        <h2>Where this comes from</h2>
+        <div class="prose">
+          <p><b>Points as a display primitive.</b> The idea of drawing a scene as a cloud of small blobs instead of triangles is as old as interactive graphics. Levoy and Whitted's 1985 report "The Use of Points as a Display Primitive" (University of North Carolina) proposed rendering surfaces from points. For volume data, Westover's splatting (SIGGRAPH 1990) projected each voxel's reconstruction kernel onto the screen as a "footprint" and composited the footprints, instead of marching rays through the volume. The name comes from the image of throwing a snowball at a wall.</p>
+          <p><b>EWA splatting.</b> Points drawn as fixed blobs alias: they flicker and leave holes or blur when the camera zooms. Zwicker, Pfister, van Baar and Gross (EWA volume splatting, IEEE Visualization 2001; EWA splatting, IEEE TVCG 2002) fixed this with a piece of signal processing. Give every point an elliptical Gaussian kernel. Under an affine map, a Gaussian stays a Gaussian, and its covariance transforms by \(A\Sigma A^\top\). Approximate the perspective projection locally by its Jacobian, and every 3D Gaussian becomes a 2D Gaussian on the screen, in closed form. Add a screen-space low-pass filter, which is also a Gaussian, and the two convolve into one Gaussian, the "resampling filter". The name is borrowed from Heckbert's elliptical weighted average filter for texture mapping. This is exactly the projection 3D Gaussian splatting uses 22 years later.</p>
+          <p><b>Radiance fields.</b> From 2020, NeRF (<a href="#m15-l08">15.8</a>) learned a scene from photos by volume rendering a neural field, with superb quality but one network query per sample, a few hundred samples per ray, and hours of training. Plenoxels and Instant-NGP (2022) replaced most of the network with grids and hash tables and trained in minutes, but rendering a full-HD unbounded scene in real time remained out of reach, and the best quality (Mip-NeRF 360, 2022) still took 48 GPU-hours to train.</p>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>3D Gaussian Splatting (2023).</b> Bernhard Kerbl, Georgios Kopanas, Thomas Leimkühler and George Drettakis (Inria and Max Planck Institute for Informatics) put the pieces together at SIGGRAPH 2023 (ACM Transactions on Graphics 42(4); arXiv 8 August 2023). Their abstract claims real-time (≥ 30 fps) novel-view synthesis at 1080p for unbounded, complete scenes, where no method had managed it. Three choices made it work: anisotropic 3D Gaussians as an explicit representation, initialized from the sparse SfM points COLMAP produces anyway; an optimizer that adds and removes Gaussians during training; and a fast tile-based rasterizer that sorts all Gaussians once per frame and lets gradients flow to every Gaussian that touched a pixel. On the Mip-NeRF 360 scenes (their Table 1, on an NVIDIA A6000) the 30,000-iteration model reached PSNR 27.21, SSIM 0.815 and LPIPS 0.214 against Mip-NeRF 360's 27.69, 0.792 and 0.237, in 41 minutes instead of 48 hours, at 134 frames per second instead of 0.06.</p>
+          <p><b>An explosion of follow-ups.</b> Within a year came anti-aliasing (Mip-Splatting, CVPR 2024, best student paper), surfaces (SuGaR, CVPR 2024; 2D Gaussian Splatting, SIGGRAPH 2024), correct per-pixel ordering (StopThePop, SIGGRAPH 2024), densification as Markov chain Monte Carlo (NeurIPS 2024), compression (LightGaussian, NeurIPS 2024), dynamic scenes (4D Gaussian Splatting, CVPR 2024), city-scale hierarchies (SIGGRAPH 2024), street scenes for driving (Street Gaussians, ECCV 2024) and feed-forward prediction of Gaussians from a few images (pixelSplat, CVPR 2024; MVSplat, ECCV 2024). By 2026 splats had a standard file format: Khronos's glTF extension <code>KHR_gaussian_splatting</code>, published as a release candidate on 3 February 2026 and marked "Complete, Ratified" in Khronos's specification repository (read January 2027).</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why did splatting come back, 20 years after EWA?</summary><div class="why-body">
+          <p><b>Then, the points came from a scanner.</b> Point-based graphics in the 2000s rendered points that already existed: laser scans and dense surface samples with known colours. The quality of the image depended on the quality of the scan, and nothing was learned. When scans were noisy or sparse, triangle meshes won.</p>
+          <p><b>Now, the points are learned.</b> What changed is differentiable rendering plus a reason to use it. NeRF showed that a scene can be <i>fitted</i> to photos by gradient descent through a renderer. Kerbl et al. noticed that the EWA renderer is differentiable with respect to every parameter of every Gaussian, and that it is far cheaper than ray marching a network. So the position, shape, opacity and colour of each splat can be learned, and the optimizer can create and destroy splats where needed. The old renderer became a new representation.</p>
+          <p><b>And the hardware fits.</b> A sort of millions of keys and a per-tile blend are exactly what GPUs do well. NeRF's bottleneck, a large MLP per sample, disappears.</p>
+          <div class="eg"><p><b>Example.</b> In the 3DGS paper's Table 1, Instant-NGP (Big) on the Mip-NeRF 360 scenes renders at 9.43 fps with PSNR 25.59, while 3DGS renders at 134 fps with PSNR 27.21, on the same GPU. The gain is not a faster network: there is no network.</p></div>
+          <p class="tip"><b>In an interview:</b> "EWA splatting gave a closed-form, anti-aliased projection of Gaussians in 2001; NeRF gave fitting through a differentiable renderer in 2020. 3DGS combined them: learnable Gaussians rendered by rasterization, so there are no network queries per sample."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <h3>Milestones</h3>
+        <ol class="timeline" aria-label="Milestones from point rendering to Gaussian splatting">
+          <li><span class="yr">1985</span><span class="ev">Levoy and Whitted: points as a display primitive</span></li>
+          <li><span class="yr">1990</span><span class="ev">Westover: splatting for volume rendering</span></li>
+          <li><span class="yr">2001</span><span class="ev">Zwicker et al.: EWA volume splatting</span></li>
+          <li><span class="yr">2020</span><span class="ev">NeRF: volume rendering a neural field</span></li>
+          <li><span class="yr">2022</span><span class="ev">Plenoxels, Instant-NGP, Mip-NeRF 360</span></li>
+          <li class="now"><span class="yr">2023</span><span class="ev">3D Gaussian Splatting (SIGGRAPH)</span></li>
+          <li><span class="yr">2024</span><span class="ev">Mip-Splatting, 2DGS, StopThePop, 3DGS-MCMC, pixelSplat, Street Gaussians</span></li>
+          <li><span class="yr">2025</span><span class="ev">3DGUT (distorted cameras), AnySplat (unposed views)</span></li>
+          <li><span class="yr">2026</span><span class="ev">glTF <code>KHR_gaussian_splatting</code> standard</span></li>
+        </ol>
+        <div class="papers">
+          <article class="paper">
+            <span class="tag">Milestone</span>
+            <h4><a href="https://arxiv.org/abs/2308.04079" target="_blank" rel="noopener">3D Gaussian Splatting for Real-Time Radiance Field Rendering</a></h4>
+            <span class="cite">Kerbl, Kopanas, Leimkühler, Drettakis · ACM TOG (SIGGRAPH) · 2023</span>
+            <p class="read"><b>Read:</b> sections 4–6 (representation, optimization with adaptive density control, the rasterizer) and Table 1.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Foundation</span>
+            <h4><a href="https://vcg.seas.harvard.edu/publications/20011001-ewa-volume-splatting" target="_blank" rel="noopener">EWA Volume Splatting</a></h4>
+            <span class="cite">Zwicker, Pfister, van Baar, Gross · IEEE Visualization · 2001</span>
+            <p class="read"><b>Read:</b> the section on the local affine approximation of the projective mapping; the TVCG 2002 version is the fuller account.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Anti-aliasing</span>
+            <h4><a href="https://arxiv.org/abs/2311.16493" target="_blank" rel="noopener">Mip-Splatting: Alias-free 3D Gaussian Splatting</a></h4>
+            <span class="cite">Yu, Chen, Huang, Sattler, Geiger · CVPR · 2024</span>
+            <p class="read"><b>Read:</b> the analysis of the 2D dilation and the 3D smoothing filter; Table 2 for zoom-out results.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Densification</span>
+            <h4><a href="https://arxiv.org/abs/2404.09591" target="_blank" rel="noopener">3D Gaussian Splatting as Markov Chain Monte Carlo</a></h4>
+            <span class="cite">Kheradmand et al. · NeurIPS · 2024</span>
+            <p class="read"><b>Read:</b> the relocation of dead Gaussians and Table 1's random-initialization rows.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Feed-forward</span>
+            <h4><a href="https://arxiv.org/abs/2312.12337" target="_blank" rel="noopener">pixelSplat: 3D Gaussian Splats from Image Pairs</a></h4>
+            <span class="cite">Charatan, Li, Tagliasacchi, Sitzmann · CVPR · 2024</span>
+            <p class="read"><b>Read:</b> how it predicts Gaussians per pixel and samples their depth differentiably; lesson 15.10 continues.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== THE REPRESENTATION ===================== -->
+    <section class="sec" id="gaussians" data-title="A scene made of Gaussians">
+      <div class="slide">
+        <h2>A scene made of Gaussians</h2>
+        <div class="prose">
+          <p>A 3DGS scene is an unordered set of N Gaussians, typically one to five million for the real scenes in the paper ("1-5 million" in its words). Gaussian i has:</p>
+          <ul>
+            <li><b>a mean</b> \(\mu_i \in \mathbb{R}^3\), its centre in world coordinates (3 numbers);</li>
+            <li><b>a covariance</b> \(\Sigma_i\), its shape: an ellipsoid with three axis lengths and an orientation. It is stored as a scale vector \(s_i\) (3 numbers) and a unit quaternion \(q_i\) (4 numbers), with \(\Sigma_i = R(q_i)\, S_i S_i^\top R(q_i)^\top\) and \(S_i = \mathrm{diag}(s_i)\);</li>
+            <li><b>an opacity</b> \(o_i \in (0, 1)\) (1 number): how much light it blocks at its centre;</li>
+            <li><b>a colour</b> that depends on the viewing direction, as spherical-harmonic coefficients: 16 per colour channel at degree 3, so 48 numbers.</li>
+          </ul>
+          <p>That makes \(3 + 3 + 4 + 1 + 48 = 59\) numbers per Gaussian, 236 bytes in 32-bit floats. The Gaussian's density at a point \(x\) is</p>
+          \[ G_i(x) = \exp\!\Big(-\tfrac12 (x-\mu_i)^\top \Sigma_i^{-1} (x-\mu_i)\Big), \]
+          <p>with no normalizing constant: the peak is 1, and the opacity scales it. Nothing in the set is ordered or connected. There is no mesh, no grid and no network; rendering needs only the camera and the list.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why Gaussians, and not cubes, spheres or triangles?</summary><div class="why-body">
+          <p><b>1. They stay Gaussians under the camera.</b> An affine map \(x \mapsto Ax + b\) sends a Gaussian with covariance \(\Sigma\) to a Gaussian with covariance \(A\Sigma A^\top\). Perspective is not affine, but it is close to affine over a small region, so a 3D Gaussian projects to (almost) a 2D Gaussian, whose footprint on the screen is an ellipse known in closed form. A cube's projection is a hexagon whose shape depends on the view in a piecewise way.</p>
+          <p><b>2. They are smooth, so gradients exist everywhere.</b> A pixel that lies just outside a triangle gets zero gradient from it: the triangle cannot learn to grow towards that pixel. A Gaussian's influence decays smoothly, so every pixel within about 3σ sends a gradient to its position and shape. This is what makes fitting by gradient descent work.</p>
+          <p><b>3. Anisotropy fits surfaces.</b> A flattened Gaussian (one scale near zero) is a small elliptical disc that can lie on a surface; a needle can follow a thin edge. Isotropic spheres need many more primitives for the same surface. The 3DGS paper's ablation ("Isotropic") shows a quality loss when the Gaussians are forced to be spheres.</p>
+          <p><b>4. They are cheap to evaluate.</b> One quadratic form and one exponential per pixel, after the 2D inverse covariance is computed once per Gaussian.</p>
+          <div class="eg"><p><b>Example.</b> In the lab below, every Gaussian starts round. After training with densification (budget 100), 29 to 35 of the 100 Gaussians have one axis more than four times longer than the other, over seeds 1 to 5: the optimizer stretched them along the ring, the line and the disc's rim, because one elongated Gaussian covers a thin structure that would need several round ones.</p></div>
+          <p class="tip"><b>In an interview:</b> "Gaussians are closed under affine maps, so the projection is analytic; they are smooth, so every nearby pixel gives a gradient; and anisotropic ones fit surfaces and edges with few primitives."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why store a rotation and three scales instead of the covariance matrix itself?</summary><div class="why-body">
+          <p><b>A covariance must be positive semi-definite.</b> \(\Sigma\) must satisfy \(x^\top \Sigma x \ge 0\) for every \(x\); otherwise the "Gaussian" has a negative variance in some direction, its density grows without bound, and the projection produces nonsense. If the optimizer updates the six entries of a symmetric matrix freely, a gradient step can easily leave this set.</p>
+          <p><b>The factorization makes every parameter value valid.</b> With \(\Sigma = R S S^\top R^\top\), we get \(x^\top \Sigma x = \lVert S^\top R^\top x \rVert^2 \ge 0\) for any rotation and any scales (derivation M2). The quaternion is normalized before use, so any four numbers give a rotation; the scales are stored as logarithms and exponentiated, so they are always positive. Gradient descent can move these seven numbers anywhere, and the result is always a valid ellipsoid.</p>
+          <div class="eg"><p><b>Example.</b> Take a thin Gaussian with \(\Sigma = \mathrm{diag}(1, 0.01)\) in 2D, and suppose a gradient step subtracts 0.02 from the second diagonal entry: the variance becomes −0.01 and the matrix is no longer a covariance. Stored as log-scales, the same step moves \(\log s_2 = \log 0.1 = -2.30\) to −2.32 or so, and \(s_2^2\) stays positive however large the step.</p></div>
+          <p class="tip"><b>In an interview:</b> "Optimize a quaternion and log-scales; the covariance R S Sᵀ Rᵀ is PSD by construction, so no projection back onto the PSD cone is ever needed."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <h3>Colour that changes with the view</h3>
+        <div class="prose">
+          <p>A shiny surface looks different from different directions. 3DGS models this per Gaussian with <b>spherical harmonics</b> (SH): a fixed set of smooth functions on the sphere of directions, ordered by frequency. Degree ℓ adds \(2\ell + 1\) functions, so degrees 0 to 3 give \(1 + 3 + 5 + 7 = 16\) functions per colour channel (derivation M4). The colour seen from direction \(d\) (the unit vector from the camera centre to the Gaussian's mean) is</p>
+          \[ c_i(d) = \sum_{\ell=0}^{3} \sum_{m=-\ell}^{\ell} k_{i,\ell m}\, Y_{\ell m}(d) \;+\; 0.5, \]
+          <p>clamped at 0, per channel. Degree 0 is a constant, the diffuse colour; degree 1 adds a linear variation across directions, degrees 2 and 3 finer lobes. The reference code adds 0.5 to the result so that zero coefficients mean mid-grey. Training starts with degree 0 only and adds one degree every 1,000 iterations, so the model first gets the base colours right and only then explains view-dependent effects.</p>
+          <p>What SH at degree 3 cannot do: sharp mirror reflections (they need far higher frequencies), and anything that depends on the scene rather than on the direction, such as a reflection that moves because another object moved. Those are why extensions add spherical Gaussians or ray tracing (part 2).</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why a sigmoid on opacity and an exponential on scale?</summary><div class="why-body">
+          <p><b>Keep every parameter unconstrained.</b> Adam works best on parameters that can take any real value. Opacity must lie in (0, 1) and scales must be positive, so the stored values are a logit and log-scales: \(o = \sigma(\hat o)\), \(s = \exp(\hat s)\). Any update gives a valid value.</p>
+          <p><b>Steps are relative where that makes sense.</b> An additive step on \(\log s\) is a multiplicative step on \(s\): a Gaussian of 1 cm and one of 1 m change by the same factor per step, which suits a scene whose primitives span three orders of magnitude.</p>
+          <p><b>The cost.</b> A sigmoid saturates: an opacity stuck near 0 or 1 gets small gradients. The opacity reset (later in this lesson) partly undoes saturation every 3,000 iterations.</p>
+          <p class="tip"><b>In an interview:</b> "Reparameterize so the optimizer sees unconstrained values: logit opacity, log-scale, an unnormalized quaternion. Validity is guaranteed by construction, and log-scale makes updates scale-relative."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== PROJECTION ===================== -->
+    <section class="sec" id="project" data-title="Projecting a Gaussian">
+      <div class="slide">
+        <h2>Projecting a Gaussian to the image</h2>
+        <div class="prose">
+          <p>The camera is the pinhole model of lesson <a href="#m15-l01">15.1</a>, with its conventions: a world point goes to camera coordinates by \(t = W\mu + b\), where \(W\) is the world-to-camera rotation (15.1's \(R\)) and \(b\) the translation; camera axes follow OpenCV (x right, y down, z forward); and the pixel is \(u = f_x t_x / t_z + c_x\), \(v = f_y t_y / t_z + c_y\). (The 3DGS code stores a 4 × 4 "view matrix" with the same meaning, written for column-major graphics libraries, which is why its source mentions transposes.)</p>
+          <p><b>The mean projects exactly:</b> it is one point. <b>The shape cannot:</b> the image of a 3D Gaussian under perspective is not a Gaussian, because the division by depth bends it. EWA's answer is to linearize the projection around the mean. Its Jacobian with respect to camera coordinates is</p>
+          \[ J = \begin{pmatrix} f_x/t_z & 0 & -f_x t_x / t_z^2 \\ 0 & f_y/t_z & -f_y t_y / t_z^2 \end{pmatrix}, \]
+          <p>and the projected 2D covariance is</p>
+          \[ \Sigma' = J\,W\,\Sigma\,W^\top J^\top \quad (2 \times 2,\ \text{in pixels}^2). \]
+          <p>Read right to left: rotate the ellipsoid into the camera frame, then apply the local linear map from 3D to pixels. The first two columns of \(J\) shrink with distance (\(f/t_z\)); the third column says that moving a point along the optical axis also moves its pixel, more so far from the image centre. Derivation M1 does this step by step.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why is the mean exact but the shape only approximate, and when does the approximation break?</summary><div class="why-body">
+          <p><b>Taylor expansion.</b> Let \(\pi(t)\) be the map from camera coordinates to pixels. Near the mean, \(\pi(t_0 + \delta) \approx \pi(t_0) + J\delta\). A Gaussian pushed through the linear part is exactly a Gaussian with covariance \(J\Sigma_c J^\top\). The error is the second-order term, proportional to \(\delta^2 / t_z\) and larger relative to the first-order term when the Gaussian's extent \(\delta\) is a large fraction of its depth.</p>
+          <p><b>Three cases where it breaks.</b> (1) Large Gaussians close to the camera: the extent is a big fraction of the depth. (2) Gaussians elongated along the viewing direction: their near end is magnified more than their far end, so the true footprint is lopsided, like a cone, while the approximation is symmetric. (3) Gaussians far from the image centre with wide lenses, where the third column of \(J\) is large, and any real lens distortion (fisheye, rolling shutter), which a single Jacobian cannot describe.</p>
+          <div class="eg"><p><b>Example, from the widget below.</b> The "needle on the floor" preset is 1.2 m long (1σ) and points straight away from the 0° camera at 4.4 m depth. EWA predicts a major 1σ radius of 60.5 px; an unscented transform of the same Gaussian, which pushes six points through the exact projection, gives 82.3 px and a centre 20.6 px away. Turn the needle by 90° so that it lies across the view: both give 150.9 px. Shrink it to half length along the view: 30.3 against 32.5 px. The approximation is good exactly when the Gaussian is small compared with its depth along the ray.</p></div>
+          <p><b>In practice.</b> Densification keeps Gaussians small where detail matters, so the error is usually tolerable, and the optimizer partly compensates by adjusting shapes to what the renderer draws. It matters for wide-angle and fisheye cameras and for Gaussians that cross the near plane. 3DGUT (NVIDIA, CVPR 2025) replaces the Jacobian with an unscented transform for exactly these reasons, which also handles distorted cameras and rolling shutter.</p>
+          <p class="tip"><b>In an interview:</b> "The mean projects exactly; the covariance uses a first-order Taylor expansion of the perspective map. It fails when a Gaussian is large relative to its depth, or elongated along the ray, and for distorted lenses; unscented-transform projection fixes that."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">What is the 0.3 px² added to the 2D covariance, and why is it a problem?</summary><div class="why-body">
+          <p><b>What the code does.</b> In the reference rasterizer (<code>computeCov2D</code> in <code>diff-gaussian-rasterization</code>), after \(\Sigma'\) is computed, 0.3 is added to both diagonal entries. The comment calls it a low-pass filter so that every Gaussian is at least about one pixel wide. It is EWA's screen-space filter in its simplest form: the convolution of the projected Gaussian with a small isotropic Gaussian of variance 0.3 px².</p>
+          <p><b>Why it is needed.</b> A Gaussian far away can project to a fraction of a pixel. Sampled at pixel centres, it either hits one pixel or falls between pixels and disappears, so it flickers as the camera moves, and its gradient is unreliable. Widening it to about a pixel makes sampling stable.</p>
+          <p><b>Why it is wrong when the zoom changes.</b> The dilation changes the footprint but not the peak opacity, so a sub-pixel Gaussian suddenly covers a pixel-sized area at its full opacity: it gets "fatter" and brighter than the real object it represents. Mip-Splatting (part 2) analyses this: rendered at a lower resolution than training, dilated Gaussians make thin structures too thick and bright; rendered at a higher resolution, the Gaussians were trained with a filter that is now relatively smaller, and gaps and thin artefacts appear.</p>
+          <div class="eg"><p><b>Example.</b> The widget's "tiny, far" preset is a 1.5 mm Gaussian on box D, 6.55 m from the 0° camera. Its projected 1σ radius is 0.13 px. With the dilation it becomes \(\sqrt{0.13^2 + 0.3} = 0.56\) px: a footprint about 18 times larger in area (\(0.56^2/0.13^2\)), at the same peak opacity. For a Gaussian 40 px across, the same 0.3 px² is invisible.</p></div>
+          <p class="tip"><b>In an interview:</b> "The 0.3-pixel dilation is a fixed screen-space low-pass filter. It stabilizes tiny Gaussians but does not rescale their opacity, so zooming out thickens and brightens thin structures; Mip-Splatting replaces it with a 3D smoothing filter and a proper 2D box-filter approximation."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="gs9proj">
+          <header><h3>Covariance projection in the shared room</h3><span class="eyebrow">Interactive · exact geometry</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Gaussian</span><div class="seg" id="gs9PPre"><button type="button" data-v="0">flat on box B</button><button type="button" data-v="1">needle on the floor</button><button type="button" data-v="2">blob near the camera</button><button type="button" data-v="3">tiny, far</button></div></div>
+              <div class="ctl"><span>Camera azimuth</span><div class="seg" id="gs9PCam"><button type="button" data-v="0">−30°</button><button type="button" data-v="1">−15°</button><button type="button" data-v="2">0°</button><button type="button" data-v="3">15°</button><button type="button" data-v="4">30°</button></div></div>
+              <label class="ctl"><span>Size</span><input type="range" id="gs9PSize" min="0" max="16" step="1"><output id="gs9PSizeO"></output></label>
+              <label class="ctl"><span>Turn (yaw)</span><input type="range" id="gs9PYaw" min="0" max="180" step="5"><output id="gs9PYawO"></output></label>
+              <label class="check"><input type="checkbox" id="gs9PDil"> 0.3 px² dilation</label>
+              <label class="check"><input type="checkbox" id="gs9PUT"> unscented transform</label>
+            </div>
+            <div class="scroll-x"><svg class="diag gs9-img" id="gs9PSvg" viewBox="0 0 640 480" role="img" aria-label="The camera image of the shared room with a projected Gaussian: projected samples as dots, the EWA ellipses at one, two and three sigma, and the unscented-transform ellipse"></svg></div>
+            <div class="results" id="gs9PRes"></div>
+            <p class="figcap">The shared room of module 15 (five boxes, drawn as wireframes) seen by one of its five cameras: 640 × 480 px, f = 554.26 px, camera height 1.5 m, on a 5 m arc around (0, 0.5, 5.0). A 3D Gaussian with the chosen scales and orientation; 500 seeded samples of it, each projected exactly (dots). Solid and dashed blue: the EWA ellipses \(\Sigma' = JW\Sigma W^\top J^\top\) at 1σ, 2σ and 3σ (3σ is where the rasterizer cuts the Gaussian off). Orange dashed: the 1σ ellipse from an unscented transform (six sigma points at \(\mu \pm \sqrt{3}\) times each scaled axis, projected exactly), the idea 3DGUT uses. Sub-pixel ellipses are drawn 12 times larger so they can be seen. Size multiplies all three scales; yaw turns the Gaussian about the vertical axis.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> "Flat on box B" at the 0° camera: a disc 0.35 m × 0.2 m seen from 4.88 m projects to 39.7 × 1.3 px (1σ), almost edge-on, and EWA and the unscented transform agree to 0.1%. Now pick "needle on the floor": it points away from the camera, and EWA's ellipse (60.5 px) is clearly shorter than the samples and the unscented ellipse (82.3 px, centre 20.6 px further down); turn it by 90° and both read 150.9 px. "Blob near the camera": a 0.3 m ball at 1.65 m gives 103.3 px (EWA) against 104.6 px (UT); drag the size to 2× and the gap grows to 206.6 against 230.6 px with a 28.7 px shift; at 2.83× the unscented ellipse is already twice as long (562.4 against 292.2 px), and at 3.36× and 4× a sigma point falls behind the camera and the linearization means nothing. Finally "tiny, far": 0.13 px without dilation, 0.56 px with it; untick the dilation to see how little of a pixel the real Gaussian covers.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== RASTERIZATION ===================== -->
+    <section class="sec" id="raster" data-title="Tile rasterization and blending">
+      <div class="slide">
+        <h2>Tile rasterization and alpha blending</h2>
+        <div class="prose">
+          <p>Rendering one frame of N Gaussians takes five steps. Each runs in parallel on the GPU.</p>
+          <ol>
+            <li><b>Cull and project.</b> Drop Gaussians behind the near plane (0.2 in the reference code's view space) or far outside the view. Project each remaining one: its pixel centre, its 2D covariance \(\Sigma'\) (with dilation) and the inverse \(\Sigma'^{-1}\), its colour for this view direction from the SH coefficients, and a screen radius of 3 times the square root of the larger eigenvalue of \(\Sigma'\).</li>
+            <li><b>Assign to tiles.</b> The image is cut into 16 × 16 pixel tiles. A Gaussian is listed in every tile its 3σ square overlaps. A large Gaussian may touch hundreds of tiles, a small one one.</li>
+            <li><b>Sort once.</b> Each (Gaussian, tile) pair gets a 64-bit key: the tile index in the upper 32 bits and the Gaussian's view-space depth in the lower 32 bits. One GPU radix sort of all keys groups the list by tile and, within each tile, orders it front to back.</li>
+            <li><b>Blend per tile.</b> One thread block per tile; each thread owns a pixel and walks the tile's sorted list, loading Gaussians into shared memory in batches. For each Gaussian it computes \(\alpha = o \cdot \exp(-\tfrac12 d^\top \Sigma'^{-1} d)\), with \(d\) the offset from the Gaussian's centre to the pixel, skips it if α is below 1/255, clamps it at 0.99, and accumulates colour front to back.</li>
+            <li><b>Stop early.</b> A pixel stops once its remaining transmittance \(T\) would fall below 0.0001: nothing behind it can change the colour by more than 1/10,000. When all pixels of a tile have stopped, the block stops.</li>
+          </ol>
+        </div>
+      </div>
+      <div class="slide">
+        <h3>The blending sum is NeRF's quadrature</h3>
+        <div class="prose">
+          <p>For a pixel, with the Gaussians that touch it sorted front to back as \(1, 2, \dots, K\), the rasterizer computes</p>
+          \[ C = \sum_{i=1}^{K} c_i\, \alpha_i\, T_i, \qquad T_i = \prod_{j=1}^{i-1} (1 - \alpha_j). \]
+          <p>\(T_i\) is the light that survives the Gaussians in front of i; \(\alpha_i T_i\) is the share of the pixel that Gaussian i claims. This is exactly the quadrature of lesson <a href="#m15-l08">15.8</a>: there, the ray is cut into samples, sample i has \(\alpha_i = 1 - \exp(-\sigma_i \delta_i)\) and \(T_i = \prod_{j&lt;i} (1 - \alpha_j)\), and the pixel colour is the same sum. Only the origin of the α's differs. NeRF gets them by sampling a density field at points along the ray, and must take many samples to find the surface. 3DGS gets them directly from the primitives the ray passes near, one per Gaussian, and never looks at empty space.</p>
+          <p><b>Why it is fast.</b> NeRF's cost per pixel is (samples per ray) × (one MLP evaluation): 256 network evaluations of about 593,000 multiply-adds each for the original NeRF, about 1.5 × 10⁸ per pixel (derivation M5). 3DGS's cost per pixel is (Gaussians blended before the pixel saturates) × (about a dozen arithmetic operations), plus a once-per-frame projection of each Gaussian and one sort. There are no network queries and no samples in empty space, and the sort is amortized over all pixels of a tile. The price is memory: the scene is the list.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why sort per tile once, instead of per pixel?</summary><div class="why-body">
+          <p><b>Exact order is per pixel.</b> Strictly, the right order along each ray depends on where that ray passes through each Gaussian, which differs from pixel to pixel for overlapping ellipsoids. A full per-pixel sort would cost a sort of K items for each of two million pixels, every frame.</p>
+          <p><b>3DGS approximates.</b> It uses one depth per Gaussian, the depth of its centre in view space, for every pixel. Then one global radix sort of (tile, depth) keys serves all pixels. The sort is the dominant cost after projection, and radix sort on GPUs handles tens of millions of keys per frame.</p>
+          <p><b>What it costs.</b> Where Gaussians overlap in depth, the order can be wrong for some pixels, and when the camera moves so that two centres swap depth, the whole order flips at once: the image "pops" (next widget). The paper lists the approximate ordering among its limitations; StopThePop (part 2) sorts per pixel hierarchically at a cost of about 4%.</p>
+          <p class="tip"><b>In an interview:</b> "3DGS sorts once by tile and centre depth with a 64-bit key and one radix sort. It is approximate: overlapping Gaussians can blend in the wrong order, which shows as popping under camera motion."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why clamp α at 0.99 and skip α below 1/255?</summary><div class="why-body">
+          <p><b>The backward pass divides by \(1 - \alpha\).</b> To save memory, the reference implementation does not store every pixel's list of \(T_i\) values. It stores only the final transmittance and walks the list back to front, recovering \(T_i = T_{i+1} / (1 - \alpha_i)\). If some \(\alpha_i\) were 1 (or nearly), this division would be by zero (or blow up rounding errors). Clamping at 0.99 bounds the division by 100.</p>
+          <p><b>The 1/255 skip is a cut-off for 8-bit colour.</b> A contribution below 1/255 cannot change an 8-bit pixel. Skipping it saves work and keeps the Gaussian's 3σ tail from collecting many tiny gradients.</p>
+          <div class="eg"><p><b>Example.</b> A Gaussian with opacity 0.9 contributes at least 1/255 where \(\exp(-m^2/2) \ge 1/(255 \times 0.9)\), that is, out to a Mahalanobis distance of \(m = \sqrt{2\ln 229.5} = 3.30\): a little beyond the 3σ box used for tile assignment, so the box clips only the faintest edge.</p></div>
+          <p class="tip"><b>In an interview:</b> "The backward pass reconstructs transmittance by dividing by (1 − α); the 0.99 clamp keeps that stable. The 1/255 threshold drops contributions an 8-bit image cannot show."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="gs9blend">
+          <header><h3>Blending order and popping</h3><span class="eyebrow">Interactive · exact flatland rendering</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <label class="ctl"><span>Camera angle</span><input type="range" id="gs9BPhi" min="-60" max="60" step="0.5"><output id="gs9BPhiO"></output></label>
+            </div>
+            <div class="gs9-two">
+              <svg class="diag" id="gs9BTop" viewBox="0 0 360 300" role="img" aria-label="Top view: two elongated Gaussians crossing like an X, the camera on a circle and its field of view, and each Gaussian's centre depth"></svg>
+              <svg class="diag" id="gs9BStrip" viewBox="0 0 360 270" role="img" aria-label="The 96-pixel image rendered with a global sort by centre depth and with a per-pixel sort, and the centre pixel's colour against camera angle for both"></svg>
+            </div>
+            <div class="results" id="gs9BRes"></div>
+            <p class="figcap">A flatland scene seen from above: two 2D Gaussians (1σ half-lengths 0.7 m × 0.07 m, opacity 0.9) crossing like an X, one turned 35° and the other −35°, centres 0.24 m apart. A 1D camera with a 40° field of view and 96 pixels orbits at 3 m, looking at the origin. Each pixel's ray meets each Gaussian with α = opacity × the Gaussian's peak value along the ray, and the two α's are blended front to back, either in one global order by centre depth (as 3DGS does) or in each ray's own order (by where the ray passes closest to each centre in the Gaussian's metric). Background: the page colour. Right, bottom: the centre pixel's colour as the share of the second (orange) splat, against camera angle: solid line global sort, dashed line per-pixel sort.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> Drag the angle slowly through 12°: the two centre depths cross (3.024 against 3.025 m at 11.5°), and with the global sort 57 of the 96 pixels change colour at once between 11.5° and 12°: the whole picture flips from blue-in-front to orange-in-front. That is popping. The per-pixel strip does not jump there; it changes gradually as the crossing point of the X moves across the image, and never more than 4 pixels per half degree. At 0° the global order disagrees with the per-ray order in 46 of the 96 pixels; visibly, pixels 51 to 70 show blue in front with the global sort and orange with the per-pixel sort. In the curve below, the solid line jumps at 12°; the dashed line changes where the centre ray itself passes the crossing point, which is a real edge in the scene, not an artefact.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== OPTIMIZATION ===================== -->
+    <section class="sec" id="optimize" data-title="Training and density control">
+      <div class="slide">
+        <h2>Training: from SfM points to millions of Gaussians</h2>
+        <div class="prose">
+          <p><b>Input.</b> The same as NeRF's: a set of photos with camera poses and intrinsics, usually from COLMAP (lesson <a href="#m15-l02">15.2</a>). 3DGS also uses COLMAP's sparse 3D points, which NeRF throws away.</p>
+          <p><b>Initialization.</b> One Gaussian per SfM point, with the point's colour converted to the degree-0 SH coefficient, isotropic, with a scale equal to the root mean square of the distances to its three nearest points, and opacity 0.1 (reference code). Without SfM points, the paper's ablation starts from random points: the method does not fail, but it produces more "floaters" that the optimization cannot remove, and the background suffers.</p>
+          <p><b>Loss and optimizer.</b> For a random training view per iteration, render and compare with the photo:</p>
+          \[ \mathcal{L} = (1-\lambda)\,\mathcal{L}_1 + \lambda\,\mathcal{L}_{\text{D-SSIM}}, \quad \lambda = 0.2, \]
+          <p>where D-SSIM is 1 − SSIM (lesson <a href="#m03-l01">3.1</a>). Adam updates all parameters with per-group learning rates; the position learning rate decays exponentially from 0.00016 to 0.0000016 (times the scene extent) over 30,000 iterations in the reference code. Training starts at a quarter of the image resolution and moves up after 250 and 500 iterations, and adds one SH degree every 1,000 iterations.</p>
+        </div>
+      </div>
+      <div class="slide">
+        <h3>Adaptive density control</h3>
+        <div class="prose">
+          <p>SfM points are sparse, and they are missing exactly where SfM fails: textureless walls, sky, thin structures. So the set of Gaussians must grow where the image is under-fitted. Every 100 iterations, from iteration 500 to 15,000 in the reference code:</p>
+          <ul>
+            <li><b>Find under-reconstructed regions</b> by the average magnitude of the view-space positional gradient of each Gaussian over the last 100 iterations. If it exceeds \(\tau_{pos} = 0.0002\), the Gaussian is being pulled in different directions by different pixels and views: one Gaussian is doing the job of several.</li>
+            <li><b>Clone if small.</b> If its largest scale is at most 1% of the scene extent, copy it. The copy starts at the same place and the two drift apart under the gradient, covering more area (under-reconstruction: geometry is missing).</li>
+            <li><b>Split if large.</b> Otherwise replace it by two Gaussians whose centres are sampled from the original Gaussian, with scales divided by φ = 1.6 (over-reconstruction: one big Gaussian covers detail).</li>
+            <li><b>Prune</b> Gaussians with opacity below 0.005, and, after the first opacity reset, those too large in world space or on screen.</li>
+            <li><b>Reset opacity</b> every 3,000 iterations: every opacity is set to at most 0.01. Gaussians that are really needed climb back quickly; floaters, which were only kept because they helped a few views, stay transparent and get pruned.</li>
+          </ul>
+          <p>On the paper's real scenes this grows the sparse SfM points into one to five million Gaussians. On the synthetic Blender scenes, where there are no SfM points, the paper starts from 100,000 random Gaussians, prunes down to about 6,000–10,000 meaningful ones, and ends with about 200,000–500,000.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why is the positional gradient the right signal for "needs more Gaussians"?</summary><div class="why-body">
+          <p><b>Under-fitting shows up as a tug of war.</b> If one Gaussian covers a region where the image has detail, the pixels on one side want it to move left, those on the other side want it to move right, and different training views disagree too. Summed over one view, these pulls can partly cancel, but their magnitude, averaged over views, stays large: the optimizer keeps pushing the Gaussian around without converging. A Gaussian that fits its region well receives small positional gradients.</p>
+          <p><b>Why position and not colour.</b> A colour error can often be fixed by changing the colour; only when no single Gaussian can fit the local structure does the geometry need to change. The positional gradient measures exactly the pressure to change geometry. It is measured in view space (in normalized screen coordinates), so it does not depend on the scene's scale.</p>
+          <p><b>Its weakness.</b> The threshold is a heuristic with no budget: the number of Gaussians depends on the scene and can explode or stay too low. The averaging also dilutes gradients of Gaussians seen in many views with little signal. 3DGS-MCMC (part 2) replaces the rule with a fixed budget and relocation.</p>
+          <div class="eg"><p><b>Example from the lab.</b> With a budget of 100, the adaptive run ends with 24–35 of its Gaussians centred on the disc and 16–23 on the ring (seeds 1 to 5), against 10–22 and 13–19 for the fixed run, and with only 6–13 centres off the page, against 17–23 for the fixed run. The hard edges are where one Gaussian gets pulled in different directions, so that is where new ones are created.</p></div>
+          <p class="tip"><b>In an interview:</b> "A large average view-space positional gradient means pixels and views disagree about where the Gaussian should be, which means it is covering more structure than it can represent. Clone small ones, split large ones."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why do floaters appear, and how does the opacity reset remove them?</summary><div class="why-body">
+          <p><b>Floaters</b> are semi-transparent Gaussians hanging in front of the camera in empty space. They appear near training cameras, where a Gaussian can explain a small error in one or two views (a reflection, an exposure change, a pose error) at little cost to the others, because other views see it at a different place or not at all.</p>
+          <p><b>The reset.</b> Setting all opacities to at most 0.01 every 3,000 iterations is a global perturbation. After a reset, each Gaussian must earn its opacity back. Gaussians on real surfaces are supported by many views and regain opacity within a few hundred iterations; floaters supported by few views gain it back slowly, fall below 0.005 and are pruned at the next density-control step.</p>
+          <p><b>Its cost.</b> Right after each reset the image quality drops, and training must recover. Later methods replace the reset with opacity regularization (3DGS-MCMC's L1 penalty on opacity) or with explicit depth and normal losses.</p>
+          <p class="tip"><b>In an interview:</b> "Floaters fit a few views cheaply. The opacity reset forces every Gaussian to re-earn opacity; multi-view-consistent ones do, floaters don't and get pruned."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="gs9lab">
+          <header><h3>2D Gaussian splatting, trained in your browser</h3><span class="eyebrow">Interactive · real training</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <button class="btn sm primary" type="button" id="gs9Run">Train</button>
+              <button class="btn sm" type="button" id="gs9Seed">New seed</button>
+              <div class="ctl"><span>Budget</span><div class="seg" id="gs9Bud"><button type="button" data-v="0">50</button><button type="button" data-v="1">100</button><button type="button" data-v="2">200</button></div></div>
+              <div class="ctl"><span>Show</span><div class="seg" id="gs9Show"><button type="button" data-v="0">image</button><button type="button" data-v="1">image and ellipses</button></div></div>
+            </div>
+            <div class="imgstage gs9-stage">
+              <figure><canvas id="gs9CT" width="192" height="192" role="img" aria-label="The target drawing"></canvas><figcaption class="small muted">target (48 × 48)</figcaption></figure>
+              <figure><canvas id="gs9CF" width="192" height="192" role="img" aria-label="The rendering of the fixed set of Gaussians"></canvas><figcaption class="small muted">fixed number of Gaussians</figcaption></figure>
+              <figure><canvas id="gs9CA" width="192" height="192" role="img" aria-label="The rendering of the adaptive set of Gaussians"></canvas><figcaption class="small muted">adaptive: densify and prune</figcaption></figure>
+            </div>
+            <div class="gs9-two">
+              <svg class="diag" id="gs9Psnr" viewBox="0 0 360 236" role="img" aria-label="PSNR of the fixed and adaptive models against training iterations"></svg>
+              <svg class="diag" id="gs9Cnt" viewBox="0 0 360 236" role="img" aria-label="Number of Gaussians of the fixed and adaptive models against training iterations"></svg>
+            </div>
+            <div class="rs-legend" id="gs9Leg"></div>
+            <div class="results" id="gs9Res"></div>
+            <p class="figcap">The target is a 48 × 48 drawing in ink on a blank page (values 0 to 1, 4 × 4 supersampled): a filled disc, a thin ring, a tilted bar, a one-pixel line and a soft blob. Each 2D Gaussian has 7 parameters: centre, two log-scales, an angle, an opacity logit and an ink logit. The renderer is the one of this lesson in 2D: 8 × 8 tiles, a 3σ box per Gaussian, α = opacity × Gaussian, skipped below 1/255 and clamped at 0.99, front-to-back blending in a fixed order (the Gaussian's index plays the role of depth), early stop at T &lt; 10⁻⁴. Loss: mean squared error; gradients written by hand (checked against finite differences to a relative error of 4 × 10⁻⁵); Adam, 1,000 iterations, position learning rate decaying linearly to 10% of its start. <b>Fixed:</b> the budget's number of Gaussians from the start, at random positions, round. <b>Adaptive:</b> one eighth of the budget at the start; every 100 iterations up to 600, prune Gaussians with opacity below 0.02, then clone (largest 1σ scale at most 2 px) or split (into two children sampled from the parent, scales / 1.6) the Gaussians whose mean positional gradient over the last 100 iterations exceeds a threshold, largest first, until the budget is full. PSNR is against the target with a peak of 1.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> Press Train. Training both models took 1.7–1.9 s in Node on our machine at budget 100 and 2.5–2.7 s at budget 200; a phone is roughly 3 to 5 times slower, so allow up to about 13 s. With the default budget of 100 and seed 1, the fixed model ends at 32.08 dB and the adaptive one at 36.61 dB, both with 100 Gaussians. Over seeds 1 to 5: fixed 27.0–32.1 dB, adaptive 34.2–36.6 dB, a gain of 2.9 to 7.7 dB on every seed. Watch the left chart early on: at iteration 250 the adaptive model is behind (22.9–24.9 against 26.2–29.1 dB over the seeds), because it still has fewer Gaussians; it overtakes between iterations 350 and 425, as its count reaches the budget at iteration 400 (right chart). Choose "image and ellipses": the fixed model has pushed 17 of its 100 Gaussians off the page (17–23 over the seeds), where they do nothing; the adaptive one only 6 (6–13), and it has more elongated Gaussians on the edges. At budget 200: fixed 34.7–40.5, adaptive 44.5–48.6 dB. At budget 50 the picture changes: adaptive 22.1–28.2 against fixed 23.5–26.3 dB, and on seed 4 adaptive loses by 4.1 dB: the budget fills by iteration 400 before the ring is covered, and with no room left, the rule cannot move Gaussians from where they are wasted. That is the weakness 3DGS-MCMC addresses.</div>
+        </div>
+        <details class="why"><summary data-k="Why">Why does the adaptive model win at a budget of 100 but not always at 50, with the same number of Gaussians?</summary><div class="why-body">
+          <p><b>Where the Gaussians go matters more than how many.</b> The fixed model scatters its Gaussians uniformly at random. Much of the page is blank, and Gaussians there have nothing to explain: many end up faint and pushed off the page (17–23 of 100 at the end, over the seeds), and the hard parts of the drawing get fewer than they need. The adaptive model starts small, so early Gaussians spread over the large structures; every 100 iterations the ones that are pulled in different directions, which sit on the thin and detailed parts, are cloned or split. New Gaussians appear where the error is.</p>
+          <p><b>Why it is behind early.</b> With 13 Gaussians at the start (budget 100), it cannot fit much, so its PSNR at iteration 250 is lower. Density control trades early quality for a better final allocation. In 3DGS the same happens at a larger scale: the 7,000-iteration model of Table 1 is well below the 30,000-iteration one.</p>
+          <p><b>Why it can lose at 50.</b> The rule only adds; it removes only Gaussians that became transparent. Once the budget is full, a Gaussian that covers the wrong place stays there. With 50 Gaussians, the budget fills before every structure has been found, and on seed 4 the ring stays badly covered for the remaining 600 iterations (the PSNR stays flat at 22.0 dB from iteration 500 on). The fixed model, with Gaussians everywhere from the start, covers the ring partially by luck. 3DGS-MCMC's answer is relocation: move low-opacity Gaussians to where live ones are, so a full budget can still be reallocated.</p>
+          <p class="tip"><b>In an interview:</b> "Adaptive density control is an allocation rule: it puts primitives where the positional gradient says the fit is poor. It wins at the same count, but it has no way to reallocate once a budget is full, which is why capped-budget variants relocate dead Gaussians."</p>
+        </div></details>
+      </div>
+    </section>
