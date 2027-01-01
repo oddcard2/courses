@@ -580,7 +580,7 @@ const QS = [
   { id: "velerr", type: "numeric", diff: 3,
     stem: "<p>A temporal BEV model fuses consecutive camera frames 1/12 s apart. Its ego pose has a heading error of 0.5°. A parked car is 50 m away. If the model reads velocity from the offset between the warped previous features and the current ones, what false speed (in m/s) does the parked car get?</p>",
     answer: 5.24, tol: 0.1, unit: "m/s",
-    mistakes: { "0.87": "That uses Δt = 0.5 s (the 2 Hz keyframes). At 12 Hz, Δt = 1/12 s.", "0.44": "That is the displacement \\(r\\delta\\) in metres; divide by Δt for a speed.", "300": "That uses 0.5 as radians-free degrees: 50 × 0.5 / (1/12). Convert to radians first (0.5° = 0.00873 rad)." },
+    mistakes: { "0.87": "That uses Δt = 0.5 s (the 2 Hz keyframes). At 12 Hz, Δt = 1/12 s.", "0.44": "That is the displacement \\(r\\delta\\) in metres; divide by Δt for a speed.", "300": "That treats 0.5° as 0.5 rad: 50 × 0.5 ÷ (1/12) = 300. Convert first: 0.5° = 0.00873 rad." },
     explain: "<p>Displacement \\(\\approx r\\delta = 50 \\times 0.5 \\cdot \\pi/180 = 0.436\\) m. Over \\(1/12\\) s that is \\(5.24\\) m/s. The same pose error over 0.5 s gives 0.87 m/s. Short gaps amplify pose noise into velocity, one reason to fuse over longer histories.</p>" },
   { id: "time", type: "single", diff: 1,
     stem: "<p>Adding previous frames (BEVDet4D, BEVFormer's temporal attention, SOLOFusion) helps camera-only detectors most on which quantity, and why?</p>",
