@@ -5,7 +5,7 @@ const { $, css, svgEl, segInit } = Course.util;
 const comma = (n) => Math.round(n).toLocaleString("en-US");
 const resHTML = (rows) => rows.map(r => `<div class="res"><span class="k">${r[0]}</span><span class="v">${r[1]}</span><span class="s">${r[2]}</span></div>`).join("");
 const txt = (svg, attrs, s) => { const t = svgEl("text", attrs, svg); t.textContent = s; return t; };
-const bytes = (b) => b >= 1e12 ? (b / 1e12).toFixed(1) + " TB" : b >= 1e9 ? (b / 1e9).toFixed(1) + " GB" : b >= 1e6 ? (b / 1e6).toFixed(1) + " MB" : (b / 1e3).toFixed(1) + " kB";
+const bytes = (b) => b >= 1e18 ? (b / 1e18).toFixed(1) + " EB" : b >= 1e15 ? (b / 1e15).toFixed(1) + " PB" : b >= 1e12 ? (b / 1e12).toFixed(1) + " TB" : b >= 1e9 ? (b / 1e9).toFixed(1) + " GB" : b >= 1e6 ? (b / 1e6).toFixed(1) + " MB" : (b / 1e3).toFixed(1) + " kB";
 const pp = (v) => (100 * v).toFixed(1);
 
 /* theme colour of a CSS variable as [r, g, b], for painting canvases (as in lesson 3.7) */
@@ -282,9 +282,11 @@ const Lab = (function () {
   }
   function stepModel(X, budget) { const t = performance.now(); while (X.step < X.steps && performance.now() - t < budget) { FN.advance(X); if (X.step % EVERY === 0) logEval(X); } }
   function frame() {
+    const n0 = A.hist.length + B.hist.length;
     stepModel(A, 7); stepModel(B, 7);
     if (A.step >= A.steps && B.step >= B.steps) finishUp();
-    render();
+    /* the maps and the strip cost thousands of network evaluations: redraw them only when a new evaluation was logged */
+    render(done || A.hist.length + B.hist.length !== n0);
     if (!done) raf = requestAnimationFrame(frame); else { raf = 0; running = false; $("#nf8Run").textContent = "Train again"; }
   }
   function finishUp() { if (!A.final) { A.final = FN.evaluate(A); A.iou = FN.densityIoU(A.net, 64); cacheA = A; } if (!B.final) { B.final = FN.evaluate(B); B.iou = FN.densityIoU(B.net, 64); } done = true; firstMs = performance.now() - t0; }
@@ -341,11 +343,15 @@ const Lab = (function () {
     path(svg, A.hist.map(h => [X(h.step), Y(h.test)]), hot); path(svg, B.hist.map(h => [X(h.step), Y(h.test)]), acc);
     A.hist.concat(B.hist).forEach((h, i) => svgEl("circle", { cx: X(h.step), cy: Y(h.test), r: 2.5, fill: i < A.hist.length ? hot : acc }, svg));
   }
-  function render() {
-    const P = palette();
-    truthImage($("#nf8True"), P); fieldImage($("#nf8A"), A.net, P); fieldImage($("#nf8B"), B.net, P);
-    $("#nf8BCap").textContent = `L = ${L} frequencies`;
-    const vs = stripImage(P); rig(); chart();
+  let vs = [NaN, NaN];
+  function render(full) {
+    if (full !== false) {
+      const P = palette();
+      truthImage($("#nf8True"), P); fieldImage($("#nf8A"), A.net, P); fieldImage($("#nf8B"), B.net, P);
+      $("#nf8BCap").textContent = `L = ${L} frequencies`;
+      vs = stripImage(P); rig();
+    }
+    chart();
     const last = (X) => X.hist[X.hist.length - 1].test.toFixed(2) + " dB";
     $("#nf8Res").innerHTML = resHTML([
       ["No encoding (L = 0)", done ? A.final.test.toFixed(2) + " dB" : last(A), done ? `train views ${A.final.train.toFixed(2)} dB · density IoU ${A.iou.toFixed(2)} · ${comma(A.net.nParams)} parameters` : `${comma(A.net.nParams)} parameters`],
@@ -588,7 +594,7 @@ const QS = [
       ["Mip-NeRF reduces aliasing by encoding a Gaussian approximation of each pixel's conical frustum", "Correct: the integrated positional encoding."],
       ["Instant-NGP resolves hash collisions by linear probing", "False. Collisions are not handled at all; gradients of colliding vertices average, and coarse collision-free levels plus visible-surface gradients make it work."],
       ["Plenoxels reaches almost NeRF's quality on the synthetic scenes without any neural network", "Correct: 31.71 dB against 31.85 for JAXNeRF in its table, in 11 minutes instead of 1.45 days."],
-      ["Zip-NeRF combines anti-aliasing with a hash grid by multisampling each frustum and downweighting grid levels finer than the sample's footprint", "Correct."],
+      ["Zip-NeRF combines anti-aliasing with a hash grid by multisampling each frustum and downweighting grid levels finer than the sample's footprint", "Correct. Six multisamples per frustum match its mean and covariance, and each grid level is weighted by how much of the sample's Gaussian fits in one of its cells."],
       ["Mip-NeRF 360's distortion loss encourages each ray's weights to spread evenly along the ray", "False. It penalises spread; it is minimised by one compact peak, which removes floaters."]
     ], correct: [0, 2, 3], explain: "<p>Anti-aliasing (Mip-NeRF), unbounded scenes (Mip-NeRF 360), speed (Plenoxels, TensoRF, Instant-NGP), both (Zip-NeRF).</p>" },
   { id: "pebug", type: "code", diff: 3,
