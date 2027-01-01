@@ -1,0 +1,376 @@
+    <!-- ===================== OVERVIEW ===================== -->
+    <section class="sec" id="intro" data-title="Overview">
+      <div class="slide hero">
+        <div class="eyebrow">Module 15 · 3D Vision, Depth and Scene Reconstruction</div>
+        <h1>Multi-camera BEV perception</h1>
+        <p class="lede">A self-driving car plans on a map seen from above, in metres. Its six cameras see the world in perspective, each from its own corner of the car, with no depth. Bird's-eye-view (BEV) perception is the family of models that turns those six images into one top-down grid or one set of 3D objects, so that detection, maps, occupancy, LiDAR and the planner all share one frame. The hard part is always the same: a pixel says in which direction something is, not how far. This lesson follows the answers from inverse perspective mapping (assume the world is flat) through Lift-Splat-Shoot (predict a depth distribution for every pixel), BEVDepth (supervise that depth with LiDAR), and the query models DETR3D, PETR and BEVFormer (test 3D hypotheses against the images), to temporal and streaming models, fusion with LiDAR, occupancy, online maps and BEV as the input of end-to-end planners. It ends with the question interviewers like most: cameras only, or cameras plus LiDAR?</p>
+        <div class="meta">
+          <span class="pill core">Core · IPM, Lift-Splat-Shoot, BEVDepth, DETR3D, PETR, BEVFormer</span>
+          <span class="pill">≈ 118 min</span>
+          <span class="pill">Builds on <a href="#m15-l04">15.4</a>, <a href="#m15-l06">15.6</a>, <a href="#m06-l10">6.10</a>, <a href="#m10-l01">10.1</a></span>
+          <span class="pill">Leads to <a href="#m15-l09">15.9</a>, <a href="#m14-l04">14.4</a>, <a href="#m16-l07">16.7</a></span>
+        </div>
+      </div>
+      <div class="slide">
+        <h3>After this lesson you can</h3>
+        <ul class="objectives">
+          <li><span>explain why driving stacks perceive in a bird's-eye-view grid, derive the ground-plane homography behind inverse perspective mapping, and compute where it puts a point that is not on the road;</span></li>
+          <li><span>describe Lift-Splat-Shoot's lift as an outer product of a depth distribution and a context vector, count the frustum points and the pooling work, and explain why depth is the bottleneck and how BEVDepth supervised it;</span></li>
+          <li><span>project a 3D reference point into each camera with K[R | t] and its validity mask, and compare DETR3D, PETR and BEVFormer by how they connect 3D queries to image features and what that costs;</span></li>
+          <li><span>derive the SE(2) warp of temporal fusion and the displacement and false velocity a small heading error causes; place BEVDet4D, SOLOFusion, StreamPETR and Sparse4D on the dense-to-sparse axis;</span></li>
+          <li><span>explain camera-LiDAR fusion in BEV, 3D occupancy and its metrics (mIoU against RayIoU), online vector maps and BEV as the input of end-to-end planners; and argue camera-only against camera-plus-LiDAR from numbers, not slogans.</span></li>
+        </ul>
+        <details class="why"><summary data-k="How to use">How the "Why?" blocks in this lesson work</summary><div class="why-body">
+          <p>The main text gives every claim with a short reason. Blocks like this one hold the full explanation: the step-by-step argument, a worked example with numbers, and what to say in an interview. They are optional. Skip them on a first read if the short reason is enough, and open them when you could not defend the claim to an interviewer who keeps asking "why?". The buttons in the overview open or close all of them at once.</p>
+        </div></details>
+        <div class="note"><b>Where this lesson sits in the module.</b> Module 15 follows two threads. <i>What is measured and what is inferred:</i> cameras measure directions; depth, and therefore every position on the BEV map, is inferred, as in <a href="#m15-l04">15.4</a>'s monocular depth, unlike the LiDAR of <a href="#m15-l06">15.6</a>. <i>Which representation:</i> image features, frustums of depth bins, dense BEV grids, 3D voxels for occupancy, sparse object queries and vector maps, each with its memory and compute cost. Numbers use the module's <b>shared street</b>: a nuScenes-style car with six cameras of 1600 × 900 pixels (front and side cameras 70° wide, the back camera 110°, or one calibrated car's values), a 32-beam LiDAR, and a car, a pedestrian and a cyclist at 10, 30, 60 and 128.4 m. The camera model and conventions are in <a href="#m15-l01">15.1</a>; depth from one image in <a href="#m15-l04">15.4</a>; LiDAR detection, BEV grids of points and the nuScenes detection score (NDS) in <a href="#m15-l06">15.6</a>; DETR, Hungarian matching and deformable attention in <a href="#m06-l10">6.10</a>; cross-attention in <a href="#m10-l01">10.1</a>; which sensors a car should carry in <a href="#m16-l07">16.7</a>.</div>
+      </div>
+    </section>
+
+    <!-- ===================== HISTORY ===================== -->
+    <section class="sec" id="history" data-title="Where this comes from">
+      <div class="slide">
+        <h2>Where this comes from</h2>
+        <div class="prose">
+          <p><b>Flat-world tricks.</b> The oldest way to see the road from above is to assume the road is a plane. Then each pixel below the horizon corresponds to exactly one road point, and the image can be warped into a top-down view by a homography. Mallot, Bülthoff, Little and Bohrer (<i>Biological Cybernetics</i> 64, 1991) called it inverse perspective mapping (IPM) and used it to simplify optical flow and to find obstacles: anything that sticks out of the road plane breaks the warp, and the breakage is the signal. Lane keeping and parking views in cars still use it, because near the car the road really is close to flat.</p>
+          <p><b>Learning the view change.</b> Deep 3D detectors of the late 2010s worked per image and regressed depth for each box. Two papers showed that the <i>representation</i> mattered. Pseudo-LiDAR (Wang et al., CVPR 2019) turned a predicted depth map into a point cloud and ran a LiDAR detector on it; for objects within 30 m on KITTI it raised accuracy from 22% to 74%, and the authors argued that the gap to LiDAR came mostly from the representation, not from the depth quality. The orthographic feature transform (Roddick, Kendall and Cipolla, arXiv November 2018) mapped image features into a top-down grid, where objects keep their size and distances mean something.</p>
+          <p><b>Six cameras and one frame.</b> nuScenes (Caesar et al., CVPR 2020; released 2019) gave the field a car with six cameras covering 360°, and a detection score built on centre distance in the ground plane (lesson <a href="#m15-l06">15.6</a>). Lift-Splat-Shoot (Philion and Fidler, ECCV 2020) answered "how do you fuse six cameras?" with a clean idea: predict, for every pixel, a distribution over depth, spread the pixel's features along its ray accordingly, and sum everything into one BEV grid. BEVDet (Huang et al., arXiv December 2021) put a CenterPoint head on that grid and made it a 3D detector; BEVDepth (Li et al., AAAI 2023; arXiv June 2022) showed that the learned depth was the weak link and supervised it with LiDAR.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why could the field not just run a 2D detector on each camera and merge the boxes?</summary><div class="why-body">
+          <ol>
+            <li><b>Each box still needs a depth.</b> A 2D box gives directions. Turning it into a 3D box needs the distance, which a single image gives only as a learned estimate (lesson <a href="#m15-l04">15.4</a>). Per-camera 3D detectors do exactly that, with the error of monocular depth.</li>
+            <li><b>Objects on the seams.</b> A car crossing from the front camera into the front-left camera is seen partly in both. Two half-boxes with two depth guesses must be merged after the fact, usually by NMS in 3D, which fails when the two guesses disagree by metres.</li>
+            <li><b>Fusion and planning want one frame.</b> LiDAR, radar and the map live in ego coordinates; the planner reasons about lanes and gaps in metres. Six image-space outputs must be converted anyway.</li>
+            <li><b>So the conversion moved inside the network.</b> BEV models let evidence from all cameras meet in one metric space before any box is decided, so a car on a seam becomes one set of features, and fusion with LiDAR is a concatenation of two grids.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Per-camera detection still needs depth per box, duplicates objects on seams and leaves fusion for later. BEV moves the view change into the network, so all cameras and sensors meet in the frame the planner uses."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Queries instead of lifting.</b> DETR's object queries (lesson <a href="#m06-l10">6.10</a>) suggested the opposite direction: start from 3D and look into the images. DETR3D (Wang et al., CoRL 2021) let each object query predict a 3D reference point, projected it into every camera and sampled features where it landed. PETR (Liu et al., ECCV 2022) instead gave every image feature a 3D position embedding computed from its camera ray, so queries could attend to all of them directly. BEVFormer (Li et al., ECCV 2022) built a dense grid of BEV queries that read the cameras through deformable attention and read their own past through temporal attention.</p>
+          <p><b>Time, fusion and more than boxes.</b> From 2022 the models used history: BEVDet4D warped the previous BEV by ego motion; SOLOFusion (Park et al., ICLR 2023) fused 16 frames, treating the moving car as a long-baseline stereo rig; StreamPETR (Wang et al., ICCV 2023) and Sparse4D (Lin et al., 2022–2023) propagated object queries from frame to frame. BEVFusion (Liu et al., ICRA 2023; and Liang et al., NeurIPS 2022) concatenated camera and LiDAR BEV grids. The BEV grid became an interface: 3D occupancy (Occ3D, NeurIPS 2023; SurroundOcc and TPVFormer, 2023), online vector maps (HDMapNet, ICRA 2022; MapTR, ICLR 2023), and end-to-end planners that read the BEV (UniAD, CVPR 2023 best paper; VAD, ICCV 2023).</p>
+        </div>
+      </div>
+      <div class="slide">
+        <ol class="timeline" aria-label="Milestones">
+          <li><span class="yr">1991</span><span class="ev">Inverse perspective mapping (Mallot et al.): the road as a plane</span></li>
+          <li><span class="yr">2018–19</span><span class="ev">Orthographic feature transform; Pseudo-LiDAR: representation matters</span></li>
+          <li><span class="yr">2019</span><span class="ev">nuScenes: six cameras around the car, NDS</span></li>
+          <li><span class="yr">2020</span><span class="ev">Lift-Splat-Shoot: a depth distribution per pixel, pooled into BEV</span></li>
+          <li><span class="yr">2021</span><span class="ev">DETR3D (3D queries projected into cameras); BEVDet; HDMapNet</span></li>
+          <li class="now"><span class="yr">2022</span><span class="ev">PETR, BEVFormer, BEVDet4D, BEVDepth, BEVFusion, MapTR, SOLOFusion</span></li>
+          <li><span class="yr">2023</span><span class="ev">StreamPETR, Sparse4D v3, Occ3D, UniAD (best paper) and VAD</span></li>
+          <li><span class="yr">2024</span><span class="ev">SparseOcc and RayIoU: occupancy scored along rays</span></li>
+        </ol>
+      </div>
+      <div class="slide">
+        <h3>Papers for this lesson</h3>
+        <div class="papers">
+          <article class="paper">
+            <span class="tag">Milestone</span>
+            <h4><a href="https://arxiv.org/abs/2008.05711" target="_blank" rel="noopener">Lift, Splat, Shoot: Encoding Images From Arbitrary Camera Rigs by Implicitly Unprojecting to 3D</a></h4>
+            <span class="cite">Philion &amp; Fidler · ECCV · 2020</span>
+            <p class="read"><b>Read:</b> the lift (depth distribution times context), the splat with the cumulative-sum trick, and the segmentation results against OFT in table 1.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Core</span>
+            <h4><a href="https://arxiv.org/abs/2206.10092" target="_blank" rel="noopener">BEVDepth: Acquisition of Reliable Depth for Multi-view 3D Object Detection</a></h4>
+            <span class="cite">Li et al. · AAAI · 2023 (arXiv 2022)</span>
+            <p class="read"><b>Read:</b> table 1 (learned, random and ground-truth depth), the explicit depth supervision, and the camera-aware depth module.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Core</span>
+            <h4><a href="https://arxiv.org/abs/2110.06922" target="_blank" rel="noopener">DETR3D: 3D Object Detection from Multi-view Images via 3D-to-2D Queries</a></h4>
+            <span class="cite">Wang et al. · CoRL · 2021</span>
+            <p class="read"><b>Read:</b> the 2D-to-3D feature transformation (project, sample, mask invalid projections) and the NMS-free set loss.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Core</span>
+            <h4><a href="https://arxiv.org/abs/2203.05625" target="_blank" rel="noopener">PETR: Position Embedding Transformation for Multi-View 3D Object Detection</a></h4>
+            <span class="cite">Liu, Wang, Zhang &amp; Sun · ECCV · 2022</span>
+            <p class="read"><b>Read:</b> the 3D coordinates generator (the camera frustum and its 64 depth samples) and the 3D position encoder, and their argument against DETR3D's sampling.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Milestone</span>
+            <h4><a href="https://arxiv.org/abs/2203.17270" target="_blank" rel="noopener">BEVFormer: Learning Bird's-Eye-View Representation from Multi-Camera Images via Spatiotemporal Transformers</a></h4>
+            <span class="cite">Li et al. · ECCV · 2022</span>
+            <p class="read"><b>Read:</b> spatial cross-attention (height anchors, hit views), temporal self-attention, and table 2 (with and without time: velocity error).</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Recent</span>
+            <h4><a href="https://arxiv.org/abs/2303.11926" target="_blank" rel="noopener">Exploring Object-Centric Temporal Modeling for Efficient Multi-View 3D Object Detection</a></h4>
+            <span class="cite">Wang, Liu, Wang, Li &amp; Zhang · ICCV · 2023 (StreamPETR)</span>
+            <p class="read"><b>Read:</b> the memory queue and motion-aware layer normalization, and tables 1 and 2 (speed, and the comparison with CenterPoint).</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Extension</span>
+            <h4><a href="https://arxiv.org/abs/2212.10156" target="_blank" rel="noopener">Planning-oriented Autonomous Driving</a></h4>
+            <span class="cite">Hu et al. · CVPR · 2023 (UniAD)</span>
+            <p class="read"><b>Read:</b> how tracking, mapping, motion, occupancy and planning modules talk through queries over one BEV feature.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Benchmark</span>
+            <h4><a href="https://arxiv.org/abs/2312.17118" target="_blank" rel="noopener">Fully Sparse 3D Occupancy Prediction</a></h4>
+            <span class="cite">Liu et al. · ECCV · 2024 (SparseOcc, RayIoU)</span>
+            <p class="read"><b>Read:</b> the critique of voxel mIoU and the definition of RayIoU, and table 1 where the two metrics disagree.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== RIG ===================== -->
+    <section class="sec" id="rig" data-title="Six cameras, one map">
+      <div class="slide">
+        <h2>Six cameras, one map</h2>
+        <div class="prose">
+          <p><b>Why the map view.</b> Three properties make BEV the working space of driving perception. <i>Metric and scale-free:</i> a car is 4.5 × 1.8 m at 10 m and at 50 m, so a detector's targets have one size, unlike an image where the same car shrinks from hundreds of pixels to a few dozen. <i>Little overlap:</i> on a road, objects stand next to each other, not on top of each other, so a top-down grid separates what the image shows occluded. <i>One frame for everything:</i> all cameras, LiDAR points, radar returns, map lanes and the planner's trajectory live in ego coordinates, so fusion is a concatenation and planning reads the same grid.</p>
+          <p><b>The rig.</b> The shared street's car, like nuScenes', has six cameras of 1600 × 900 pixels: front, front-left and front-right, back-left and back-right, all with a 70° horizontal field of view and 55° apart, and a 110° back camera. Each has intrinsics \(K\) (focal length in pixels, principal point) and extrinsics: its position in the ego frame and its rotation. Lesson <a href="#m15-l01">15.1</a> derived the projection; here we write it in the ego frame (x forward, y left, z up, the road at z = 0) with OpenCV camera axes (x right, y down, z forward):</p>
+          \[ X_{\text{cam}} = R\,(X_{\text{ego}} - C), \qquad u = f\,\frac{x}{z} + c_x, \quad v = f\,\frac{y}{z} + c_y, \]
+          <p>where the rows of \(R\) are the camera's axes written in ego coordinates and \(C\) is the camera's position. \(R\) and \(C\) describe world-to-camera; a dataset may store camera-to-ego instead (nuScenes stores the camera's pose in the ego frame), so check which one before you invert anything.</p>
+          <p><b>Nominal against calibrated.</b> The nuScenes paper describes the layout; a real car is calibrated. The shared street carries one calibrated car's values (from the nuScenes calibration files published with Baidu Apollo, as lesson <a href="#m15-l04">15.4</a> set up): its front camera has \(f = 1{,}266.4\) px, a 64.6° field of view rather than 70°, and its back camera 89.3° rather than 110°. The overlaps between neighbouring cameras shrink accordingly, which the widget below measures.</p>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="bench" id="bv7Cov">
+          <header><h3>Camera coverage in BEV</h3><span class="eyebrow">Computed: exact projection of every cell into six cameras</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Cameras</span><div class="seg" id="bv7CovCal"><button type="button" data-v="0">Nominal (70° / 110°)</button><button type="button" data-v="1">Calibrated car</button></div></div>
+              <div class="ctl"><span>Height of the slice</span><div class="seg" id="bv7CovZ"><button type="button" data-v="0">Road</button><button type="button" data-v="1">0.85 m</button><button type="button" data-v="2">1.7 m</button><button type="button" data-v="3">4 anchors</button></div></div>
+              <div class="ctl"><span>Area</span><div class="seg" id="bv7CovZoom"><button type="button" data-v="0">±51.2 m</button><button type="button" data-v="1">±10 m</button></div></div>
+              <label class="ctl"><span>Reference point x (ahead, m)</span><input type="range" id="bv7CovX" min="-50" max="50" step="0.5" value="20"><output id="bv7CovXo"></output></label>
+              <label class="ctl"><span>Reference point y (left, m)</span><input type="range" id="bv7CovY" min="-50" max="50" step="0.5" value="10"><output id="bv7CovYo"></output></label>
+            </div>
+            <div class="bv7-two">
+              <canvas id="bv7CovCan" class="bv7-can" width="400" height="400" role="img" aria-label="Bird's-eye-view grid around the car, each cell coloured by how many cameras see it: none, one or two; camera positions and axes drawn in the centre; the reference point marked with a cross"></canvas>
+              <div class="results" id="bv7CovRes"></div>
+            </div>
+            <div class="bv7-key"><span><i style="background:var(--bad)"></i>no camera</span><span><i style="background:var(--sunk);border:1px solid var(--line)"></i>one camera</span><span><i style="background:var(--accent)"></i>two cameras</span><span><i style="background:var(--good)"></i>reference point</span></div>
+            <div class="scroll-x" id="bv7CovRef"></div>
+            <div class="readout" id="bv7CovOut"></div>
+            <p class="figcap">Forward (x) is up, left (y) is to the left; the car's origin (the rear axle in nuScenes, with z = 0 on the road here) is at the centre. A cell counts as seen by a camera when its centre, at the chosen height, projects with positive depth inside that camera's 1600 × 900 image (the validity mask of M4). "4 anchors" tests BEVFormer's four reference heights (−4.5, −2.17, 0.17 and 2.5 m in its LiDAR frame, which is 1.84 m above our road) and counts a camera if any of them is valid. Cameras are pinholes with nominal yaws and no pitch or roll; the calibrated car changes focal lengths, principal points and positions (Apollo's nuScenes files). The car's own body, which hides the road next to it, is not modelled.</p>
+          </div>
+          <div class="note" id="bv7CovNote"><b>What to notice.</b> Nominal cameras, road slice, ±51.2 m: 72.18% of the 200 × 200 cells are seen by one camera, 27.23% by two, none by three, and 0.59% by none, all near the car. Switch to the calibrated car: the narrower lenses leave only 12.45% seen twice. Zoom to ±10 m: 14.96% of the road cells there are seen by no camera (22.86% with the calibrated car): a band around the car, because the cameras look horizontally and the road right next to them is below the bottom image row (the nominal front camera sees the road from 3.84 m ahead, the back camera from 1.97 m behind it). Raise the slice to 1.7 m and the blind share falls to 1.71%: a person's head is seen, their feet are not. The reference point at (20, 10) m is a hit in the front and front-left cameras (hit views = 2), at pixels (177, 544) and (1402, 544) on the road. Move it to (15, 12): only the front-left camera. Over the whole ±51.2 m grid a BEV query hits 1.27 cameras on average (nominal), 1.12 (calibrated): the number the budget widget uses.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <details class="why"><summary data-k="Why">Why is the road right next to the car invisible, and does it matter?</summary><div class="why-body">
+          <ol>
+            <li><b>Cameras look horizontally.</b> With no pitch, the bottom image row is \((900 - 450)/f\) radians below the axis: \(\arctan(450/1142.5) = 21.5°\) for the nominal front camera.</li>
+            <li><b>The bottom row meets the road at a fixed distance.</b> A camera at height 1.51 m sees the road from \(1.51/\tan 21.5° = 3.84\) m onward; the calibrated front camera (longer focal length, principal point lower) from 4.68 m.</li>
+            <li><b>Near the car, objects are still seen, by their upper parts.</b> At 1.7 m height the blind share inside ±10 m drops from 14.96% to 1.71%. A child or a low obstacle close to the bumper is the hard case.</li>
+            <li><b>Products add sensors for that ring.</b> Parking and low-speed systems use downward-looking fisheye cameras and ultrasonic sensors; the driving BEV model is not built for the last metre.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> The back camera is the exception: its 110° lens (\(f = 560.2\) px) sees the road from 1.97 m behind it, and covers 12,981 cells of the ±51.2 m grid against the front camera's 6,504. Wide lenses buy coverage and lose pixels per object at range (lesson <a href="#m16-l07">16.7</a>).</p></div>
+          <p class="tip"><b>In an interview:</b> "A forward-looking camera cannot see the road within a few metres of the car: 3.8 m for nuScenes' nominal front camera. BEV models trained on such rigs are blind to low objects there; near-field sensors cover it."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why do overlaps between cameras matter for a BEV model?</summary><div class="why-body">
+          <ol>
+            <li><b>Two views of one object.</b> In an overlap, a cell is seen by two cameras with a baseline of about a metre between them. A model can combine both (BEVFormer reads both hit views; LSS sums both frustums into the same cell).</li>
+            <li><b>Seams are where per-camera methods fail.</b> An object cut by the image border is half-visible in each view; models that reason in 3D gather both halves into one query. DETR3D reported better results than NMS-based methods in the overlap regions.</li>
+            <li><b>Calibration errors show up first there.</b> If two cameras disagree about where a cell projects, the two views put the same object in different cells: a ghost or a blurred object on the seam.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "About a quarter of the nuScenes grid is seen by two cameras with the nominal layout, much less with the calibrated lenses. Overlaps are where 3D-first models beat per-camera detection, and where calibration errors appear first."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== IPM ===================== -->
+    <section class="sec" id="ipm" data-title="Inverse perspective mapping">
+      <div class="slide">
+        <h2>Inverse perspective mapping</h2>
+        <div class="prose">
+          <p><b>The idea.</b> If every point of interest lay on the road plane z = 0, a pixel would determine its point exactly: the pixel's ray meets the plane once. The map from road points to pixels is then a homography, an invertible 3 × 3 matrix (M1). Inverting it warps a camera image into a top-down view. That is inverse perspective mapping, and it needs nothing learned: only \(K\), \(R\) and the camera height.</p>
+          <p><b>The failure.</b> Cars, people and poles are not on the road. IPM still treats each of their pixels as a road point, so it places a pixel at height \(h\) where its ray meets the road, beyond the object. By similar triangles, a point at horizontal distance \(d\) lands at \(d\,H_c/(H_c - h)\) for a camera at height \(H_c\): an error of \(d\,h/(H_c - h)\). The error grows with height and explodes as \(h\) approaches the camera height; points above the camera never meet the road at all. So IPM turns every upright object into a streak pointing away from the camera. A pitch error of the camera (the car dips when braking) or a road slope breaks even the road points.</p>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="bench" id="bv7Ipm">
+          <header><h3>Inverse perspective mapping on the shared street</h3><span class="eyebrow">Computed: exact rays of the front camera</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Object</span><div class="seg" id="bv7IpmObj"><button type="button" data-v="0">Car</button><button type="button" data-v="1">Pedestrian</button><button type="button" data-v="2">Cyclist</button></div></div>
+              <label class="ctl"><span>Range ahead of the front camera (m)</span><input type="range" id="bv7IpmR" min="5" max="60" step="0.5" value="10"><output id="bv7IpmRo"></output></label>
+              <label class="ctl"><span>Pitch error, nose down + (°)</span><input type="range" id="bv7IpmP" min="-1" max="1" step="0.1" value="0"><output id="bv7IpmPo"></output></label>
+            </div>
+            <div class="scroll-x"><svg class="diag" id="bv7IpmSvg" viewBox="0 0 560 230" role="img" aria-label="Side view: the front camera at 1.51 m, the object, and rays through points at several heights on the object's front face, with the points where inverse perspective mapping puts them on the road"></svg></div>
+            <div class="results" id="bv7IpmRes"></div>
+            <p class="figcap">The front camera of the shared street (nominal, 1.51 m above the road, at x = 1.70 m); the object stands on a flat road with its centre at the chosen range along the camera's axis and its lateral offset (pedestrian +3.5 m, cyclist −2.0 m, car 0). Eleven points on the centre line of the object's front face, from its foot to its top, are projected into the image exactly and mapped back with IPM, which intersects each pixel's ray with z = 0. The pitch error tilts the camera that IPM assumes against the true one. Errors are distances on the road between the IPM point and the foot of the face; the side view draws distances along the camera's axis.</p>
+          </div>
+          <div class="note" id="bv7IpmNote"><b>What to notice.</b> Pedestrian at 10 m: the foot maps exactly; the point at 0.51 m lands 5.25 m too far, the waist (0.85 m) 13.25 m too far, the point at 1.36 m 92.85 m too far, and the top two points (1.53 and 1.70 m) are above the camera and never meet the road. The pedestrian becomes a streak from 11 m to the horizon. Car at 30 m: 0.75 m of height already costs 27.35 m, and the roof at 1.50 m, 1 cm under the camera, maps 3.8 km away. Set a pitch error of +1° with the pedestrian at 10 m: even the foot moves 1.33 m. On a real road, the foot is the only point IPM gets right, and only while the road is flat and the pitch known.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <details class="why"><summary data-k="Why">Why is the IPM error d·h / (H<sub>c</sub> − h), and why does a pitch error matter even for road points?</summary><div class="why-body">
+          <ol>
+            <li><b>The ray.</b> The camera is at height \(H_c\); the point is at height \(h\), horizontal distance \(d\). The ray drops \(H_c - h\) over \(d\).</li>
+            <li><b>Where it meets the road.</b> It drops the remaining \(h\) over a further \(d\,h/(H_c - h)\), so it meets z = 0 at \(d\,H_c/(H_c - h)\). If \(h \ge H_c\) the ray does not descend and there is no road point.</li>
+            <li><b>Pitch.</b> A road point at distance \(d\) is seen at \(\arctan(H_c/d)\) below the horizontal. If the camera's nose is \(\delta\) lower than IPM assumes, IPM reads the angle as \(\arctan(H_c/d) - \delta\) and returns \(H_c/\tan(\arctan(H_c/d) - \delta)\).</li>
+            <li><b>Far points have shallow angles.</b> At 30 m the angle is only 2.88°, so a 1° error is a third of it: IPM returns 46.0 m (22.3 m for 1° nose up). At 10 m (8.6°) the same error moves the point by 1.3 m.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> Shared street, \(H_c = 1.511\) m, waist at 0.85 m, 10 m ahead on the camera's axis: \(10 \times 1.511/0.661 = 22.86\) m. The widget's pedestrian stands 3.5 m to the side, 10.3 m from the camera on the ground, so its waist lands 13.25 m too far rather than 12.86 m.</p></div>
+          <p class="tip"><b>In an interview:</b> "IPM is exact only on the road plane; a point at height h moves out by d·h/(H_c − h), so upright objects smear into streaks and anything above the camera vanishes. Far road points also depend on pitch: one degree at 30 m is 16 m."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why is IPM still used, if it fails on every object?</summary><div class="why-body">
+          <ol>
+            <li><b>Near the car the assumption holds.</b> Lane markings, parking lines and kerbs are on the road, within a few tens of metres where the slope is small. Surround-view parking displays stitch four fisheye images onto the ground plane this way.</li>
+            <li><b>Its failure is informative.</b> Mallot et al. used exactly the breakage: warp two views to the ground plane, and anything that is not on the plane disagrees between them. Early obstacle detectors did the same with stereo.</li>
+            <li><b>It is a baseline for learned view transforms.</b> Learned BEV models are compared against "IPM then a 2D network"; the learned ones win because they learn where objects actually are in depth.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "IPM is right for the road surface near the car, which is why parking views and some lane detectors use it; for objects you need depth or 3D queries."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== LIFT ===================== -->
+    <section class="sec" id="lift" data-title="Lift, splat, shoot">
+      <div class="slide">
+        <h2>Lift, splat, shoot</h2>
+        <div class="prose">
+          <p><b>Lift: a depth distribution per pixel.</b> Lift-Splat-Shoot (LSS) gives up on knowing each pixel's depth. For every pixel of a downsampled feature map, the network predicts two things: a softmax \(\alpha\) over \(D\) depth bins (4 to 45 m in steps of 1 m: 41 bins in the public code) and a context vector \(c\) of \(C\) channels (64). The lifted feature at depth bin \(d\) on the pixel's ray is \(\alpha_d\, c\): the outer product \(\alpha c^\top\), a \(D \times C\) block per pixel (M2). A confident depth puts almost all of \(c\) at one point; an uncertain one spreads it along the ray. One-hot \(\alpha\) is pseudo-LiDAR; a flat \(\alpha\) copies the feature to every depth, as the orthographic feature transform did.</p>
+          <p><b>Splat: pool into pillars.</b> Each lifted point has a known 3D position: the depth bin along the pixel's ray, transformed by the camera's intrinsics and extrinsics into the ego frame. LSS assigns every point to a pillar (a BEV cell of unbounded height, as in PointPillars, lesson <a href="#m15-l06">15.6</a>) and sums the features in each: a 200 × 200 grid of 0.5 m cells over ±50 m. The sum is done by sorting points by cell, taking a cumulative sum, and subtracting at cell boundaries; the paper reports that this trick halves training time. Points from all six cameras land in the same grid, so overlaps merge automatically.</p>
+          <p><b>Shoot.</b> The original paper used the BEV features for segmentation and for planning by scoring candidate trajectories ("shooting"). Its vehicle segmentation IoU on nuScenes was 32.07 against 30.05 for the orthographic feature transform (their table 1), at 35 Hz on a Titan V, with 128 × 352 input images.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why a distribution over depth and not a single depth value?</summary><div class="why-body">
+          <ol>
+            <li><b>Depth is ambiguous.</b> A pixel on a textureless wall, at an object boundary or on a reflection has several plausible depths. A regressed single value averages them and puts the feature where nothing is (the soft-argmin problem of lesson <a href="#m15-l03">15.3</a>).</li>
+            <li><b>A distribution keeps the options.</b> The feature goes, with weights, to every plausible depth. The BEV encoder sees all candidates and the detection loss decides which was right.</li>
+            <li><b>It is differentiable everywhere.</b> The gradient of the loss with respect to \(\alpha_d\) is the inner product of \(c\) with the gradient at the cell where bin \(d\) lands, so every bin learns whether its cell helped (M2).</li>
+            <li><b>The cost is memory.</b> Every pixel becomes \(D\) points: the frustum grows with bins × pixels × cameras (M3).</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "LSS predicts a categorical depth distribution per pixel and lifts the feature as an outer product, so ambiguous depths spread features along the ray instead of committing to a wrong point; the price is D points per pixel."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="bv7Lift">
+          <header><h3>Lift explorer: one pixel on the shared street</h3><span class="eyebrow">Computed: depth distribution, ray and splat</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Object</span><div class="seg" id="bv7LiftObj"><button type="button" data-v="0">Car</button><button type="button" data-v="1">Pedestrian</button></div></div>
+              <div class="ctl"><span>Bins and grid</span><div class="seg" id="bv7LiftPre"><button type="button" data-v="0">LSS</button><button type="button" data-v="1">BEVDepth</button></div></div>
+              <div class="ctl"><span>Shape</span><div class="seg" id="bv7LiftShape"><button type="button" data-v="0">Peaked</button><button type="button" data-v="1">Flat</button><button type="button" data-v="2">Two peaks</button></div></div>
+              <label class="ctl"><span>Range (m)</span><input type="range" id="bv7LiftZ" min="5" max="70" step="1" value="30"><output id="bv7LiftZo"></output></label>
+              <label class="ctl"><span>Depth spread σ / Z</span><input type="range" id="bv7LiftE" min="2" max="40" step="1" value="10"><output id="bv7LiftEo"></output></label>
+              <label class="ctl"><span>Depth bias</span><input type="range" id="bv7LiftB" min="-20" max="20" step="1" value="0"><output id="bv7LiftBo"></output></label>
+            </div>
+            <div class="scroll-x"><svg class="diag" id="bv7LiftDist" viewBox="0 0 520 170" role="img" aria-label="Depth distribution of one pixel over the depth bins, with the true depth and the last bin marked"></svg></div>
+            <div class="scroll-x"><svg class="diag" id="bv7LiftBev" viewBox="0 0 520 190" role="img" aria-label="Bird's-eye view strip: the pixel's ray from the front camera, the BEV cells that receive its feature shaded by weight, the object's footprint and the grid edge"></svg></div>
+            <div class="results" id="bv7LiftRes"></div>
+            <p class="figcap">The pixel is the object's centre (at half its height) in the nominal front camera. Its depth distribution is a Gaussian over the bins, centred at the true depth times (1 + bias) with standard deviation σ = spread × Z, then normalized to sum to 1 as a softmax would be ("flat": equal weights; "two peaks": equal Gaussians at Z and 0.6 Z). Bin centres and grids follow the public code: LSS 4 to 44 m in 1 m steps, 0.5 m cells over ±50 m; BEVDepth 2 to 57.5 m in 0.5 m steps, 0.8 m cells over ±51.2 m. Points beyond the grid are dropped. The spread models monocular depth error growing with range (lesson <a href="#m15-l04">15.4</a>); a trained network's distributions differ.</p>
+          </div>
+          <div class="note" id="bv7LiftNote"><b>What to notice.</b> Defaults (pedestrian at 30 m, LSS bins, a 10% spread): the expected depth is right (30.00 m) but the distribution is ±3.00 m wide, 13 cells receive at least 1% of the feature, and only 13.3% of it lands on the pedestrian's 0.6 m footprint; the car's 4.5 m length catches 59.8%. Bring the pedestrian to 10 m: ±1.00 m and 39.9%; at 30 m with a 2% spread (LiDAR-like): 66.4%. A +10% bias moves the expected depth to 33.00 m and the on-target share to 8.1%. "Flat": the feature is spread over all 41 bins (5.36 bits, the maximum) and 2.4% lands on the pedestrian. Move to 60 m with LSS bins: the last bin is 44 m, so the mass piles up at 42.57 m and nothing lands on the object. Switch to BEVDepth bins: they reach 57.5 m, but the grid ends at 51.2 m, so 89.7% of the feature is dropped.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>BEVDet: a detector on the grid.</b> Huang et al. turned LSS into a 3D detector with four parts: an image encoder (ResNet or Swin with an FPN), the LSS view transformer, a BEV encoder of 2D convolutions and a CenterPoint head (lesson <a href="#m15-l06">15.6</a>). The public R50 configuration uses 256 × 704 inputs, depth from 1 to 59 m in 1 m bins (59 bins), 64 channels and a 128 × 128 grid of 0.8 m cells. Their key training finding: augmenting only the images overfit, because the view transformer undoes image flips and scalings before the BEV encoder sees them; augmenting in BEV (random flip, rotation within ±22.5°, scaling within 0.95 to 1.05, applied to features and boxes together) raised the best validation mAP in their ablation from 23.0% to 31.6% with both (their table 4). BEVDet-Tiny scored 31.2 mAP and 39.2 NDS on nuScenes val at 15.6 FPS (their table 2).</p>
+          <p><b>BEVDepth: depth is the bottleneck.</b> Li et al. asked how good the learned depth actually is. Their table 1 on nuScenes val is the lesson's most quotable experiment: replacing the learned depth by random soft values cost only 0.282 → 0.245 mAP, and by ground-truth depth raised the same detector to 0.470 mAP, 0.515 NDS and cut the translation error from 0.768 to 0.393 m. The detection loss alone had taught depth poorly. Their fix: <i>explicit depth supervision</i>, projecting LiDAR points into each camera, min-pooling to the feature resolution and training the depth bins with binary cross-entropy (LiDAR is needed for training labels only); a <i>camera-aware</i> depth net that feeds intrinsics and extrinsics through an MLP, so depth can depend on focal length and mounting; a refinement module; and an efficient voxel pooling, 80 times faster than LSS's and cutting training from 5 days to 1.5. The public R50 configuration uses 112 bins (2 to 58 m at 0.5 m) and 80 channels. The best model reached 60.9 NDS and 52.0 mAP on the nuScenes test set (ConvNeXt backbone, their table 8).</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why did the detection loss teach depth so poorly, and why did LiDAR supervision fix it?</summary><div class="why-body">
+          <ol>
+            <li><b>The signal is indirect.</b> A depth bin is rewarded only when the feature it sends to a cell helps the head there. Most pixels show road, sky or buildings that no box cares about, so their depth gets almost no gradient.</li>
+            <li><b>Shortcuts exist.</b> A feature smeared along a ray still crosses the right cell. With a wide distribution the head can find the object where the rays of several pixels and cameras agree, without any single pixel being sure: detection works while depth stays vague, which the random-depth experiment shows (only −0.037 mAP).</li>
+            <li><b>LiDAR gives a dense, direct target.</b> Projected points give tens of thousands of pixels per frame a depth label, object or not. Cross-entropy on the bins teaches a sharp distribution where the geometry is known.</li>
+            <li><b>It transfers to inference without LiDAR.</b> The labels are needed only in training; the deployed model is camera-only. Its depth remains a learned estimate, with error growing with range.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> BEVDepth's table 4: adding the depth loss alone to their baseline raised validation mAP from 0.282 to 0.304 and NDS from 0.327 to 0.344; the camera-aware module and refinement added more. The ground-truth-depth upper bound (0.470) shows how much was still on the table.</p></div>
+          <p class="tip"><b>In an interview:</b> "BEVDepth showed that LSS depth was barely better than random (0.282 against 0.245 mAP) and that ground-truth depth would give 0.470. So they supervised depth with projected LiDAR at training time and conditioned it on the camera parameters."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why does depth error smear objects more at range, even with a good network?</summary><div class="why-body">
+          <ol>
+            <li><b>Monocular depth error is relative.</b> Lesson <a href="#m15-l04">15.4</a> showed that depth from one image is learned from appearance, and its error is roughly a fixed fraction of the range: 10% is 1 m at 10 m and 3 m at 30 m.</li>
+            <li><b>The smear is along the ray.</b> A σ of 3 m spreads the feature over about 6 m of road along the viewing direction: longer than a car, ten times a pedestrian's footprint.</li>
+            <li><b>Small objects lose first.</b> The share on the footprint scales with the object's length along the ray over the spread: the widget's pedestrian keeps 13.3% at 30 m, the car 59.8%.</li>
+            <li><b>Beyond the bins or the grid, nothing.</b> A model whose last bin is 44 m (LSS) cannot place anything at 60 m; BEV grids of ±51.2 m stop before lesson <a href="#m16-l07">16.7</a>'s 128 m detection range at motorway speed.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "A depth distribution with 10% spread smears a pedestrian at 30 m over 6 m of road; only 13% of its feature lands on it. That is why camera BEV models lose small objects at range first, and why the grid and depth range cap the distance."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== QUERIES ===================== -->
+    <section class="sec" id="queries" data-title="Queries: DETR3D, PETR, BEVFormer">
+      <div class="slide">
+        <h2>Queries: DETR3D, PETR, BEVFormer</h2>
+        <div class="prose">
+          <p><b>The other direction.</b> LSS pushes image features forward into 3D and needs a depth for every pixel. Query models go backward: they start from 3D hypotheses and ask the images. The query is a learned vector; the hypothesis is a 3D point it owns; the images answer through attention. No pixel needs a depth.</p>
+          <p><b>DETR3D: project and sample.</b> Each of 900 object queries decodes a 3D reference point, its guess of an object centre. The point is projected into every camera with that camera's \(K[R \mid t]\) (M4), features are bilinearly sampled where it lands at each of four feature levels, projections that fall behind the camera or outside the image are masked out, and the valid samples are averaged and added to the query. Six decoder layers refine the point and the box. Training is DETR's set loss with Hungarian matching in 3D (lesson <a href="#m06-l10">6.10</a>), so no NMS is needed, and the paper reports it works best exactly in the camera overlaps. On the nuScenes test set it reached 47.9 NDS and 41.2 mAP (their table 2, initialized from a DD3D checkpoint).</p>
+          <p><b>PETR: encode and attend.</b> Liu et al. pointed out that DETR3D reads one feature per camera at a point that may be wrong, so early in training it samples outside the object. PETR removes the run-time projection. It discretizes each camera's frustum into a mesh of pixels × 64 depth samples (linearly increasing spacing, 1 to 61.2 m in their best setting), maps every mesh point to ego coordinates with the inverse of the camera's projection, normalizes to the region of interest (±61.2 m in x and y, ±10 m in z), and turns the 64 points of each pixel's ray into a <i>3D position embedding</i> with an MLP. Added to the image features, it makes them 3D-aware; object queries then attend to all features of all cameras with ordinary global cross-attention (lesson <a href="#m10-l01">10.1</a>). The embedding depends only on the calibration, so it can be computed once per rig. PETR reached 50.4 NDS and 44.1 mAP on nuScenes test with a VoVNet backbone trained with external data (their table 2).</p>
+          <p><b>Matching in 3D with a cost in metres.</b> Both models, as lesson <a href="#m06-l10">6.10</a> promised, match predictions to ground-truth boxes one-to-one in 3D. In PETR's public configuration the cost is twice a focal classification cost plus 0.25 times the L1 distance over (x, y, log w, log l, z, log h, sin θ, cos θ), with centres in metres: a prediction 1 m off in x pays 0.25. A car on the seam between two cameras is one object, one query, one matched box.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does a 3D reference point need a validity mask, and what happens without one?</summary><div class="why-body">
+          <ol>
+            <li><b>Perspective division is blind to sign.</b> \(u = f x/z + c_x\): a point behind the camera (\(z &lt; 0\)) flips through the centre of projection and can land inside the image.</li>
+            <li><b>A concrete case.</b> On the shared street, the point (−20, 0, 0.85), 20 m behind the car, has depth −21.7 m in the front camera but projects to (799, 415), inside the 1600 × 900 image. Without a depth test the query would read the road ahead for a point behind.</li>
+            <li><b>The mask.</b> Valid when \(z &gt; \varepsilon\) and \(0 \le u &lt; W\), \(0 \le v &lt; H\). BEVFormer's code tests exactly this, with \(\varepsilon = 10^{-5}\). Invalid samples are excluded from the average (DETR3D) or the query is not sent to that camera at all (BEVFormer).</li>
+            <li><b>Normalization.</b> Sampling functions want coordinates in [−1, 1]: \(2u/W - 1\). The pedestrian's centre at 30 m on the shared street is pixel (667.3, 475.2), normalized (−0.166, 0.056).</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Project with K[R|t], test z &gt; ε before trusting u and v, then test the image bounds. A missing depth test is a classic bug: points behind the car read features from the front image."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>BEVFormer: a grid of queries.</b> Li et al. kept a dense BEV but built it with queries: a 200 × 200 grid of learnable BEV queries, one per 0.512 m cell over ±51.2 m, each with 256 channels. This is lesson <a href="#m10-l01">10.1</a>'s grid of map queries reading several cameras. Full cross-attention from 40,000 queries to six cameras' features is too expensive, so each query reads only a few points.</p>
+          <p><b>Spatial cross-attention.</b> A BEV cell is a vertical column, so each query lifts its cell to four reference points at fixed heights (evenly inside −5 to 3 m of the LiDAR frame), projects them into the cameras (M4) and keeps the cameras where they land: its <i>hit views</i>. In each hit view it runs deformable attention (lesson <a href="#m06-l10">6.10</a>): learned offsets around the projected points and learned weights. In the public base configuration that is 8 heads × 4 feature levels × 8 points per head and level (spread over the four anchors): 256 samples per query per hit camera. The results from the hit views are averaged. On the shared street a query hits 1.27 cameras on average.</p>
+          <p><b>Temporal self-attention.</b> Each query also reads the previous frame's BEV, warped by the ego motion so that a cell means the same place on the ground (M5), again through deformable attention. BEVFormer stacks six such encoder layers, then a DETR3D-style detection head on the BEV. On nuScenes test it reached 56.9 NDS and 48.1 mAP (V2-99 backbone, depth-pretrained, their table 1); on val, time cut the velocity error from 0.802 to 0.394 m/s (BEVFormer-S against BEVFormer, R101, their table 2). It was slow: 1.7 FPS on a V100 for the default configuration, 391 ms of it in the backbone at 900 × 1600 (their table 6).</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why four height anchors per BEV query?</summary><div class="why-body">
+          <ol>
+            <li><b>A BEV cell is a column, not a point.</b> A car's features in the image are spread from its wheels to its roof; a traffic light's are 5 m up. A single reference point at road height would project to the wheels only.</li>
+            <li><b>Projecting several heights covers the column.</b> The four anchors project to a vertical stripe of pixels in each camera, and the deformable offsets learn to search around them.</li>
+            <li><b>No depth, but no ambiguity along the ray.</b> LSS had to decide where along the pixel's ray a feature goes. BEVFormer asks from the cell: "what does this column look like in the images?" Several cells on the same ray see the same pixels, so depth is still resolved only by the network learning which cell an object belongs to, helped by the other camera in overlaps and by time.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> On the shared street the anchors are at −2.66, −0.33, 2.01 and 4.34 m above the road (the LiDAR frame is 1.84 m up). For the cell at (20, 10) m all four project into both the front and the front-left camera; the one at 2.01 m lands at pixel (177, 419) in the front camera.</p></div>
+          <p class="tip"><b>In an interview:</b> "Each BEV query projects a few points at different heights, because a cell is a column; it samples with deformable attention only in the cameras those points hit, about 1.3 on nuScenes' rig."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why did BEVFormer need deformable attention, when DETR used full attention?</summary><div class="why-body">
+          <ol>
+            <li><b>Count the pairs.</b> 40,000 BEV queries against the stride-16 features of six 900 × 1600 images (57 × 100 each, 34,200 keys) is 1.4 billion query-key pairs per head per layer, and more with a multi-scale pyramid.</li>
+            <li><b>Geometry says where to look.</b> A cell's evidence is where its column projects; the rest of the image is irrelevant to it. Attention to everything wastes almost all its work.</li>
+            <li><b>Deformable attention samples a few learned points</b> around a reference (lesson <a href="#m06-l10">6.10</a>): 256 samples per query per hit camera, about 13 million per layer here, each a cheap bilinear read. That is the structural restriction lesson 10.1 compared to a mask.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Full attention from a 200 × 200 grid to six cameras is over a billion pairs per layer; projecting each cell's column and sampling a few points per head and level costs about 13 million reads, and uses geometry instead of learning it."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="bv7Bud">
+          <header><h3>BEV budget: lift against sampling</h3><span class="eyebrow">Computed: counts from the public configurations</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Preset</span><div class="seg" id="bv7BudPre"><button type="button" data-v="0">LSS</button><button type="button" data-v="1">BEVDet-R50</button><button type="button" data-v="2">BEVDepth-R50</button><button type="button" data-v="3">BEVFormer-base</button></div></div>
+              <div class="ctl"><span>Input image (H × W)</span><div class="seg" id="bv7BudImg"><button type="button" data-v="0">128 × 352</button><button type="button" data-v="1">256 × 704</button><button type="button" data-v="2">512 × 1408</button><button type="button" data-v="3">900 × 1600</button></div></div>
+              <label class="ctl"><span>Depth bins D</span><input type="range" id="bv7BudD" min="16" max="224" step="1" value="41"><output id="bv7BudDo"></output></label>
+              <label class="ctl"><span>Lift channels C</span><input type="range" id="bv7BudC" min="16" max="256" step="16" value="64"><output id="bv7BudCo"></output></label>
+              <label class="ctl"><span>BEV half-range</span><input type="range" id="bv7BudR" min="25.6" max="102.4" step="0.1" value="50"><output id="bv7BudRo"></output></label>
+              <label class="ctl"><span>BEV cell size</span><input type="range" id="bv7BudCell" min="0.2" max="1.0" step="0.002" value="0.5"><output id="bv7BudCello"></output></label>
+              <label class="ctl"><span>Cameras</span><input type="range" id="bv7BudN" min="1" max="12" step="1" value="6"><output id="bv7BudNo"></output></label>
+            </div>
+            <div class="results" id="bv7BudRes"></div>
+            <div class="scroll-x"><svg class="diag" id="bv7BudBar" viewBox="0 0 520 178" role="img" aria-label="Logarithmic bars comparing the lift's frustum points, BEVFormer's samples per layer, DETR3D's samples per layer, PETR's attention scores per layer and the number of BEV cells"></svg></div>
+            <p class="figcap">Lift side (LSS, BEVDet, BEVDepth): image features at stride 16, frustum points = cameras × bins × feature pixels, features in fp16, one addition per channel per point for the splat. Presets are the public configurations (LSS: 128 × 352, 41 bins, 64 channels, ±50 m at 0.5 m; BEVDet-R50: 256 × 704, 59 bins, 64 channels, ±51.2 m at 0.8 m; BEVDepth-R50: 112 bins, 80 channels); "BEVFormer-base" takes BEVFormer's input and grid (900 × 1600, ±51.2 m at 0.512 m) and, on the lift side, BEVDepth's bins and channels, to show what a lift would cost there. Sampling side, always with BEVFormer's base attention (8 heads, 4 levels at strides 8 to 64, 8 points, 6 layers, C = 256): samples = BEV cells × mean hit views × 256; hit views measured on the shared street's nominal cameras (scaled by cameras / 6 when you change the count). DETR3D: 900 queries × cameras × 4 levels. PETR: 900 queries × every stride-16 feature × 8 heads. Counts only: no timing, no backbone, no head.</p>
+          </div>
+          <div class="note" id="bv7BudNote"><b>What to notice.</b> LSS: 43,296 frustum points (5.29 MB of features) for a 200 × 200 grid. BEVDepth-R50: 473,088 points, 72.2 MB and 37.8 million additions per frame, for a grid of only 128 × 128; BEVFormer's sampling for that grid is 5.34 million samples per layer (1.27 hit views), 32.0 million over six layers. Pick BEVFormer-base: at 900 × 1600 a lift with 112 bins would need 3.83 million frustum points and 584 MB of features, which is why lift models shrink their inputs; BEVFormer instead takes 13.0 million samples per layer from 88.3 MB of multi-scale image features. DETR3D's 900 queries need only 21,600 samples per layer. Double the BEVDepth half-range to 102.4 m: four times the cells (65,536) and 21.5 million samples per layer, while the frustum does not change until you add bins.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <details class="why"><summary data-k="Why">Why do lift models downscale their images so much?</summary><div class="why-body">
+          <ol>
+            <li><b>The frustum is a product.</b> Cameras × bins × feature pixels × channels. Doubling the image width and height quadruples it.</li>
+            <li><b>Numbers.</b> At 256 × 704 BEVDepth's frustum is 473,088 points (72 MB in fp16). At 900 × 1600 it would be 3.83 million points and 584 MB per frame before the backward pass.</li>
+            <li><b>Pooling is irregular.</b> Each point is summed into a cell decided by geometry, a scatter with collisions that GPUs do poorly; BEVDepth's efficient voxel pooling (80× faster than LSS's) and the BEVFusion team's optimized pooling (lesson <a href="#m15-l06">15.6</a>: from over 500 ms to 12 ms) exist because of it.</li>
+            <li><b>Fixed rigs allow precomputation.</b> For a given calibration, which cell each frustum point falls into never changes, so indices can be computed once and the pooling becomes a gather.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "The lift costs cameras × bins × pixels × channels; at full nuScenes resolution that is over half a gigabyte per frame, so LSS-style models run at 256 × 704 and precompute the pooling indices for the rig."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why did PETR's position embedding work, when the depth of each pixel is unknown?</summary><div class="why-body">
+          <ol>
+            <li><b>It encodes the ray, not the depth.</b> The 64 sampled points along a pixel's ray describe the whole line in ego coordinates: direction and origin, the camera included. That is what the pixel really knows.</li>
+            <li><b>The query supplies the depth.</b> An object query that wants "a car at (30, 3, 0)" learns to attend to features whose rays pass near that point. Several cameras and pixels whose rays cross there agree; the attention picks the crossing.</li>
+            <li><b>Global attention is affordable here.</b> 900 queries against 6 × 24 × 66 = 9,504 features (PETR's 384 × 1056 input at stride 16) is 8.6 million pairs per head: fine. Against a 40,000-cell grid it would not be.</li>
+            <li><b>It is deployment-friendly.</b> No sampling operator, just standard attention with a precomputed embedding. PETR ran at 10.7 FPS at 1056 × 384 on a V100 in the paper.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "PETR encodes each feature's camera ray in 3D, so queries find objects where rays from different pixels and cameras cross; it needs no run-time projection, only attention, which suits deployment."</p>
+        </div></details>
+      </div>
+    </section>
