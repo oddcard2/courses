@@ -1,0 +1,369 @@
+    <!-- ===================== OVERVIEW ===================== -->
+    <section class="sec" id="intro" data-title="Overview">
+      <div class="slide hero">
+        <div class="eyebrow">Module 15 · 3D Vision, Depth and Scene Reconstruction</div>
+        <h1>Neural radiance fields</h1>
+        <p class="lede">Give a system a hundred photos of an object with known camera poses, and ask it for a photo from a place where no camera stood. In 2020 a small network answered this better than anything before it. NeRF stores a scene as a function from a 3D point (and a viewing direction) to a density and a colour, renders a pixel by integrating that function along the pixel's ray with the volume-rendering equation of 1980s graphics, and fits the function by gradient descent so that rendered pixels match the photos. Two details made it work: a positional encoding that lets a small MLP represent sharp edges, and a coarse-to-fine sampling scheme that spends network evaluations where the surface is. This lesson derives the rendering sum exactly (the same sum 3D Gaussian Splatting uses in <a href="#m15-l09">15.9</a>), shows what the encoding does by training a flatland NeRF in your browser, and then follows the five years that made radiance fields anti-aliased (Mip-NeRF), unbounded (Mip-NeRF 360), fast (Plenoxels, TensoRF, Instant-NGP's hash grids) and both at once (Zip-NeRF), plus the variants for pose errors, changing lighting, moving scenes, few views and surfaces.</p>
+        <div class="meta">
+          <span class="pill">Important · volume rendering, positional encoding, sampling, hash grids</span>
+          <span class="pill">≈ 118 min</span>
+          <span class="pill">Builds on <a href="#m15-l02">15.2</a>, <a href="#m03-l01">3.1</a>, <a href="#m10-l01">10.1</a></span>
+          <span class="pill">Leads to <a href="#m15-l09">15.9</a>, <a href="#m15-l10">15.10</a>, <a href="#m15-l11">15.11</a></span>
+        </div>
+      </div>
+      <div class="slide">
+        <h3>After this lesson you can</h3>
+        <ul class="objectives">
+          <li><span>derive the volume-rendering integral from a probability of stopping, turn it into the quadrature \(\hat C = \sum_i T_i \alpha_i c_i\) with \(\alpha_i = 1 - e^{-\sigma_i\delta_i}\), and explain why it is alpha compositing front to back;</span></li>
+          <li><span>compute the weights, accumulated opacity and expected depth of a ray, and say why the weights sum to at most one and what too few samples miss;</span></li>
+          <li><span>explain spectral bias and why positional encoding fixes it, choose the number of frequencies, and read the effect in PSNR and in the learned density;</span></li>
+          <li><span>describe NeRF's architecture, training setup (COLMAP poses, rays per batch, coarse and fine networks) and its numbers on the synthetic and forward-facing benchmarks, with PSNR, SSIM and LPIPS;</span></li>
+          <li><span>derive the integrated positional encoding of Mip-NeRF, explain scene contraction and the distortion loss of Mip-NeRF 360, and size a multiresolution hash encoding (entries, collisions, memory);</span></li>
+          <li><span>place the main variants (BARF, NeRF in the Wild, dynamic NeRFs, pixelNeRF, NeuS, Block-NeRF) and say when a radiance field is the right representation and when Gaussians, meshes or a feed-forward model are better.</span></li>
+        </ul>
+        <details class="why"><summary data-k="How to use">How the "Why?" blocks in this lesson work</summary><div class="why-body">
+          <p>The main text gives every claim with a short reason. Blocks like this one hold the full explanation: the step-by-step argument, a worked example with numbers, and what to say in an interview. They are optional. Skip them on a first read if the short reason is enough, and open them when you could not defend the claim to an interviewer who keeps asking "why?". The buttons in the overview open or close all of them at once.</p>
+        </div></details>
+        <div class="note"><b>Where this lesson sits in the module.</b> On the module's first thread, <i>what is measured and what is inferred</i>, a radiance field is fitted to measurements only: photos with known poses, and no learned prior about what scenes look like. Everything it knows about a scene comes from that scene's images, which is why it needs many views and why the generalizable models of <a href="#m15-l10">15.10</a> replaced it where views are few. On the second thread, <i>which representation</i>, it is a continuous function stored in network weights (or, after 2022, in grids and hash tables read by a tiny network): compact, differentiable and able to model fog, glass and fine detail, but slow to render because every pixel needs dozens to hundreds of function evaluations. Gaussians (<a href="#m15-l09">15.9</a>) keep the same rendering sum and make it fast; pointmaps (<a href="#m15-l10">15.10</a>) predict geometry in one pass.</div>
+      </div>
+    </section>
+
+    <!-- ===================== HISTORY ===================== -->
+    <section class="sec" id="history" data-title="Where this comes from">
+      <div class="slide">
+        <h2>Where this comes from</h2>
+        <div class="prose">
+          <p><b>Two old ideas from graphics.</b> Image-based rendering asked how to make new views from photos without modelling geometry: light fields (Levoy and Hanrahan, and the Lumigraph of Gortler et al., both SIGGRAPH 1996) store the colour of every ray and interpolate between them, which needs thousands of densely spaced photos. Volume rendering asked how to draw clouds, smoke and CT scans: Kajiya and Von Herzen (SIGGRAPH 1984) traced rays through densities, and Nelson Max's 1995 review of optical models gave the emission–absorption integral and the quadrature that NeRF uses. Porter and Duff's compositing algebra (1984) supplied the "over" operator that the quadrature turns out to be.</p>
+          <p><b>Networks as scene representations, 2019.</b> Three lines converged. <b>Implicit surfaces:</b> Occupancy Networks (Mescheder et al.) and DeepSDF (Park et al.), both CVPR 2019, stored a shape as an MLP from a 3D point to occupancy or signed distance, with memory independent of resolution, but they needed 3D supervision. <b>Neural rendering with 3D structure:</b> Scene Representation Networks (Sitzmann, Zollhöfer and Wetzstein, NeurIPS 2019) fitted an MLP from images alone with a learned ray marcher; Neural Volumes (Lombardi et al., SIGGRAPH 2019) decoded a voxel grid of density and colour and rendered it by integrating along rays. <b>View synthesis from a few photos:</b> Local Light Field Fusion (Mildenhall et al., SIGGRAPH 2019) predicted multiplane images, stacks of semi-transparent layers composited front to back.</p>
+          <p><b>NeRF, 2020.</b> Ben Mildenhall, Pratul Srinivasan, Matthew Tancik, Jonathan Barron, Ravi Ramamoorthi and Ren Ng (arXiv March 2020, ECCV 2020) combined the pieces in the simplest possible way: one MLP per scene, queried at points along each camera ray, composited with Max's quadrature, trained only with a per-pixel squared error against the photos. The first results looked unreal: thin ship rigging, reflections on a drum kit and the fine leaves of a fern, at 31.01 dB PSNR on their synthetic benchmark, against 22.26 dB for SRN, 24.88 for LLFF and 26.05 for Neural Volumes in the same table. The network weights took 5 MB. The cost was speed: one to two days of training on a V100 per scene, and about a hundred network evaluations per pixel at render time.</p>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>The follow-up years.</b> Tancik et al. (NeurIPS 2020) explained why the positional encoding mattered through the neural tangent kernel. Mip-NeRF (ICCV 2021) rendered cones instead of rays to stop aliasing; Mip-NeRF 360 (CVPR 2022) handled unbounded outdoor scenes. Speed came from replacing most of the network with explicit grids: Plenoxels and TensoRF (2022) trained in minutes, and Instant-NGP (SIGGRAPH 2022) trained a NeRF in seconds with a multiresolution hash table. Zip-NeRF (ICCV 2023) made the hash grid anti-aliased and set the quality mark on the 360 benchmark. Then, in 2023, 3D Gaussian Splatting (<a href="#m15-l09">15.9</a>) kept the rendering sum but replaced the field with explicit Gaussians, rendering in real time, and most practical systems moved to it. Radiance fields remain the clearest way to understand differentiable rendering, and the representation DreamFusion optimized when text-to-3D began (<a href="#m15-l11">15.11</a>).</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why did NeRF beat methods with far more machinery?</summary><div class="why-body">
+          <ol>
+            <li><b>A continuous representation.</b> Voxel methods like Neural Volumes were limited by the resolution of their grid; an MLP can be queried at any point, so detail is limited by the network's capacity and the photos, not by a grid's memory.</li>
+            <li><b>A physically motivated, differentiable renderer.</b> The volume-rendering sum is smooth in density and colour everywhere, so gradients reach every sample along every ray, including samples in front of and behind the surface. A surface renderer (find the first intersection, shade it) has a discontinuous dependence on geometry at silhouettes, which is what made earlier differentiable renderers hard to train.</li>
+            <li><b>No learned prior, only consistency.</b> NeRF never sees another scene. Because the same 3D point must explain pixels in dozens of photos, a wrong density or colour is penalised in every view where it is visible; only the correct geometry satisfies all views at once. That is multi-view stereo (<a href="#m15-l03">15.3</a>) solved by gradient descent through rendering.</li>
+            <li><b>Two tricks that mattered more than depth.</b> Without positional encoding, NeRF's own ablation drops from 31.01 to 28.77 dB; with uniform instead of hierarchical sampling at the same 256 network queries per ray, to 30.06 dB. The architecture itself is a plain MLP.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "NeRF's recipe is continuous field plus differentiable volume rendering plus multi-view consistency as the only supervision. Positional encoding and hierarchical sampling were what made the plain MLP good enough."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <ol class="timeline" aria-label="Milestones">
+          <li><span class="yr">1984</span><span class="ev">Ray tracing volume densities (Kajiya, Von Herzen); compositing algebra (Porter, Duff)</span></li>
+          <li><span class="yr">1995</span><span class="ev">Max's optical models: the emission–absorption integral and its quadrature</span></li>
+          <li><span class="yr">1996</span><span class="ev">Light fields and the Lumigraph: image-based rendering from dense photos</span></li>
+          <li><span class="yr">2019</span><span class="ev">Occupancy Networks, DeepSDF, SRN, Neural Volumes, LLFF</span></li>
+          <li class="now"><span class="yr">2020</span><span class="ev">NeRF: an MLP, volume rendering, positional encoding; Fourier features explain why</span></li>
+          <li><span class="yr">2021</span><span class="ev">Mip-NeRF (cones, IPE); BARF; NeRF in the Wild; pixelNeRF; NeuS; dynamic NeRFs</span></li>
+          <li><span class="yr">2022</span><span class="ev">Mip-NeRF 360; Plenoxels; TensoRF; Instant-NGP's hash grid; Block-NeRF</span></li>
+          <li><span class="yr">2023</span><span class="ev">Zip-NeRF: anti-aliased hash grids; 3D Gaussian Splatting takes over real-time use</span></li>
+        </ol>
+      </div>
+      <div class="slide">
+        <h3>Papers for this lesson</h3>
+        <div class="papers">
+          <article class="paper">
+            <span class="tag">Milestone</span>
+            <h4><a href="https://arxiv.org/abs/2003.08934" target="_blank" rel="noopener">NeRF: Representing Scenes as Neural Radiance Fields for View Synthesis</a></h4>
+            <span class="cite">Mildenhall, Srinivasan, Tancik, Barron, Ramamoorthi &amp; Ng · ECCV · 2020</span>
+            <p class="read"><b>Read:</b> section 4 (volume rendering and equation 3), section 5 (positional encoding, hierarchical sampling), table 1 and the ablation table 2.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Core</span>
+            <h4><a href="https://arxiv.org/abs/2006.10739" target="_blank" rel="noopener">Fourier Features Let Networks Learn High Frequency Functions in Low Dimensional Domains</a></h4>
+            <span class="cite">Tancik et al. · NeurIPS · 2020</span>
+            <p class="read"><b>Read:</b> the NTK argument, the comparison of positional encoding with Gaussian features, and the figure showing underfitting and overfitting as the scale changes.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Core</span>
+            <h4><a href="https://arxiv.org/abs/2103.13415" target="_blank" rel="noopener">Mip-NeRF: A Multiscale Representation for Anti-Aliasing Neural Radiance Fields</a></h4>
+            <span class="cite">Barron et al. · ICCV · 2021</span>
+            <p class="read"><b>Read:</b> the conical frustum and its Gaussian approximation, the integrated positional encoding, and the multiscale Blender table.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Core</span>
+            <h4><a href="https://arxiv.org/abs/2111.12077" target="_blank" rel="noopener">Mip-NeRF 360: Unbounded Anti-Aliased Neural Radiance Fields</a></h4>
+            <span class="cite">Barron et al. · CVPR · 2022</span>
+            <p class="read"><b>Read:</b> scene contraction, the proposal network and its loss, the distortion loss, and table 1.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Core</span>
+            <h4><a href="https://arxiv.org/abs/2201.05989" target="_blank" rel="noopener">Instant Neural Graphics Primitives with a Multiresolution Hash Encoding</a></h4>
+            <span class="cite">Müller, Evans, Schied &amp; Keller · ACM Transactions on Graphics (SIGGRAPH) · 2022</span>
+            <p class="read"><b>Read:</b> section 3 (the encoding, table 1, the hash function, collisions) and the NeRF comparison by training time.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Senior depth</span>
+            <h4><a href="https://arxiv.org/abs/2304.06706" target="_blank" rel="noopener">Zip-NeRF: Anti-Aliased Grid-Based Neural Radiance Fields</a></h4>
+            <span class="cite">Barron et al. · ICCV · 2023</span>
+            <p class="read"><b>Read:</b> the multisampling of conical frusta, the downweighting of grid levels, and table 2 against mip-NeRF 360 and iNGP.</p>
+          </article>
+          <article class="paper">
+            <span class="tag">Context</span>
+            <h4><a href="https://arxiv.org/abs/2112.05131" target="_blank" rel="noopener">Plenoxels: Radiance Fields without Neural Networks</a></h4>
+            <span class="cite">Fridovich-Keil, Yu et al. · CVPR · 2022</span>
+            <p class="read"><b>Read:</b> the sparse voxel grid with spherical harmonics and the synthetic-scene table: almost NeRF's quality with no network at all.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== REPRESENTATIONS ===================== -->
+    <section class="sec" id="reps" data-title="Scene representations before NeRF">
+      <div class="slide">
+        <h2>Scene representations before NeRF</h2>
+        <div class="prose">
+          <p><b>What the task needs.</b> Novel-view synthesis takes N photos with known intrinsics and poses and produces the image a camera would see from a new pose. Any method has to store <i>something</i> about the scene and have a way to turn it into pixels. The choices before 2020, with what each stores and what it pays:</p>
+          <ul>
+            <li><b>Voxel grids</b> store density and colour (or occupancy) per cell. Rendering and fitting are easy, and neighbours are free, but memory grows with the cube of the resolution: a 512³ grid has 134 million cells, so grids stayed coarse or had to be sparse (the same cost argument as for point clouds in <a href="#m15-l05">15.5</a>).</li>
+            <li><b>Meshes</b> store vertices and triangles, render fast on any GPU, and are what graphics engines want. But they cannot represent fog, hair or glass well, the topology (holes, number of parts) is fixed during optimization, and the image depends discontinuously on vertex positions at silhouettes, so gradients are poor.</li>
+            <li><b>Point clouds</b> with colours, from multi-view stereo (<a href="#m15-l03">15.3</a>), render as splats with holes between points; learned point renderers filled the holes with a 2D network, at the cost of flicker between views.</li>
+            <li><b>Multiplane images</b> store a stack of semi-transparent RGBA layers at fixed depths in front of a reference camera and composite them front to back. They handle transparency, but only near the reference view.</li>
+            <li><b>Implicit functions</b> store the scene in the weights of a network \(f_\theta(x)\) from a 3D point to occupancy (Occupancy Networks), signed distance (DeepSDF) or features (SRN). Memory is independent of resolution: a DeepSDF shape is a latent vector plus a shared network; an SRN scene is a few megabytes of weights.</li>
+          </ul>
+          <p><b>The step NeRF took.</b> Keep the implicit function, but let it output what volume rendering needs (a density and a colour) instead of a surface, so the image is a smooth function of the network's outputs everywhere. Earlier implicit methods needed 3D supervision (DeepSDF) or a learned ray marcher that found the surface (SRN); NeRF needed neither.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does an MLP of 5 MB store a scene that a voxel grid needs gigabytes for?</summary><div class="why-body">
+          <ol>
+            <li><b>The grid pays for empty space and for the finest detail everywhere.</b> Storing density and RGB (4 floats, 16 bytes) at 1,024³ cells is 17 GB, even though most cells are empty and most of the rest are smooth.</li>
+            <li><b>The network pays for complexity, not volume.</b> NeRF's MLP (eight layers of 256 units plus a colour branch) has about 0.6 million weights per network; with a coarse and a fine network, about 1.2 million, which is 5 MB in 32-bit floats. It can be queried at any resolution, and its capacity goes wherever the training loss needs it.</li>
+            <li><b>The price is compute.</b> Every query runs the whole network: about 0.6 million multiply-adds per point. A 800 × 800 image with 64 + 128 fine samples and 64 coarse samples per ray needs 800² × 256 ≈ 164 million queries, about 10¹⁴ multiply-adds for one frame. The grid would have needed only memory reads. The 2022 speed-ups (part 2) move the balance back towards tables.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "An MLP field trades memory for compute: compact and resolution-free, but every sample costs a full network evaluation. Grids and hash tables buy speed back with memory."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== VOLUME RENDERING ===================== -->
+    <section class="sec" id="render" data-title="Volume rendering">
+      <div class="slide">
+        <h2>Volume rendering: from a field to a pixel</h2>
+        <div class="prose">
+          <p><b>The model of light.</b> Treat the scene as a cloud of tiny particles. At each point x there is a <b>density</b> \(\sigma(x) \ge 0\) (units: per metre), the rate at which a ray is stopped there, and a <b>colour</b> \(c(x, d)\) that a particle at x sends back along the viewing direction d. For a camera ray \(r(t) = o + t\,d\) from the camera centre o, with t between near and far bounds \(t_n\) and \(t_f\), the expected colour of the pixel is</p>
+          \[ C(r) = \int_{t_n}^{t_f} T(t)\,\sigma(r(t))\,c(r(t), d)\,dt, \]
+          \[ T(t) = \exp\!\Big(-\int_{t_n}^{t} \sigma(r(s))\,ds\Big). \]
+          <p>\(T(t)\), the <b>transmittance</b>, is the probability that the ray travels from \(t_n\) to t without being stopped; \(\sigma\,dt\) is the probability that it is stopped in the next small step. So \(T(t)\sigma(t)\,dt\) is the probability that the ray stops exactly at t, and C is the expected colour of where it stops (M1 derives the exponential).</p>
+          <p><b>The quadrature.</b> The integral has no closed form for a network, so NeRF cuts the ray into N pieces, evaluates the network once per piece at a point \(t_i\), and treats density and colour as constant over the piece of length \(\delta_i\). Inside a piece of constant density the integral is exact, and the result is</p>
+          \[ \hat C(r) = \sum_{i=1}^{N} T_i\,\alpha_i\,c_i, \qquad \alpha_i = 1 - e^{-\sigma_i \delta_i}, \]
+          \[ T_i = \prod_{j=1}^{i-1} (1 - \alpha_j) = \exp\!\Big(-\sum_{j&lt;i} \sigma_j\delta_j\Big). \]
+          <p>\(\alpha_i\) is the <b>opacity</b> of piece i: the probability of stopping inside it. \(T_i\) is the probability of reaching it. Their product \(w_i = T_i\alpha_i\) is the <b>weight</b> of sample i, and the pixel is the weighted sum of the sample colours. NeRF's paper measures \(\delta_i\) as the distance to the next sample, \(t_{i+1} - t_i\); this lesson's widgets give each sample the piece of ray it stands for, which is the same idea with a different choice at the ends.</p>
+          <p><b>It is alpha compositing.</b> Written as a loop, the sum is the "over" operator applied front to back: keep a running colour and a running transmittance, add \(T\alpha_i c_i\), multiply T by \(1 - \alpha_i\), and stop early once T is negligible. This is exactly how semi-transparent layers, multiplane images and <b>3D Gaussian Splatting</b> composite: lesson <a href="#m15-l09">15.9</a> sorts Gaussians by depth and uses this same sum, with each Gaussian's \(\alpha\) coming from its projected footprint instead of from \(1 - e^{-\sigma\delta}\).</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why an exponential, and why \(1 - e^{-\sigma\delta}\) rather than \(\sigma\delta\)?</summary><div class="why-body">
+          <p><b>Stopping as a rate.</b> Suppose the chance of being stopped in a short step \(\Delta t\) is \(\sigma\Delta t\), independently of what happened before. Surviving two steps then has probability \((1 - \sigma\Delta t)^2\), and surviving a distance L in n steps \((1 - \sigma L / n)^n\), which tends to \(e^{-\sigma L}\) as the steps shrink. This is the Beer–Lambert law of absorption; with varying density the exponent becomes the integral of \(\sigma\) (M1 does it with a differential equation).</p>
+          <p><b>Why not \(\sigma\delta\).</b> \(\sigma\delta\) is only the first term of \(1 - e^{-\sigma\delta} = \sigma\delta - (\sigma\delta)^2/2 + \dots\). It can exceed 1, which is not a probability; \(1 - e^{-\sigma\delta}\) is always between 0 and 1, reaches 1 only for infinite density, and is exact for constant density over the piece.</p>
+          <div class="eg"><p><b>Example.</b> A wall of density 20 m⁻¹ and thickness 6 cm has optical depth \(\sigma\delta = 1.2\) and opacity \(1 - e^{-1.2} = 0.699\): 70% of rays stop in it. The linear formula would say 1.2, a 120% chance. With the same wall sampled by one point that is given a 12.5 cm piece of the ray (32 samples over 4 m), the quadrature computes \(1 - e^{-2.5} = 0.918\): the density is right but it is spread over too long a piece, which the one-ray widget below shows.</p></div>
+          <p class="tip"><b>In an interview:</b> "Transmittance is a survival probability, so it is the exponential of minus the integrated density. Alpha is one minus the survival through one piece, always a valid probability, and exact for constant density within the piece."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why do the weights sum to at most one, and what are opacity and expected depth?</summary><div class="why-body">
+          <ol>
+            <li><b>Telescoping.</b> \(w_i = T_i\alpha_i = T_i - T_i(1-\alpha_i) = T_i - T_{i+1}\). Summing from 1 to N, everything cancels except \(T_1 - T_{N+1} = 1 - T_{N+1}\). So \(\sum_i w_i = 1 - T_{N+1} \le 1\): the weights form a probability distribution over "where the ray stopped", with the missing mass \(T_{N+1}\) being "it did not stop before \(t_f\)" (M2).</li>
+            <li><b>Accumulated opacity</b> \(A = \sum_i w_i\) is how much of the pixel the scene covers. The rest shows the background: rendering on a known background colour b gives \(\hat C + (1 - A)\,b\). NeRF's synthetic scenes are rendered this way on white; getting the background model wrong teaches the network to paint fog in front of the camera to imitate it.</li>
+            <li><b>Expected depth</b> \(\hat D = \sum_i w_i t_i\) is the depth the same weights predict. It is a biased depth when A &lt; 1 (the missing mass counts as depth 0), so many systems report \(\hat D / A\) or the median of the weights instead. A depth map from a NeRF is a by-product, not a supervised output: where the weights are spread over several peaks (glass, fog, floaters), \(\hat D\) lands between them, on nothing.</li>
+          </ol>
+          <div class="eg"><p><b>Example from the widget below</b> (defaults: wall A of density 20 over 3.90–3.96 m, box B of density 2 over 4.6–5.4 m). The exact shares are 69.9% wall, 24.0% box and 6.1% background, so the opacity is 0.939, and the surface depth \(\sum w_i t_i / \sum w_i\) is 4.173 m: between the wall (3.93) and the box (4.6 to 5.4), where there is nothing.</p></div>
+          <p class="tip"><b>In an interview:</b> "The weights telescope to one minus the final transmittance, so they are a distribution over stopping depth with the remainder on the background. Opacity and expected depth are its mass and mean; the mean is meaningless when the distribution has several peaks."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="nf8ray">
+          <header><h3>One ray: density, transmittance and weights</h3><span class="eyebrow">Interactive · exact against quadrature</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <label class="ctl"><span>Density of wall A (m⁻¹)</span><input type="range" id="nf8RayA" min="0" max="100" step="5" value="20"><output id="nf8RayAo"></output></label>
+              <label class="ctl"><span>Density of box B (m⁻¹)</span><input type="range" id="nf8RayB" min="0" max="20" step="0.5" value="2"><output id="nf8RayBo"></output></label>
+            </div>
+            <div class="controls">
+              <div class="ctl"><span>Samples N</span><div class="seg nf8-seg" id="nf8RayN"><button type="button" data-v="8">8</button><button type="button" data-v="16">16</button><button type="button" data-v="32">32</button><button type="button" data-v="64">64</button><button type="button" data-v="128">128</button></div></div>
+              <div class="ctl"><span>Sample positions</span><div class="seg" id="nf8RayS"><button type="button" data-v="0">midpoints</button><button type="button" data-v="1">stratified</button></div></div>
+              <button class="btn sm" type="button" id="nf8RayDraw">New random draw</button>
+            </div>
+            <div class="scroll-x"><svg class="diag nf8-wide" id="nf8RaySvg" viewBox="0 0 360 190" role="img" aria-label="Density along one ray, the exact transmittance curve, and the transmittance and weight of each sample"></svg></div>
+            <div class="results" id="nf8RayOut"></div>
+            <p class="figcap">A ray from t = 2 to t = 6 m crosses a thin wall A (3.90 to 3.96 m, 6 cm thick) and a box B (4.6 to 5.4 m); everything else is empty, and whatever passes both reaches the background. Shaded: the densities (bar height capped at 40 m⁻¹). Black line: the exact transmittance T(t), which for constant densities is a product of exponentials. Samples (black dots on the axis): N equal pieces of the ray, with the sample at each piece's midpoint or at a uniform random point inside it (stratified, as NeRF trains); each sample stands for the piece of ray between the midpoints to its neighbours. Rings: the quadrature's \(T_i\) before each sample; bars: its weights \(w_i = T_i\alpha_i\). Results: the share of the pixel that comes from A, B and the background, the opacity and the surface depth \(\sum w_i t_i / \sum w_i\), all against the exact values; the error is half the summed absolute difference of the three shares, in percentage points.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> At the default 16 midpoint samples, the samples sit every 25 cm, at 3.875 and 4.125 m around the wall: the quadrature never sees the wall, gives the box 86.5% of the pixel, and is off by 69.9 points. At 32 samples one sample lands inside the wall and stands for a 12.5 cm piece, so the 6 cm wall is treated as twice as thick: 91.8% instead of 69.9%. At 64 samples the error drops to 1.8 points. Switch to stratified and press New random draw: with 16 samples the wall is missed in 8 of the first 10 draws, and with 64 in 3 of 10, because the chance of a sample landing in a 6 cm wall is its thickness over the spacing. Stratified sampling does not fix a single render; it makes the wall visible on some training steps, so over many steps the network is told it exists. Set A's density to 0: every setting is then exact, because the box is thick compared with the spacing. Raise A to 100: the surface depth jumps to the wall.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <details class="why"><summary data-k="How">How does the gradient reach a density that is behind the surface?</summary><div class="why-body">
+          <p><b>Differentiate the sum.</b> With \(\hat C = \sum_i T_i\alpha_i c_i\), changing \(\sigma_k\) changes \(\alpha_k\) and every \(T_i\) for i &gt; k. Working it through (M2 step 5):</p>
+          \[ \frac{\partial \hat C}{\partial \sigma_k} = \delta_k\Big(T_{k+1}\,c_k - \sum_{i>k} w_i c_i\Big). \]
+          <p><b>Reading it.</b> Raising the density at sample k adds colour \(c_k\) (weighted by what gets through) and removes a share of everything behind it. If the colour behind is wrong and \(c_k\) is right, the gradient raises \(\sigma_k\), pulling the surface forward; if \(c_k\) is wrong, it lowers \(\sigma_k\), letting the ray through to what is behind. Samples behind an opaque surface have \(T_i \approx 0\), so they get almost no gradient, which is why a NeRF often leaves garbage inside objects: no camera ever sees it.</p>
+          <p><b>Cost.</b> The suffix sums \(\sum_{i>k} w_i c_i\) are accumulated in one backward pass over the samples, so the gradient of a ray costs the same order as rendering it. The lab below implements exactly this formula in plain JavaScript (and it was checked against finite differences to a relative error of about 2 × 10⁻⁷).</p>
+          <p class="tip"><b>In an interview:</b> "Increasing a sample's density adds its colour and occludes everything behind it, so the gradient compares the sample's colour with the colour it would hide. Occluded samples get no signal, which is why interiors stay unconstrained."</p>
+        </div></details>
+        <details class="why"><summary data-k="Compare">What does volume rendering give that surface rendering does not, and what does it cost?</summary><div class="why-body">
+          <div class="scroll-x"><table class="nf8-tab">
+            <thead><tr><th></th><th>Surface rendering (mesh, SDF sphere tracing)</th><th>Volume rendering (NeRF)</th></tr></thead>
+            <tbody>
+              <tr><td>What a pixel is</td><td>the colour at the first intersection</td><td>an expectation over where the ray stops</td></tr>
+              <tr><td>Gradient w.r.t. geometry</td><td>zero except at silhouettes, where it jumps</td><td>smooth everywhere the weights are non-zero</td></tr>
+              <tr><td>Transparency, fog, hair</td><td>needs special handling</td><td>free: spread the weights</td></tr>
+              <tr><td>Cost per pixel</td><td>one intersection (or a few dozen SDF steps)</td><td>dozens to hundreds of field evaluations</td></tr>
+              <tr><td>Geometry out</td><td>a surface by construction</td><td>a density; a surface needs a threshold (marching cubes) and may be noisy</td></tr>
+            </tbody>
+          </table></div>
+          <p>NeuS (part 2) combines them: it derives the density from a signed distance function, so training is as smooth as NeRF's and the geometry is a clean surface.</p>
+          <p class="tip"><b>In an interview:</b> "Volume rendering makes the image differentiable in geometry everywhere, which is why optimization works, at the cost of many samples per pixel and a fuzzy notion of surface."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== NERF ===================== -->
+    <section class="sec" id="nerf" data-title="NeRF: field, encoding, training">
+      <div class="slide">
+        <h2>NeRF: the field, the encoding and the training</h2>
+        <div class="prose">
+          <p><b>The field.</b> NeRF's network maps a position x (3 numbers) and a viewing direction d (a unit vector) to a density σ and a colour c. The position passes, after encoding, through 8 fully connected ReLU layers of 256 units, with the encoded input concatenated again into the fifth layer (a skip connection, as in DeepSDF). The last of these layers outputs σ (made non-negative with a ReLU) and a 256-dimensional feature; the feature is concatenated with the encoded direction and passed through one more layer of 128 units to a sigmoid RGB colour. The order is deliberate: <b>density depends on position only</b>, so geometry must be the same from every view, and only the colour may change with direction, to model specular highlights.</p>
+          <p><b>Positional encoding.</b> Each coordinate p is mapped to</p>
+          \[ \gamma(p) = \big(\sin(2^0\pi p), \cos(2^0\pi p), \dots, \sin(2^{L-1}\pi p), \cos(2^{L-1}\pi p)\big), \]
+          <p>with L = 10 for position (60 numbers for x, y, z) and L = 4 for direction (24 numbers); the scene is scaled so coordinates lie roughly in [−1, 1]. Without the encoding, a ReLU MLP on raw coordinates learns smooth functions easily and sharp ones very slowly: this <b>spectral bias</b> makes a NeRF without encoding look like a blurred version of the scene. NeRF's ablation on its synthetic scenes: 28.77 dB without the encoding against 31.01 dB with it. Tancik et al. (NeurIPS 2020) explained it with the neural tangent kernel: a plain MLP behaves like kernel regression with a kernel whose spectrum falls off quickly, so high-frequency components converge very slowly; sinusoidal features widen the kernel's spectrum to a bandwidth set by the highest frequency (M3).</p>
+          <p><b>How many frequencies.</b> Too few frequencies and the model underfits (blurry); too many and it can fit detail between the training views that no view constrains, so novel views get high-frequency noise. NeRF's ablation found L = 5 at 30.59 dB, L = 10 at 31.01 dB and L = 15 at 30.81 dB. Tancik et al. saw the same underfitting and overfitting when they varied the scale of random Gaussian frequencies. The lab below shows both effects on a scene small enough to train in your browser.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why can a ReLU network on raw coordinates not draw a sharp edge quickly?</summary><div class="why-body">
+          <ol>
+            <li><b>What a ReLU network on (x, y) is.</b> A piecewise-linear function whose pieces are cut by the hyperplanes of the first layer. To make a sharp edge it must place a kink exactly along the edge and make the slope large there; to make a stripe pattern it needs one pair of kinks per stripe.</li>
+            <li><b>What gradient descent finds first.</b> Early in training, a wide network behaves like a linear model in its parameters (the neural tangent kernel regime). The error component of frequency k decays at a rate proportional to the kernel's eigenvalue at k, and for an MLP on raw coordinates those eigenvalues fall steeply with k. Low frequencies are fitted in a few hundred steps, high ones after orders of magnitude more: the <b>spectral bias</b> first described by Rahaman et al. (ICML 2019).</li>
+            <li><b>What the encoding does.</b> \(\sin(2^k\pi x)\) is a high-frequency function of x but a linear input to the network. A stripe of period \(2^{1-k}\) is now a linear function of one input, which the network learns in a few steps. The first layer mixes frequencies, and later layers combine them, so the network reaches high frequencies without having to learn them from kinks.</li>
+          </ol>
+          <div class="eg"><p><b>Example from the lab.</b> On the flatland scene, the network without encoding ends at 11.9–12.1 dB on held-out views over five seeds and its density never exceeds half the true value anywhere: it learns one blurred blob. With L = 4 the same network (only the first layer grows, from 1,284 to 1,796 parameters) reaches 19.9–21.9 dB, and the shapes appear.</p></div>
+          <p class="tip"><b>In an interview:</b> "A coordinate MLP has spectral bias: through the NTK lens its kernel's spectrum falls fast, so high frequencies converge slowly. Fourier features make high-frequency functions linear in the inputs, widening the kernel to a bandwidth set by the largest frequency; too wide overfits between views."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why does density take only the position, and what can view-dependent colour not model?</summary><div class="why-body">
+          <p><b>Geometry must be multi-view consistent.</b> If σ depended on the viewing direction, the network could make a point opaque from the training views and transparent from others, or build a different "billboard" in front of every camera; any set of photos could then be explained without correct geometry. Tying σ to position only forces one geometry for all views. NeRF's ablation without view dependence (colour from position only) dropped from 31.01 to 27.66 dB on the synthetic scenes, because shiny surfaces could no longer change colour with the viewpoint.</p>
+          <p><b>What the direction branch models.</b> Smoothly varying appearance: specular highlights and mild reflections, as a function of direction at each point. It is a small branch (one layer of 128 units) so it stays smooth.</p>
+          <p><b>What it cannot model well.</b> (1) <b>Sharp mirror reflections:</b> a mirror shows another part of the scene, which changes quickly with direction; NeRF fakes it by placing a "virtual scene" behind the mirror in the density, which breaks for views far from training. (2) <b>Changing lighting or exposure between photos:</b> the model assumes a static scene under fixed light; photos taken at different times need per-image appearance codes (NeRF in the Wild, part 2). (3) <b>Relighting:</b> c is outgoing radiance under the capture lighting, not material, so you cannot move the light; that needs inverse rendering with a separate material and lighting model.</p>
+          <p class="tip"><b>In an interview:</b> "Density from position only is what makes the geometry consistent across views; direction only modulates colour. Mirrors, lighting changes and relighting are outside the model."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="nf8lab">
+          <header><h3>A flatland NeRF, trained in your browser</h3><span class="eyebrow">Interactive · real training</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <button class="btn sm primary" type="button" id="nf8Run">Train</button>
+              <button class="btn sm" type="button" id="nf8Seed">New seed</button>
+              <label class="ctl"><span>Frequencies L (right model)</span><input type="range" id="nf8L" min="1" max="8" step="1" value="4"><output id="nf8Lo"></output></label>
+              <div class="ctl"><span>Show</span><div class="seg" id="nf8View"><button type="button" data-v="0">density</button><button type="button" data-v="1">colour</button></div></div>
+            </div>
+            <div class="nf8-maps">
+              <figure><canvas id="nf8True" width="80" height="80" aria-label="The true flatland scene"></canvas><figcaption class="small muted">True scene</figcaption></figure>
+              <figure><canvas id="nf8A" width="80" height="80" aria-label="Learned field without positional encoding"></canvas><figcaption class="small muted">No encoding (L = 0)</figcaption></figure>
+              <figure><canvas id="nf8B" width="80" height="80" aria-label="Learned field with positional encoding"></canvas><figcaption class="small muted" id="nf8BCap">L = 4 frequencies</figcaption></figure>
+            </div>
+            <div class="results" id="nf8Res"></div>
+            <div class="nf8-two">
+              <svg class="diag" id="nf8Curve" viewBox="0 0 360 226" role="img" aria-label="PSNR on held-out views during training, for the model without encoding and the model with encoding"></svg>
+              <svg class="diag" id="nf8Rig" viewBox="0 0 260 260" role="img" aria-label="The flatland scene with 16 training cameras and 8 held-out cameras on a circle"></svg>
+            </div>
+            <div class="rs-legend"><span class="rs-key"><i style="border-top:2px solid var(--hot)"></i>no encoding</span><span class="rs-key"><i style="border-top:2px solid var(--accent)"></i>with encoding</span></div>
+            <div class="controls"><button class="btn sm" type="button" id="nf8Cam">Next held-out view</button></div>
+            <canvas id="nf8Strip" class="nf8-strip" width="64" height="3" aria-label="One held-out view: true pixels, then the model without encoding, then the model with encoding"></canvas>
+            <p class="small muted" id="nf8StripOut"></p>
+            <p class="figcap">A 2D scene in the square [−1, 1]²: two discs, a rotated square and a striped bar, density 20 inside and 0 outside, three colour channels (drawn in three theme colours over the page background). Cameras are 1D: 64 pixels across a 60° field of view, on a circle of radius 2.2 around the scene, looking at the centre; 16 training cameras every 22.5° and 8 held-out cameras halfway between two training ones. Pixels are rendered by the same quadrature, with the true scene integrated by 4,000 samples per ray. Both models: an MLP of 2 hidden layers of 32 ReLU units from the encoded position (x, y) to a density (softplus) and a colour (sigmoid), no viewing direction (flatland colours do not change with direction); 16 stratified samples per ray between the ray's entry and exit of the scene's circle; Adam, 800 steps of 24 random training rays, learning rate 0.02 decaying to 0.001; the same initial seed and batches for both. The left model sees (x, y); the right one sees (x, y) and the sines and cosines of \(2^k\pi x\) and \(2^k\pi y\) for k &lt; L. Maps: the learned density (or density-weighted colour) on an 80 × 80 grid. Strip: one held-out view, rows: true, no encoding, with encoding. Density IoU: overlap of "density above 10" with the true shapes on a 64 × 64 grid.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> Press Train (on a slow phone it takes up to about 15 seconds). With seed 1, the model without encoding ends at 12.12 dB on held-out views and its density map is one faint blob: no point reaches half the true density (IoU 0.00). The model with L = 4 ends at 21.63 dB with IoU 0.81: the discs and the square are there, and the stripes are partly resolved. Over seeds 1 to 5, no encoding gives 11.9–12.1 dB and L = 4 gives 19.9–21.9 dB. Move the slider and train again (only the right model retrains; the left one is kept): L = 1 gives 14.3–14.7 dB, L = 2 16.0–18.0 dB, and from L = 3 to 8 the held-out PSNR stays between 19.4 and 22.2 dB, with no gain beyond L ≈ 4 or 5 and a slight loss at 7 and 8. Look at the curve for L = 8: it starts slower (12.6 dB after 100 steps, against 14.3 for L = 4) and its density map shows fine grain and stripes along the x and y axes, the signature of axis-aligned sinusoids fitting detail that no camera constrains. The training-view PSNR is about 1 dB above the held-out PSNR for every L ≥ 3: 16 views do not pin down everything.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="scroll-x"><table class="nf8-tab">
+          <caption class="small muted">The lab's measured results over seeds 1–5 (PSNR on the 8 held-out views, in dB; density IoU on a 64 × 64 grid)</caption>
+          <thead><tr><th>Frequencies L</th><th>0</th><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th><th>6</th><th>7</th><th>8</th></tr></thead>
+          <tbody>
+            <tr><td>Held-out PSNR</td><td>11.9–12.1</td><td>14.3–14.7</td><td>16.0–18.0</td><td>19.5–20.6</td><td>19.9–21.9</td><td>20.2–22.2</td><td>20.4–20.9</td><td>19.4–21.1</td><td>19.5–20.8</td></tr>
+            <tr><td>Training-view PSNR</td><td>12.4–12.5</td><td>14.8–15.2</td><td>16.6–18.7</td><td>20.5–21.6</td><td>21.6–22.8</td><td>21.7–22.1</td><td>21.7–22.3</td><td>20.9–22.0</td><td>20.3–21.3</td></tr>
+            <tr><td>Density IoU</td><td>0.00</td><td>0.21–0.27</td><td>0.54–0.74</td><td>0.70–0.83</td><td>0.80–0.84</td><td>0.77–0.82</td><td>0.81–0.82</td><td>0.66–0.82</td><td>0.72–0.84</td></tr>
+            <tr><td>Parameters</td><td>1,284</td><td>1,412</td><td>1,540</td><td>1,668</td><td>1,796</td><td>1,924</td><td>2,052</td><td>2,180</td><td>2,308</td></tr>
+          </tbody>
+        </table></div>
+        <details class="why"><summary data-k="Why">Why does the lab plateau near 21 dB when NeRF reaches 31?</summary><div class="why-body">
+          <ol>
+            <li><b>Capacity.</b> The lab's network has 2 hidden layers of 32 units (about 2,000 parameters) so that it trains in seconds in JavaScript; NeRF's has 8 layers of 256 (about 0.6 million per network). The training-view PSNR also plateaus near 22 dB, so the lab is limited by capacity and steps, not by the encoding.</li>
+            <li><b>Steps.</b> 800 steps of 24 rays is about 19,000 rays; NeRF trains for 100,000 to 300,000 steps of 4,096 rays, around 10⁹ rays.</li>
+            <li><b>Views.</b> 16 cameras of 64 pixels constrain a 2D scene loosely; the gap of about 1 dB between training and held-out views is the cost. NeRF's ablation shows the same direction in 3D: 100 training images give 31.01 dB, 50 give 29.79 and 25 give 27.78.</li>
+          </ol>
+          <p>The comparison the lab is built for is the relative one: the same network, the same batches, with and without the encoding. That difference, about 8 to 10 dB here and 2.2 dB in NeRF's ablation (which still had 8 layers and the view branch to compensate), is the effect of spectral bias.</p>
+          <p class="tip"><b>In an interview:</b> "Say what limits the number: a small model at 22 dB on its own training views is capacity-bound, and a gap between training and held-out views says the views are too few."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Training.</b> The inputs are photos with intrinsics and camera poses, in practice estimated by COLMAP's structure-from-motion (<a href="#m15-l02">15.2</a>). Each step draws a batch of rays (4,096 in NeRF) from random pixels of all training images, renders each with the quadrature, and minimises the squared error between rendered and true colours, summed over the coarse and fine renders. NeRF used 64 coarse and 128 fine samples per ray, Adam, 100,000 to 300,000 iterations, and one to two days on one V100 GPU per scene.</p>
+          <p><b>Camera conventions bite here.</b> COLMAP stores each image's pose as a world-to-camera rotation and translation \((R, t)\) in OpenCV camera axes (x right, y down, z forward, as in <a href="#m15-l01">15.1</a>). NeRF code wants, for each pixel, a ray origin and direction in world coordinates, so it needs the <b>camera-to-world</b> matrix: rotation \(R^\top\) and camera centre \(C = -R^\top t\). The original NeRF and Blender datasets store camera-to-world matrices in OpenGL axes (x right, y up, the camera looking along −z), which flips the y and z axes relative to OpenCV. A pixel (u, v) then gives the direction \(R^\top K^{-1}(u + 0.5, v + 0.5, 1)^\top\) in OpenCV axes. Mixing the two conventions produces a blurry cloud or an upside-down scene, and it is the most common first bug.</p>
+          <p><b>Benchmarks and metrics.</b> The <b>Realistic Synthetic 360°</b> ("Blender") set has 8 objects rendered at 800 × 800 with 100 training and 200 test views; the <b>Real Forward-Facing</b> (LLFF) set has 8 phone captures at 1008 × 756 with 20 to 62 images each, one in eight held out. Methods report <b>PSNR</b> (\(-10\log_{10}\text{MSE}\) for colours in [0, 1]), <b>SSIM</b> (local structure) and <b>LPIPS</b> (distance between deep features, lesson <a href="#m03-l01">3.1</a>). NeRF's table 1: 31.01 dB / 0.947 / 0.081 on the synthetic set and 26.50 dB / 0.811 / 0.250 on the forward-facing set.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why report three image metrics, and how big is 1 dB of PSNR?</summary><div class="why-body">
+          <ol>
+            <li><b>PSNR is pixel error in log units.</b> \(\text{PSNR} = -10\log_{10}\text{MSE}\) for colours in [0, 1]. One dB less error is MSE times \(10^{-0.1} = 0.79\), so +1 dB is 21% less squared error and +3 dB about half. The lab's jump from 12 to 21.6 dB is MSE divided by \(10^{0.96} \approx 9\).</li>
+            <li><b>PSNR rewards blur.</b> Averaging over uncertain detail minimises squared error. Two renders with the same PSNR can differ in sharpness, which is why <b>SSIM</b> (local means, variances and covariances) and <b>LPIPS</b> (distance between deep network features, calibrated against human judgements; lesson <a href="#m03-l01">3.1</a>) are reported alongside.</li>
+            <li><b>They can disagree.</b> Plenoxels' table reports 31.71 dB, SSIM 0.958 and LPIPS 0.049 on the synthetic scenes against 31.85 dB, 0.954 and 0.072 for NeRF (JAXNeRF): lower PSNR but better perceptual scores. Read all three, and look at the images.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "PSNR is log pixel error, where +1 dB is 21% less MSE; it favours blur, so pair it with SSIM and LPIPS and say which held-out views and resolution were used."</p>
+        </div></details>
+        <details class="why"><summary data-k="Debug">What goes wrong in a first NeRF on your own photos?</summary><div class="why-body">
+          <ol>
+            <li><b>Pose errors.</b> COLMAP failed on some images (textureless walls, motion blur), or converged to a wrong solution. Symptoms: ghosting, doubled edges, fog in front of some cameras. Check the reprojection error and the camera trajectory first; BARF-style pose refinement (part 2) helps only with small errors.</li>
+            <li><b>Convention mix-ups.</b> OpenCV against OpenGL axes, or world-to-camera used as camera-to-world. Symptom: nothing converges, or the scene appears outside the near and far bounds. Render the camera frusta over the sparse point cloud before training.</li>
+            <li><b>Wrong near and far bounds or scene scale.</b> If the scene extends beyond the far bound, the network paints the background on the far plane; if the scene is scaled so coordinates are large, the positional encoding's frequencies are wrong. Normalise so the region of interest fits in roughly [−1, 1].</li>
+            <li><b>Floaters.</b> Blobs of density near the cameras, which explain some view-specific effect (a reflection, an exposure change) in one or two training views. Remedies: more views, an appearance code per image, the distortion loss of Mip-NeRF 360, density regularisation.</li>
+            <li><b>Inconsistent photos.</b> Moving people, changing clouds, auto-exposure and white balance. Mask transients or use NeRF in the Wild's transient and appearance embeddings.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "I debug the inputs before the model: poses and conventions, bounds and scale, photometric consistency. Most bad NeRFs are bad cameras."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== HIERARCHICAL SAMPLING ===================== -->
+    <section class="sec" id="hier" data-title="Hierarchical sampling">
+      <div class="slide">
+        <h2>Hierarchical sampling: spend the samples where the surface is</h2>
+        <div class="prose">
+          <p><b>The problem.</b> Most of a ray is empty space or lies behind an opaque surface, and neither contributes to the pixel. With N uniformly spaced samples, the few that fall near the surface decide the result, and a thin structure between two samples is invisible, as the one-ray widget showed.</p>
+          <p><b>NeRF's answer.</b> Train two networks. The <b>coarse</b> network is evaluated at \(N_c = 64\) stratified samples per ray; its weights \(w_i\), normalised to sum to one, form a piecewise-constant probability density along the ray. Draw \(N_f = 128\) more positions from it by inverse-transform sampling (invert the cumulative sum of the weights), so most fall where the coarse weights are large. The <b>fine</b> network is evaluated at all \(N_c + N_f = 192\) positions, sorted, and the final colour comes from its render. Both networks are trained with the photometric loss, so the coarse one learns to put weight near surfaces.</p>
+          <p><b>What it bought.</b> NeRF's ablation: 256 uniform samples with one network, 30.06 dB; 64 coarse plus 128 fine samples (the same 256 network evaluations in total), 31.01 dB. The idea survived in every later system. Mip-NeRF used a single network for both passes; Mip-NeRF 360 replaced the coarse network with a small <b>proposal network</b> trained only to predict where the weights are (part 2); Instant-NGP skips empty space with an occupancy grid; 3D Gaussian Splatting (<a href="#m15-l09">15.9</a>) has no empty space to sample at all.</p>
+        </div>
+        <details class="why"><summary data-k="How">How does inverse-transform sampling from the coarse weights work?</summary><div class="why-body">
+          <ol>
+            <li><b>Build the density.</b> The coarse pass cut the ray into \(N_c\) equal intervals with weights \(w_1..w_{N_c}\). Add a small constant to each (the widget below adds 10⁻⁵) so no interval has zero probability, and normalise: \(p_i = w_i / \sum_j w_j\). Within interval i the density is uniform.</li>
+            <li><b>Cumulative distribution.</b> \(F_0 = 0\), \(F_i = F_{i-1} + p_i\). F is piecewise linear in t and increases from 0 to 1 over the ray.</li>
+            <li><b>Invert.</b> For each of \(N_f\) uniform numbers \(v\) in [0, 1] (stratified: \(v_k = (k + u_k)/N_f\)), find the interval i with \(F_{i-1} \le v &lt; F_i\) and place the sample at the same fraction \((v - F_{i-1})/p_i\) of the way through interval i.</li>
+            <li><b>Result.</b> An interval holding 40% of the coarse weight receives about 40% of the fine samples. The fine samples are then merged with the coarse ones and rendered with the quadrature.</li>
+          </ol>
+          <div class="eg"><p><b>Example from the widget below</b> (16 coarse samples whose intervals see the average density, 32 fine samples, first draw). The wall A holds 70% of the pixel: 24 of the 32 fine samples land between 3.75 and 4.0 m and 8 between 4.5 and 5.5 m, around the box. The hierarchical render is off by 2.0 points, against 69.9 for 48 uniform samples in that draw, which missed the wall.</p></div>
+          <p class="tip"><b>In an interview:</b> "Normalise the coarse weights into a piecewise-constant PDF along the ray, invert its CDF on stratified uniforms, and render the fine network at the union of samples. It is importance sampling of the rendering integral."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="nf8hier">
+          <header><h3>Coarse weights, then fine samples</h3><span class="eyebrow">Interactive · averaged over 300 draws</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Coarse samples N<sub>c</sub></span><div class="seg" id="nf8HierC"><button type="button" data-v="8">8</button><button type="button" data-v="16">16</button><button type="button" data-v="32">32</button><button type="button" data-v="64">64</button></div></div>
+              <div class="ctl"><span>Fine samples N<sub>f</sub></span><div class="seg" id="nf8HierF"><button type="button" data-v="16">16</button><button type="button" data-v="32">32</button><button type="button" data-v="64">64</button><button type="button" data-v="128">128</button></div></div>
+            </div>
+            <div class="controls">
+              <div class="ctl"><span>The coarse pass sees</span><div class="seg" id="nf8HierAvg"><button type="button" data-v="0">the density at its samples</button><button type="button" data-v="1">the density averaged over each interval</button></div></div>
+              <button class="btn sm" type="button" id="nf8HierDraw">New random draw</button>
+            </div>
+            <div class="scroll-x"><svg class="diag nf8-wide" id="nf8HierSvg" viewBox="0 0 360 212" role="img" aria-label="Coarse samples and their weights along the ray, and the fine samples drawn from those weights"></svg></div>
+            <div class="results" id="nf8HierOut"></div>
+            <p class="figcap">The ray of the one-ray widget with its default densities (wall A of density 20, 6 cm thick; box B of density 2). Coarse pass: \(N_c\) stratified samples; its weights per interval come either from the density at its sample point (as a coarse network queried at points gives) or from the density averaged over each interval (what a well-trained coarse or proposal network approximates: Mip-NeRF 360 trains its proposal network so its weights bound the fine weights over each interval). Fine pass: \(N_f\) samples by inverse-transform sampling of the coarse weights (plus 10⁻⁵ per interval), rendered together with the coarse samples. For comparison, a uniform stratified render with \(N_c + N_f\) samples. Errors as in the one-ray widget (half the summed absolute error of the three shares, in points) for the current draw and averaged over 300 seeded draws; depth errors are the mean absolute error of the surface depth.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> With the defaults (16 + 32, interval averages), the hierarchical render's mean error over 300 draws is 2.5 points against 34.2 for 48 uniform samples and 59.3 for the 16 coarse samples alone; its mean depth error is 2.3 cm against 33.5 cm. The fine samples crowd around the wall: a 6 cm object gets a dozen or more samples while empty space gets almost none. Now switch the coarse pass to "the density at its samples": the hierarchical error rises to 52.4 points, worse than uniform. The 16 coarse points miss the wall in 74% of draws, their weights then say "nothing here", and no fine sample goes there. Hierarchical sampling can only refine what the coarse pass found; that is why NeRF trains the coarse network on the same loss (so its density spreads over the interval it stands for) and why Mip-NeRF 360 gives its proposal network a loss that forces its weights to cover the fine ones. With point samples, raising \(N_c\) to 64 cuts the miss rate to 27% and the error to 21.3 points; with interval averages, 64 + 128 reaches 0.6 points.</div>
+        </div>
+      </div>
+      <div class="slide">
+        <details class="why"><summary data-k="Why">Why is hierarchical sampling importance sampling, and what is the ideal sample density?</summary><div class="why-body">
+          <p><b>The integral to estimate.</b> \(C = \int T(t)\sigma(t)c(t)\,dt = \int w(t)c(t)\,dt\), where \(w(t) = T(t)\sigma(t)\) is the stopping density. Monte Carlo with samples drawn from a density \(q(t)\) estimates it as the average of \(w(t_k)c(t_k)/q(t_k)\); its variance is smallest when q is proportional to \(w(t)\,|c(t)|\). Since c is bounded, \(q \propto w\) is the natural choice, and the coarse weights are an estimate of w.</p>
+          <p><b>What NeRF actually does</b> is not a textbook importance-sampling estimate: it does not divide by q, but re-renders the merged samples with the quadrature, which is consistent as samples get dense. The effect is the same: more samples where the weights are, so the quadrature's pieces are short where it matters (around the surface) and long where nothing happens.</p>
+          <p><b>The failure mode is the coarse estimate.</b> If the coarse pass gives zero weight to a region that holds content, importance sampling never looks there. The fix is to make the coarse estimate conservative: blurred, or trained to upper-bound the fine weights, as Mip-NeRF 360's proposal loss does (part 2).</p>
+          <p class="tip"><b>In an interview:</b> "The pixel is an integral of colour under the stopping density; sampling proportionally to the coarse weights is importance sampling of it. The coarse pass must never under-cover the surface, or the fine pass cannot recover."</p>
+        </div></details>
+      </div>
+    </section>
