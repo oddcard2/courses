@@ -1,0 +1,340 @@
+    <!-- ===================== FEED-FORWARD RECONSTRUCTION ===================== -->
+    <section class="sec" id="recon" data-title="Large reconstruction models">
+      <div class="slide">
+        <h2>Large reconstruction models</h2>
+        <div class="prose">
+          <p>Optimization spends minutes to hours per object learning the same kind of thing again and again. With about a million 3D objects available for training, a network can learn the mapping from images to 3D once, and then apply it in one pass. This is the generative side of the feed-forward turn that lesson <a href="#m15-l10">15.10</a> describes for reconstruction.</p>
+          <p><b>LRM (Hong et al., Adobe, ICLR 2024).</b> A transformer with about 500 million parameters maps one image to a triplane NeRF. A pretrained DINO ViT-B/16 (<a href="#m11-l05">11.5</a>) encodes the 512 × 512 input into 1,025 tokens of width 768; a transformer decoder, whose learnable queries are 3 × 32 × 32 triplane tokens, cross-attends to them (<a href="#m10-l01">10.1</a>); a deconvolution upsamples to three 64 × 64 planes of 80 channels. A shared 10-layer MLP of width 64 turns sampled triplane features into colour and density for volume rendering. Training: about 730K Objaverse assets and 220K MVImgNet videos, roughly a million objects, with image losses (pixel and LPIPS, <a href="#m03-l01">3.1</a>) on renders of 128 × 128 with 128 samples per ray; 128 A100 GPUs for about 3 days. Inference: about 5 seconds on one A100, marching cubes at 384³ included.</p>
+          <p><b>Generate views, then reconstruct.</b> One image leaves the back unknown. Instant3D (2023) first generates four consistent views from text with a fine-tuned 2D diffusion model, then regresses a NeRF from them with a sparse-view LRM: assets within 20 seconds, two orders of magnitude faster than the optimization methods' one to ten hours by its own account. <b>LGM</b> (Tang et al., ECCV 2024) takes four views from MVDream (text) or ImageDream (image), adds a Plücker ray map per pixel to encode each camera (<a href="#m13-l12">13.12</a>), and runs an asymmetric U-Net with cross-view self-attention that outputs a 128 × 128 map of Gaussians per view: 65,536 Gaussians of 14 numbers each, rendered with splatting (<a href="#m15-l09">15.9</a>). About 4 seconds for the views and 1 for the Gaussians; trained on an 80K-object subset of Objaverse, 32 A100s for 4 days.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why can a single forward pass replace an hour of optimization?</summary><div class="why-body">
+          <ol>
+            <li><b>Optimization solves the same problem from scratch every time.</b> DreamFusion starts each object from a random field and spends 15,000 steps finding it. Everything learned about "what objects look like from the back" is thrown away afterwards.</li>
+            <li><b>Amortization.</b> A network trained on a million (image, 3D) pairs learns the inverse map once; at test time it only evaluates it. The cost moves to training (LRM: 128 A100s for about 3 days) and is shared across every object generated later.</li>
+            <li><b>What makes it possible is data.</b> Objaverse's 800K+ objects (2022) and Objaverse-XL's 10M+ (2023) gave enough renders for supervised learning; without them the 2D prior was the only option.</li>
+            <li><b>The price.</b> A feed-forward model is limited to what its training data covers; optimization can keep improving an unusual object. Many pipelines therefore refine a feed-forward result with a few minutes of optimization when quality matters.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> DreamFusion's 1.5 hours on 4 TPUv4 chips against LRM's 5 seconds on one A100: 1,080× in wall-clock time and 4,320× in device-hours, though the devices differ. At 1,000 assets, 6,000 chip-hours against 1.4 A100-hours, plus LRM's one-time training of about 9,200 A100-hours (128 GPUs for about 3 days): training pays for itself after roughly 1,500 assets on device-hours alone.</p></div>
+          <p class="tip"><b>In an interview:</b> "Optimization-based generation solves an inverse problem per object; a reconstruction model amortizes it over a million training objects and answers in seconds. It trades flexibility on unusual inputs for throughput."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why does a single-image reconstruction model give blurry backs?</summary><div class="why-body">
+          <ol>
+            <li><b>The back is not determined by the input.</b> Many backs are consistent with one front view: a mug's handle may or may not be there.</li>
+            <li><b>A deterministic regressor trained with a reconstruction loss predicts an average.</b> Under a squared loss, the best single prediction is the conditional mean of the possible answers; LPIPS softens this but does not remove it. The mean of several plausible backs is a blur (the same reason L2-trained image models blur, lesson <a href="#m13-l01">13.1</a>).</li>
+            <li><b>Fixes move the uncertainty into a generative model.</b> Generate the missing views with a diffusion model (Instant3D, LGM), or generate the 3D latent itself by diffusion (the next section), so that one sharp plausible back is sampled instead of the average of all.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "A regressor answers with the conditional mean, which is blurry where the input is ambiguous. Sampling from a generative model gives one sharp answer; that is why pipelines put a diffusion model before or instead of the regressor."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== NATIVE 3D ===================== -->
+    <section class="sec" id="native" data-title="Native 3D latent diffusion">
+      <div class="slide">
+        <h2>Native 3D latent diffusion</h2>
+        <div class="prose">
+          <p>The recipe of latent diffusion (<a href="#m13-l08">13.8</a>) applied to shapes: train a VAE that compresses a 3D asset into a compact latent and decodes it back, then train a diffusion or flow transformer (<a href="#m13-l09">13.9</a>) to generate latents, usually conditioned on an image. Consistency across views is automatic: there is only one object.</p>
+          <p><b>Vector-set latents: 3DShape2VecSet, CLAY, Hunyuan3D.</b> 3DShape2VecSet (Zhang et al., 2023) encodes a shape as an unordered set of latent vectors: points sampled on the surface cross-attend into a fixed number of learned queries, and the decoder answers "occupancy at point p?" by cross-attending from p into the set. <b>CLAY</b> (Deemos, SIGGRAPH 2024) scaled this: a geometry VAE with latents of up to 2,048 tokens × 64 channels, a 1.5-billion-parameter diffusion transformer trained on 256 A800 GPUs for about 15 days, data from 527K ShapeNet and Objaverse objects remeshed to be watertight and captioned with GPT-4V, and a separate multi-view material diffusion model for diffuse, roughness and metallic textures at 2K. About 45 seconds per asset on an A100, most of it (about 32 s) for the PBR textures.</p>
+          <p><b>Hunyuan3D 2.0 (Tencent, January 2025) and 2.1 (June 2025).</b> Shape and texture are two models. Hunyuan3D-DiT, a flow-based transformer with dual- and single-stream blocks, generates a vector-set latent of up to 3,072 tokens from a ShapeVAE that samples extra points on edges and corners; the decoder gives a signed distance field and marching cubes gives the mesh. Hunyuan3D-Paint generates consistent views of the mesh with a multi-view diffusion model built on Stable Diffusion 2.1 and bakes them into texture maps. The 2.0 report's tables put its VAE reconstruction at 93.6% volume IoU against 88.4% for the next model, and its shape and texture generation first on most automatic scores (ULIP, Uni3D, CMMD, CLIP-FID), plus a user study of 50 volunteers rating 300 results. Version 2.1 adds physically based rendering (PBR) materials: albedo, metallic and roughness maps, with a 3.3-billion-parameter shape model and a 2-billion-parameter paint model according to the repository (about 10 GB of GPU memory for shape, 21 GB for texture). The report says the data processing, training code and weights are open; the licence (Tencent Hunyuan 3D 2.1 Community License) excludes the EU, the UK and South Korea and requires a separate licence above a million monthly active users.</p>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>Structured latents: TRELLIS (Microsoft, CVPR 2025).</b> Instead of an unordered set, TRELLIS puts latents where the surface is: on the active voxels of a 64³ grid, about 20K of them on average, each with an 8-channel latent. To build the encoder's input, DINOv2 features (<a href="#m11-l05">11.5</a>) of many renders are averaged into each voxel; a sparse VAE compresses them, and separate decoders turn the same structured latent (SLAT) into 3D Gaussians (32 per voxel), a radiance field or a mesh (FlexiCubes at 256³). Generation has two rectified-flow stages: first the sparse structure (the 64³ occupancy, compressed by a 3D convolutional VAE to 16³ × 8), then the latents on the active voxels. Models of 342M, 1.1B and 2B parameters, trained on about 500K assets from Objaverse-XL, ABO, 3D-FUTURE and HSSD (the largest on 64 A100s for 400K steps); inference with 50 steps and CFG 3; about 10 seconds per asset according to the paper's first figure, which does not name the GPU.</p>
+          <p><b>TRELLIS.2 (December 2025, arXiv preprint).</b> Scales the idea to high resolution with materials. The "O-Voxel" stores, per active voxel of a grid up to 1536³, a flexible dual-grid vertex for the surface (so open, non-manifold and internal surfaces survive) and six PBR channels: base colour, metallic, roughness and opacity. A sparse compression VAE downsamples 16× in each direction: a fully textured 1024³ asset becomes about 9.6K tokens of 32 channels. About 4 billion parameters in all, trained on about 800K assets; about 3 s at 512³, 17 s at 1024³ and 60 s at 1536³ on an H100 according to its introduction (its experiments section mentions A100 timings, an inconsistency the paper leaves open).</p>
+          <p><b>Objects in real photos: SAM 3D (Meta, November 2025, CVPR 2026).</b> Given an image and a mask, SAM 3D Objects predicts the object's shape, texture and layout (rotation, translation and scale relative to the camera), so it can place several objects of a real scene in 3D. A 1.2-billion-parameter flow transformer predicts coarse shape and layout; a 600-million-parameter sparse latent flow model, building on TRELLIS, adds detail and texture. Its main contribution is data: a model-in-the-loop engine in which annotators pick the best of several candidate meshes (eight in its second stage) and align it to the image, giving about a million annotated images and 3.14 million untextured meshes. Training goes from synthetic objects (about 2.7M meshes) to "render-paste" composites (61M) to real annotated data with supervised fine-tuning and DPO preference alignment; distillation cuts sampling from 25 steps to 4. In human preference tests it wins at least 5 : 1 against earlier models on real-world objects. Meta's post of November 19, 2025 says SAM 3D supports Facebook Marketplace's "View in Room" feature; a companion model, SAM 3D Body, estimates human pose and shape (link <a href="#m14-l05">14.5</a>).</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why do TRELLIS and its successors generate structure first and latents second?</summary><div class="why-body">
+          <ol>
+            <li><b>A sparse latent has a variable support.</b> Which voxels are active differs per object (20K on average, more or fewer by shape). A single network generating "positions and features" at once would face the same variable-size problem as a mesh.</li>
+            <li><b>Stage 1 makes the support a fixed-size problem.</b> The 64³ occupancy is a dense binary volume, compressed to a 16³ × 8 latent (32,768 numbers): a fixed-size array that a flow transformer can generate like an image latent.</li>
+            <li><b>Stage 2 generates features on a known support.</b> Given the active voxels, the second transformer denoises an 8-channel vector at each, using sparse operations whose cost scales with the surface (M5).</li>
+            <li><b>The split matches what each stage should decide.</b> Coarse shape and topology come first and cannot be fixed later; appearance and fine geometry come second. Editing follows: keep the structure and regenerate the latents of a region to change its look.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Generate the occupancy coarsely as a dense, fixed-size latent, then generate features only on the occupied voxels. It avoids both the N³ cost of dense latents and the variable-size problem of a sparse set."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why separate shape from texture, and why do PBR materials matter?</summary><div class="why-body">
+          <ol>
+            <li><b>Different data.</b> Clean geometry is available from hundreds of thousands of 3D assets; good textures, let alone material maps, from far fewer (CLAY trained its material model on about 40K objects). Texture can also borrow from 2D image models, which know appearance much better than any 3D dataset.</li>
+            <li><b>Different tools.</b> Geometry suits a 3D latent; texture suits multi-view image diffusion conditioned on the mesh's rendered normals or positions, then baking the views into a UV texture.</li>
+            <li><b>Baked lighting is wrong elsewhere.</b> A texture generated from shaded images contains highlights and shadows from the generator's imagined lighting. Put the asset in a game with a different light and the highlight stays painted on. PBR maps separate the material (albedo: colour without lighting; roughness; metallic) from lighting, so the engine relights it correctly.</li>
+            <li><b>Hence the 2025 trend.</b> CLAY, Hunyuan3D 2.1 and TRELLIS.2 all output PBR channels; Hunyuan3D 2.1's report adds an illumination-invariant training strategy for exactly this.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Shape from 3D data, appearance from 2D priors, and appearance as PBR maps, not baked colour, because an asset must be relit in its target engine."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why did SAM 3D invest in a human-in-the-loop data engine rather than more synthetic data?</summary><div class="why-body">
+          <ol>
+            <li><b>The gap is the real world.</b> Objaverse-style assets are isolated, centred and well lit. Real photos have occlusion, clutter, odd viewpoints and objects no one has modelled.</li>
+            <li><b>Modelling is expensive; choosing is cheap.</b> An artist needs hours to model and align an object to a photo. A person can pick the best of eight candidates from the current model and nudge its pose in minutes.</li>
+            <li><b>The loop improves itself.</b> Better models give better candidates, which give better training data. Preferences between candidates also feed DPO, as with language models.</li>
+            <li><b>Evaluation needs the same effort.</b> SAM 3D built SA-3DAO, 1,000 image–mesh pairs made by professional artists, because automatic metrics on synthetic data do not predict performance on photos.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "For in-the-wild 3D, labels are the bottleneck; a model-in-the-loop engine turns annotation into selection and alignment, which scales to millions of meshes and gives preference data for free."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== SCENES ===================== -->
+    <section class="sec" id="scenes" data-title="Scenes and worlds">
+      <div class="slide">
+        <h2>Scenes and worlds, at map level</h2>
+        <div class="prose">
+          <p>Objects are the mature part. Scenes are harder: they are large, unbounded, have many objects in relation, and lack a curated dataset the size of Objaverse. Three routes exist in 2025:</p>
+          <ul>
+            <li><b>Compose objects.</b> Detect and mask objects in a photo, generate each in 3D with its layout, and assemble: SAM 3D's layout output does this for real photos.</li>
+            <li><b>Lift video or image generation.</b> Generate views or a camera-controlled video of the scene (<a href="#m13-l12">13.12</a>), then reconstruct them with feed-forward models or splatting (<a href="#m15-l09">15.9</a>, <a href="#m15-l10">15.10</a>). Consistency checks like this lesson's matter more here, because errors accumulate along long trajectories.</li>
+            <li><b>Product "world models" that export 3D.</b> World Labs' Marble became generally available on November 12, 2025; its announcement describes worlds generated from text, one or several images, video or coarse 3D layouts, exported as Gaussian splats, triangle meshes (including simple collider meshes for physics) or video, with editing and expansion tools. It gives no architecture or size. Interactive world models that generate video frames in real time, such as Genie 3, are lesson 13.12's subject; they do not output 3D assets.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== EVALUATION AND PRODUCTION ===================== -->
+    <section class="sec" id="evaluate" data-title="Evaluation, production and cost">
+      <div class="slide">
+        <h2>Evaluation, production and cost</h2>
+        <div class="prose">
+          <p><b>Evaluation is weaker than in 2D.</b> There is no FID for text-to-3D with a large real reference set (FID's own problems are lesson <a href="#m13-l11">13.11</a>). Papers combine:</p>
+          <ul>
+            <li><b>Render-based scores.</b> CLIP R-Precision (DreamFusion): render the object, and check whether CLIP retrieves its prompt among distractors; CLIP scores, CLIP-FID and CMMD of renders against reference images (Hunyuan3D's texture tables). They see the object through 2D renders from a few views and reward matching the prompt more than geometry.</li>
+            <li><b>3D-aware scores.</b> ULIP and Uni3D embed point clouds and text or images in one space, scoring shape–condition agreement (Hunyuan3D's shape tables). Fréchet and kernel distances on features of renders (Inception, DINOv2) or of point clouds (PointNet++), as TRELLIS reports on a 1,250-asset subset of Toys4k; with ground truth, Chamfer distance and F-score after alignment (as in 15.10), and VAE reconstruction IoU.</li>
+            <li><b>Human studies.</b> Still the arbiter: Magic3D's preference study, TRELLIS's 104 participants (who picked it in 94.5% of image-to-3D trials), Hunyuan3D's 50 raters, SAM 3D's pairwise preferences and artist-made benchmark.</li>
+          </ul>
+          <p><b>What production needs.</b> A turntable render that looks right is not an asset. Games, AR and e-commerce need a mesh within a polygon budget and without holes or self-intersections where the engine cares; UV maps and PBR textures; correct real-world scale, orientation and pivot; levels of detail and collision meshes; and a file format the engine reads (glTF, USDZ, FBX). Generated meshes are dense and irregular (marching cubes), so decimation or retopology follows. Hunyuan3D-Studio, described in the 2.0 report, adds low-polygon stylization (reducing a dense mesh to a few dozen triangles) and automatic rigging for characters.</p>
+          <p><b>Data licences.</b> Training sets decide what you may ship. Objaverse objects each carry their creator's Creative Commons licence; its dataset card lists about 721K under CC-BY, 52K under CC-BY-NC-SA, 25K under CC-BY-NC, 16K under CC-BY-SA and 3.5K under CC0, so roughly one object in ten forbids commercial use. Memorization and near-copies of training assets are as real as in images (13.11), and model licences add their own limits (Hunyuan3D's territorial exclusion above).</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why are CLIP-based scores a weak measure of 3D quality?</summary><div class="why-body">
+          <ol>
+            <li><b>They look at 2D renders.</b> A score computed on a handful of views cannot see a missing back, a second face seen only from behind, or geometry faked by texture.</li>
+            <li><b>They measure text agreement, not realism.</b> R-Precision asks whether the render is closer to its prompt than to others; an over-saturated caricature can win.</li>
+            <li><b>They can be optimized against.</b> If CLIP guided the optimization, CLIP will rate the result highly. DreamFusion's own table notes that its reimplementation of Dream Fields scores 78.6 with CLIP B/32, above DreamFusion's 75.1, and that a 99.9 with CLIP B/16 is probably overfit because that model also guided training.</li>
+            <li><b>What to do.</b> Evaluate with models not used in training, add geometry checks (textureless renders: DreamFusion's geometry R-Precision is 42.5 against 75.1 for colour on B/32), report human preferences with a protocol, and for image-to-3D measure against ground truth.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "CLIP scores on renders check prompt agreement from a few views and are easy to game. I'd add held-out-model scores, geometry-only renders, ground-truth metrics where they exist, and a proper human study."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why must a team track data licences for a 3D generator?</summary><div class="why-body">
+          <ol>
+            <li><b>Per-object licences.</b> Collections like Objaverse are aggregates of user uploads, each with its own licence. A dataset licence (Objaverse's is ODC-By) does not override the objects' terms.</li>
+            <li><b>Non-commercial objects.</b> About 77K of Objaverse's objects are under CC-BY-NC or CC-BY-NC-SA. Whether training on them is allowed for a commercial model is a legal question, not a technical one; teams often filter them out (SV3D trained on a 150K subset of CC-licensed objects it describes as curated).</li>
+            <li><b>Attribution.</b> CC-BY requires attribution; a model trained on 721K CC-BY objects has to decide what that means for generated assets.</li>
+            <li><b>Memorization.</b> A generator that reproduces a training asset almost exactly ships that asset, with its licence. Check near-duplicates against the training set (13.11), especially for distinctive, branded or character designs.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Filter training data by licence, keep provenance per asset, test for near-copies of training assets, and read the model licence too: Hunyuan3D's excludes the EU, the UK and South Korea."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="g11Tc">
+          <header><h3>Time and cost per asset</h3><span class="eyebrow">Papers' own timings · your price</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>Assets</span><div class="seg g11-wrap" id="g11TcA"><button type="button" data-v="0">1</button><button type="button" data-v="1">10</button><button type="button" data-v="2">100</button><button type="button" data-v="3">1,000</button><button type="button" data-v="4">10,000</button></div></div>
+              <label class="ctl"><span>Price per device-hour</span><input type="range" id="g11TcP" min="0.5" max="10" step="0.5" value="2"><output id="g11TcPo"></output></label>
+            </div>
+            <div class="scroll-x" id="g11TcTab"></div>
+            <div class="results" id="g11TcRes"></div>
+            <p class="figcap">Times and hardware as each paper states them: DreamFusion (sec. 4 and appendix), Magic3D, MVDream (appendix A.3.2), DreamGaussian (its table 1 also measured Zero-1-to-3 with Score Jacobian Chaining), Point-E (table 1), Shap-E, Instant3D (abstract), LRM, LGM, CLAY, TRELLIS (figure 1) and TRELLIS.2 (introduction). Device-hours = time × devices used in parallel. Where a paper names no inference GPU, one device is assumed and marked. Devices differ (TPUv4 chips, V100, A100, H100), so device-hours are not equal work. The price is yours to set; the default $2 is an assumption, not a quote. Optimization methods have italic names and orange bars.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> The optimization methods at the top need 0.03 to 6 device-hours per asset; the feed-forward ones below need 0.001 to 0.03. DreamFusion against LRM: 1,080× in wall-clock time, 4,320× in device-hours. At 1,000 assets and the default $2 per device-hour, DreamFusion's 6,000 chip-hours cost $12,000 and Magic3D's 5,333 A100-hours $10,667, against $2.78 for LRM and $9.44 for TRELLIS.2 at 1024³. CLAY's 45 s are mostly its PBR textures, which is why it sits above the shape-only models. Set 10,000 assets: the gap between optimization and feed-forward stays the same ratio, but the optimization bill becomes a budget line. Training is not included: LRM's 128 A100s for about 3 days are roughly 9,200 A100-hours, repaid after about 1,500 DreamFusion-style assets.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== MATH ===================== -->
+    <section class="sec" id="math" data-title="Math deep-dive">
+      <div class="slide">
+        <h2>Math deep-dive</h2>
+        <div class="prose"><p>The SDS gradient and what it equals; why it seeks modes and why guidance extrapolates; variational score distillation and its reduction to SDS; triplane size and rendering cost; and the size of a structured latent against a dense one. Notation: a render \(x = g(\theta, c)\); noising \(z_t = \alpha_t x + \sigma_t\epsilon\) with \(\alpha_t^2 + \sigma_t^2 = 1\) (variance preserving, lesson <a href="#m13-l06">13.6</a>); \(\hat\epsilon_\phi(z_t; y, t) = -\sigma_t\nabla_z\log p_t(z_t \mid y)\) (13.7); guidance \(\tilde\epsilon = \epsilon_\varnothing + w(\epsilon_y - \epsilon_\varnothing)\) with \(w = 1\) meaning no guidance (13.8's convention; DreamFusion's \(\omega\) is the same quantity).</p></div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M1</span> The SDS gradient: the diffusion loss's gradient with the U-Net Jacobian dropped</h3>
+          <ol class="steps">
+            <li><div><p>Score a render with the diffusion model's own training loss:</p>
+              \[ L(\theta) = \mathbb{E}_{t,\epsilon}\big[\, w(t)\,\|\hat\epsilon_\phi(z_t; y, t) - \epsilon\|^2 \big], \]
+              \[ z_t = \alpha_t\, g(\theta, c) + \sigma_t\epsilon . \]</div></li>
+            <li><div><p>Differentiate through \(z_t\), which depends on \(\theta\) only through \(x = g(\theta, c)\), with \(\partial z_t/\partial x = \alpha_t I\):</p>
+              \[ \nabla_\theta L = \mathbb{E}\Big[\, 2w(t)\,(\hat\epsilon - \epsilon)^{\top}\, \frac{\partial\hat\epsilon}{\partial z_t}\;\alpha_t\; \frac{\partial x}{\partial\theta} \Big]. \]</div></li>
+            <li><div><p>The middle factor is the U-Net's Jacobian: a backward pass through the whole network, expensive and, DreamFusion reports, harmful in practice. Drop it and fold \(2\alpha_t\) into the weight:</p>
+              \[ \nabla_\theta L_{\mathrm{SDS}} = \mathbb{E}_{t,\epsilon}\Big[\, w(t)\,(\hat\epsilon - \epsilon)\,\frac{\partial x}{\partial\theta} \Big]. \]</div></li>
+            <li><div><p><b>What it equals.</b> Substitute \(\hat\epsilon = -\sigma_t\nabla_z\log p_t(z_t \mid y)\). The \(-\epsilon\) term has zero mean, because \(\partial x/\partial\theta\) does not depend on \(\epsilon\):</p>
+              \[ -\nabla_\theta L_{\mathrm{SDS}} = \mathbb{E}\Big[\, w(t)\,\sigma_t\,\nabla_z\log p_t(z_t \mid y)\,\frac{\partial x}{\partial\theta} \Big] + \underbrace{\mathbb{E}\Big[w(t)\,\epsilon\,\frac{\partial x}{\partial\theta}\Big]}_{=\,0} . \]
+              <p>A step against the gradient moves the render uphill on the noised log-density of images of \(y\). The \(\epsilon\) term stays in practice as a control variate: it cancels most of \(\hat\epsilon\)'s noise.</p></div></li>
+            <li><div><p><b>As a divergence.</b> The noised render is \(q(z_t \mid x) = \mathcal N(\alpha_t x, \sigma_t^2 I)\). DreamFusion's eq. 4 shows</p>
+              \[ \nabla_\theta L_{\mathrm{SDS}} = \nabla_\theta\, \mathbb{E}_t\Big[ \frac{\sigma_t}{\alpha_t} w(t)\, \mathrm{KL}\big(q(z_t \mid x)\,\big\|\,p_\phi(z_t \mid y)\big) \Big]. \]
+              <p>The key fact: the entropy of \(q(z_t \mid x)\) does not depend on \(\theta\), so only the cross-entropy term \(-\mathbb{E}_q\log p_\phi\) contributes, and its gradient is the score term of step 4 (the \(\epsilon\) term being the score of \(q\) itself, zero in expectation). With guidance, \(\hat\epsilon\) becomes \(\tilde\epsilon\), which is the score of \(p_t(z \mid y)\,p_t(y \mid z)^{w-1}\) (13.8).</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M2</span> Why SDS seeks modes, and why high guidance extrapolates</h3>
+          <ol class="steps">
+            <li><div><p><b>One Gaussian target.</b> Let the data be \(\mathcal N(\mu, s^2 I)\) and the renderer the identity (\(x = \theta\)). The noised data is \(\mathcal N(\alpha_t\mu, v_t I)\) with \(v_t = \alpha_t^2 s^2 + \sigma_t^2\), so</p>
+              \[ \hat\epsilon(z_t) = \frac{\sigma_t}{v_t}\,(z_t - \alpha_t\mu). \]</div></li>
+            <li><div><p>Insert \(z_t = \alpha_t x + \sigma_t\epsilon\) and average over \(\epsilon\):</p>
+              \[ \mathbb{E}_\epsilon[\hat\epsilon - \epsilon] = \frac{\sigma_t\alpha_t}{v_t}\,(x - \mu) + \Big(\frac{\sigma_t^2}{v_t} - 1\Big)\mathbb{E}[\epsilon] = \frac{\sigma_t\alpha_t}{v_t}\,(x - \mu). \]
+              <p>The expected update \(-\eta\,\mathbb{E}[\hat\epsilon - \epsilon]\) points to \(\mu\) at every noise level.</p></div></li>
+            <li><div><p><b>Mode seeking.</b> Every particle, from every start, converges to \(x^* = \mu\): the spread of the results is 0, while the target's is \(s\). Nothing in the objective rewards spread: the entropy of \(q(z_t \mid x)\) is fixed by the noise (M1, step 5), so SDS is reverse-KL fitting of a point mass. With several modes, each particle goes to a mode of the noise-averaged landscape; with an average dominated by high noise, that is a compromise between modes (the widget: mean radius 1.72 at w = 1).</p></div></li>
+            <li><div><p><b>Guidance at high noise.</b> There the conditional and unconditional noised distributions are close to Gaussians of the same variance \(v_t\), with means \(\alpha_t m_y\) and \(\alpha_t m_\varnothing\). The guided noise prediction is</p>
+              \[ \tilde\epsilon = \frac{\sigma_t}{v_t}\Big(z_t - \alpha_t\big[m_\varnothing + w(m_y - m_\varnothing)\big]\Big). \]</div></li>
+            <li><div><p>By step 2 the expected update drives the render to</p>
+              \[ x^* = m_\varnothing + w\,(m_y - m_\varnothing), \]
+              <p>which lies outside the data for large \(w\). On the toy, \(m_\varnothing = 0\) and \(m_y = (0.50, 1.21)\), 1.31 from the origin: \(x^*\) is 9.8 away at \(w = 7.5\) and 131 at \(w = 100\), against the data's radius of 2. In images, colours are bounded by the renderer's sigmoid, so the push ends in saturated colours.</p></div></li>
+            <li><div><p><b>Why DreamFusion still needs it.</b> Low noise levels pull toward sharp modes, high ones toward the compromise; guidance tilts the balance toward class-typical modes. How large \(w\) must be depends on how separable the condition is: the toy's classes barely overlap and tip over at \(w = 7.5\); a text prompt is far less separable, and DreamFusion found \(\omega = 100\) necessary.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M3</span> Variational score distillation in brief: particles and a second score</h3>
+          <ol class="steps">
+            <li><div><p>Treat the 3D parameters as random with a distribution \(\mu(\theta \mid y)\). Its renders have a distribution \(q_0\), and after noising \(q_t(z_t \mid c, y)\). The goal is \(q_0 = p_0(\cdot \mid y)\), or, at every noise level,</p>
+              \[ \min_\mu\; \mathbb{E}_t\Big[ \omega(t)\, \mathrm{KL}\big(q_t(z_t \mid c, y)\,\big\|\,p_t(z_t \mid y)\big) \Big]. \]</div></li>
+            <li><div><p>Represent \(\mu\) by particles \(\theta^{(1)}, \dots, \theta^{(n)}\) and follow the gradient flow of this objective. The KL's gradient now has two score terms, because \(q_t\) depends on all particles:</p>
+              \[ \nabla_{\theta} L_{\mathrm{VSD}} = \mathbb{E}\Big[ \omega(t)\big(\epsilon_{\mathrm{pre}}(z_t; y, t) - \epsilon_q(z_t; c, y, t)\big)\frac{\partial g(\theta, c)}{\partial\theta} \Big], \]
+              <p>with \(\epsilon_q = -\sigma_t\nabla_z\log q_t\), the noise prediction of the renders' own noised distribution.</p></div></li>
+            <li><div><p><b>One particle.</b> Then \(q_t = \mathcal N(\alpha_t x, \sigma_t^2 I)\) and</p>
+              \[ \epsilon_q(z_t) = \frac{z_t - \alpha_t x}{\sigma_t} = \epsilon , \]
+              <p>the noise that was added. VSD reduces exactly to SDS: SDS is VSD with a point mass.</p></div></li>
+            <li><div><p><b>Many particles.</b> For \(n\) point masses, \(q_t\) is the mixture \(\frac1n\sum_j \mathcal N(\alpha_t x^{(j)}, \sigma_t^2 I)\), whose noise prediction is a responsibility-weighted average: the toy computes it exactly. Where particles crowd, \(\epsilon_q\) points away from the crowd, so \(\epsilon_{\mathrm{pre}} - \epsilon_q\) repels them. The flow stops when \(\nabla\log q_t = \nabla\log p_t\) at all \(t\), that is, when the particles are distributed like the data.</p></div></li>
+            <li><div><p><b>In practice</b> \(\epsilon_q\) is unknown for NeRFs. ProlificDreamer fits it on the fly with a LoRA of the pretrained model, trained by the usual diffusion loss on current renders, with the camera as an extra condition, alternating with particle updates; most experiments use one particle, where the LoRA still models the distribution of renders over cameras. On the toy, with the exact \(\epsilon_q\) of 240 particles at \(w = 1\): all four class-A modes, TV 0.238 (SDS 0.700), spread inside modes 0.129 (target 0.097).</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M4</span> Triplane size and rendering cost</h3>
+          <ol class="steps">
+            <li><div><p><b>Storage.</b> A dense grid of resolution \(N\) with \(C\) channels stores \(N^3C\) numbers; a triplane stores three \(N \times N \times C\) planes:</p>
+              \[ \frac{N^3C}{3N^2C} = \frac{N}{3}. \]
+              <p>EG3D: \(3 \times 256^2 \times 32 = 6{,}291{,}456\) numbers against \(256^3 \times 32 = 536{,}870{,}912\): 85.3× fewer. LRM's \(3 \times 64^2 \times 80 = 983{,}040\).</p></div></li>
+            <li><div><p><b>One query.</b> For a point \(p = (p_x, p_y, p_z)\), project onto the planes \(xy\), \(xz\), \(yz\); bilinear interpolation reads 4 texels of \(C\) channels on each:</p>
+              \[ f(p) = F_{xy}(p_x, p_y) + F_{xz}(p_x, p_z) + F_{yz}(p_y, p_z), \]
+              <p>12C numbers read (EG3D sums; LRM-style models may concatenate). A small MLP decodes \(f(p)\) to density and colour or features. EG3D's has one hidden layer of 64: \(32 \cdot 64 + 64 \cdot 33 = 4{,}160\) multiply-adds, about 8,320 FLOPs.</p></div></li>
+            <li><div><p><b>One image.</b> Volume rendering (<a href="#m15-l08">15.8</a>) needs \(H W S\) queries for \(S\) samples per ray. EG3D renders \(128 \times 128\) with 96 samples: 1,572,864 queries, about \(1.3 \times 10^{10}\) FLOPs in the MLP and \(6.0 \times 10^8\) texel reads, then a 2D super-resolution network upsamples. Its table 1 measures the triplane with this tiny MLP 7.8× faster than Mip-NeRF's 8 × 256 MLP, at 6% of its memory.</p></div></li>
+            <li><div><p><b>Why generators like it.</b> The planes are 2D arrays, so 2D generators produce them: StyleGAN's 256 × 256 × 96 output split into three planes (EG3D), or 3 × 32 × 32 transformer tokens upsampled (LRM). Memory and tokens grow as \(N^2\).</p></div></li>
+            <li><div><p><b>The cost of factorizing.</b> All points that share a projection share that plane's feature: the points \((p_x, p_y, \cdot)\) along a whole line through the volume read the same \(F_{xy}\) texel. The sum of three planes cannot represent arbitrary 3D detail; it works because real objects are mostly empty space and surfaces, and the MLP disentangles what it can. Thin structures along axis-aligned lines are a known weak point.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+
+      <div class="slide">
+        <div class="deriv" data-steps>
+          <h3><span class="eyebrow">M5</span> The size of a structured latent against a dense voxel latent</h3>
+          <ol class="steps">
+            <li><div><p><b>Surface against volume.</b> A surface of area \(A\) (object in a unit cube) crosses about \(cAN^2\) cells of an \(N^3\) grid, so the active share is</p>
+              \[ \frac{L}{N^3} \approx \frac{cA}{N}. \]</div></li>
+            <li><div><p><b>TRELLIS at 64³.</b> \(L \approx 20{,}000\) of 262,144 cells: 7.63%. With 8 channels:</p>
+              \[ \frac{64^3 \times 8}{20{,}000 \times 8} = \frac{2{,}097{,}152}{160{,}000} = 13.1 . \]
+              <p>Each active voxel also needs its 3 integer coordinates, 60,000 more numbers (9.5× fewer in total, the calculator's figure).</p></div></li>
+            <li><div><p><b>Attention.</b> If every cell were a token, self-attention would cost \(\propto L^2\): \(262{,}144^2 = 6.9 \times 10^{10}\) pairs for the dense grid against \(20{,}000^2 = 4.0 \times 10^8\) for the active voxels, 172× fewer. The saving grows as \(N^2\) at higher resolution.</p></div></li>
+            <li><div><p><b>The structure stage is dense but small.</b> The occupancy itself, \(64^3\) bits, is generated as a \(16^3 \times 8 = 32{,}768\)-number dense latent, then decoded to the active set. So no model ever produces a dense \(64^3 \times 8\) latent.</p></div></li>
+            <li><div><p><b>TRELLIS.2 at 1024³.</b> A 16× downsampling leaves a \(64^3\) token grid, of which about 9.6K tokens are active (3.66%), with 32 channels: 307,200 numbers for a fully textured asset, against \(64^3 \times 32 = 8{,}388{,}608\) dense at the same token grid (27.3×) and \(1024^3 \approx 1.07 \times 10^9\) cells at full resolution. Compression and sparsity together make a 1024³ asset cost fewer tokens than TRELLIS's 64³ one.</p></div></li>
+          </ol>
+          <div class="step-ctl"><button class="btn sm primary" type="button" data-next>Show next step</button><button class="btn sm" type="button" data-allsteps>Show all</button></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== DOMAINS ===================== -->
+    <section class="sec" id="domains" data-title="Domain lens">
+      <div class="slide">
+        <h2>Domain lens</h2>
+        <div class="domains">
+          <article class="domain">
+            <span class="code">RETAIL · E-commerce</span>
+            <h4>A 3D model from the listing photo</h4>
+            <p class="small">Sellers rarely have 3D scans; they have photos. Image-to-3D with layout and scale lets a buyer place a lamp or a chair in their room. Meta's November 2025 post says SAM 3D supports Facebook Marketplace's "View in Room". The risk is honesty: a generated back or a wrong size misleads a buyer, so label models as approximate, reconstruct from several photos when a seller has them (lessons 15.8–15.10: measured beats inferred), and check the render against the listing photo before publishing.</p>
+          </article>
+          <article class="domain">
+            <span class="code">GAME · Games and film</span>
+            <h4>Props fast, hero assets by hand</h4>
+            <p class="small">Background props, blockouts and prototypes are where generation pays first: seconds per asset against hours of modelling. The asset still needs retopology to a polygon budget, UVs, PBR maps and levels of detail; Hunyuan3D-Studio's low-poly stylization and rigging target exactly this. Hero characters and anything branded stay artist-made, for quality and for licence reasons.</p>
+          </article>
+          <article class="domain">
+            <span class="code">AR · Phones and headsets</span>
+            <h4>Scale, lighting and size on device</h4>
+            <p class="small">AR content must be at true scale, relightable (PBR, not baked light) and small enough to download and render on a phone. A generator's dense mesh of hundreds of thousands of triangles must be decimated; Gaussian outputs render fast but need a splat-capable viewer. Scale comes from metadata, a reference object or metric depth (<a href="#m15-l04">15.4</a>), never from the generator alone.</p>
+          </article>
+          <article class="domain">
+            <span class="code">ROB · Simulation</span>
+            <h4>Objects for synthetic worlds</h4>
+            <p class="small">Simulators for robot learning and driving (lessons <a href="#m16-l02">16.2</a>, <a href="#m16-l04">16.4</a>) need many varied objects with plausible geometry, collision meshes and physical properties. Generated assets add variety cheaply, but a simulator also needs watertight, correctly scaled meshes and masses, and generated objects must not become a silent distribution shift: measure that policies trained on them transfer to real objects.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== SENIOR ===================== -->
+    <section class="sec" id="senior" data-title="Senior discussion">
+      <div class="slide">
+        <h2>Senior discussion points</h2>
+        <div class="senior">
+          <div><h4>Do not generate what you can measure</h4><p>If the real object can be photographed from several views, reconstruction (15.8–15.10) gives its true shape; generation gives a plausible one. Use generation for what is missing (unseen sides, objects that do not exist yet) and say so in the product.</p></div>
+          <div><h4>Pick the family by the requirement</h4><p>Throughput and editable meshes: native 3D latent models with an image model upstream for text. Unusual concepts or research: distillation, at minutes to hours per asset. Single photos at scale: multi-view generation plus reconstruction, or an image-to-3D model with layout. Put time per asset and device-hours beside quality in the comparison.</p></div>
+          <div><h4>Test geometry, not only pictures</h4><p>Generated views that look consistent can still disagree by many pixels, and pairwise epipolar checks miss errors along the epipolar lines. Triangulate and reproject with the requested cameras, check meshes for holes and self-intersections, and evaluate with models not used in training plus a human study.</p></div>
+          <div><h4>Production is most of the work</h4><p>Topology, polygon budgets, UVs, PBR maps, scale, pivots, levels of detail and file formats decide whether an asset ships. Budget for retopology and review, and measure acceptance rate per category: cost per accepted asset is the real cost.</p></div>
+          <div><h4>Licences and provenance</h4><p>Training data licences (about one Objaverse object in ten is non-commercial), model licences with territorial or user-count limits, and memorization of training assets are product risks. Keep provenance, filter by licence, and test for near-copies.</p></div>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="optional">
+          <span class="eyebrow">Optional practice</span>
+          <p>(1) Implement this lesson's toy SDS in NumPy with the closed-form mixture score and reproduce the w = 1 and w = 2 results; then add a bounded "renderer" \(x = 3\tanh(\theta/3)\) and watch high guidance pile particles at the bound, the analogue of saturated colours. (2) With an open image-to-3D model (TRELLIS or Hunyuan3D 2.1, within their licences), generate ten objects from your own photos, render each at the input camera, and compute silhouette IoU and LPIPS against the photo; which failures does each metric miss? (3) Generate four views with a multi-view model, match features between them, and run an epipolar and a reprojection check with the requested cameras.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== CHEATS ===================== -->
+    <section class="sec" id="cheats" data-title="Cheat sheet">
+      <div class="slide">
+        <h2>Cheat sheet</h2>
+        <p class="muted">Click a card to flip it. Try to answer before flipping.</p>
+        <div class="controls"><button class="btn sm" type="button" id="fcShuffle">Shuffle</button><button class="btn sm" type="button" id="fcReset">Turn all face down</button></div>
+        <div class="cards" id="cards"></div>
+      </div>
+    </section>
+
+    <!-- ===================== QUIZ ===================== -->
+    <section class="sec" id="quiz" data-title="Check yourself">
+      <div class="slide">
+        <h2>Check yourself</h2>
+        <div class="quiz-summary">
+          <div><div class="big" id="qsScore">0%</div><div class="eyebrow">Correct</div></div>
+          <div><div class="big" id="qsDone">0/0</div><div class="eyebrow">Answered</div></div>
+          <p class="muted small" style="flex:1 1 240px">Every option has an explanation, shown after you check. Results are saved in this browser.</p>
+          <button class="btn sm" type="button" id="qsReset">Reset answers</button>
+        </div>
+      </div>
+      <div class="qlist" id="qlist"></div>
+    </section>
+
+    <!-- ===================== PRACTICE ===================== -->
+    <section class="sec" id="practice" data-title="Interview practice">
+      <div class="slide">
+        <h2>Interview practice</h2>
+        <div class="prose"><p>Answer out loud or in writing before opening the model answer, then tick what you covered. Generation questions reward naming the prior that supplies each missing piece, a number for time and cost, and a test that would reveal when the generator is wrong.</p></div>
+      </div>
+      <div class="qlist" id="oelist"></div>
+    </section>
+
+    <!-- ===================== NEXT ===================== -->
+    <section class="sec" id="next" data-title="What comes next">
+      <div class="slide">
+        <h2>What comes next</h2>
+        <div class="prose"><p>This lesson closes module 15. You have gone from two views and a fundamental matrix (15.1) to objects invented from a sentence, and the two threads have run the whole way: every method either measures 3D from views or infers it from a prior, and every method picks a representation that trades memory, speed, editability and, now, how well a network can generate it. Module 16 turns such components into systems: the domain case studies of 16.6 and 16.7 include retail, AR and driving pipelines where reconstruction and generation meet product constraints. Module 17 reviews the whole course for the interview.</p></div>
+        <div class="bridge">
+          <a href="#m16-l06"><span class="eyebrow">16.6 · Applied</span><b>Domain case studies</b><span class="muted small">Systems that combine perception, data and deployment</span></a>
+          <a href="#m13-l12"><span class="eyebrow">13.12 · 2022–2025</span><b>Video generation and world models</b><span class="muted small">Camera control, orbits, worlds as video</span></a>
+          <a href="#m17-l01"><span class="eyebrow">17.1 · Review</span><b>The big picture</b><span class="muted small">How the modules fit together for the interview</span></a>
+        </div>
+      </div>
+    </section>
