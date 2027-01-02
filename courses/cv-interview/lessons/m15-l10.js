@@ -350,11 +350,11 @@ const At = (function () {
     txt(svg, { x: 0, y: 284 }, "bar length: log scale of FLOPs for one forward pass through the 24-block trunk", `fill:${mut};font-size:12px`);
     const vt = VGGT_TIME.find(r => r[0] === N);
     $("#ffrAtRes").innerHTML = resHTML([
-      ["Tokens in the global sequence", comma(N * T), `${N} views × ${T} tokens`],
+      ["Tokens in the global sequence", comma(N * T), `${comma(N)} views × ${comma(T)} tokens`],
       ["Global ÷ frame attention", fx(N, 0) + "×", "per layer, attention part only: (NT)² vs N·T²"],
       ["Attention ÷ linear layers (global layer)", fx(c.ratioAttLin, 2), "= N·T / (6d), d = 1024"],
-      ["Alternating trunk", sciT(c.alt), `${fx(c.alt / (ATT.blocks * 2 * (c.frame + c.lin)), 1)}× the frame-only trunk`],
-      ["Published VGGT time (H100)", vt ? vt[1] + " s · " + vt[2] + " GB" : "—", vt ? "VGGT paper, whole model" : "the paper lists 1, 10, 50, 100, 200 frames"]
+      ["Alternating trunk", sciT(c.alt), (function () { const q = c.alt / (ATT.blocks * 2 * (c.frame + c.lin)); return `${fx(q, q < 10 ? 2 : 1)}× the frame-only trunk`; })()],
+      ["Published VGGT time (H100)", vt ? vt[1] + " s · " + vt[2] + " GB" : "—", vt ? "VGGT paper, feature backbone" : "the paper lists 1, 10, 50, 100, 200 frames"]
     ]);
   }
   const sciT = (v) => { const e = Math.floor(Math.log10(v)), m = v / Math.pow(10, e); return fx(m, 2) + " × 10^" + e + " FLOPs"; };
@@ -502,7 +502,7 @@ const Ch = (function () {
       why.push("Online use needs a per-frame update, not a batch pass: CUT3R keeps a recurrent state; MASt3R-SLAM runs at about 15 FPS on one RTX 4090 with a classical backend.");
     } else {
       pick.push(N === 2 ? "A two-view pointmap model (MASt3R, or DUSt3R)" : "One feed-forward pass (VGGT, π³, Depth Anything 3, MapAnything)");
-      why.push(N === 2 ? "Two images are where classical pipelines are weakest: on the Map-free benchmark MASt3R reaches 93.3% VCRE AUC against 69.7% for DUSt3R (MASt3R's Table 2)." : "Seconds, not minutes: VGGT's whole model takes 0.14 s for 10 frames and 3.12 s for 100 on an H100, with no per-scene optimization.");
+      why.push(N === 2 ? "Two images are where classical pipelines are weakest: on the Map-free benchmark MASt3R reaches 93.3% VCRE AUC against 69.7% for DUSt3R (MASt3R's Table 2)." : "Seconds, not minutes: VGGT's runtime table gives 0.14 s for 10 frames and 3.12 s for 100 on an H100 (feature backbone), with no per-scene optimization.");
     }
     if (overlap === 0 && N < 1000) why.push("Low overlap: few feature matches survive geometric verification, so incremental SfM fails to register images; learned priors still place them, but check the result (part 2's failure modes).");
     if (overlap === 2 && N >= 100 && g !== 1) why.push("High overlap and many views: classical SfM is reliable here and its error shrinks with more views; a feed-forward pass is still useful as a fast preview or initialization.");
@@ -547,9 +547,176 @@ const Arch = {
 };
 
 /* ================= practice data ================= */
-const CARDS = [];
-const QS = [];
-const OES = [];
+const CARDS = [
+  ["What is a pointmap, and what does DUSt3R's X<sup>2,1</sup> hold?", "An image-shaped array with one 3D point per pixel. X<sup>2,1</sup> holds the points seen by image 2's pixels, expressed in camera 1's frame; X<sup>1,1</sup> holds image 1's in its own frame."],
+  ["DUSt3R's regression loss and its normalization?", "‖X/z − X̄/z̄‖ per valid pixel, with z and z̄ the mean distance of all valid points of both views to the origin (camera 1's centre). Invariant to the scale of prediction and target; metric scale is not learned."],
+  ["Confidence loss and its optimum?", "c·e − α log c with c = 1 + exp(x) > 1. Optimum c* = max(1, α/e); loss at optimum α(1 + ln(e/α)) for e &lt; α, else e. A Laplace likelihood with c as inverse scale."],
+  ["Focal length from a pointmap?", "Principal point at the centre, square pixels: f* = Σ w(u′a + v′b) / Σ w(a² + b²), a = x/z, b = y/z. DUSt3R uses the unsquared residual with Weiszfeld (IRLS). Noise across rays biases least squares low."],
+  ["Relative pose from two pointmaps?", "Run the swapped pair for X<sup>2,2</sup>; fit X<sup>2,1</sup> ≈ sRX<sup>2,2</sup> + t by weighted Umeyama: R = R₁R₂ᵀ, t = camera 2's centre in camera 1's frame (normalized units). Robust alternative: PnP + RANSAC."],
+  ["DUSt3R global alignment?", "Pair graph (all pairs or retrieval); per edge a pose P<sub>e</sub> and scale σ<sub>e</sub>; world pointmaps χ; minimize Σ C‖χ − σ<sub>e</sub>P<sub>e</sub>X‖ with Πσ<sub>e</sub> = 1; a few hundred gradient steps."],
+  ["What MASt3R adds?", "A 24-dim matching head trained with InfoNCE (τ = 0.07), metric pointmaps on metric data, fast reciprocal matching O(kWH) (64× at k = 3,000). Map-free VCRE AUC 0.933 vs 0.697 for DUSt3R."],
+  ["VGGT in one breath?", "DINOv2 patches (14 px, 518 px images), camera + 4 register tokens per frame, first frame's special tokens set the world frame, 24 blocks of frame-wise + global attention, ≈ 1.2 B parameters; outputs cameras (quaternion, translation, FoV), depth, points, uncertainties, track features."],
+  ["Attention cost of frame-wise vs global layers?", "Frame: 4NT²d; global: 4N²T²d (N× more). Global attention equals the linear layers (24NTd²) at NT = 6d, about 6 views of 1,036 tokens with d = 1,024."],
+  ["π³, MapAnything, Depth Anything 3, VGGT-Ω: one line each?", "π³: no reference view, permutation-equivariant, relative-pose loss. MapAnything: rays × depth × pose × one metric scale, optional K/poses/depth. DA3: depth + ray per pixel, plain ViT, synthetic teacher. VGGT-Ω: one head, register attention, 0.2–10 B, dynamic data."],
+  ["How to evaluate a feed-forward reconstruction?", "Pose AUC on relative rotation and translation direction (no alignment); points after one Sim(3) Umeyama alignment (accuracy, completeness, Chamfer, F-score); depth after per-sequence alignment. SE(3) for metric claims. Per-view alignment hides inconsistency."],
+  ["Cue-conflict study (Dec 2026 preprint) in one line?", "Anamorphic pictures: 10 models gave parallax a weight of 0.01–0.16 at about one patch of parallax (plane sweep 0.97); camera translation error +33° to +56°; context around the picture fixed cameras but not depth."]
+];
+const QS = [
+  { id: "pmframe", type: "single", diff: 1,
+    stem: "<p>DUSt3R outputs two pointmaps for an image pair, X<sup>1,1</sup> and X<sup>2,1</sup>. In which coordinate frame is X<sup>2,1</sup>?</p>",
+    options: [
+      ["Camera 2's frame, since it describes image 2's pixels", "That would be X<sup>2,2</sup>, which DUSt3R obtains only by running the swapped pair. The second superscript names the frame."],
+      ["Camera 1's frame", "Correct. Both outputs of one forward pass are in the first image's camera frame, so decoder 2 must implicitly solve for the relative pose."],
+      ["A world frame chosen by global alignment", "Global alignment comes later and only for more than two images. A single pass has no world frame other than camera 1's."],
+      ["A canonical frame centred on the scene's centroid", "The origin is camera 1's centre; the normalization divides by the mean distance to that origin without moving it."]
+    ], correct: [1],
+    explain: "<p>X<sup>n,m</sup> reads \"pixels of image n, in camera m's frame\". Putting both pointmaps in camera 1's frame is what makes relative pose, matches and focal length recoverable by simple fits.</p>" },
+  { id: "normscale", type: "single", diff: 1,
+    stem: "<p>Why is DUSt3R's regression loss unchanged if the ground-truth scene is given in millimetres instead of metres?</p>",
+    options: [
+      ["Both prediction and ground truth are divided by their own mean distance to the origin before comparison", "Correct. The normalizer is homogeneous of degree one, so any scale factor cancels (M4)."],
+      ["The loss is computed on depth ratios between neighbouring pixels", "That would also be scale-free, but it is not DUSt3R's loss, which compares 3D points directly."],
+      ["Training data are converted to metres before training", "Many datasets (MVS reconstructions, Internet photos) have no metric scale to convert to; normalization avoids needing one."],
+      ["The confidence term absorbs the scale difference", "Confidence weights pixels relative to each other; it cannot undo a global factor of 1,000 in the error."]
+    ], correct: [0],
+    explain: "<p>Normalizing both sides makes the loss blind to global scale: good for mixing datasets, but the network then learns no metric scale. MASt3R drops the prediction's normalization on metric data to learn metres.</p>" },
+  { id: "confopt", type: "numeric", diff: 2,
+    stem: "<p>A pixel's normalized regression error is e = 0.05 and the loss uses α = 0.2 in \\(c\\,e - \\alpha \\log c\\) with \\(c > 1\\). What confidence minimizes this pixel's loss?</p>",
+    answer: 4, tol: 0.01, unit: "",
+    mistakes: { "0.25": "That is e/α, the inverse of the optimum. Set the derivative e − α/c to zero: c = α/e.", "1": "The clamp at 1 applies only when e ≥ α; here e = 0.05 &lt; 0.2.", "0.01": "That is α·e, not α/e." },
+    explain: "<p>\\(dL/dc = e - \\alpha/c = 0 \\Rightarrow c^* = \\alpha/e = 0.2/0.05 = 4\\), above the bound 1, so it is allowed. The loss there is \\(0.2(1 + \\ln 0.25) \\approx -0.077\\).</p>" },
+  { id: "focalls", type: "numeric", diff: 2,
+    stem: "<p>Two pixels of a pointmap, with the principal point at the image centre, have offsets \\((u', v') = (100, 50)\\) and \\((-200, 0)\\) px, and predicted ray slopes \\((x/z, y/z) = (0.18, 0.09)\\) and \\((-0.35, 0.01)\\). What focal length does unweighted least squares give (M1)? Round to 0.1 px.</p>",
+    answer: 567.1, tol: 0.3, unit: "px",
+    mistakes: { "563.5": "That averages the per-pixel ratios u′/a (555.6 and 571.4). Least squares weights each equation by its slope: Σ(u′a + v′b)/Σ(a² + b²).", "568.1": "That uses only the u equations. The v equations count too: add 50 × 0.09 and 0 × 0.01 to the numerator and 0.09² + 0.01² to the denominator.", "555.6": "That is pixel 1 alone." },
+    explain: "<p>Numerator \\(100 \\cdot 0.18 + 50 \\cdot 0.09 + (-200)(-0.35) + 0 \\cdot 0.01 = 18 + 4.5 + 70 = 92.5\\); denominator \\(0.0324 + 0.0081 + 0.1225 + 0.0001 = 0.1631\\); \\(f = 567.1\\) px. The two pixels disagree slightly (555.6 against 571.4 from their u equations), as noisy predictions do.</p>" },
+  { id: "recover", type: "multi", diff: 1,
+    stem: "<p>From one DUSt3R forward pass on an uncalibrated pair (and the swapped pass), which of these can be recovered by simple fits? Select all that apply.</p>",
+    options: [
+      ["Focal length of each camera (principal point assumed central)", "Yes: ray slopes against pixel offsets, M1."],
+      ["Relative rotation and translation direction", "Yes: Procrustes between X<sup>2,2</sup> and X<sup>2,1</sup>, or PnP with RANSAC (M2)."],
+      ["Dense correspondences", "Yes: mutual nearest neighbours of X<sup>1,1</sup> and X<sup>2,1</sup> in 3D."],
+      ["Metric distance between the cameras in metres", "No: DUSt3R's loss normalizes scale away, so the translation's length is in arbitrary units. MASt3R's metric variant addresses this."],
+      ["Per-pixel depth for image 1, up to scale", "Yes: the z coordinate of X<sup>1,1</sup>."]
+    ], correct: [0, 1, 2, 4],
+    explain: "<p>The pointmaps carry everything classical geometry would estimate except metric scale, which no loss in DUSt3R supervises.</p>" },
+  { id: "alternate", type: "single", diff: 2,
+    stem: "<p>In VGGT's ablation on ETH3D (pointmap overall error, lower is better), how did alternating frame-wise and global attention compare?</p>",
+    options: [
+      ["Alternating 0.709, global-only 0.827, cross-attention 1.061: alternating was best", "Correct (VGGT's Table 5). Frame-wise layers build per-image structure cheaply; global layers align views."],
+      ["Global-only was best, since every token can see every other in every layer", "Global-only scored 0.827, worse than alternating's 0.709 at comparable size. More mixing is not automatically better."],
+      ["Cross-attention between frames was best, as in DUSt3R's decoder", "Cross-attention scored worst, 1.061."],
+      ["All three were within noise of each other", "The gaps (0.709, 0.827, 1.061) are large relative to the differences between competing methods in the same paper."]
+    ], correct: [0],
+    explain: "<p>Alternating is also cheaper than global-only: a frame-wise layer's attention costs N times less than a global layer's.</p>" },
+  { id: "attratio", type: "numeric", diff: 3,
+    stem: "<p>In a global attention layer over N = 20 views of T = 1,036 tokens with width d = 1,024, what is the ratio of attention FLOPs \\(4(NT)^2 d\\) to linear-layer FLOPs \\(24\\,NT\\,d^2\\)? Give two decimals.</p>",
+    answer: 3.37, tol: 0.02, unit: "",
+    mistakes: { "0.17": "That is the ratio for one view (N = 1). Global attention concatenates all 20 views.", "20": "That is the ratio of global to frame-wise attention, not of attention to linear layers.", "0.84": "That is N = 5." },
+    explain: "<p>The ratio simplifies to \\(NT/(6d) = 20 \\cdot 1{,}036 / 6{,}144 = 3.37\\): attention is already more than three times the MLP and projection cost.</p>" },
+  { id: "pi3", type: "single", diff: 1,
+    stem: "<p>What is the main architectural change of π³ relative to VGGT?</p>",
+    options: [
+      ["It removes the privileged reference view: no frame-index embeddings or special first-frame tokens, so it is permutation-equivariant", "Correct. Each view gets a pose and a pointmap in its own frame, and the loss supervises relative poses."],
+      ["It replaces attention with a recurrent state", "That describes CUT3R."],
+      ["It predicts one metric scale factor from optional sensor inputs", "That describes MapAnything."],
+      ["It predicts depth plus a ray per pixel", "That describes Depth Anything 3."]
+    ], correct: [0],
+    explain: "<p>π³ reports a standard deviation over choices of first frame of 0.003 on DTU against 0.033 for VGGT.</p>" },
+  { id: "evalorder", type: "order", diff: 2,
+    stem: "<p>Put the steps of scoring an up-to-scale pointmap prediction against ground truth in order.</p>",
+    items: ["Collect the predicted and ground-truth points with valid masks", "Fit one Sim(3) transform with Umeyama (scale, rotation, translation)", "Apply the transform to all predicted points", "Compute nearest-neighbour distances in both directions (accuracy and completeness)", "Threshold the distances and report precision, recall and F-score, or average them as Chamfer"],
+    start: [3, 1, 4, 0, 2],
+    explain: "<p>One transform per scene, with exactly the 7 gauge degrees of freedom. A metric model would be aligned in SE(3) instead, so that scale errors stay visible.</p>" },
+  { id: "perview", type: "single", diff: 3,
+    stem: "<p>A team reports 85% of points within 5 cm for a multi-view model, after aligning each view's prediction separately in Sim(3). When they fuse the views into one map, walls appear doubled. What is the most likely explanation?</p>",
+    options: [
+      ["The views disagree in scale; per-view alignment absorbed each view's scale error, which shows up only when the views are used together", "Correct. In the lesson's widget, ±5% per-view scale error scores 84–86% with per-view alignment but 9–11% with one Sim(3)."],
+      ["The ground truth is wrong", "Possible in principle, but doubled walls in the fused prediction point to the prediction's inconsistency; check with one global alignment first."],
+      ["5 cm is too loose a threshold", "A tighter threshold would lower both scores but would not explain why the same prediction looks good per view and bad fused."],
+      ["Umeyama cannot handle more than one view", "Umeyama aligns any point sets; the issue is using a separate transform per view."]
+    ], correct: [0],
+    explain: "<p>Align with exactly the gauge freedom of the scene: one Sim(3) (or SE(3) for metric claims). Extra free parameters absorb real errors.</p>" },
+  { id: "cueconf", type: "multi", diff: 3,
+    stem: "<p>Which statements match the December 2026 cue-conflict study of feed-forward models? Select all that apply.</p>",
+    options: [
+      ["At about one patch of parallax, the ten models gave parallax a weight between 0.01 and 0.16", "Correct; a classical plane sweep with true cameras gave 0.97."],
+      ["The conflict increased camera translation direction error by 33° to 56° across the seven models tested for cameras", "Correct: cameras were biased too, not only depth, compared with a matched scene without the conflict."],
+      ["When the scene around the picture was visible, both cameras and depth inside the picture were corrected", "No: the surrounding scene corrected the cameras but not the depth inside the picture."],
+      ["Further training VGGT on images whose appearance predicts shape poorly raised its parallax weight", "Correct, by 0.61 relative to a matched control."],
+      ["It is a peer-reviewed CVPR paper", "It was an arXiv preprint (3 December 2026) when this lesson was written."]
+    ], correct: [0, 1, 3],
+    explain: "<p>The lesson: accurate cameras do not guarantee accurate depth inside pictures, screens or posters, and evaluations should score those regions separately.</p>" },
+  { id: "focalcode", type: "code", diff: 3,
+    stem: "<p>This function should estimate focal length from a pointmap of a 640 × 480 image. What is wrong?</p><pre><code>function focal(pts) {          // pts: [{u, v, X: [x, y, z]}]\n  let num = 0, den = 0;\n  for (const p of pts) {\n    const a = p.X[0] / p.X[2], b = p.X[1] / p.X[2];\n    num += p.u * a + p.v * b;\n    den += a * a + b * b;\n  }\n  return num / den;\n}</code></pre>",
+    options: [
+      ["It uses raw pixel coordinates instead of offsets from the principal point, so the centre (320, 240) leaks into the estimate", "Correct. The model is u − c<sub>x</sub> = f·x/z; without subtracting (320, 240), the fit is biased by how the slopes correlate with the principal point offset."],
+      ["It should divide by z², not z", "The ray slope is x/z; the pinhole model has no z² here."],
+      ["Least squares needs a square root of den", "The closed form is num/den exactly (M1)."],
+      ["It must use only pixels on the image diagonal", "All valid pixels contribute; more pixels give a better estimate."]
+    ], correct: [0],
+    explain: "<p>Use u − 320 and v − 240 (for a centred principal point). Also weight by confidence and skip invalid pixels; with noisy points, a robust (Weiszfeld) or total-least-squares variant avoids the low bias.</p>" },
+  { id: "aucdir", type: "single", diff: 2,
+    stem: "<p>Why does camera pose AUC compare translation <i>directions</i> between pairs of frames rather than camera positions in metres?</p>",
+    options: [
+      ["Most models output geometry only up to scale and in their own frame; angles between relative translations are invariant to both, so no alignment is needed", "Correct. It is the same reason the essential matrix gives translation only up to scale."],
+      ["Directions are easier to compute than positions", "Both are trivial to compute; the reason is invariance."],
+      ["Position errors are always small for these models", "Without alignment they are meaningless, not small."],
+      ["Benchmarks have no ground-truth positions", "They do; positions are used for ATE after alignment."]
+    ], correct: [0],
+    explain: "<p>Complement pose AUC with Sim(3)-aligned ATE, which sees whether distances between cameras are consistent.</p>" },
+  { id: "metricloss", type: "single", diff: 3,
+    stem: "<p>How does MASt3R's regression loss change, relative to DUSt3R's, when the ground truth is metric?</p>",
+    options: [
+      ["The prediction is no longer divided by its own normalizer; both sides are divided by the ground truth's, so the prediction's scale is supervised and the network learns metres", "Correct (M4). Errors stay relative to scene size, but scale errors now count."],
+      ["Normalization is kept and a separate scale head is added", "That is closer to MapAnything's factored design."],
+      ["The loss switches to log depth", "MapAnything uses log-space losses; MASt3R's change is dropping the prediction's normalization."],
+      ["The confidence term is removed for metric data", "Confidence weighting is kept; the matching loss is added on top."]
+    ], correct: [0],
+    explain: "<p>Metric supervision needs metric data: 10 of MASt3R's 14 training datasets provide it.</p>" }
+];
+const OES = [
+  { id: "oederiv", code: "M", label: "Derivation", diff: 2,
+    prompt: "You are given DUSt3R's two pointmaps for an uncalibrated pair (and the swapped pass). Derive how to recover each camera's focal length and the relative pose. State the assumptions and when each step breaks.",
+    model: "<p><b>Focal length.</b> Assume square pixels, no skew, no distortion and the principal point at the centre. For pixel i with offsets (u′, v′) and predicted point (x, y, z), the pinhole model says u′ = f·x/z and v′ = f·y/z. Least squares with confidence weights w: minimize Σw[(u′ − fa)² + (v′ − fb)²], a = x/z, b = y/z; the derivative gives f = Σw(u′a + v′b)/Σw(a² + b²). DUSt3R minimizes the unsquared residual instead, solved by Weiszfeld iterations (weights w/r), which is robust to outliers. Camera 2's focal length comes from X<sup>2,2</sup> of the swapped pass. Breaks with an off-centre principal point (crops), distortion, or noisy rays: noise in a, b biases least squares low (errors in variables), so weight by confidence.</p><p><b>Pose.</b> With world-to-camera poses, X<sup>2,2</sup> = R₂X + t₂ and X<sup>2,1</sup> = R₁X + t₁ for the same pixels; eliminating X gives X<sup>2,1</sup> = R₁R₂ᵀX<sup>2,2</sup> + (t₁ − R₁R₂ᵀt₂), so the rotation is camera-2-to-camera-1 and the translation is camera 2's centre in camera 1's frame. The two passes are normalized separately, so fit a similarity: weighted Umeyama (SVD of the cross-covariance, determinant fix, scale from the trace). Breaks with outliers (squared cost), near-degenerate point sets, and the translation length is arbitrary without metric training. A robust alternative is PnP with RANSAC on (pixel of image 2, its point in X<sup>2,1</sup>) once f is known.</p>",
+    must: ["Pinhole assumptions and the closed-form least-squares f", "Eliminating the world point to get R = R₁R₂ᵀ and t = camera 2's centre in camera 1's frame", "A scale is needed because each pass is normalized; Umeyama solves the similarity"],
+    nice: ["Weiszfeld / IRLS for robustness and the low bias of least squares under ray noise"],
+    senior: ["Prefers PnP + RANSAC or confidence weighting in practice, and states that translation length is meaningless without metric supervision"],
+    flags: ["Tries to get focal length from a depth map alone", "Forgets the swapped pass or the scale between passes"],
+    follow: ["How would you recover the full K when the principal point is unknown?", "What changes for a fisheye camera?"] },
+  { id: "oecomp", code: "X", label: "Compare & contrast", diff: 2,
+    prompt: "Compare DUSt3R, VGGT and π³ with each other and with COLMAP: what each takes as input, what it outputs, how it handles many views, frame and scale, and what it costs.",
+    model: "<p><b>COLMAP</b>: many calibrated or uncalibrated images; features, verification, incremental registration, triangulation, bundle adjustment; sparse points and cameras; accuracy improves with views; minutes to hours; fails with few views, low overlap or no texture; scale arbitrary (Sim(3) gauge).</p><p><b>DUSt3R</b> (CVPR 2024): two images, no calibration; two pointmaps in camera 1's frame with confidences; cameras, matches and depth by fitting; many views by all pairs or retrieved pairs plus global alignment with per-edge scales (seconds to minutes, quadratic pairs); normalized scale.</p><p><b>VGGT</b> (CVPR 2025): one to hundreds of images in one pass; 24 blocks of frame-wise and global attention on DINOv2 tokens; cameras, depth, points, uncertainties and tracks; first view defines the frame via special tokens; target-only normalization; 0.2 s for a 10-frame scene against about 7 s for DUSt3R with alignment, and camera AUC@30 of 88.2 against 76.7 on CO3Dv2 (VGGT's Table 1); memory 40.63 GB at 200 frames; adding BA raises AUC further.</p><p><b>π³</b> (ICLR 2026): like VGGT but permutation-equivariant, no reference view, local pointmaps per view, relative-pose loss after an optimal scale; 959 M parameters, faster (57.4 against 43.2 FPS in its Table 4) and robust to input order.</p>",
+    must: ["Inputs and outputs of each", "Pairs + global alignment vs one pass vs incremental SfM", "Reference frame and scale handling"],
+    nice: ["Cites the AUC and time numbers from one table"],
+    senior: ["Explains when COLMAP still wins (many views, accuracy at scale) and the hybrid (feed-forward init + BA)"],
+    flags: ["Claims feed-forward models are strictly better than SfM", "Mixes numbers from different papers' protocols"],
+    follow: ["Why does π³ supervise relative rather than absolute poses?", "How would you scale VGGT to 5,000 images?"] },
+  { id: "oedebug", code: "D", label: "Debug scenario", diff: 3,
+    prompt: "Your team uses a VGGT-style model to reconstruct shop interiors from 15 phone photos. Reported accuracy is good, but customers complain that (a) a large poster wall looks like a real corridor receding, and (b) the fused point cloud has doubled shelves. How do you investigate?",
+    model: "<p><b>(a) Poster wall.</b> This is the cue-conflict failure: the model reads depth from the picture's content rather than parallax (the December 2026 study measured parallax weights of 0.01–0.16 at about one patch of parallax). Check how much the views around the poster actually move (parallax in pixels), whether the poster fills the crops, and whether cameras are still right (context corrects cameras but not depth inside the picture). Fixes: verify with geometry (plane sweep or MVS with the predicted cameras in that region; a plane fit where the wall should be flat), ask users to include the poster's edges and surroundings, add a depth sensor where available, fine-tune on data where appearance and shape disagree, and score depth inside pictures separately in evaluation.</p><p><b>(b) Doubled shelves.</b> Views disagree in scale or pose. Check the evaluation first: if accuracy was computed after a separate alignment per view (or per-frame depth scale), it hides exactly this inconsistency; re-score with one Sim(3) per scene. Then check conventions when fusing (camera-to-world vs world-to-camera, quaternion order, whether depths and cameras are in the same normalized units), use depth unprojected with the predicted cameras rather than mixing heads, and add bundle adjustment on predicted tracks to make the views consistent.</p>",
+    must: ["Names the cue conflict and checks parallax and context", "Recognizes per-view alignment hiding multi-view inconsistency", "Proposes geometric verification or BA"],
+    nice: ["Checks pose conventions and unit consistency between heads"],
+    senior: ["Changes the evaluation (global alignment, picture regions scored separately) so the problem cannot recur unseen"],
+    flags: ["Blames noise and suggests only more training data", "Trusts confidence maps to flag the poster"],
+    follow: ["How would you detect picture-like regions automatically?", "What metric would have caught (b) before release?"] },
+  { id: "oesys", code: "S", label: "System design", diff: 3,
+    prompt: "Design a service that builds a 3D model and floor dimensions of an apartment from 20–60 phone photos taken by estate agents, returned in under a minute, with room dimensions accurate to about 2%.",
+    model: "<p><b>Capture</b>: an app that guides overlap (each photo shares content with the previous), records EXIF focal length and, if available, the phone's VIO poses and depth; reject blurred frames. <b>Reconstruction</b>: one feed-forward pass (VGGT, π³ or a model that accepts the phone's intrinsics and poses such as MapAnything) gives cameras, depth and points in seconds for 20–60 views (VGGT: about 1 s for 50 frames on an H100). Then bundle adjustment on predicted tracks for consistency (VGGT + BA raised AUC@30 from 85.3 to 93.5 on RealEstate10K in about 2 s). <b>Scale</b>: 2% needs metric scale from a measured source, not the prior: phone VIO poses, a depth sensor, or a reference object; a metric model's scale is a fallback with a confidence check. <b>Floor plan</b>: detect floor and walls as planes in the fused cloud, fit a Manhattan layout, measure. <b>Quality gates</b>: reprojection error of tracks, overlap between consecutive photos, coverage of each room, and regions with mirrors, windows or large posters flagged (cue conflict). <b>Evaluation</b>: a test set of apartments with laser-measured dimensions, errors per room and per capture condition, scored with SE(3) alignment when metric scale is claimed.</p>",
+    must: ["Feed-forward pass plus BA for speed and consistency", "A measured source of metric scale for 2% accuracy", "Quality gates and a test set with real measurements"],
+    nice: ["Uses phone intrinsics/poses as optional inputs; plane-based floor plan"],
+    senior: ["Identifies failure modes (mirrors, windows, posters, low overlap) and product behaviour when they occur"],
+    flags: ["Relies on the model's inferred scale for 2%", "No evaluation with ground-truth dimensions"],
+    follow: ["How would you handle a room captured with only two photos?", "What would you change to run on the phone itself?"] },
+  { id: "oepaper", code: "P", label: "Paper discussion", diff: 3,
+    prompt: "Discuss the December 2026 cue-conflict study of feed-forward 3D models: what it measured, how, what it found, its limitations, and what you would change in your own evaluation.",
+    model: "<p><b>Question</b>: do feed-forward models use parallax or picture content when they disagree? <b>Method</b>: photographs with measured depth projected anamorphically onto unrelated surfaces, so one view looks like an undistorted photo while the others follow the true surface; predicted log depth regressed on the depicted and the true log depth, giving a picture weight and a parallax weight; camera error compared with a matched consistent scene. <b>Findings</b>: at about one patch of parallax (10° span), 10 models gave parallax 0.01–0.16, a plane sweep 0.97 with true cameras; at 40°, VGGT, π³ and MapAnything reached only 0.15–0.20, Depth Anything 3's large model 0.78 at 60°; camera translation error rose by 33–56° across 7 models; visible context corrected cameras but not depth inside the picture; printed anamorphic sheets filmed with a phone showed the effect when cropped tightly; fine-tuning VGGT on images whose appearance predicts shape poorly raised its parallax weight by 0.61. <b>Limitations</b>: a preprint, not peer reviewed; an adversarial, rare configuration; the regression model is one way to summarize cue use; real-world frequency of the effect unknown. <b>Practice</b>: score depth in pictures, screens, posters and mirrors separately; include cue-conflict cases in test sets; verify safety-relevant depth with geometry or sensors; prefer wider baselines and visible context in capture.</p>",
+    must: ["The anamorphic setup and the cue-weight regression", "Main numbers: parallax weights 0.01–0.16 vs 0.97 for plane sweep; camera bias", "Limitations, including preprint status"],
+    nice: ["Context fixes cameras but not depth; the fine-tuning result"],
+    senior: ["Turns it into evaluation and product changes, and relates it to shortcut learning"],
+    flags: ["Concludes that feed-forward models are useless", "Presents preprint numbers as settled"],
+    follow: ["How would you design a training set that raises parallax weight without hurting accuracy?", "Would a model with a BA stage show the same depth error?"] }
+];
 
 Course.lesson({
   id: "m15-l10",
