@@ -527,7 +527,7 @@ const Mv = (function () {
   function render() {
     const o = state(), r = g11Check(o), bi = box;
     $("#g11MvMo").textContent = o.kind === "scale" ? "+" + Math.round(100 * o.m) + "%" : o.m.toFixed(2) + " m";
-    const az = (k) => (ROOM.azimuths[k] > 0 ? "+" : "") + ROOM.azimuths[k] + "°";
+    const az = (k) => (ROOM.azimuths[k] > 0 ? "+" : ROOM.azimuths[k] < 0 ? "−" : "") + Math.abs(ROOM.azimuths[k]) + "°";
     /* views */
     const v1 = $("#g11MvV1"), v2 = $("#g11MvV2"); clear(v1); clear(v2);
     const edited = ROOM.boxes.map(b => (b.n === o.box ? g11EditedBox(b, o.kind, o.m) : b));
