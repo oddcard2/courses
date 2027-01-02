@@ -1,0 +1,421 @@
+    <!-- ===================== OVERVIEW ===================== -->
+    <section class="sec" id="intro" data-title="Overview">
+      <div class="slide hero">
+        <div class="eyebrow">Module 15 · 3D Vision, Depth and Scene Reconstruction</div>
+        <h1>Feed-forward 3D reconstruction</h1>
+        <p class="lede">Lessons <a href="#m15-l01">15.1</a> to <a href="#m15-l03">15.3</a> built 3D from geometry: match features, estimate cameras, triangulate, refine with bundle adjustment, then densify with multi-view stereo. It is accurate when there are many overlapping, textured views, and it takes minutes to hours. Since 2024 a different family of models takes a handful of photos with no calibration and returns cameras, depth and a 3D point for every pixel in one forward pass, in well under a second. This lesson explains how: DUSt3R's pointmaps and its confidence-weighted loss, how focal length and pose are read back out of a pointmap, MASt3R's matching head, VGGT's alternating attention, and the models that followed in 2025 and 2026 (π³, MapAnything, Depth Anything 3, VGGT-Ω). It then covers how these models are trained and evaluated, where they fail (including a December 2026 study in which pictures inside the scene fool every model tested when parallax is small), and when a senior engineer should still reach for COLMAP.</p>
+        <div class="meta">
+          <span class="pill core">Core · pointmaps, alternating attention, evaluation after alignment</span>
+          <span class="pill">≈ 115 min</span>
+          <span class="pill">Builds on <a href="#m15-l01">15.1</a>, <a href="#m15-l02">15.2</a>, <a href="#m15-l03">15.3</a>, <a href="#m15-l04">15.4</a>, <a href="#m10-l03">10.3</a></span>
+          <span class="pill">Leads to <a href="#m15-l11">15.11</a>, <a href="#m16-l04">16.4</a></span>
+        </div>
+      </div>
+      <div class="slide">
+        <h3>After this lesson you can</h3>
+        <ul class="objectives">
+          <li><span>explain why SfM and MVS break with few views, low overlap or no texture, and what a learned prior adds;</span></li>
+          <li><span>define a pointmap, describe DUSt3R's architecture and its confidence-weighted, scale-normalized loss, and derive the optimal confidence;</span></li>
+          <li><span>recover focal length from a pointmap in closed form and relative pose with Procrustes, and say when each breaks;</span></li>
+          <li><span>describe MASt3R, CUT3R, Fast3R and VGGT, and count the cost of frame-wise, global and alternating attention;</span></li>
+          <li><span>compare π³, MapAnything, Depth Anything 3 and VGGT-Ω by what they predict, how they fix the reference frame and the scale, and what they are trained on;</span></li>
+          <li><span>evaluate a feed-forward reconstruction honestly (pose AUC, accuracy and completeness, depth after alignment) and name its failure modes;</span></li>
+          <li><span>choose between a classical pipeline, a feed-forward model and a hybrid for a given number of views, overlap, accuracy and time budget.</span></li>
+        </ul>
+        <details class="why"><summary data-k="How to use">How the "Why?" blocks in this lesson work</summary><div class="why-body">
+          <p>The main text gives every claim with a short reason. Blocks like this one hold the full explanation: the step-by-step argument, a worked example with numbers, and what to say in an interview. They are optional. Skip them on a first read if the short reason is enough, and open them when you could not defend the claim to an interviewer who keeps asking "why?". The buttons in the overview open or close all of them at once.</p>
+        </div></details>
+        <div class="note"><b>Conventions in this lesson.</b> Cameras use OpenCV axes (x right, y down, z forward). A pose stored <i>world-to-camera</i> maps a world point to camera coordinates, \(x_c = R X + t\), and the camera centre is \(C = -R^\top t\); a pose stored <i>camera-to-world</i> is the inverse. Feed-forward models differ here, and the difference is a classic bug: DUSt3R and VGGT express everything in the first camera's frame (its pose is the identity), π³ has no reference frame at all, and several released codebases return camera-to-world matrices. Points are column vectors. The module's shared room (lesson <a href="#m15-l01">15.1</a>) has its world y axis pointing up; the code converts to camera axes. The camera model itself, \(x \sim K[R \mid t]X\), is taught in <a href="#m15-l01">15.1</a>, and Procrustes and Umeyama alignment in <a href="#m15-l02">15.2</a>.</div>
+      </div>
+      <div class="slide">
+        <div class="note"><b>Where this lesson sits in the module.</b> On the module's first thread, <i>what is measured and what is inferred</i>, these models sit at the inferred end: they still use parallax between views when it is there, but where it is weak they fall back on what scenes usually look like, learned from millions of training images. That is why they work from two photos with little overlap, and also why part 2's cue-conflict study can fool them. On the second thread, <i>which representation</i>, they introduce the <b>pointmap</b>: an image-shaped array holding a 3D point per pixel, which carries depth, camera intrinsics and relative pose at once. Depth Anything 3 replaces it with a depth map plus a ray map; MapAnything factors it into rays, depths, poses and one metric scale.</div>
+      </div>
+    </section>
+
+    <!-- ===================== HISTORY ===================== -->
+    <section class="sec" id="history" data-title="Where this comes from">
+      <div class="slide">
+        <h2>Where this comes from</h2>
+        <div class="prose">
+          <p><b>The classical answer, and its price.</b> By 2016 the geometric pipeline was mature. COLMAP (Schönberger and Frahm, CVPR 2016; lesson <a href="#m15-l02">15.2</a>) turned an unordered photo collection into cameras and sparse points, and PatchMatch or MVSNet-style multi-view stereo (<a href="#m15-l03">15.3</a>) made them dense. Each stage assumes the previous one worked: no matches, no relative pose; no pose, no triangulation; no triangulation, no bundle adjustment. With two photos of a room taken from opposite corners, a white wall, or a phone video with little camera motion, the first stage already fails, and nothing downstream can recover.</p>
+          <p><b>Learning the pieces.</b> Networks first replaced single stages. Shotton et al.'s scene coordinate regression (CVPR 2013) predicted, for every pixel of an RGB-D image, the 3D point it sees in a known scene's coordinates, and computed the camera from those 2D–3D pairs: an early per-pixel 3D target, but for one scene at a time. PoseNet (Kendall, Grimes and Cipolla, ICCV 2015) regressed a camera pose directly from an image. Sattler et al. (CVPR 2019) then showed that such absolute pose regression behaves more like image retrieval than like geometry and did not consistently beat a retrieval baseline. DeMoN (Ummenhofer et al., CVPR 2017) estimated depth and camera motion from two images with stacked encoder–decoders and argued that a network that learns to match generalizes better than one that reads depth from one image. Learned features and matchers (SuperPoint, SuperGlue, LightGlue; lesson <a href="#m15-l01">15.1</a>) and learned MVS (<a href="#m15-l03">15.3</a>) improved single stages while keeping the pipeline.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why did direct pose regression disappoint, when direct pointmap regression later worked?</summary><div class="why-body">
+          <ol>
+            <li><b>A pose is six numbers for the whole image.</b> A network that maps an image to six numbers can learn "this view looks like training view 217, whose pose was such and such", which is retrieval with interpolation. Sattler et al. showed exactly this behaviour: it does not extrapolate to poses far from the training trajectories.</li>
+            <li><b>A pointmap is dense and local.</b> Each pixel's 3D point depends mostly on what that pixel and its neighbours show, plus its correspondence in the other view. Dense prediction is what convolutional and transformer decoders do well (segmentation, depth).</li>
+            <li><b>Geometry is recovered, not regressed.</b> From a dense pointmap the camera follows by a robust fit over thousands of points (this lesson's M1 and M2), so a few bad pixels do not move it much. A regressed pose has no such redundancy.</li>
+            <li><b>Scale of training.</b> PoseNet was trained per scene. DUSt3R was trained on about 8.5 million image pairs from eight datasets, so the network has to learn geometry that transfers, not a scene's layout.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Regressing six pose numbers behaves like retrieval (Sattler 2019). Regressing a point per pixel gives thousands of redundant constraints, and the camera is then fitted, not guessed."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="prose">
+          <p><b>DUSt3R (2024).</b> Wang, Leroy, Cabon, Chidlovskii and Revaud at NAVER LABS Europe (arXiv December 2023, CVPR 2024) dropped the pipeline. Give a transformer two images with no calibration and no poses; it predicts, for every pixel of both, a 3D point expressed in the <i>first</i> camera's frame, with a confidence. Depth, focal length, relative pose and dense matches all follow from those two pointmaps by simple fits. The network was initialized from CroCo (Weinzaepfel et al., NeurIPS 2022), a self-supervised model pretrained to complete a masked image from a second view of the same scene, a pretext task that already needs 3D understanding. MASt3R (Leroy, Cabon and Revaud, ECCV 2024) added a matching head and metric-scale outputs.</p>
+          <p><b>From pairs to many views.</b> DUSt3R handles more than two images by running every pair and then aligning all pairwise pointmaps in one frame by optimization. In 2025 models began to take all views at once: Fast3R (Yang et al., CVPR 2025) in one forward pass for more than a thousand images, CUT3R (Wang et al., CVPR 2025) as a recurrent model updating a persistent state with each frame, and VGGT (Wang, Chen, Karaev, Vedaldi, Rupprecht and Novotny, Oxford and Meta; CVPR 2025) as one large transformer that predicts cameras, depth, pointmaps and point tracks for up to hundreds of views. VGGT received the CVPR 2025 Best Paper award.</p>
+          <p><b>After VGGT.</b> π³ (ICLR 2026) removed the privileged first view; MapAnything (3DV 2026) accepted optional intrinsics, poses and depth and predicted metric scale; Depth Anything 3 (arXiv November 2025, ICLR 2026) reduced the target to depth plus a ray per pixel; VGGT-Ω (arXiv May 2026, CVPR 2026) scaled model and data and added dynamic scenes. A cue-conflict study (arXiv preprint, December 2026) measured how much these models rely on parallax at all.</p>
+        </div>
+        <ol class="timeline" aria-label="Milestones">
+          <li><span class="yr">2013</span><span class="ev">Scene coordinate regression: a 3D point per pixel, one scene</span></li>
+          <li><span class="yr">2015</span><span class="ev">PoseNet: camera pose regressed from one image</span></li>
+          <li><span class="yr">2016</span><span class="ev">COLMAP: the classical pipeline at its most robust</span></li>
+          <li><span class="yr">2017</span><span class="ev">DeMoN: depth and motion from two images</span></li>
+          <li><span class="yr">2019</span><span class="ev">Sattler et al.: pose regression behaves like retrieval</span></li>
+          <li><span class="yr">2022</span><span class="ev">CroCo: cross-view completion pretraining</span></li>
+          <li class="now"><span class="yr">2024</span><span class="ev">DUSt3R (pointmaps) and MASt3R (matching, metric scale)</span></li>
+          <li><span class="yr">2025</span><span class="ev">Fast3R, CUT3R, VGGT (best paper), π³, MapAnything, Depth Anything 3</span></li>
+          <li><span class="yr">2026</span><span class="ev">VGGT-Ω (scaling, dynamic scenes); cue-conflict study</span></li>
+        </ol>
+      </div>
+      <div class="slide">
+        <h3>Papers to read</h3>
+        <div class="papers">
+          <article class="paper"><span class="tag">Milestone</span><h4><a href="https://arxiv.org/abs/2312.14132" target="_blank" rel="noopener">DUSt3R: Geometric 3D Vision Made Easy</a></h4><span class="cite">Wang, Leroy, Cabon, Chidlovskii, Revaud · CVPR · 2024</span><p class="read"><b>Read:</b> section 3: the pointmap, the two losses, and the downstream fits for focal length, pose and global alignment.</p></article>
+          <article class="paper"><span class="tag">Milestone</span><h4><a href="https://arxiv.org/abs/2406.09756" target="_blank" rel="noopener">Grounding Image Matching in 3D with MASt3R</a></h4><span class="cite">Leroy, Cabon, Revaud · ECCV · 2024</span><p class="read"><b>Read:</b> the matching head, the metric loss and fast reciprocal matching.</p></article>
+          <article class="paper"><span class="tag">Milestone</span><h4><a href="https://arxiv.org/abs/2503.11651" target="_blank" rel="noopener">VGGT: Visual Geometry Grounded Transformer</a></h4><span class="cite">Wang, Chen, Karaev, Vedaldi, Rupprecht, Novotny · CVPR (best paper) · 2025</span><p class="read"><b>Read:</b> the architecture, the loss and its normalization, Table 1 (poses) and the attention ablation.</p></article>
+          <article class="paper"><span class="tag">Many views</span><h4><a href="https://arxiv.org/abs/2501.12387" target="_blank" rel="noopener">Continuous 3D Perception Model with Persistent State (CUT3R)</a></h4><span class="cite">Wang, Zhang, Holynski, Efros, Kanazawa · CVPR · 2025</span><p class="read"><b>Read:</b> how the state is read and updated per frame.</p></article>
+          <article class="paper"><span class="tag">2025</span><h4><a href="https://arxiv.org/abs/2507.13347" target="_blank" rel="noopener">π³: Permutation-Equivariant Visual Geometry Learning</a></h4><span class="cite">Wang, Zhou, Zhu, et al. · ICLR · 2026</span><p class="read"><b>Read:</b> why a reference view hurts, and the relative-pose and scale-invariant losses.</p></article>
+          <article class="paper"><span class="tag">2025</span><h4><a href="https://arxiv.org/abs/2509.13414" target="_blank" rel="noopener">MapAnything: Universal Feed-Forward Metric 3D Reconstruction</a></h4><span class="cite">Keetha, Müller, Schönberger, Porzi, et al. · 3DV · 2026</span><p class="read"><b>Read:</b> the factored representation (rays, depths, poses, one scale) and how optional inputs are encoded.</p></article>
+          <article class="paper"><span class="tag">2025</span><h4><a href="https://arxiv.org/abs/2511.10647" target="_blank" rel="noopener">Depth Anything 3: Recovering the Visual Space from Any Views</a></h4><span class="cite">Lin, Chen, Liew, et al. · ICLR · 2026</span><p class="read"><b>Read:</b> the depth-ray target and how cameras are recovered from rays (then lesson <a href="#m15-l04">15.4</a> for its monocular side).</p></article>
+          <article class="paper"><span class="tag">2026</span><h4><a href="https://arxiv.org/abs/2605.15195" target="_blank" rel="noopener">VGGT-Ω</a></h4><span class="cite">Wang, Chen, Zhang, et al. · CVPR · 2026</span><p class="read"><b>Read:</b> register attention, the data pipeline for dynamic scenes, and the scaling curves.</p></article>
+          <article class="paper"><span class="tag">Preprint</span><h4><a href="https://arxiv.org/abs/2612.03965" target="_blank" rel="noopener">Picture over Parallax: A Cue-Conflict Study of Feed-Forward 3D Reconstruction Models</a></h4><span class="cite">Zhan, Li, Li · arXiv preprint · December 2026</span><p class="read"><b>Read:</b> the anamorphic test, the cue-weight regression, and the recommendations for evaluators.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== WHY FEED-FORWARD ===================== -->
+    <section class="sec" id="whyff" data-title="Why feed-forward">
+      <div class="slide">
+        <h2>Why feed-forward reconstruction</h2>
+        <div class="prose">
+          <p>The classical pipeline is a chain of estimators, each with a hard failure mode, and the chain is only as strong as its weakest link:</p>
+          <ul>
+            <li><b>Matching needs texture and overlap.</b> Keypoints need corners and blobs; a white wall or a glossy floor gives few, and repeated windows give wrong ones. Two photos taken 90° apart share little of the scene and often fail geometric verification altogether (lesson <a href="#m15-l01">15.1</a>).</li>
+            <li><b>Relative pose needs baseline.</b> With tiny camera motion, translation is ambiguous and depth uncertainty grows like \(Z^2/(fB)\) (15.1, M4). With pure rotation there is no depth at all.</li>
+            <li><b>Incremental SfM needs a good seed.</b> A bad initial pair or a wrong registration corrupts everything added afterwards (<a href="#m15-l02">15.2</a>).</li>
+            <li><b>Dense MVS needs known cameras</b> and photo-consistency, which fails on reflections and textureless surfaces (<a href="#m15-l03">15.3</a>).</li>
+            <li><b>It takes time.</b> Matching all pairs is quadratic in the number of images, and bundle adjustment runs again and again as the model grows.</li>
+          </ul>
+          <p>A feed-forward model replaces the chain by one learned function from images to geometry. It cannot beat geometry where geometry is well posed and the data are good; it wins where the classical chain breaks, because it has seen millions of scenes and can fall back on what rooms, streets and objects usually look like. The first thread of this module applies directly: <i>where parallax is strong, it is measured; where it is weak, it is inferred</i>, and a senior engineer has to know which case a given output is in.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why can a network reconstruct from two views that share almost nothing, when geometry cannot?</summary><div class="why-body">
+          <ol>
+            <li><b>Geometry needs shared points.</b> The epipolar constraint, triangulation and bundle adjustment all work on the same physical point seen in both images. With no common points, the two views are two separate monocular problems, and their relative pose is unconstrained.</li>
+            <li><b>Priors fill the gap.</b> Each image alone still has monocular depth cues (lesson <a href="#m15-l04">15.4</a>): the floor's perspective, the known size of a chair, where walls meet. A network trained on many rooms can place both views in a plausible common layout: the chair seen in one corner and the door seen in the other fit a rectangular room.</li>
+            <li><b>A few shared regions go a long way.</b> If the views share even part of one box, a learned matcher finds correspondences that hand-crafted features miss under large viewpoint change, because it matches by what the region is, not by pixel patterns alone.</li>
+            <li><b>The price is that the answer can be wrong without warning.</b> A prior gives the most likely layout, not the true one. Geometry, when it works, gives an answer with a well-defined uncertainty; a prior gives a confident-looking answer that may be a hallucinated room.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> The shared room's cameras at −30° and +30° are 5.0 m apart (\(2 \cdot 5 \sin 30^\circ\)) and both see boxes A to E. Replace them by one camera at 0° and one behind the boxes looking back: only box D's back face and the far floor might be shared. COLMAP has nothing to verify; a feed-forward model still returns two poses, and whether they are right depends on how typical the room is.</p></div>
+          <p class="tip"><b>In an interview:</b> "Geometry needs shared points; a learned prior needs only typical scenes. That is why feed-forward models work at low overlap, and why their outputs there must be treated as estimates, not measurements."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <h3>What the new models predict</h3>
+        <div class="scroll-x">
+          <table>
+            <thead><tr><th>Model</th><th>Input</th><th>Output per pixel</th><th>Cameras</th><th>Frame and scale</th></tr></thead>
+            <tbody>
+              <tr><td>DUSt3R (2024)</td><td>2 images</td><td>3D point, confidence</td><td>fitted afterwards</td><td>view 1's frame; normalized scale</td></tr>
+              <tr><td>MASt3R (2024)</td><td>2 images</td><td>3D point, confidence, 24-dim matching feature</td><td>fitted afterwards</td><td>view 1's frame; metric</td></tr>
+              <tr><td>CUT3R (2025)</td><td>a stream</td><td>3D point (own frame and first frame's), confidence</td><td>predicted per frame</td><td>first frame's; metric</td></tr>
+              <tr><td>VGGT (2025)</td><td>1 to hundreds</td><td>depth, 3D point, uncertainties, track features</td><td>predicted (quaternion, translation, field of view)</td><td>view 1's frame; normalized</td></tr>
+              <tr><td>π³ (2025)</td><td>any number</td><td>3D point in its own camera's frame, confidence</td><td>predicted, up to a similarity</td><td>no reference view</td></tr>
+              <tr><td>MapAnything (2025)</td><td>images + optional K, poses, depth</td><td>ray direction, depth along the ray</td><td>predicted; one metric scale factor</td><td>view 1's frame; metric</td></tr>
+              <tr><td>Depth Anything 3 (2025)</td><td>1 to many, optional poses</td><td>depth, ray (origin and direction)</td><td>from the rays, or a small head</td><td>world frame; normalized</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="figcap">Summarized from each paper's method section. "Normalized" means the network outputs geometry up to one global scale, learned from training targets divided by their mean distance to the origin; metric models predict metres. Part 2 compares them in detail.</p>
+      </div>
+    </section>
+
+    <!-- ===================== DUSt3R ===================== -->
+    <section class="sec" id="dust3r" data-title="DUSt3R and pointmaps">
+      <div class="slide">
+        <h2>DUSt3R: two pointmaps in one frame</h2>
+        <div class="prose">
+          <p>A <b>pointmap</b> \(X \in \mathbb{R}^{H \times W \times 3}\) stores one 3D point per pixel: the point that pixel sees. For one camera in its own frame, with intrinsics \(K\) and depth \(D\), it is the unprojection \(X_{ij} = D_{ij} K^{-1} [j, i, 1]^\top\) (pixel column \(j\), row \(i\)). DUSt3R predicts two pointmaps for an image pair, <i>both in camera 1's frame</i>:</p>
+          <ul>
+            <li>\(X^{1,1}\): what each pixel of image 1 sees, in camera 1's coordinates;</li>
+            <li>\(X^{2,1}\): what each pixel of image 2 sees, also in camera 1's coordinates;</li>
+            <li>a confidence \(C^{v,1}_i > 1\) for every pixel \(i\) of each view \(v\).</li>
+          </ul>
+          <p>The notation \(X^{n,m}\) reads "pixels of image \(n\), in camera \(m\)'s frame". Putting both in one frame is the key choice: the network must implicitly solve for the relative pose, and everything classical (focal length, pose, matches, depth) can be read back out by fitting.</p>
+        </div>
+        <div class="scroll-x"><svg class="diag ffr-arch" id="ffrArch" viewBox="0 0 470 325" role="img" aria-label="Two architectures. Top: DUSt3R encodes image 1 and image 2 with one shared ViT encoder, then two decoders exchange information by cross-attention and output pointmaps X one-one and X two-one, both in camera 1's frame, with confidences. Bottom: VGGT turns all N images into DINO patch tokens, passes them through alternating frame-wise and global attention blocks, and outputs cameras, depth and points, and tracking features."></svg></div>
+        <p class="figcap">Top: DUSt3R runs on one pair; more images need many pairs and a global alignment. Bottom: VGGT (later in this part) processes all views together.</p>
+      </div>
+      <div class="slide">
+        <h3>Architecture and training</h3>
+        <div class="prose">
+          <p>Both images go through the <b>same ViT-Large encoder</b> (shared weights; lesson <a href="#m10-l03">10.3</a> for ViTs and patches). Two <b>ViT-Base decoders</b>, one per view, then alternate self-attention within their own view, <b>cross-attention to the other view's tokens</b> (lesson <a href="#m10-l01">10.1</a>), and an MLP in every block, so each view's tokens learn where they are relative to the other view. A DPT head on each decoder outputs the pointmap and the confidence. Decoder 1 is trained to output points in its own frame; decoder 2 must output its pixels' points in the <i>other</i> camera's frame, which is where the relative pose is learned.</p>
+          <p>DUSt3R was trained on about 8.5 million pairs from eight datasets spanning indoor scans, object-centric captures, driving, synthetic scenes and Internet photos (Habitat, MegaDepth, ARKitScenes, Static Scenes 3D, BlendedMVS, ScanNet++, CO3D-v2, Waymo), first at 224 × 224 and then at 512 pixels on the longer side, from a CroCo v2 initialization. Ground-truth pointmaps come from depth sensors, MVS reconstructions or renderings, with the known camera poses used to move view 2's points into view 1's frame.</p>
+          <p>At test time one forward pass on a pair took about 40 ms on an H100 (the paper's figure for building its pair graph).</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why pretrain with cross-view completion (CroCo) rather than ImageNet classification?</summary><div class="why-body">
+          <ol>
+            <li><b>The pretext task needs 3D.</b> CroCo masks most of one image and asks the model to reconstruct it from the unmasked remainder plus a second view of the same scene. To copy content from the second view to the right place in the first, the model must implicitly work out which parts correspond, which depends on depth and relative pose.</li>
+            <li><b>Classification throws geometry away.</b> A label like "living room" is invariant to viewpoint; the features that predict it need not encode where things are. Lesson <a href="#m11-l01">11.1</a>'s self-supervised methods keep more spatial information, but only cross-view tasks force correspondence.</li>
+            <li><b>The architecture transfers directly.</b> CroCo's encoder–decoder with cross-attention between views is exactly DUSt3R's layout, so the weights initialize the whole network, not only the encoder.</li>
+            <li><b>Evidence.</b> DUSt3R's multi-view depth table (Table 3, the setting with neither poses nor a depth range, scored after alignment) reports an average AbsRel of 4.73 for its 512-pixel model, 6.85 for its 224-pixel model and 9.37 for a variant trained without the CroCo initialization.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "CroCo's pretext task, completing one view from another, already requires correspondence, so it is the right initialization for a two-view geometry network; classification features are viewpoint-invariant by design."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <h3>The loss: scale-normalized regression with confidence</h3>
+        <div class="prose">
+          <p>A pair of images does not determine scale: the same photos could show a doll's house or a real house (lesson <a href="#m15-l04">15.4</a>, M1). DUSt3R therefore compares prediction and ground truth after dividing each by its own mean distance to the origin:</p>
+          \[ \ell_{\text{regr}}(v, i) = \Big\| \tfrac{1}{z} X^{v,1}_i - \tfrac{1}{\bar z} \bar X^{v,1}_i \Big\|, \]
+          \[ z = \frac{1}{|\mathcal{D}^1| + |\mathcal{D}^2|} \sum_{v \in \{1,2\}} \sum_{i \in \mathcal{D}^v} \| X^{v,1}_i \|, \]
+          <p>with \(\bar z\) the same for the ground truth \(\bar X\) and \(\mathcal{D}^v\) the pixels of view \(v\) that have a valid ground-truth point (sky and missing depth are excluded). Because the regression is per pixel and some pixels are hopeless (reflections, thin structures, far regions), each term is weighted by the predicted confidence:</p>
+          \[ \mathcal{L}_{\text{conf}} = \sum_{v} \sum_{i \in \mathcal{D}^v} C^{v,1}_i \, \ell_{\text{regr}}(v, i) - \alpha \log C^{v,1}_i, \]
+          <p>with \(C = 1 + e^{\tilde C}\) so that \(C > 1\), and \(\alpha\) a hyperparameter. Without the \(-\alpha \log C\) term the network would drive every confidence to its minimum; with it, a pixel earns high confidence only by having small error. The optimum, derived in <a href="#math">M3</a>, is \(C^* = \alpha / \ell\) (or 1 if \(\ell \ge \alpha\)).</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why normalize the prediction as well as the ground truth, rather than only the ground truth?</summary><div class="why-body">
+          <ol>
+            <li><b>Datasets disagree on units.</b> Synthetic scenes, MVS reconstructions (with arbitrary scale) and metric scans are mixed in training. Normalizing the ground truth by its mean distance removes its units: a scene and the same scene scaled by 10 give the same target.</li>
+            <li><b>The network should not have to guess the scale.</b> If only the ground truth were normalized, the network would have to output points whose mean distance is exactly 1, a convention it can learn but that adds one more thing to get right. Normalizing the prediction too makes the loss invariant to the prediction's global scale: any output scale is equally good, so only shape is supervised.</li>
+            <li><b>The cost.</b> The loss has a flat direction (scaling the whole output changes nothing), so the network's output scale is arbitrary and the downstream fits must not depend on it. Focal length (M1) and rotation do not; translation comes out in normalized units, exactly like the essential matrix's translation in <a href="#m15-l01">15.1</a>.</li>
+            <li><b>Metric variants drop it.</b> MASt3R skips the prediction's normalization when the ground truth is metric, so the network learns metres; VGGT normalizes only the ground truth and lets the network learn the convention (M4 compares the choices).</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "DUSt3R's loss divides both prediction and target by their mean distance to the origin, so it supervises shape and relative pose but not scale; metric scale needs a different loss and metric training data."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <div class="bench" id="ffrConf">
+          <header><h3>Confidence loss explorer</h3><span class="eyebrow">Interactive · exact formula</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <label class="ctl"><span>α</span><input type="range" id="ffrCfA" min="5" max="100" step="5" value="20"><output id="ffrCfAO"></output></label>
+              <label class="ctl"><span>Error e of one pixel</span><input type="range" id="ffrCfE" min="0" max="100" step="1" value="50"><output id="ffrCfEO"></output></label>
+            </div>
+            <div class="ffr-two">
+              <svg class="diag" id="ffrCfSvgL" viewBox="0 0 320 290" role="img" aria-label="The loss of one pixel, c times e minus alpha log c, against its confidence c on a log axis, with its minimum marked."></svg>
+              <svg class="diag" id="ffrCfSvgR" viewBox="0 0 320 290" role="img" aria-label="The loss after choosing the best confidence, against the error on a log axis: logarithmic below e equals alpha and linear above, with plain error dashed."></svg>
+            </div>
+            <div class="results" id="ffrCfRes"></div>
+            <div class="scroll-x"><table class="ffr-tab" id="ffrCfTab"></table></div>
+            <p class="figcap">Left: \(L(c) = c\,e - \alpha \log c\) for one pixel with error \(e\) (in normalized units), over \(c \in [1, 60]\); the dot is the optimum \(c^* = \max(1, \alpha/e)\). Right: the loss that remains after the best \(c\), \(\ell(e) = \alpha(1 + \ln(e/\alpha))\) for \(e &lt; \alpha\) and \(e\) above, against the plain error (dashed). Table: five kinds of pixel with illustrative errors (not measured on a real model), their optimal confidences and their share of the total weight in the loss.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> At α = 0.20 the optimum is \(c^* = α/e\): a textured box face with error 0.005 earns \(c^* = 40\), the far floor (0.03) earns 6.67, and the reflection (0.5) and the window (1.5) are clamped at \(c = 1\). The table shows what that does to training: the near box face carries 79.5% of the weight of the five pixels, the two hopeless pixels 2.0% each. Raise α to 1.00 and every unclamped \(c^*\) grows five-fold, but the shares barely move (81.7%, 13.6%, 3.4%, 0.8%, 0.4%): α sets where the clamp starts, not the balance among good pixels. The right panel shows why the loss is robust: below \(e = α\) the remaining loss grows only like \(\ln e\), so a pixel's error can grow tenfold and cost just \(α \ln 10\). Sky has no ground truth, so it never enters the loss; its low confidence at test time is extrapolated from similar ambiguous pixels, which is why thresholds on confidence are used to mask it.</div>
+        </div>
+        <details class="why"><summary data-k="Why">Why is the confidence loss the same thing as a Laplace likelihood with learned noise?</summary><div class="why-body">
+          <ol>
+            <li><b>Laplace likelihood.</b> If a pixel's error \(e\) has a Laplace distribution with scale \(b\), its negative log-likelihood is \(e/b + \log b + \text{const}\).</li>
+            <li><b>Substitute \(c = 1/b\).</b> The negative log-likelihood becomes \(c\,e - \log c\): DUSt3R's loss with \(\alpha = 1\). A general α rescales the log term, which is the same as tempering the likelihood.</li>
+            <li><b>So confidence is inverse predicted noise.</b> The network learns, per pixel, how large its error usually is for that kind of pixel: aleatoric uncertainty. This is the heteroscedastic regression of Kendall and Gal (NeurIPS 2017), applied to pointmaps. VGGT, MapAnything and Depth Anything 3 use the same form for their depth, point and ray uncertainties.</li>
+            <li><b>What the clamp \(c > 1\) changes.</b> A pure likelihood lets \(c \to 0\) on hopeless pixels, ignoring them entirely. With \(c > 1\) they still cost at least \(e\), so the network cannot give up on a large region just because it is hard.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> With α = 0.2, a pixel at error 0.01 sits at \(c^* = 20\) and costs \(0.2(1 + \ln 0.05) = -0.40\); halving its error to 0.005 lowers the loss by \(0.2 \ln 2 = 0.139\), the same gain as halving an error of 0.1 (from 0.061 to −0.077). The log makes the loss care about <i>relative</i> improvement, as a depth metric like AbsRel does.</p></div>
+          <p class="tip"><b>In an interview:</b> "c·e − α log c is a Laplace negative log-likelihood with c as inverse scale: the confidence is learned aleatoric uncertainty, and the optimum is c = α/e."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <h3>Reading cameras out of pointmaps</h3>
+        <div class="prose">
+          <p>The pointmaps hold everything a classical pipeline would estimate. DUSt3R recovers each quantity by a small fit:</p>
+          <ul>
+            <li><b>Focal length.</b> Assume square pixels and the principal point at the image centre. Each pixel \((u, v)\) should project from its predicted point: \(u - c_x \approx f\, x/z\) and \(v - c_y \approx f\, y/z\). One unknown, thousands of equations: least squares gives \(f\) in closed form (<a href="#math">M1</a>). DUSt3R minimizes the unsquared, confidence-weighted residual instead, with the Weiszfeld iteration, which is robust to outliers. Camera 2's focal length comes from running the network on the swapped pair (image 2 first) and fitting \(X^{2,2}\).</li>
+            <li><b>Relative pose.</b> The swapped pass also gives \(X^{2,2}\), image 2's points in its own frame. The same pixels appear in \(X^{2,1}\) in camera 1's frame, so the rigid motion between the two point sets is camera 2's pose in camera 1's frame, plus a scale because each pass has its own normalization. This is the Procrustes problem with scale, solved in closed form by Umeyama's method (lesson <a href="#m15-l02">15.2</a>, M5; applied here in <a href="#math">M2</a>). The paper notes that this closed form is sensitive to noise and outliers and prefers PnP with RANSAC (lesson <a href="#m15-l01">15.1</a>) on the 2D–3D pairs (pixel of image 2, its point in \(X^{2,1}\)) once focal length is known.</li>
+            <li><b>Depth</b> is the z coordinate of \(X^{1,1}\); <b>dense matches</b> are mutual nearest neighbours between \(X^{1,1}\) and \(X^{2,1}\) in 3D, since the same physical point should appear at the same place in both.</li>
+          </ul>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="bench" id="ffrPm">
+          <header><h3>Pointmap to camera on the shared room</h3><span class="eyebrow">Interactive · exact geometry, seeded noise</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <div class="ctl"><span>View 2 azimuth</span><div class="seg" id="ffrPmAz"><button type="button" data-v="0">−30°</button><button type="button" data-v="1">−15°</button><button type="button" data-v="2">15°</button><button type="button" data-v="3">30°</button></div></div>
+              <div class="ctl"><span>Solver</span><div class="seg" id="ffrPmSv"><button type="button" data-v="0">least squares</button><button type="button" data-v="1">robust (IRLS)</button></div></div>
+              <label class="ctl"><span>Noise σ</span><input type="range" id="ffrPmSg" min="0" max="8" step="1" value="2"><output id="ffrPmSgO"></output></label>
+              <label class="ctl"><span>Outliers</span><input type="range" id="ffrPmOut" min="0" max="30" step="5" value="10"><output id="ffrPmOutO"></output></label>
+              <label class="check"><input type="checkbox" id="ffrPmConf"> weight by confidence</label>
+              <button class="btn sm" type="button" id="ffrPmSeed">New noise draw</button>
+            </div>
+            <div class="ffr-two">
+              <svg class="diag" id="ffrPmTop" viewBox="0 0 360 330" role="img" aria-label="Top view of the shared room: the five boxes, camera 1 at azimuth 0, the true camera 2 and the camera 2 estimated from the pointmaps, with view 2's predicted points placed by the estimated pose."></svg>
+              <svg class="diag" id="ffrPmSweep" viewBox="0 0 360 330" role="img" aria-label="Two line charts against noise from 0 to 8 percent: focal length error of view 1 in percent, and rotation error in degrees, for the least-squares and robust solvers, each a median of six noise draws."></svg>
+            </div>
+            <div class="results" id="ffrPmRes"></div>
+            <p class="figcap">The shared room's 0° camera is view 1; view 2 is one of the other arc cameras. Ground-truth pointmaps are ray-cast on a 32 × 24 grid of pixels (every 20th pixel; the floor is a 10 × 13 m patch, and rays that miss it and the boxes are sky with no point, about 300 of the 768 pixels). A simulated network output adds an isotropic 3D error of σ times the depth to every point, and replaces a share of points by outliers with error 0.3 times the depth; the three pointmaps \(X^{1,1}\), \(X^{2,1}\), \(X^{2,2}\) are then divided by one DUSt3R-style normalizer. With "weight by confidence", good pixels get confidence 10 and outliers 1 (a simplification: a real network flags outliers only partly). Focal length: M1's least squares or its iteratively reweighted (Weiszfeld-style) version. Pose: weighted Umeyama from \(X^{2,2}\) to \(X^{2,1}\), plain or iteratively reweighted. The top view flips x so the picture matches what the 0° camera sees. Right: medians over 6 noise draws at each σ, on a 16 × 12 grid, for the current outlier share and weighting.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> With no outliers and σ = 2% (about 10 cm at 5 m), both focal lengths come out within about 1% and the rotation within about 0.4° (medians over 20 draws, view 2 at 15°: 0.59% and 0.39°). Push σ to 5% and then 8% with no outliers: the focal length is biased <i>low</i> (3.6% and 8.8% too small), not just noisier, because noise in the denominator of \(x/z\) is an errors-in-variables problem that shrinks the fitted slope; the bias grows like σ². Now the default, 10% outliers: least squares is pulled far off (median 16.5% focal error, 2.2° rotation, 15° translation direction), the robust solver alone brings that to 1.7%, 0.46° and 3.2°, confidence weighting alone to 2.6%, 0.47° and 2.9°, and both together to 0.78%, 0.44° and 1.65°. Move view 2 from 15° to 30° and the translation direction error roughly halves (at σ = 2% and no outliers, 1.22° to 0.58°): a wider baseline, as in 15.1. Each simulation and solve takes a few to a few tens of milliseconds.</div>
+        </div>
+        <details class="why"><summary data-k="Why">Why does focal length come out of a pointmap at all, when a depth map alone does not give it?</summary><div class="why-body">
+          <ol>
+            <li><b>A pointmap holds directions.</b> The point \(X_{ij}\) seen by pixel \((j, i)\) fixes the ray through that pixel: its direction is \((x/z, y/z, 1)\). Pixel positions are known. The relation between pixel offsets from the centre and ray slopes is exactly the focal length.</li>
+            <li><b>A depth map holds only distances.</b> With depth \(D_{ij}\) alone, any focal length gives a valid unprojection; a wide lens just spreads the same depths over a wider fan of rays. This is why monocular depth models need the focal length for metric 3D (lesson <a href="#m15-l04">15.4</a>, M5) and why predicting points (MoGe) or rays (Depth Anything 3) gives the camera for free.</li>
+            <li><b>Depth errors along the ray do not matter.</b> Moving a point along its own ray keeps \(x/z\) and \(y/z\), so the focal estimate is unchanged. Only errors across the ray bias it, which is why the widget's isotropic noise biases f and pure depth noise would not.</li>
+            <li><b>The assumptions matter.</b> The fit assumes a centred principal point, square pixels and no distortion. A cropped image or a fisheye lens breaks them; the network's points then encode a camera the fit cannot represent.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "A pointmap fixes each pixel's ray, and ray slope against pixel offset is the focal length: a one-parameter least squares. A depth map fixes distances only, so it is compatible with any focal length."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why does noise make the least-squares focal length too small rather than just noisy?</summary><div class="why-body">
+          <ol>
+            <li><b>The regressor is noisy.</b> M1 fits \(u' = f a\) with \(a = x/z\). Here \(a\) comes from the network, with error, while \(u'\) is an exact pixel coordinate. Least squares assumes the error is in the response, not in the regressor.</li>
+            <li><b>Attenuation.</b> Write \(a = a_0 + \eta\). Then \(f_{LS} = \sum u' a / \sum a^2 \approx f \sum a_0^2 / \sum (a_0^2 + \eta^2)\): the noise variance sits only in the denominator, so the slope shrinks towards zero. This is regression dilution, a textbook errors-in-variables effect.</li>
+            <li><b>Size.</b> The shrink factor is about \(1 / (1 + \overline{\eta^2} / \overline{a_0^2})\), second order in the noise, so doubling σ roughly quadruples the bias: the widget's 0.59% at σ = 2% becomes 3.6% at σ = 5%.</li>
+            <li><b>Fixes.</b> Fit in the other direction (predict the ray slope from the pixel), use total least squares, or, best, fit only confident pixels, whose noise is small.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Noise in the predicted rays is noise in the regressor, so plain least squares biases the focal length low, by an amount that grows with the square of the noise; weight by confidence or use total least squares."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <h3>More than two images: global alignment</h3>
+        <div class="prose">
+          <p>DUSt3R sees two images at a time. For \(N\) images it builds a graph: nodes are images, and edges are pairs, either all of them or those an image-retrieval step proposes (lesson <a href="#m08-l05">8.5</a>), with low-confidence pairs filtered out. Each edge \(e = (n, m)\) has its two pointmaps in camera \(n\)'s frame. Global alignment then finds one world pointmap \(\chi^n\) per image, a rigid pose \(P_e\) and a scale \(\sigma_e\) per edge, minimizing the confidence-weighted distance between \(\chi\) and the transformed pairwise predictions:</p>
+          \[ \min_{\chi, P, \sigma} \sum_{e} \sum_{v \in e} \sum_{i} C^{v,e}_i \, \big\| \chi^v_i - \sigma_e P_e X^{v,e}_i \big\|, \quad \text{with } \prod_e \sigma_e = 1. \]
+          <p>The product constraint stops the trivial solution \(\sigma_e = 0\). The world pointmaps can be parameterized by per-image depth, focal length and pose so that they stay consistent with a pinhole camera. The paper solves it by gradient descent, a few hundred steps and seconds on a GPU. It is bundle adjustment's idea (lesson <a href="#m15-l02">15.2</a>) applied to 3D points instead of pixels, with the network's confidences as weights.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why does each edge need its own scale in global alignment?</summary><div class="why-body">
+          <ol>
+            <li><b>Each pair has its own normalization.</b> The network's loss makes every pair's output scale arbitrary (it divides by the mean distance of that pair's points). Pair (1, 2) and pair (1, 3) can describe camera 1's points at different scales.</li>
+            <li><b>A shared world needs one scale.</b> So each edge gets a free scale \(\sigma_e\) that maps its prediction into the world, as monocular SLAM needs Sim(3) rather than SE(3) edges (lesson <a href="#m15-l02">15.2</a>).</li>
+            <li><b>The gauge.</b> Multiplying all \(\sigma_e\) and the world by the same factor changes nothing, so one scale is free; fixing \(\prod \sigma_e = 1\) removes it and, with it, the collapse to zero.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Pairwise outputs are each up to scale, so global alignment solves a similarity per edge, with the product of scales fixed to remove the gauge and the zero solution."</p>
+        </div></details>
+        <details class="why"><summary data-k="Why">Why did global alignment become the bottleneck that VGGT removed?</summary><div class="why-body">
+          <ol>
+            <li><b>Quadratic pairs.</b> All pairs of \(N\) images is \(N(N-1)/2\) forward passes: 4,950 for 100 images, about 3.3 minutes at 40 ms each, before any optimization.</li>
+            <li><b>Iterative optimization.</b> Hundreds of gradient steps over all world pointmaps and edges add seconds to minutes and can land in a poor local minimum if initialization is bad.</li>
+            <li><b>Information is never pooled.</b> Each pair is reasoned about in isolation; a view that would disambiguate pair (1, 2) cannot help unless it is in that pair.</li>
+            <li><b>The numbers.</b> VGGT's Table 1 times DUSt3R at about 7 s and MASt3R at about 9 s per scene (with alignment) against about 0.2 s for VGGT's single pass, at camera AUC@30 of 76.7, 81.8 and 88.2 on CO3Dv2.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "DUSt3R's cost is pairs plus optimization; one network that sees all views at once removes both and lets every view inform every other."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== MASt3R AND STREAMING ===================== -->
+    <section class="sec" id="mast3r" data-title="MASt3R, streaming and many views">
+      <div class="slide">
+        <h2>MASt3R: matching and metric scale</h2>
+        <div class="prose">
+          <p>DUSt3R's matches (nearest neighbours in 3D) are robust under large viewpoint change but not precise: a 3D point error of a few centimetres is several pixels of matching error. <b>MASt3R</b> (Leroy, Cabon and Revaud, ECCV 2024), initialized from DUSt3R, adds a third output per pixel:</p>
+          <ul>
+            <li><b>A matching head</b>: a 2-layer MLP giving a 24-dimensional, unit-norm local feature per pixel, trained with an InfoNCE loss (temperature 0.07) over ground-truth correspondences, the contrastive loss of lesson <a href="#m08-l01">8.1</a>. It is added to the confidence loss with weight 1.</li>
+            <li><b>Metric pointmaps</b>: when the ground truth is metric (10 of its 14 training datasets), the prediction is not normalized, so the network learns metres.</li>
+            <li><b>Fast reciprocal matching</b>: dense mutual nearest neighbours cost \(O(W^2H^2)\); MASt3R starts from \(k\) sampled pixels and alternates nearest-neighbour steps between the two images until they converge, usually in 5 or 6 iterations, at \(O(kWH)\). With \(k = 3{,}000\) the paper reports a 64× speed-up that also improved accuracy.</li>
+          </ul>
+          <p>On the Map-free relocalization benchmark, which asks for a metric relative pose from a single reference image, MASt3R reached a VCRE AUC of 0.933 and a median translation error of 0.36 m on the test set, against 0.697 and 0.97 m for DUSt3R (MASt3R's Table 2).</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why add a separate matching feature when the pointmaps already imply matches?</summary><div class="why-body">
+          <ol>
+            <li><b>Different error budgets.</b> A pointmap's job is 3D shape, where an error of a centimetre or two is acceptable. A match's job is pixel precision: a 2 cm error across the ray at 4 m is \(554 \times 0.02 / 4 \approx 2.8\) px in the shared room's cameras.</li>
+            <li><b>Descriptors are trained for discrimination.</b> InfoNCE explicitly pushes a pixel's feature towards its true match and away from every other pixel, which regression on coordinates never does.</li>
+            <li><b>Grounded in 3D.</b> The features share the decoder with the pointmap head, so they inherit its robustness to viewpoint change: a match is found by what the region is in 3D, not only by local appearance (the paper's title, "grounding image matching in 3D").</li>
+            <li><b>Use downstream.</b> Precise matches feed classical bundle adjustment (MASt3R-SfM, MASt3R-SLAM in part 2 and lesson <a href="#m15-l02">15.2</a>), which needs pixels, not points.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Pointmaps give robust but coarse correspondence; MASt3R adds an InfoNCE-trained descriptor head on the same decoder for pixel-accurate matches, which is what bundle adjustment consumes."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <h3>Streaming and many-view variants</h3>
+        <div class="prose">
+          <p>Two ways to escape the pairwise design appeared in early 2025, both at CVPR 2025:</p>
+          <ul>
+            <li><b>CUT3R</b> (Wang, Zhang, Holynski, Efros and Kanazawa) is a recurrent model with a <b>persistent state</b>: 768 tokens of width 768 that each new image reads from and writes to, in two decoders that cross-attend between image and state. For each incoming frame it outputs metric pointmaps in the frame's own coordinates and in the first frame's coordinates, each with a confidence, and the frame's pose, so a reconstruction grows online, for video or unordered photos, static or dynamic. The state can also be queried from a virtual camera to predict unseen regions. Memory per frame is constant, which suits robots and phones, but a wrong early state is hard to undo.</li>
+            <li><b>Fast3R</b> (Yang et al., Meta) keeps DUSt3R's idea but feeds all \(N\) images to one transformer, which attends across all of them in one forward pass; its title claims more than 1,000 images. No pairwise passes and no global alignment, at the price of attention over all tokens of all views, the cost counted in the next section.</li>
+          </ul>
+        </div>
+        <details class="why"><summary data-k="Why">Why does a recurrent state trade accuracy for constant memory?</summary><div class="why-body">
+          <ol>
+            <li><b>Bounded memory.</b> The state has a fixed number of tokens. Frame 1,000 costs the same as frame 10, so the model runs indefinitely on a robot, unlike attention over all frames, whose cost grows with the square of their number.</li>
+            <li><b>Compression loses detail.</b> Everything seen so far must fit in that fixed state. Fine geometry from early frames is summarized, and a region revisited after a long time is compared with a summary, not with the original images.</li>
+            <li><b>No going back.</b> A filter-like model updates forward only. An error absorbed into the state stays unless later evidence overwrites it, the same weakness that made keyframe bundle adjustment beat filtering in classical SLAM (lesson <a href="#m15-l02">15.2</a>).</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "A persistent state gives constant cost per frame and online output, at the cost of compression and no backward correction; global attention or a BA backend gives consistency at growing cost."</p>
+        </div></details>
+      </div>
+    </section>
+
+    <!-- ===================== VGGT ===================== -->
+    <section class="sec" id="vggt" data-title="VGGT: one pass for all views">
+      <div class="slide">
+        <h2>VGGT: one transformer, all views, all outputs</h2>
+        <div class="prose">
+          <p><b>VGGT</b> (Visual Geometry Grounded Transformer; Wang, Chen, Karaev, Vedaldi, Rupprecht and Novotny, CVPR 2025) takes one to hundreds of images and, in one forward pass, predicts for each image its camera, a depth map, a pointmap in the first camera's frame, uncertainties for depth and points, and features for tracking points across views. Its design choices are deliberately plain:</p>
+          <ul>
+            <li><b>Tokens.</b> Each image is resized to 518 pixels on its longer side and cut into 14 × 14 patches by DINOv2 (lesson <a href="#m11-l05">11.5</a>): a 518 × 392 image gives 37 × 28 = 1,036 patch tokens. Each frame also gets one camera token and four register tokens. The first frame's camera and register tokens are different learned vectors from all other frames', which is how the network knows which view defines the world frame.</li>
+            <li><b>Alternating attention.</b> 24 blocks, each one <b>frame-wise</b> self-attention layer (tokens attend only within their own image) followed by one <b>global</b> self-attention layer (all tokens of all images attend to each other). No cross-attention layers and few 3D-specific design choices: about 1.2 billion parameters with width 1,024 and 16 heads.</li>
+            <li><b>Heads.</b> A camera head reads each frame's camera token and outputs 9 numbers: a rotation quaternion (4), a translation (3) and the field of view in x and y (2), with the principal point assumed at the centre. A DPT head on the patch tokens outputs depth, the pointmap, their uncertainties and dense tracking features; a tracking head with the CoTracker2 architecture (lesson <a href="#m14-l04">14.4</a> for tracking) uses those features.</li>
+          </ul>
+        </div>
+        <details class="why"><summary data-k="Why">Why alternate frame-wise and global attention instead of using only global attention?</summary><div class="why-body">
+          <ol>
+            <li><b>Two jobs.</b> Within one image, tokens must build local structure (edges, surfaces, depth cues); across images, they must find correspondences and agree on a common frame. A frame-wise layer does the first at low cost; a global layer does the second.</li>
+            <li><b>Evidence from the paper.</b> VGGT's ablation (Table 5, ETH3D pointmap overall error, lower is better) gives 0.709 for alternating attention, 0.827 for global attention only and 1.061 for a design with cross-attention between frames, at comparable size.</li>
+            <li><b>A plausible reason.</b> Frame-wise layers keep a token's representation anchored in its own image: each global layer mixes in other views, and the next frame-wise layer re-normalizes that information against the image's own evidence. Global-only attention has to learn both roles in the same weights.</li>
+            <li><b>Cost.</b> A frame-wise layer costs \(N\) times less attention than a global one (<a href="#math">M5</a>), so replacing half the global layers by frame-wise ones nearly halves attention cost at many views.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Frame attention builds per-image structure cheaply, global attention aligns views; VGGT's ablation shows alternating beats global-only (0.709 against 0.827 overall error on ETH3D) and both beat cross-attention."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <h3>Loss, normalization and training</h3>
+        <div class="prose">
+          <p>The loss is a plain sum: \(\mathcal{L} = \mathcal{L}_{\text{camera}} + \mathcal{L}_{\text{depth}} + \mathcal{L}_{\text{pmap}} + \lambda \mathcal{L}_{\text{track}}\) with \(\lambda = 0.05\). The camera loss is a Huber loss on the 9 camera numbers. The depth and pointmap losses are DUSt3R's confidence form applied to values <i>and</i> their image gradients, with the predicted uncertainty \(\Sigma\) as weight:</p>
+          \[ \mathcal{L}_{\text{depth}} = \sum_i \big\| \Sigma_i \odot (\hat D_i - D_i) \big\| + \big\| \Sigma_i \odot (\nabla \hat D_i - \nabla D_i) \big\| - \alpha \log \Sigma_i. \]
+          <p>Unlike DUSt3R, only the ground truth is normalized: the scene is expressed in the first camera's frame and divided by the mean distance of its points to the origin, and the same factor scales the camera translations and depths. The network has to learn that convention (M4 discusses the difference). VGGT was trained on 17 datasets (among them Co3Dv2, BlendedMVS, DL3DV, MegaDepth, ScanNet, Habitat, Replica, Virtual KITTI, Aria Synthetic Environments and a synthetic artist-made object set) for 160,000 iterations on 64 A100 GPUs over nine days.</p>
+          <p>A notable finding: the pointmap computed from the predicted depth and the predicted camera was more accurate than the pointmap head's own output (ETH3D overall 0.677 against 0.709, Table 3). Predicting overlapping quantities helps training even when one of them is then discarded.</p>
+        </div>
+        <details class="why"><summary data-k="Why">Why predict cameras, depth and points when any two determine the third?</summary><div class="why-body">
+          <ol>
+            <li><b>Redundant supervision.</b> Each head gets its own gradient from its own ground truth. The shared trunk must produce features that satisfy all of them, which constrains it more than one target would: multi-task learning as regularization.</li>
+            <li><b>Different targets are easy in different places.</b> A pointmap in the first camera's frame mixes pose and depth errors for far views; a per-view depth map is a local, image-aligned target that a DPT head predicts well; the camera is a global summary. Combining depth with the camera avoids asking one head to do both.</li>
+            <li><b>The measured result.</b> Depth plus camera beat the pointmap head on ETH3D (0.677 against 0.709), so the best output to use at test time is not the most direct one.</li>
+            <li><b>Tracking helps too.</b> In the paper's multi-task ablation (Table 6), dropping the tracking loss, weighted only 0.05, raises the ETH3D pointmap overall error from 0.709 to 0.790: correspondence is exactly what multi-view geometry needs. Dropping the camera loss hurts more; dropping the depth loss changes little.</li>
+          </ol>
+          <p class="tip"><b>In an interview:</b> "Over-complete outputs give redundant supervision; at test time VGGT's depth unprojected with its predicted camera is more accurate than its direct pointmap."</p>
+        </div></details>
+      </div>
+      <div class="slide">
+        <h3>Results and cost</h3>
+        <div class="scroll-x">
+          <table>
+            <thead><tr><th>Camera AUC@30 ↑</th><th class="num">RealEstate10K</th><th class="num">CO3Dv2</th><th class="num">Time</th></tr></thead>
+            <tbody>
+              <tr><td>DUSt3R (with global alignment)</td><td class="num">67.7</td><td class="num">76.7</td><td class="num">≈ 7 s</td></tr>
+              <tr><td>MASt3R (with global alignment)</td><td class="num">76.4</td><td class="num">81.8</td><td class="num">≈ 9 s</td></tr>
+              <tr><td>VGGSfM v2 (differentiable SfM)</td><td class="num">78.9</td><td class="num">83.4</td><td class="num">≈ 10 s</td></tr>
+              <tr><td>VGGT, feed-forward</td><td class="num">85.3</td><td class="num">88.2</td><td class="num">≈ 0.2 s</td></tr>
+              <tr><td>VGGT + bundle adjustment</td><td class="num">93.5</td><td class="num">91.8</td><td class="num">≈ 1.8 s</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="figcap">VGGT paper, Table 1: 10 random frames per scene, area under the accuracy curve of relative rotation and translation errors up to 30°, times on one H100. RealEstate10K was not in VGGT's training data. Numbers for other methods in other papers use other frame samples and are not comparable with this table.</p>
+        <div class="prose">
+          <p>Two lessons come from this table. The feed-forward pass beats every optimization-based competitor at a fraction of the time. And adding classical bundle adjustment on top (its predicted depth and points replace triangulation as the initialization, and BA refines the predicted cameras with the predicted tracks) still gains 8 points of AUC on RealEstate10K: learned priors and geometric refinement are complementary, not rivals.</p>
+          <p>The price is memory and compute that grow with the number of views. The paper's runtime table for its feature backbone on an H100: 0.04 s and 1.88 GB for one frame, 0.14 s and 3.63 GB for 10, 1.04 s and 11.41 GB for 50, 3.12 s and 21.15 GB for 100, and 8.75 s and 40.63 GB for 200. The widget below counts where the compute goes.</p>
+        </div>
+      </div>
+      <div class="slide">
+        <div class="bench" id="ffrAtt">
+          <header><h3>Attention cost: frame-wise, global and alternating</h3><span class="eyebrow">Interactive · FLOP counts from formulas</span></header>
+          <div class="bench-body">
+            <div class="controls">
+              <label class="ctl"><span>Views N</span><input type="range" id="ffrAtN" min="0" max="9" step="1" value="3"><output id="ffrAtNO"></output></label>
+              <div class="ctl"><span>Tokens per view</span><div class="seg" id="ffrAtT"><button type="button" data-v="0">256 (224²)</button><button type="button" data-v="1">1,036 (518 × 392)</button><button type="button" data-v="2">1,369 (518²)</button></div></div>
+            </div>
+            <div class="scroll-x"><svg class="diag ffr-bars" id="ffrAtSvg" viewBox="0 0 560 290" role="img" aria-label="Five bars on a log scale: FLOPs of one forward pass through a 24-block trunk for frame-wise attention only, VGGT's alternating design, global attention only, register attention in a quarter of the global layers, and DUSt3R run on all pairs."></svg></div>
+            <div class="results" id="ffrAtRes"></div>
+            <p class="figcap">FLOPs of the trunk only, width d = 1,024, 24 blocks of two layers each, 14 × 14 patches. A layer over a sequence of n tokens costs 4n²d for attention (scores and weighted sum, two FLOPs per multiply-add) and 24nd² for the linear layers (query, key, value and output projections, and a 4× MLP). Frame-wise: N sequences of T tokens; global: one sequence of N·T. "Register attention" follows VGGT-Ω's default of replacing 25% of the global layers by layers in which only 16 register tokens per frame attend across frames. "Pairwise" runs a DUSt3R-sized two-view model (24 layers on 2T tokens) on all N(N−1) ordered pairs, ignoring the ViT-Base decoders' smaller width. Camera tokens, heads and the DINOv2 patch embedding are left out; the published VGGT times (runtime table, feature backbone on an H100) come from the real network, so compare their growth, not their absolute values.</p>
+          </div>
+          <div class="note"><b>What to notice.</b> At 1,036 tokens per view, one view's attention is only 0.17 of its linear-layer cost; a global layer's attention grows with N·T, and it equals the linear layers at N·T = 6d, about 6 views. Beyond that, attention dominates: the alternating trunk costs 1.65× the frame-only trunk at 10 views, 8.1× at 100 and 15.4× at 200. All-pairs DUSt3R costs 6.2× the alternating trunk at 10 views and 13.9× at 100, before any global alignment. The published VGGT times grow more slowly than these FLOPs at small N (10 to 100 views: 22× in time, 49× in FLOPs), because a GPU runs small batches inefficiently, and approach the quadratic regime at the top (100 to 200 views: 2.8× in time, 3.8× in FLOPs). Register attention in a quarter of the global layers saves 23% at 200 views; VGGT-Ω's all-register variant reports 1,000 frames in 11.7 s instead of 240.2 s.</div>
+        </div>
+        <details class="why"><summary data-k="Why">Why is attention cheap for one image and dominant for many?</summary><div class="why-body">
+          <ol>
+            <li><b>Two costs per layer.</b> Linear layers touch each token once: \(24 n d^2\). Attention compares every token with every other: \(4 n^2 d\). Their ratio is \(n / (6d)\).</li>
+            <li><b>One image is short.</b> With \(n = 1{,}036\) and \(d = 1{,}024\), the ratio is 0.17: a ViT on one image spends most of its compute in the MLPs, which is why lesson <a href="#m10-l03">10.3</a>'s ViTs scale well with resolution up to a point.</li>
+            <li><b>Global attention concatenates.</b> With \(N\) views, a global layer has \(n = N T\): at 100 views, about 104,000 tokens and a ratio near 17. Frame-wise layers keep \(n = T\) per image, so their ratio stays 0.17.</li>
+            <li><b>Memory follows.</b> A naive attention matrix for 104,000 tokens has about 10¹⁰ entries per head. Kernels that never store it (FlashAttention, which VGGT uses) keep memory close to linear in the number of tokens: the runtime table goes from 1.88 GB for one frame to 40.63 GB for 200.</li>
+          </ol>
+          <div class="eg"><p><b>Example.</b> 100 views at 1,036 tokens: a global layer's attention costs \(4 (103{,}600)^2 \cdot 1{,}024 \approx 4.4 \times 10^{13}\) FLOPs, a frame-wise layer's \(100 \cdot 4 \cdot 1{,}036^2 \cdot 1{,}024 \approx 4.4 \times 10^{11}\): exactly 100 times less.</p></div>
+          <p class="tip"><b>In an interview:</b> "Attention over N·T tokens is N times costlier than N separate images; it overtakes the MLPs at about 6d tokens, so many-view models need frame-wise layers, registers or streaming to scale."</p>
+        </div></details>
+      </div>
+    </section>

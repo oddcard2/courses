@@ -40,7 +40,7 @@ Sections in this order, with these `id`s and `data-title`s (topic sections in th
 ## Questions
 
 - **Quiz:** mostly multiple choice, for easy checking. Mix the types (`single`, `multi`, `numeric`, `code`, `order`) and the levels: about a third each of `diff` 1, 2 and 3. Every option, right or wrong, explains itself. Lesson 3.2 has 14.
-- **Open-ended:** interview questions with a model answer and the must / nice / senior checklists, red flags and follow-ups. Codes in use: `W` Why / mechanism, `M` Derivation, `X` Compare & contrast, `D` Debug scenario, `S` System design, `P` Paper discussion. Mix several codes per lesson. Add new codes here when you introduce them.
+- **Open-ended:** interview questions with a model answer and the must / nice / senior checklists, red flags and follow-ups. Codes in use: `W` Why / mechanism, `M` Derivation, `X` Compare & contrast, `D` Debug scenario, `S` System design, `P` Paper discussion, `L` Leadership and judgment (added 2026-12-28 for 16.8). Mix several codes per lesson. Add new codes here when you introduce them.
 
 ## Course-specific technical notes
 
