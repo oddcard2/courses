@@ -2,7 +2,7 @@
 
 Newest entry first. Each session adds one entry before its pull request (see `/AGENTS.md`).
 
-## 2027-01-02 · Claude · branch cv-interview/module-15-wrapup · PR #__WRAP__
+## 2027-01-02 · Claude · branch cv-interview/module-15-wrapup · PR #244
 Done: T-026 done. Eleven agents wrote module 15, one PR each (#234 15.1, #233 15.2, #235 15.3, #237 15.4, #238 15.5, #236 15.6, #239 15.7, #241 15.8, #240 15.9, #242 15.10, #243 15.11 new); this wrap-up adds their catalog lines, 15.10's new title and 15.11, the module's era (1981–2026) and hours (13 → 21 h, 1,283 minutes; version 35), `review` rows and totals (121 lessons) in `PLAN.md`, a decision with the lab results and deviations, outline corrections, T-074 (your module review, with the open questions), T-075 (browser checks, not possible on this machine), T-076 (13.12's bridge to 15.11, after #228) and T-077 (16.7's nominal camera and LiDAR values, after #216). Work paused from 2026-12-29 to 2027-01-01 on the weekly usage limit.
 Checks: #232, all eleven lesson branches and this wrap-up merge without conflicts; `css_ids.py` 0 shared ids; `node --check` on every module 15 script; each agent computed its widgets' numbers in Node and clicked every control in jsdom; the merged result loads all eleven lessons (both parts) in jsdom without script errors, with the course's section order. Claims spot-checked: Depth Anything 3's gains over VGGT (corrected in 15.4 to the ICLR 2026 version, pushed to #237), the Tanks and Temples F-score definition in 15.3, the venues in 15.5 and 15.11 listed in T-074. No browser checks (T-075).
 Merge order: modules 9, 0, 2, 12, 16 and 13 first (#177, #179–#184, #185–#191, #192–#198, #199–#207, #208–#217, #218–#231), then #232, then #233–#243 (any order), this PR last.
