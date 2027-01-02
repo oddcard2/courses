@@ -14,11 +14,6 @@ Status: todo · Owner: agent · From: —
 What: many older widgets draw a wide SVG (viewBox about 680 px) inside `.scroll-x` with no minimum width, so at 390 px the whole diagram shrinks to about half size and its text becomes hard to read (for example 3.2's Inception builder). Lesson 3.1 fixes its own widgets (stacked figures, or a `min-width` so the diagram scrolls sideways). Decide on one approach for the course or for `shared/` and apply it.
 Done when: every widget's text is readable at 390 px, and `tools/screens.py` shows no unintended change at 1280 px.
 
-## T-026 · Write module 15 (3D vision, depth and scene reconstruction), 11 lessons
-Status: doing · Lesson: m15-l01 to m15-l11 · Owner: agent · From: T-004
-What: step 12 of the rewrite order (phase 6), see `PLAN.md` → Decisions. Start after T-025. Outlines approved 2026-12-29, recorded in `outlines/module-15.md`, with the plan's 15.10 split into 15.10 "Feed-forward 3D reconstruction" and a new 15.11 "3D generation" (add 15.10's new title, 15.11's title and `ready` line, the module's new era and hours to the catalog in the wrap-up). Write each lesson in the 3.2 style, one branch and pull request per lesson. New lessons: add them to `ready` in the catalog when they reach `review`. Full depth (course rules).
-Done when: all 11 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
-
 ## T-027 · Write module 14 (Video, motion, tracking and pose), 5 lessons
 Status: todo · Lesson: m14-l01 to m14-l05 · Owner: agent · From: T-004
 What: step 13 of the rewrite order (phase 6), see `PLAN.md` → Decisions. Start after T-026. First propose outlines for all 5 lessons in one message and get your approval; then write each lesson in the 3.2 style, one branch and pull request per lesson. New lessons: add them to `ready` in the catalog when they reach `review`.
@@ -245,7 +240,33 @@ Status: todo · Lesson: m16-l07 · Owner: agent · From: T-025
 What: after PR #216 (16.7) is merged: 16.7 calls SDXL Turbo's licence "non-commercial". The 13.7 agent read the model card (December 2026): it names the sai-nc-community licence but says commercial use is possible through Stability AI's own licence. Read the current model card and licence page and reword 16.7 to match, with the date read.
 Done when: 16.7's licence sentence matches the model card, dated.
 
+## T-074 · Review module 15
+Status: todo · Lesson: m15-l01 to m15-l11 · Owner: you · From: T-026
+What: read the eleven new lessons of module 15 (PRs #234 15.1, #233 15.2, #235 15.3, #237 15.4, #238 15.5, #236 15.6, #239 15.7, #241 15.8, #240 15.9, #242 15.10, #243 15.11, merged with the wrap-up PR #__WRAP__) and approve the module or write feedback in `FEEDBACK.md`. No browser could be installed on the writing agents' machine, so nobody has looked at these pages yet (T-075): please open a few on a phone and a laptop, including the three live labs (15.5, 15.8, 15.9) and the rendered equations. Open questions from the agents: 15.1: the shared room is right-handed with y up, so world x points to the 0° camera's left: keep it, or mirror the room so x points right? 15.8: the first lab run trains both models, about 3–5 s in Node, perhaps 10–15 s on a phone and up to about 20 s at 8 frequencies, over the 15 s target; fewer steps would cost about 0.5–1 dB: acceptable? 15.6: nuScenes gives the LiDAR's height (1.84 m) from the ego origin at the rear axle; the lesson treats it as the height above the road: acceptable? 15.4 and 15.6: should 16.7 say that its 1,143 px focal length is the nominal 70° value (one car's calibrated front camera is 1,266 px) and use the datasheet's 1.333° LiDAR row spacing (T-077)? Smaller points: 15.2's camera arc runs the other way round from 15.1's (the five cameras are symmetric, so no number changes). Claims the agents could not fully check (left out, hedged or labelled): 15.2 uses ORB-SLAM3's table value for stereo-inertial EuRoC (0.035 m; its abstract says 3.6 cm); 15.3 notes that RAFT-Stereo's KITTI 2015 D1 is 1.96% in its own paper and 1.82% in IGEV-Stereo's table (the Tanks and Temples F-score definition was checked in this wrap-up against the benchmark paper); 15.5 and 15.11 give some venues from general knowledge (checked in this wrap-up: PointNet CVPR 2017, PointNet++ NeurIPS 2017, submanifold sparse convolution CVPR 2018, MinkowskiNet CVPR 2019, Magic3D CVPR 2023, Zero-1-to-3 ICCV 2023, MVDream and LRM ICLR 2024, SV3D ECCV 2024, ProlificDreamer NeurIPS 2023); 15.7 names Tesla's occupancy network only by its CVPR 2022 workshop talk (no transcript could be read); 15.8 leaves out the venues of Nerfies, NICE-SLAM, Neuralangelo and K-Planes; 15.9 uses only the isotropic average of 3DGS's table 3 (the rest came back garbled); 15.10 notes that MapAnything's paper gives no parameter count; 15.11 takes TRELLIS.2's H100 timings from its introduction (its experiments mention A100) and marks the GPU as assumed where TRELLIS, LGM and Instant3D state none.
+Done when: you approve the module (its lessons become `done`) or your feedback is in `FEEDBACK.md`.
+
+## T-075 · Browser checks for module 15
+Status: todo · Lesson: m15-l01 to m15-l11 · Owner: agent · From: T-026
+What: the module 15 agents could not run a browser (downloads were blocked on their machine); they exercised every control with jsdom instead, and the wrap-up loaded all eleven lessons together in jsdom without script errors. On a machine with Playwright and Chromium, load every module 15 lesson (both parts) at 1280 px light and 390 px dark: no page errors, `scrollWidth` equal to the viewport, equations rendered and no wider than their column, canvas and SVG widgets drawn and readable, every control exercised and the three live labs (15.5, 15.8, 15.9) run to the end, with their run times measured on a phone-class CPU (15.8 at 8 frequencies may exceed 15 s); fix what is wrong; run `tools/screens.py` on the course against the commit before module 15. Can be done together with T-056, T-058, T-061, T-064, T-067 and T-071.
+Done when: all eleven lessons pass those checks, with fixes in one pull request.
+
+## T-076 · Point 13.12's bridge to 15.11
+Status: todo · Lesson: m13-l12 · Owner: agent · From: T-026
+What: after PR #228 (13.12) is merged: its "What comes next" says "Lesson 15.10 takes generation into 3D". With the module 15 decision of 2026-12-29, 3D generation is lesson 15.11 "3D generation" (`#m15-l11`); 15.10 is "Feed-forward 3D reconstruction". Point the sentence (and its bridge card, if any) to 15.11. Not done in the module 15 wrap-up because #228 changes the same file.
+Done when: 13.12 points to 15.11 for 3D generation.
+
+## T-077 · Note nominal and calibrated camera values in 16.7
+Status: todo · Lesson: m16-l07 · Owner: agent · From: T-026
+What: after PR #216 (16.7) is merged: 16.7's driving case uses a front-camera focal length of 1,143 px (the nominal 70° field of view) and a LiDAR row spacing of 1.29° (from the rounded −30° to +10° field). 15.4 and 15.6 use the same nominal focal length, with a toggle for one car's calibrated nuScenes front camera (1,266.4 px, a 64.6° field of view), and the HDL-32E datasheet's spacing of 1.333° (−30.67° to +10.67°), which gives 0.57 instead of 0.59 rows on a pedestrian at 128 m. Add a short note to 16.7 that its values are nominal, and switch to 1.333° if you agree (T-074). Not done in the module 15 wrap-up because #216 changes the same file.
+Done when: 16.7 states that its camera and LiDAR values are nominal and its spacing matches 15.6.
+
 ## Done
+
+## T-026 · Write module 15 (3D vision, depth and scene reconstruction), 11 lessons
+Status: done (2027-01-02, PR #__WRAP__) · Lesson: m15-l01 to m15-l11 · Owner: agent · From: T-004
+What: step 12 of the rewrite order (phase 6), see `PLAN.md` → Decisions. Start after T-025. Outlines approved 2026-12-29, recorded in `outlines/module-15.md`, with the plan's 15.10 split into 15.10 "Feed-forward 3D reconstruction" and a new 15.11 "3D generation" (add 15.10's new title, 15.11's title and `ready` line, the module's new era and hours to the catalog in the wrap-up). Write each lesson in the 3.2 style, one branch and pull request per lesson. New lessons: add them to `ready` in the catalog when they reach `review`. Full depth (course rules).
+Done when: all 11 lessons are `review` in `PLAN.md` with catalog `min`, `q` and `version` updated, and a review task for the whole module is added for you.
+Result: outlines approved 2026-12-29 (PR #232), with the plan's 15.10 split into 15.10 and a new 15.11; lessons in PRs #234 15.1, #233 15.2, #235 15.3, #237 15.4, #238 15.5, #236 15.6, #239 15.7, #241 15.8, #240 15.9, #242 15.10, #243 15.11; wrap-up PR #__WRAP__. Review task T-074.
 
 ## T-025 · Write module 13 (Generative models for vision), 12 lessons
 Status: done (2026-12-28, PR #231) · Lesson: m13-l01 to m13-l12 · Owner: agent · From: T-004

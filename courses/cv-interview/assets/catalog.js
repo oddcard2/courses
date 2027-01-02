@@ -4,7 +4,7 @@
  * Lesson ids are m<module, 2 digits>-l<lesson, 2 digits>, e.g. m03-l05 is lesson 3.5.
  */
 window.COURSE = {
-  version: "34",
+  version: "35",
   title: "CV Interview Prep",
   storeKey: "cvprep",
   home: {
@@ -68,10 +68,10 @@ window.COURSE = {
     { n: 14, title: "Video, Motion, Tracking and Pose", era: "1981–2022", pri: "important", hours: 7, lessons: [
       "Optical flow", "Action recognition", "Efficient and transformer video models", "Multi-object tracking",
       "Human pose estimation"] },
-    { n: 15, title: "3D Vision, Depth and Scene Reconstruction", era: "1997–2025", pri: "important", hours: 13, lessons: [
+    { n: 15, title: "3D Vision, Depth and Scene Reconstruction", era: "1981–2026", pri: "important", hours: 21, lessons: [
       "Multi-view geometry essentials", "Structure-from-Motion and SLAM", "Learned stereo and multi-view stereo",
       "Monocular depth", "Learning on point clouds", "LiDAR 3D object detection", "Multi-camera BEV perception",
-      "Neural radiance fields", "3D Gaussian Splatting", "Feed-forward 3D foundation models and 3D generation"] },
+      "Neural radiance fields", "3D Gaussian Splatting", "Feed-forward 3D reconstruction", "3D generation"] },
     { n: 16, title: "CV System Design and Production", era: "Applied", pri: "core", hours: 16, lessons: [
       "The system design interview", "Data strategy", "Model selection", "Evaluation beyond mAP",
       "Deployment and monitoring", "Domain case studies", "More domain case studies", "Senior judgment"] },
@@ -170,6 +170,17 @@ window.COURSE = {
     "m13-l10": { q: 14, min: 115, html: 2 },
     "m13-l11": { q: 14, min: 115, html: 2 },
     "m13-l12": { q: 14, min: 118, html: 2 },
+    "m15-l01": { q: 14, min: 118, html: 2 },
+    "m15-l02": { q: 14, min: 118, html: 2 },
+    "m15-l03": { q: 14, min: 115, html: 2 },
+    "m15-l04": { q: 14, min: 118, html: 2 },
+    "m15-l05": { q: 14, min: 118, html: 2 },
+    "m15-l06": { q: 14, min: 115, html: 2 },
+    "m15-l07": { q: 14, min: 118, html: 2 },
+    "m15-l08": { q: 14, min: 118, html: 2 },
+    "m15-l09": { q: 14, min: 118, html: 2 },
+    "m15-l10": { q: 14, min: 115, html: 2 },
+    "m15-l11": { q: 14, min: 112, html: 2 },
     "m16-l01": { q: 14, min: 115, html: 2 },
     "m16-l02": { q: 14, min: 115, html: 2 },
     "m16-l03": { q: 14, min: 120, html: 2 },
